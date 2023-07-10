@@ -5125,6 +5125,9 @@ X509_STORE_CTX_set_ocsp_resp                            OCSP
 X509_STORE_CTX_set_purpose
 X509_STORE_CTX_set_trust
 X509_STORE_CTX_purpose_inherit
+X509_STORE_CTX_purpose_inherit_ex
+X509_STORE_CTX_set_purpose_ex
+X509_STORE_CTX_set_trust_ex
 X509_STORE_CTX_set_flags
 X509_STORE_CTX_set_time
 X509_STORE_CTX_set_current_reasons
