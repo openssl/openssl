@@ -736,7 +736,8 @@ static int test_store_ctx(void)
     return test_self_signed(bad_f, 0, 0);
 }
 
-static int do_test_purpose(int purpose, int purpose2, int expected)
+static int do_test_purpose(int purpose, int purpose2, int override,
+                           int expected)
 {
     X509 *eecert = load_cert_from_file(ee_cert); /* may result in NULL */
     X509 *untrcert = load_cert_from_file(ca_cert);
@@ -764,11 +765,11 @@ static int do_test_purpose(int purpose, int purpose2, int expected)
     if (!TEST_true(X509_STORE_CTX_init(ctx, NULL, eecert, untrusted)))
         goto err;
 
-    if (!TEST_true(X509_STORE_CTX_set_purpose(ctx, purpose)))
+    if (!TEST_true(X509_STORE_CTX_set_purpose_ex(ctx, purpose, override)))
         goto err;
 
     if (purpose2 != 0) {
-        if (!TEST_true(X509_STORE_CTX_set_purpose(ctx, purpose2)))
+        if (!TEST_true(X509_STORE_CTX_set_purpose_ex(ctx, purpose2, override)))
             goto err;
     }
 
@@ -868,22 +869,29 @@ static int test_store_ctx_empty_libctx(void)
 
 static int test_purpose_ssl_client(void)
 {
-    return do_test_purpose(X509_PURPOSE_SSL_CLIENT, 0, 0);
+    return do_test_purpose(X509_PURPOSE_SSL_CLIENT, 0, 0, 0);
 }
 
 static int test_purpose_ssl_server(void)
 {
-    return do_test_purpose(X509_PURPOSE_SSL_SERVER, 0, 1);
+    return do_test_purpose(X509_PURPOSE_SSL_SERVER, 0, 0, 1);
 }
 
 static int test_purpose_ssl_client_override_fail(void)
 {
-    return do_test_purpose(X509_PURPOSE_SSL_SERVER, X509_PURPOSE_SSL_CLIENT, 1);
+    return do_test_purpose(X509_PURPOSE_SSL_SERVER, X509_PURPOSE_SSL_CLIENT,
+                           0, 1);
+}
+
+static int test_purpose_ssl_client_override_pass(void)
+{
+    return do_test_purpose(X509_PURPOSE_SSL_SERVER, X509_PURPOSE_SSL_CLIENT,
+                           1, 0);
 }
 
 static int test_purpose_any(void)
 {
-    return do_test_purpose(X509_PURPOSE_ANY, 0, 1);
+    return do_test_purpose(X509_PURPOSE_ANY, 0, 0, 1);
 }
 
 static const char *ca_cert_pathlen_254[] = {
@@ -1089,6 +1097,31 @@ err:
 
 OPT_TEST_DECLARE_USAGE("certs-dir\n")
 
+static int test_override_keeps_unsupplied(void)
+{
+    X509_STORE_CTX *ctx = NULL;
+    X509_VERIFY_PARAM *vpm;
+    int ret = 0;
+
+    if (!TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, NULL, NULL, NULL)))
+        goto err;
+    vpm = X509_STORE_CTX_get0_param(ctx);
+    if (!TEST_true(X509_STORE_CTX_set_purpose_ex(ctx, X509_PURPOSE_SMIME_SIGN, 1))
+        || !TEST_true(X509_STORE_CTX_set_trust_ex(ctx, X509_TRUST_SSL_CLIENT, 1))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_purpose(vpm),
+            X509_PURPOSE_SMIME_SIGN)
+        || !TEST_true(X509_STORE_CTX_purpose_inherit_ex(ctx, 0, 0,
+            X509_TRUST_DEFAULT, 1))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_purpose(vpm),
+            X509_PURPOSE_SMIME_SIGN))
+        goto err;
+    ret = 1;
+err:
+    X509_STORE_CTX_free(ctx);
+    return ret;
+}
+
 int setup_tests(void)
 {
     if (!test_skip_common_options()) {
@@ -1121,7 +1154,9 @@ int setup_tests(void)
     ADD_TEST(test_purpose_ssl_client);
     ADD_TEST(test_purpose_ssl_server);
     ADD_TEST(test_purpose_ssl_client_override_fail);
+    ADD_TEST(test_purpose_ssl_client_override_pass);
     ADD_TEST(test_purpose_any);
+    ADD_TEST(test_override_keeps_unsupplied);
     ADD_TEST(test_multiname_selfsigned);
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
