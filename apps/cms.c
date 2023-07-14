@@ -20,6 +20,7 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
 #include <openssl/cms.h>
+#include <openssl/ts.h>
 
 static int save_certs(char *signerfile, STACK_OF(X509) *signers);
 static int cms_cb(int ok, X509_STORE_CTX *ctx);
@@ -48,6 +49,7 @@ static int cms_set_pkey_param(EVP_PKEY_CTX *pctx,
 #define SMIME_DATA_CREATE (14 | SMIME_OP)
 #define SMIME_DATA_OUT (15 | SMIME_IP)
 #define SMIME_CMSOUT (16 | SMIME_IP | SMIME_OP)
+#define SMIME_EXTEND_SIG_TST (17 | SMIME_IP | SMIME_OP)
 
 static int verify_err = 0;
 
@@ -149,6 +151,8 @@ typedef enum OPTION_choice {
     OPT_AES256_WRAP,
     OPT_3DES_WRAP,
     OPT_WRAP,
+    OPT_EXTEND_SIG_TST,
+    OPT_TOKEN_IN,
     OPT_SIGNATUREOUT,
     OPT_R_ENUM,
     OPT_PROV_ENUM,
@@ -195,6 +199,8 @@ const OPTIONS cms_options[] = {
     { "data_create", OPT_DATA_CREATE, '-', "Create a CMS \"Data\" object" },
     { "data_out", OPT_DATA_OUT, '-', "Copy CMS \"Data\" object to output" },
     { "cmsout", OPT_CMSOUT, '-', "Output CMS structure" },
+    { "extend_signature_tst", OPT_EXTEND_SIG_TST, '<',
+        "Extend CMS signature with timestamp to CAdES Baseline-T format" },
 
     OPT_SECTION("File format"),
     { "inform", OPT_INFORM, 'c', "Input format SMIME (default), PEM or DER" },
@@ -210,6 +216,8 @@ const OPTIONS cms_options[] = {
         "Use CRLF as EOL termination instead of LF only" },
     { "asciicrlf", OPT_ASCIICRLF, '-',
         "Perform CRLF canonicalisation when signing" },
+    { "token_in", OPT_TOKEN_IN, '-',
+        "Signature extension input is in Timestamp Token format instead of timestamp reply" },
 
     OPT_SECTION("Keys and passwords"),
     { "pwri_password", OPT_PWRI_PASSWORD, 's',
@@ -397,8 +405,9 @@ int cms_main(int argc, char **argv)
     char *originatorfile = NULL, *recipfile = NULL;
     char *ciphername = NULL, *kekciphername = NULL;
     char *to = NULL, *from = NULL, *subject = NULL, *prog;
+    char *tsfile = NULL;
     cms_key_param *key_first = NULL, *key_param = NULL;
-    int flags = CMS_DETACHED, binary_files = 0;
+    int flags = CMS_DETACHED, binary_files = 0, token_in = 0;
     int noout = 0, print = 0, keyidx = -1, vpmtouched = 0;
     int informat = FORMAT_SMIME, outformat = FORMAT_SMIME;
     int operation = 0, ret = 1, rr_print = 0, rr_allorfirst = -1;
@@ -501,6 +510,13 @@ int cms_main(int argc, char **argv)
             break;
         case OPT_CMSOUT:
             selected_operation = SMIME_CMSOUT;
+            break;
+        case OPT_EXTEND_SIG_TST:
+            selected_operation = SMIME_EXTEND_SIG_TST;
+            tsfile = opt_arg();
+            break;
+        case OPT_TOKEN_IN:
+            token_in = 1;
             break;
 
         case OPT_DEBUG_DECRYPT:
@@ -1353,6 +1369,79 @@ int cms_main(int argc, char **argv)
                 goto end;
             }
         }
+    } else if (operation == SMIME_EXTEND_SIG_TST) {
+        CMS_SignerInfo *si;
+        STACK_OF(CMS_SignerInfo) *sinfos;
+        BIO *tmp = NULL;
+        ASN1_OCTET_STRING *str = NULL;
+        PKCS7 *token = NULL;
+#ifndef OPENSSL_NO_TS
+        TS_RESP *response = NULL;
+#endif
+
+        if ((flags & CMS_CADES) == 0) {
+            BIO_printf(bio_err, "Signature extension only supported in CAdES mode\n");
+            ret = 6;
+            goto end;
+        }
+        sinfos = CMS_get0_SignerInfos(cms);
+        /* Supporting multiple signatures would be very complex */
+        if (sk_CMS_SignerInfo_num(sinfos) != 1) {
+            BIO_printf(bio_err,
+                "Only one signature in CMS supported in export\n");
+            ret = 6;
+            goto end;
+        }
+        si = sk_CMS_SignerInfo_value(sinfos, 0);
+        tmp = BIO_new_file(tsfile, "rb");
+        if (tmp == NULL) {
+            BIO_printf(bio_err, "Failed open the timestamp file\n");
+            ret = 6;
+            goto end;
+        }
+        if (token_in) {
+            token = d2i_PKCS7_bio(tmp, NULL);
+        } else {
+#ifndef OPENSSL_NO_TS
+            response = d2i_TS_RESP_bio(tmp, NULL);
+            if (response != NULL)
+                token = TS_RESP_get_token(response);
+#else
+            BIO_printf(bio_err,
+                "Reading a timestamp response (rather than a bare token "
+                "via -token_in) requires a build with ts support\n");
+            BIO_free(tmp);
+            ret = 6;
+            goto end;
+#endif
+        }
+        BIO_free(tmp);
+        if (token == NULL) {
+            BIO_printf(bio_err, "Failed to read timestamp token\n");
+            ret = 6;
+        } else {
+            str = ASN1_item_pack(token, ASN1_ITEM_rptr(PKCS7), &str);
+            if (str != NULL) {
+                if (!CMS_unsigned_add1_attr_by_NID(si,
+                    NID_id_smime_aa_timeStampToken, V_ASN1_SEQUENCE, str, -1)) {
+                    BIO_printf(bio_err, "Failed to extend signature\n");
+                    ret = 6;
+                }
+                ASN1_OCTET_STRING_free(str);
+            } else {
+                BIO_printf(bio_err, "Failed to create object for embedding\n");
+                ret = 6;
+            }
+        }
+        /* token is a subset of response, prevent invalid free */
+        if (token_in)
+            PKCS7_free(token);
+#ifndef OPENSSL_NO_TS
+        else
+            TS_RESP_free(response);
+#endif
+        if (ret == 6)
+            goto end;
     }
 
     if (cms == NULL) {
@@ -1496,8 +1585,17 @@ int cms_main(int argc, char **argv)
                 goto end;
             if (operation == SMIME_RESIGN)
                 ret = SMIME_write_CMS(out, cms, indata, flags);
-            else
+            else if (operation == SMIME_EXTEND_SIG_TST) {
+                /* keep the input form; detached content is copied, not re-signed */
+                if (CMS_is_detached(cms) > 0 && indata != NULL)
+                    ret = SMIME_write_CMS(out, cms, indata,
+                        flags | CMS_DETACHED | CMS_REUSE_DIGEST);
+                else
+                    ret = SMIME_write_CMS(out, cms, NULL,
+                        flags & ~CMS_DETACHED);
+            } else {
                 ret = SMIME_write_CMS(out, cms, in, flags);
+            }
         } else if (outformat == FORMAT_PEM) {
             ret = PEM_write_bio_CMS_stream(out, cms, in, flags);
         } else if (outformat == FORMAT_ASN1) {
@@ -1529,7 +1627,7 @@ int cms_main(int argc, char **argv)
         /* Supporting multiple signatures would be very complex */
         if (sk_CMS_SignerInfo_num(sinfos) != 1) {
             BIO_printf(bio_err,
-                      "Only one signature in CMS supported in export");
+                "Only one signature in CMS supported in export\n");
             ret = 7;
             goto end;
         }
