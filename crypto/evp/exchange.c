@@ -18,6 +18,7 @@
 #include "internal/numbers.h" /* includes SIZE_MAX */
 #include "internal/usdt.h"
 #include "crypto/evp.h"
+#include "crypto/aarch64_dit.h"
 #include "evp_local.h"
 
 static void evp_keyexch_free(void *data)
@@ -227,6 +228,8 @@ int EVP_PKEY_derive_init(EVP_PKEY_CTX *ctx)
 
 int EVP_PKEY_derive_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[])
 {
+    OSSL_ENABLE_DIT_FOR_SCOPE
+
     int ret;
     void *provkey = NULL;
     EVP_KEYEXCH *exchange = NULL;
@@ -466,6 +469,8 @@ int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer)
 
 int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, unsigned char *key, size_t *pkeylen)
 {
+    OSSL_ENABLE_DIT_FOR_SCOPE
+
     int ret;
 
     if (ctx == NULL || pkeylen == NULL) {
@@ -494,6 +499,8 @@ EVP_SKEY *EVP_PKEY_derive_SKEY(EVP_PKEY_CTX *ctx, EVP_SKEYMGMT *mgmt,
     const char *key_type, const char *propquery,
     size_t keylen, const OSSL_PARAM params[])
 {
+    OSSL_ENABLE_DIT_FOR_SCOPE
+
     EVP_SKEYMGMT *skeymgmt = NULL;
     EVP_SKEY *ret = NULL;
 
