@@ -9,6 +9,7 @@ $SM2_GOAL=../../libdefault.a
 $LMS_GOAL=../../libdefault.a ../../libfips.a
 $ML_DSA_GOAL=../../libdefault.a ../../libfips.a
 $SLH_DSA_GOAL=../../libdefault.a ../../libfips.a
+$COMPOSITE_GOAL=../../libdefault.a
 
 IF[{- !$disabled{dsa} -}]
   SOURCE[$DSA_GOAL]=dsa_sig.c
@@ -34,6 +35,7 @@ DEPEND[dsa_sig.o]=../../common/include/prov/der_dsa.h
 DEPEND[ecdsa_sig.o]=../../common/include/prov/der_ec.h
 DEPEND[eddsa_sig.o]=../../common/include/prov/der_ecx.h
 DEPEND[sm2_sig.o]=../../common/include/prov/der_sm2.h
+DEPEND[composite.o]=../../common/include/prov/composite.h
 
 SOURCE[$MAC_GOAL]=mac_legacy_sig.c
 
@@ -48,3 +50,5 @@ ENDIF
 IF[{- !$disabled{'slh-dsa'} -}]
   SOURCE[$SLH_DSA_GOAL]=slh_dsa_sig.c
 ENDIF
+
+SOURCE[$COMPOSITE_GOAL]=composite_sig.c
