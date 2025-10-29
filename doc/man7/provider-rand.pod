@@ -254,6 +254,8 @@ Specifies the number of times the DRBG has been seeded or reseeded.
 Sets the name of the underlying cipher, digest or MAC to be used.
 It must name a suitable algorithm for the DRBG that's being used.
 
+The MAC parameter is read-only in the FIPS provider.
+
 =item "properties" (B<OSSL_DRBG_PARAM_PROPERTIES>) <UTF8 string>
 
 Sets the properties to be queried when trying to fetch an underlying algorithm.
