@@ -47,6 +47,7 @@
 static char *cert = NULL;
 static char *privkey = NULL;
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Fake time support for timeout testing.
  * timeout_test_fake_time holds the simulated current time, and
@@ -58,6 +59,7 @@ static OSSL_TIME timeout_test_now_cb(void *arg)
 {
     return timeout_test_fake_time;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * Helper function that waits for data using SSL_poll and then reads.
@@ -282,6 +284,7 @@ err:
 }
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Helper to create a DTLS client with a bound local address.
  *
@@ -354,6 +357,7 @@ err:
     }
     return ret;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 /*
@@ -851,6 +855,7 @@ err:
 }
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Test DTLS 1.3 connection WITH HelloRetryRequest (HRR).
  *
@@ -1849,6 +1854,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 #ifndef OPENSSL_NO_DTLS1_2
@@ -2183,6 +2189,7 @@ err:
 }
 
 #if !defined(OPENSSL_NO_UNIX_SOCK) && !defined(OPENSSL_NO_DTLS1_3)
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * dtls_listener_cookie_hmac() used to size its address scratch buffers with
  * a hardcoded 64 bytes instead of sizeof(BIO_ADDR). An AF_UNIX peer address,
@@ -2233,6 +2240,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* !OPENSSL_NO_UNIX_SOCK && !OPENSSL_NO_DTLS1_3 */
 
 /*
@@ -2578,6 +2586,7 @@ err:
     return success;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Test: Free listener with connection in pending_conns only.
  *
@@ -4404,6 +4413,7 @@ end:
     return testresult;
 }
 #endif /* OPENSSL_NO_DTLS1_3 */
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 static int test_dtls_listener_max_pending_conns_api(void)
 {
@@ -4515,6 +4525,7 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * A large dummy ClientHello extension used to inflate the ClientHello beyond
  * the default receive-buffer size, so the functional test below only succeeds
@@ -4703,6 +4714,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 static int test_dtls_listener_max_pending_conns_invalid(void)
 {
@@ -4774,6 +4786,7 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 #define PENDING_CAP_TEST_LIMIT 3
 #define PENDING_CAP_TEST_CLIENTS 5
 
@@ -5344,6 +5357,7 @@ static int test_new_pending_cb_alternate(void)
 {
     return run_new_pending_cb_scenario(100, 1, 2, 1, 2, 0);
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * The two tests below need a listener with a notifier, which only exists
@@ -5352,6 +5366,7 @@ static int test_new_pending_cb_alternate(void)
  * condition variable it needs is unavailable.
  */
 #if defined(OPENSSL_THREADS)
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Test that queueing a connection for accept signals the listener's notifier.
  *
@@ -5494,6 +5509,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * Test that a blocking SSL_poll() on a listener enters a blocking section.
@@ -6147,6 +6163,7 @@ end:
 }
 #endif
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 static unsigned int short_timer_cb_count;
 
 /* Force a short retransmission timeout and count how often it is consulted. */
@@ -6332,6 +6349,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * Drive a client's ClientHello, and any cookie exchange, at the listener until
@@ -6681,6 +6699,7 @@ end:
 }
 #endif
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Test the blocking mode of a DTLS listener and of the connections it creates.
  *
@@ -6871,6 +6890,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * Test when SSL_accept_connection() waits and when it does not.
@@ -6978,6 +6998,7 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * State for the filter BIO below.
  */
@@ -7169,6 +7190,7 @@ end:
     method_failing_send = NULL;
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 #ifndef OPENSSL_NO_DTLS1_2
 /*
@@ -7316,6 +7338,7 @@ static int client_step(SSL *client)
     return 1;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Message-callback observation harness: counts outgoing ClientHellos of
  * the "active" client, so a test can confirm it kept retransmitting
@@ -7776,6 +7799,7 @@ static int test_dtls_listener_flood_then_handshake(void)
 #endif
     return ok;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 #ifndef OPENSSL_NO_DTLS1_2
 static void get_pending_conn_cb(SSL *ssl, const BIO_ADDR *peer, void *arg)
@@ -7875,6 +7899,7 @@ end:
 }
 #endif /* OPENSSL_NO_DTLS1_2 */
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 static int idle_pending_accept_calls;
 
 static void idle_pending_info_cb(const SSL *ssl, int where, int ret)
@@ -8129,6 +8154,7 @@ static int redrive_all_idle(DTLS_LISTENER *dl, size_t n)
     ossl_dgram_conn_lookup_foreach(dl->pending_conns, redrive_idle_cb, &idle);
     return idle == n;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 #define REDRIVE_MAX_CLIENTS (DTLS_LISTENER_MAX_DRIVE_PASSES + 2)
 #define REDRIVE_POLL_TIMEOUT_SEC 10
@@ -8146,6 +8172,7 @@ typedef struct {
     int ch_count[REDRIVE_MAX_CLIENTS]; /* ClientHellos each has sent */
 } REDRIVE_FIXTURE;
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 static void redrive_teardown(REDRIVE_FIXTURE *fx)
 {
     size_t i;
@@ -8627,9 +8654,11 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* !OPENSSL_NO_DTLS1_2 || !OPENSSL_NO_DTLS1_3 */
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Expire the connection's retransmission timer once the listener's demux has
  * read from the network, i.e. after dtls1_read_bytes() has checked for a
@@ -8730,6 +8759,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 /*
@@ -8833,7 +8863,8 @@ int setup_tests(void)
     /* Peer address tests */
     ADD_TEST(test_dtls_get_peer_addr_no_peer);
     ADD_TEST(test_dtls_get_peer_addr_listener);
-#if !defined(OPENSSL_NO_UNIX_SOCK) && !defined(OPENSSL_NO_DTLS1_3)
+#if !defined(OPENSSL_NO_UNIX_SOCK) && !defined(OPENSSL_NO_DTLS1_3) \
+    && (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH))
     ADD_TEST(test_dtls_listener_cookie_hmac_long_addr);
 #endif
 
@@ -8849,6 +8880,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls12_connection_without_hvr);
 #endif
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 #ifndef OPENSSL_NO_DTLS1_3
     /* DTLS 1.3 connection tests */
     ADD_TEST(test_dtls13_connection_with_hrr);
@@ -8875,6 +8907,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls_poll_listener_multiple_events);
     ADD_TEST(test_dtls_poll_conn_event_ec);
     ADD_TEST(test_dtls_poll_null_item);
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #if defined(OPENSSL_THREADS)
     ADD_ALL_TESTS(test_dtls_poll_shared_listener, 8);
     ADD_MFAIL_TEST(test_dtls_poll_registration_failure);
@@ -8882,10 +8915,11 @@ int setup_tests(void)
     ADD_TEST(test_dtls_poll_notification_generation);
 #endif
 
-#ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_DTLS1_3) \
+    && (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH))
     /* Message buffering test */
     ADD_TEST(test_dtls13_listener_msg_buffering);
-#endif /* OPENSSL_NO_DTLS1_3 */
+#endif /* OPENSSL_NO_DTLS1_3 && (OPENSSL_NO_EC || OPENSSL_NO_DH) */
 
     /* Time callback tests */
     ADD_TEST(test_dtls_listener_time_callback_basic);
@@ -8896,9 +8930,12 @@ int setup_tests(void)
     ADD_TEST(test_dtls_listener_pending_timeout_invalid);
 
     /* Blocking mode tests */
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls_blocking_mode);
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
     ADD_TEST(test_dtls_blocking_mode_failed_set_is_inert);
     ADD_TEST(test_dtls_accept_wait_requires_mode_and_flag);
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls_blocking_write);
 
     /* SSL object ownership tests (run with ASAN to detect leaks/double-frees) */
@@ -8912,6 +8949,8 @@ int setup_tests(void)
     ADD_TEST(test_ssl_ownership_set_rbio_incoming_leak);
     ADD_TEST(test_ssl_ownership_multiple_pending_leak);
     ADD_TEST(test_ssl_ownership_pending_timeout_cleanup);
+#endif
+
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_MFAIL_ALL_NO_CHECK_TESTS(test_dtls_listener_ssl_clear_mfail, 2);
 #endif
@@ -8920,6 +8959,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls_listener_max_pending_conns_api);
     ADD_TEST(test_dtls_listener_max_pending_conns_invalid);
     ADD_TEST(test_dtls_listener_max_dgram_size_api);
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls_listener_max_dgram_size_functional);
     ADD_TEST(test_pending_conn_cap_enforcement);
     ADD_TEST(test_pending_cap_with_timeout);
@@ -8933,15 +8973,21 @@ int setup_tests(void)
     /* Blocking SSL_poll() wakeup tests */
 #if defined(OPENSSL_THREADS)
     ADD_TEST(test_dtls_notifier_signalled_on_accept_queue_push);
+#endif /* defined(OPENSSL_THREADS) */
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
+#if defined(OPENSSL_THREADS)
     ADD_TEST(test_dtls_poll_listener_enters_blocking_section);
 #endif
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls_poll_conn_honours_retransmit_timer);
     ADD_TEST(test_dtls_timer_stopped_when_retransmits_exhausted);
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
     /* Receive-queue bound regression test */
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_listener_rx_queue_drops_oldest);
 #endif
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     /*
      * Accept-queue bound regression tests; the first runs every enabled
@@ -8960,6 +9006,7 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_TEST(test_dtls13_listener_conn_read_timeout);
 #endif
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls12_listener_alert_after_hvr_frees_pending);
 #endif

@@ -84,7 +84,7 @@ my %conf_dependent_tests = (
   "04-client_auth.cnf" => !$is_default_tls || !$is_default_dtls
                            || !disabled("sctp"),
   "05-sni.cnf" => disabled("tls1_1"),
-  "07-dtls-protocol-version.cnf" => !$is_default_dtls || !disabled("sctp"),
+  "07-dtls-protocol-version.cnf" => !$is_default_dtls || !disabled("sctp") || ($no_ec && $no_dh),
   "10-resumption.cnf" => !$is_default_tls || $no_ec,
   "11-dtls_resumption.cnf" => !$is_default_dtls || $no_ec || !disabled("sctp"),
   "14-curves.cnf" => disabled("tls-deprecated-ec") || $no_ecx || $no_sm2 || $no_ml_kem,
@@ -100,7 +100,7 @@ my %conf_dependent_tests = (
   "27-ticket-appdata.cnf" => !$is_default_tls,
   "28-seclevel.cnf" => disabled("tls1_2") || $no_ecx,
   "30-extended-master-secret.cnf" => disabled("tls1_2"),
-  "32-compressed-certificate.cnf" => disabled("comp") || disabled("tls1_3"),
+  "32-compressed-certificate.cnf" => disabled("comp") || disabled("tls1_3") || ($no_ec && $no_dh),
   "33-compressed-spki.cnf" => disabled("tls1_2") || disabled("tls1_3") || $no_ec,
 );
 
@@ -108,23 +108,29 @@ my %conf_dependent_tests = (
 # configurations. Default is $no_tls but some tests have different skip
 # conditions.
 my %skip = (
-  "06-sni-ticket.cnf" => $no_tls_below1_3,
-  "07-dtls-protocol-version.cnf" => $no_dtls,
+  "01-simple.cnf" => $no_ec && $no_dh,
+  "02-protocol-version.cnf" => $no_ec && $no_dh,
+  "03-custom_verify.cnf" => $no_ec && $no_dh,
+  "04-client_auth.cnf" => $no_ec && $no_dh,
+  "05-sni.cnf" => $no_ec && $no_dh,
+  "06-sni-ticket.cnf" => $no_tls_below1_3 || ($no_ec && $no_dh),
+  "07-dtls-protocol-version.cnf" => $no_dtls || ($no_ec && $no_dh),
   "08-npn.cnf" => (disabled("tls1") && disabled("tls1_1")
-                    && disabled("tls1_2")) || $no_npn,
-  "10-resumption.cnf" => disabled("tls1_1") || disabled("tls1_2"),
-  "11-dtls_resumption.cnf" => disabled("dtls1") || disabled("dtls1_2"),
+                    && disabled("tls1_2")) || $no_npn || ($no_ec && $no_dh),
+  "09-alpn.cnf" => $no_ec && $no_dh,
+  "10-resumption.cnf" => disabled("tls1_1") || disabled("tls1_2") || ($no_ec && $no_dh),
+  "11-dtls_resumption.cnf" => disabled("dtls1") || disabled("dtls1_2") || ($no_ec && $no_dh),
   "12-ct.cnf" => $no_tls || $no_ct || $no_ec,
   # We could run some of these tests without TLS 1.2 if we had a per-test
   # disable instruction but that's a bizarre configuration not worth
   # special-casing for.
   # TODO(TLS 1.3): We should review this once we have TLS 1.3.
-  "13-fragmentation.cnf" => disabled("tls1_2"),
+  "13-fragmentation.cnf" => disabled("tls1_2") || ($no_ec && $no_dh),
   "14-curves.cnf" => disabled("tls1_2") || disabled("tls1_3") || ($no_ec && $no_dh),
-  "15-certstatus.cnf" => $no_tls || $no_ocsp,
-  "16-dtls-certstatus.cnf" => $no_dtls || $no_ocsp,
-  "17-renegotiate.cnf" => $no_tls_below1_3,
-  "18-dtls-renegotiate.cnf" => $no_dtls,
+  "15-certstatus.cnf" => $no_tls || $no_ocsp || ($no_ec && $no_dh),
+  "16-dtls-certstatus.cnf" => $no_dtls || $no_ocsp || ($no_ec && $no_dh),
+  "17-renegotiate.cnf" => $no_tls_below1_3 || ($no_ec && $no_dh),
+  "18-dtls-renegotiate.cnf" => $no_dtls || ($no_ec && $no_dh),
   "19-mac-then-encrypt.cnf" => $no_pre_tls1_3,
   "20-cert-select.cnf" => disabled("tls1_2") || $no_ecx,
   "21-key-update.cnf" => disabled("tls1_3") || ($no_ec && $no_dh),
@@ -134,8 +140,9 @@ my %skip = (
   "24-padding.cnf" => disabled("tls1_3") || ($no_ec && $no_dh),
   "25-cipher.cnf" => disabled("ec") || disabled("tls1_2"),
   "26-tls13_client_auth.cnf" => disabled("tls1_3") || ($no_ec && $no_dh),
+  "27-ticket-appdata.cnf" => $no_ec && $no_dh,
   "29-dtls-sctp-label-bug.cnf" => disabled("sctp") || disabled("sock"),
-  "32-compressed-certificate.cnf" => disabled("comp") || disabled("tls1_3"),
+  "32-compressed-certificate.cnf" => disabled("comp") || disabled("tls1_3") || ($no_ec && $no_dh),
   "33-compressed-spki.cnf" => disabled("tls1_2") || disabled("tls1_3") || $no_ec,
 );
 

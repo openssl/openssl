@@ -254,6 +254,7 @@ static int test_seq_num_reconstruction(int idx)
 }
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Epoch-0 application data received before ClientHello must be discarded,
  * allowing an ordinary direct DTLS connection to complete its handshake and
@@ -440,6 +441,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /* Empty and single-entry ACK vectors, with and without trailing data. */
 static int test_dtls13_ack_length(int idx)
@@ -483,6 +485,7 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Test that dtls1_increment_epoch() enforces the RFC 9147 Section 8 limit
  * on the write (sending) epoch for DTLS 1.3: "sending implementations MUST
@@ -2048,6 +2051,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 
 /*
  * Epoch 2 is always the fixed DTLS 1.3 handshake epoch: no compliant peer
@@ -2203,6 +2207,7 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 /*
  * Encrypt a handshake message under a retained (stale) epoch's own real
  * cipher context and inject it straight into the receiver's rbio, exactly
@@ -3211,6 +3216,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
 /*
  * Withhold the server flight and inject an epoch-0 ACK using record numbers
  * derived from wire record counts. Check that it cannot acknowledge encrypted
@@ -9308,6 +9314,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 int setup_tests(void)
@@ -9320,9 +9327,10 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_crypt_sequence_number, OSSL_NELEM(cipher_names));
     ADD_ALL_TESTS(test_seq_num_reconstruction, OSSL_NELEM(seq_num_tests));
 #ifndef OPENSSL_NO_DTLS1_3
+    ADD_ALL_TESTS(test_dtls13_ack_length, 4);
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls13_epoch0_app_data);
     ADD_TEST(test_dtls13_active_epoch2_app_data);
-    ADD_ALL_TESTS(test_dtls13_ack_length, 4);
     ADD_TEST(test_dtls13_increment_epoch_max);
     ADD_ALL_TESTS(test_dtls13_ack_coverage, 2);
     ADD_ALL_TESTS(test_dtls13_ticket_ack_retransmit, 8);
@@ -9337,9 +9345,11 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_finished_ack_loss_recovers);
     ADD_ALL_TESTS(test_dtls13_keyupdate_ack_loss_recovers, 2);
     ADD_TEST(test_dtls13_prev_epoch_rl_buffer_freed);
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
     ADD_TEST(test_dtls_prev_epoch_allows_type);
     ADD_TEST(test_dtls_record_from_retained_epoch);
     ADD_ALL_TESTS(test_dtls13_out_of_seq_retained_epoch, 3);
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
     ADD_TEST(test_dtls13_retained_epoch_seq_match);
     ADD_TEST(test_dtls13_retained_epoch_app_data_rejected);
     ADD_TEST(test_dtls13_retained_epoch_ack_authority);
@@ -9384,6 +9394,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls13_reciprocal_keyupdate_waits_for_pending_install, 8);
     ADD_ALL_TESTS(test_dtls13_overlapping_keyupdate_before_app_data, 2);
     ADD_ALL_TESTS(test_dtls13_buffered_app_data_across_epochs, 2);
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif
     return 1;
 }
