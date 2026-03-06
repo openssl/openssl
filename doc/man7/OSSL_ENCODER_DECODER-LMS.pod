@@ -1,0 +1,96 @@
+=pod
+
+=head1 NAME
+
+OSSL_ENCODER_DECODER-LMS, OSSL_ENCODER-LMS, OSSL_DECODER-LMS
+- LMS encoder and decoder
+
+=head1 DESCRIPTION
+
+The LMS encoder and decoder implementations are available in the default and
+base providers.
+Only public keys are supported; there is no support for encoding or decoding
+LMS private keys.
+
+=head2 Encoding
+
+The following output types are supported:
+
+=over 4
+
+=item text
+
+Human-readable text representation of the public key.
+
+=item DER
+
+Binary DER encoding.
+
+=item PEM
+
+PEM (base64-encoded DER with header/footer) encoding.
+
+=back
+
+The following output structure is supported for DER and PEM encoding:
+
+=over 4
+
+=item SubjectPublicKeyInfo
+
+Standard X.509 public key format.
+
+=back
+
+=head2 Decoding
+
+The following input types are supported:
+
+=over 4
+
+=item XDR
+
+The LMS public key in External Data Representation (XDR) format, as
+specified in RFC 8554.
+
+=item DER
+
+Binary DER input.
+
+=item PEM
+
+PEM input (automatically handled via the general PEM-to-DER decoder).
+
+=back
+
+The following input structure is supported for DER decoding:
+
+=over 4
+
+=item SubjectPublicKeyInfo
+
+=back
+
+=head1 SEE ALSO
+
+L<EVP_PKEY-LMS(7)>, L<EVP_SIGNATURE-LMS(7)>,
+L<provider-encoder(7)>, L<provider-decoder(7)>,
+L<OSSL_PROVIDER-default(7)>, L<OSSL_PROVIDER-base(7)>
+
+=head1 HISTORY
+
+The LMS XDR decoder was added in OpenSSL 3.6.
+
+The LMS encoders and the SubjectPublicKeyInfo decoder were added in
+OpenSSL 4.0.
+
+=head1 COPYRIGHT
+
+Copyright 2025-2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
