@@ -72,6 +72,18 @@ OpenSSL 3.5
 
    *Mounir IDRASSI*
 
+ * Do not issue TLS 1.3 session tickets if the server has explicitly disabled
+   them via `SSL_OP_NO_TICKET` and also turned off the session cache with
+   `SSL_SESS_CACHE_OFF`. Both conditions together indicate a clear intent to
+   suppress resumption, so sending `NewSessionTicket` messages would be wasteful
+   and misleading. TLS 1.3 client that does not send the `psk_key_exchange_modes`
+   extension, or that sends it together with [RFC 9149] parameters such as
+   `new_session_count = 0` or `resumption_count = 0`, is effectively signaling
+   no interest in session tickets and session resumption.
+   <!-- https://github.com/openssl/openssl/pull/30639 -->
+
+   *Daniel Kubec*
+
 ### Changes between 3.5.9 and 3.5.10 [1 Dec 2026]
 
  * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
@@ -23185,3 +23197,4 @@ ndif
 [RFC 8446 Section 4.6.1]: https://datatracker.ietf.org/doc/html/rfc8446#section-4.6.1
 [RFC 8452]: https://datatracker.ietf.org/doc/html/rfc8452
 [RFC 9000]: https://datatracker.ietf.org/doc/html/rfc9000
+[RFC 9149]: https://datatracker.ietf.org/doc/html/rfc9149
