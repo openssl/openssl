@@ -1066,7 +1066,7 @@ static ossl_inline void *ml_dsa_d2i_PUBKEY(const uint8_t **der, long der_len,
  */
 static const unsigned char *
 composite_spki_bitstring_body(const unsigned char *der, long der_len,
-                              int *out_len)
+    int *out_len)
 {
     const unsigned char *p = der;
     long outer_len, algo_len, bs_len;
@@ -1099,9 +1099,9 @@ composite_spki_bitstring_body(const unsigned char *der, long der_len,
 
 static COMPOSITE_KEY *
 composite_d2i_pubkey_common(const unsigned char *der, long der_len,
-                            int ml_dsa_evp_type,
-                            const char *classic_alg, const char *ec_curve,
-                            struct der2key_ctx_st *ctx)
+    int ml_dsa_evp_type,
+    const char *classic_alg, const char *ec_curve,
+    struct der2key_ctx_st *ctx)
 {
     const unsigned char *pk;
     int pk_len;
@@ -1111,15 +1111,15 @@ composite_d2i_pubkey_common(const unsigned char *der, long der_len,
         return NULL;
 
     return ossl_composite_d2i_pubkey(pk, pk_len, ml_dsa_evp_type,
-                                     classic_alg, ec_curve,
-                                     ctx->provctx, ctx->propq);
+        classic_alg, ec_curve,
+        ctx->provctx, ctx->propq);
 }
 
 static COMPOSITE_KEY *
 composite_d2i_prvkey_common(const unsigned char *der, long der_len,
-                            int ml_dsa_evp_type,
-                            const char *classic_alg, const char *ec_curve,
-                            struct der2key_ctx_st *ctx)
+    int ml_dsa_evp_type,
+    const char *classic_alg, const char *ec_curve,
+    struct der2key_ctx_st *ctx)
 {
     PKCS8_PRIV_KEY_INFO *p8inf = NULL;
     const unsigned char *ptr = der;
@@ -1135,8 +1135,8 @@ composite_d2i_prvkey_common(const unsigned char *der, long der_len,
         goto done;
 
     key = ossl_composite_d2i_prvkey(privbytes, privlen, ml_dsa_evp_type,
-                                    classic_alg, ec_curve,
-                                    ctx->provctx, ctx->propq);
+        classic_alg, ec_curve,
+        ctx->provctx, ctx->propq);
 done:
     PKCS8_PRIV_KEY_INFO_free(p8inf);
     return key;
@@ -1146,193 +1146,191 @@ done:
  * MAKE_COMPOSITE_D2I: per-algorithm d2i_PUBKEY, d2i_PKCS8, and the
  * supporting #defines consumed by MAKE_DECODER.
  */
-# define MAKE_COMPOSITE_D2I(alg, ml_dsa_evp_type_, classic_alg_, ec_curve_) \
-    static void *                                                             \
-    alg##_d2i_PUBKEY(const unsigned char **der, long der_len,                \
-                     struct der2key_ctx_st *ctx)                              \
-    {                                                                         \
-        COMPOSITE_KEY *key =                                                  \
-            composite_d2i_pubkey_common(*der, der_len, ml_dsa_evp_type_,    \
-                                        classic_alg_, ec_curve_, ctx);       \
-        if (key != NULL)                                                      \
-            *der += der_len;                                                  \
-        return key;                                                           \
-    }                                                                         \
-    static void *                                                             \
-    alg##_d2i_PKCS8(const unsigned char **der, long der_len,                 \
-                    struct der2key_ctx_st *ctx)                               \
-    {                                                                         \
-        COMPOSITE_KEY *key =                                                  \
-            composite_d2i_prvkey_common(*der, der_len, ml_dsa_evp_type_,    \
-                                        classic_alg_, ec_curve_, ctx);       \
-        if (key != NULL)                                                      \
-            *der += der_len;                                                  \
-        return key;                                                           \
+#define MAKE_COMPOSITE_D2I(alg, ml_dsa_evp_type_, classic_alg_, ec_curve_)                \
+    static void *                                                                         \
+    alg##_d2i_PUBKEY(const unsigned char **der, long der_len,                             \
+        struct der2key_ctx_st *ctx)                                                       \
+    {                                                                                     \
+        COMPOSITE_KEY *key = composite_d2i_pubkey_common(*der, der_len, ml_dsa_evp_type_, \
+            classic_alg_, ec_curve_, ctx);                                                \
+        if (key != NULL)                                                                  \
+            *der += der_len;                                                              \
+        return key;                                                                       \
+    }                                                                                     \
+    static void *                                                                         \
+    alg##_d2i_PKCS8(const unsigned char **der, long der_len,                              \
+        struct der2key_ctx_st *ctx)                                                       \
+    {                                                                                     \
+        COMPOSITE_KEY *key = composite_d2i_prvkey_common(*der, der_len, ml_dsa_evp_type_, \
+            classic_alg_, ec_curve_, ctx);                                                \
+        if (key != NULL)                                                                  \
+            *der += der_len;                                                              \
+        return key;                                                                       \
     }
 
-MAKE_COMPOSITE_D2I(mldsa44_rsa2048_pss_sha256,         EVP_PKEY_ML_DSA_44, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa44_rsa2048_pkcs15_sha256,      EVP_PKEY_ML_DSA_44, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa44_ed25519_sha512,             EVP_PKEY_ML_DSA_44, "ED25519", NULL)
-MAKE_COMPOSITE_D2I(mldsa44_ecdsa_p256_sha256,          EVP_PKEY_ML_DSA_44, "EC",      "P-256")
-MAKE_COMPOSITE_D2I(mldsa65_rsa3072_pss_sha512,         EVP_PKEY_ML_DSA_65, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa65_rsa3072_pkcs15_sha512,      EVP_PKEY_ML_DSA_65, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa65_rsa4096_pss_sha512,         EVP_PKEY_ML_DSA_65, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa65_rsa4096_pkcs15_sha512,      EVP_PKEY_ML_DSA_65, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa65_ecdsa_p256_sha512,          EVP_PKEY_ML_DSA_65, "EC",      "P-256")
-MAKE_COMPOSITE_D2I(mldsa65_ecdsa_p384_sha512,          EVP_PKEY_ML_DSA_65, "EC",      "P-384")
-MAKE_COMPOSITE_D2I(mldsa65_ecdsa_brainpoolP256r1_sha512, EVP_PKEY_ML_DSA_65, "EC",    "brainpoolP256r1")
-MAKE_COMPOSITE_D2I(mldsa65_ed25519_sha512,             EVP_PKEY_ML_DSA_65, "ED25519", NULL)
-MAKE_COMPOSITE_D2I(mldsa87_ecdsa_p384_sha512,          EVP_PKEY_ML_DSA_87, "EC",      "P-384")
-MAKE_COMPOSITE_D2I(mldsa87_ecdsa_brainpoolP384r1_sha512, EVP_PKEY_ML_DSA_87, "EC",    "brainpoolP384r1")
-MAKE_COMPOSITE_D2I(mldsa87_ed448_shake256,             EVP_PKEY_ML_DSA_87, "ED448",   NULL)
-MAKE_COMPOSITE_D2I(mldsa87_rsa3072_pss_sha512,         EVP_PKEY_ML_DSA_87, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa87_rsa4096_pss_sha512,         EVP_PKEY_ML_DSA_87, "RSA",     NULL)
-MAKE_COMPOSITE_D2I(mldsa87_ecdsa_p521_sha512,          EVP_PKEY_ML_DSA_87, "EC",      "P-521")
+MAKE_COMPOSITE_D2I(mldsa44_rsa2048_pss_sha256, EVP_PKEY_ML_DSA_44, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa44_rsa2048_pkcs15_sha256, EVP_PKEY_ML_DSA_44, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa44_ed25519_sha512, EVP_PKEY_ML_DSA_44, "ED25519", NULL)
+MAKE_COMPOSITE_D2I(mldsa44_ecdsa_p256_sha256, EVP_PKEY_ML_DSA_44, "EC", "P-256")
+MAKE_COMPOSITE_D2I(mldsa65_rsa3072_pss_sha512, EVP_PKEY_ML_DSA_65, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa65_rsa3072_pkcs15_sha512, EVP_PKEY_ML_DSA_65, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa65_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_65, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa65_rsa4096_pkcs15_sha512, EVP_PKEY_ML_DSA_65, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa65_ecdsa_p256_sha512, EVP_PKEY_ML_DSA_65, "EC", "P-256")
+MAKE_COMPOSITE_D2I(mldsa65_ecdsa_p384_sha512, EVP_PKEY_ML_DSA_65, "EC", "P-384")
+MAKE_COMPOSITE_D2I(mldsa65_ecdsa_brainpoolP256r1_sha512, EVP_PKEY_ML_DSA_65, "EC", "brainpoolP256r1")
+MAKE_COMPOSITE_D2I(mldsa65_ed25519_sha512, EVP_PKEY_ML_DSA_65, "ED25519", NULL)
+MAKE_COMPOSITE_D2I(mldsa87_ecdsa_p384_sha512, EVP_PKEY_ML_DSA_87, "EC", "P-384")
+MAKE_COMPOSITE_D2I(mldsa87_ecdsa_brainpoolP384r1_sha512, EVP_PKEY_ML_DSA_87, "EC", "brainpoolP384r1")
+MAKE_COMPOSITE_D2I(mldsa87_ed448_shake256, EVP_PKEY_ML_DSA_87, "ED448", NULL)
+MAKE_COMPOSITE_D2I(mldsa87_rsa3072_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA", NULL)
+MAKE_COMPOSITE_D2I(mldsa87_ecdsa_p521_sha512, EVP_PKEY_ML_DSA_87, "EC", "P-521")
 
 /* Supporting #defines consumed by DO_SubjectPublicKeyInfo / DO_PrivateKeyInfo macros */
-# define mldsa44_rsa2048_pss_sha256_evp_type             0
-# define mldsa44_rsa2048_pss_sha256_d2i_private_key     NULL
-# define mldsa44_rsa2048_pss_sha256_d2i_public_key      NULL
-# define mldsa44_rsa2048_pss_sha256_d2i_key_params      NULL
-# define mldsa44_rsa2048_pss_sha256_check                NULL
-# define mldsa44_rsa2048_pss_sha256_adjust               NULL
-# define mldsa44_rsa2048_pss_sha256_free   (free_key_fn *)ossl_composite_key_free
+#define mldsa44_rsa2048_pss_sha256_evp_type 0
+#define mldsa44_rsa2048_pss_sha256_d2i_private_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_public_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_key_params NULL
+#define mldsa44_rsa2048_pss_sha256_check NULL
+#define mldsa44_rsa2048_pss_sha256_adjust NULL
+#define mldsa44_rsa2048_pss_sha256_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa44_rsa2048_pkcs15_sha256_evp_type          0
-# define mldsa44_rsa2048_pkcs15_sha256_d2i_private_key  NULL
-# define mldsa44_rsa2048_pkcs15_sha256_d2i_public_key   NULL
-# define mldsa44_rsa2048_pkcs15_sha256_d2i_key_params   NULL
-# define mldsa44_rsa2048_pkcs15_sha256_check             NULL
-# define mldsa44_rsa2048_pkcs15_sha256_adjust            NULL
-# define mldsa44_rsa2048_pkcs15_sha256_free  (free_key_fn *)ossl_composite_key_free
+#define mldsa44_rsa2048_pkcs15_sha256_evp_type 0
+#define mldsa44_rsa2048_pkcs15_sha256_d2i_private_key NULL
+#define mldsa44_rsa2048_pkcs15_sha256_d2i_public_key NULL
+#define mldsa44_rsa2048_pkcs15_sha256_d2i_key_params NULL
+#define mldsa44_rsa2048_pkcs15_sha256_check NULL
+#define mldsa44_rsa2048_pkcs15_sha256_adjust NULL
+#define mldsa44_rsa2048_pkcs15_sha256_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa44_ed25519_sha512_evp_type                 0
-# define mldsa44_ed25519_sha512_d2i_private_key         NULL
-# define mldsa44_ed25519_sha512_d2i_public_key          NULL
-# define mldsa44_ed25519_sha512_d2i_key_params          NULL
-# define mldsa44_ed25519_sha512_check                    NULL
-# define mldsa44_ed25519_sha512_adjust                   NULL
-# define mldsa44_ed25519_sha512_free        (free_key_fn *)ossl_composite_key_free
+#define mldsa44_ed25519_sha512_evp_type 0
+#define mldsa44_ed25519_sha512_d2i_private_key NULL
+#define mldsa44_ed25519_sha512_d2i_public_key NULL
+#define mldsa44_ed25519_sha512_d2i_key_params NULL
+#define mldsa44_ed25519_sha512_check NULL
+#define mldsa44_ed25519_sha512_adjust NULL
+#define mldsa44_ed25519_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa44_ecdsa_p256_sha256_evp_type              0
-# define mldsa44_ecdsa_p256_sha256_d2i_private_key      NULL
-# define mldsa44_ecdsa_p256_sha256_d2i_public_key       NULL
-# define mldsa44_ecdsa_p256_sha256_d2i_key_params       NULL
-# define mldsa44_ecdsa_p256_sha256_check                 NULL
-# define mldsa44_ecdsa_p256_sha256_adjust                NULL
-# define mldsa44_ecdsa_p256_sha256_free     (free_key_fn *)ossl_composite_key_free
+#define mldsa44_ecdsa_p256_sha256_evp_type 0
+#define mldsa44_ecdsa_p256_sha256_d2i_private_key NULL
+#define mldsa44_ecdsa_p256_sha256_d2i_public_key NULL
+#define mldsa44_ecdsa_p256_sha256_d2i_key_params NULL
+#define mldsa44_ecdsa_p256_sha256_check NULL
+#define mldsa44_ecdsa_p256_sha256_adjust NULL
+#define mldsa44_ecdsa_p256_sha256_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_rsa3072_pss_sha512_evp_type             0
-# define mldsa65_rsa3072_pss_sha512_d2i_private_key     NULL
-# define mldsa65_rsa3072_pss_sha512_d2i_public_key      NULL
-# define mldsa65_rsa3072_pss_sha512_d2i_key_params      NULL
-# define mldsa65_rsa3072_pss_sha512_check                NULL
-# define mldsa65_rsa3072_pss_sha512_adjust               NULL
-# define mldsa65_rsa3072_pss_sha512_free    (free_key_fn *)ossl_composite_key_free
+#define mldsa65_rsa3072_pss_sha512_evp_type 0
+#define mldsa65_rsa3072_pss_sha512_d2i_private_key NULL
+#define mldsa65_rsa3072_pss_sha512_d2i_public_key NULL
+#define mldsa65_rsa3072_pss_sha512_d2i_key_params NULL
+#define mldsa65_rsa3072_pss_sha512_check NULL
+#define mldsa65_rsa3072_pss_sha512_adjust NULL
+#define mldsa65_rsa3072_pss_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_rsa3072_pkcs15_sha512_evp_type          0
-# define mldsa65_rsa3072_pkcs15_sha512_d2i_private_key  NULL
-# define mldsa65_rsa3072_pkcs15_sha512_d2i_public_key   NULL
-# define mldsa65_rsa3072_pkcs15_sha512_d2i_key_params   NULL
-# define mldsa65_rsa3072_pkcs15_sha512_check             NULL
-# define mldsa65_rsa3072_pkcs15_sha512_adjust            NULL
-# define mldsa65_rsa3072_pkcs15_sha512_free  (free_key_fn *)ossl_composite_key_free
+#define mldsa65_rsa3072_pkcs15_sha512_evp_type 0
+#define mldsa65_rsa3072_pkcs15_sha512_d2i_private_key NULL
+#define mldsa65_rsa3072_pkcs15_sha512_d2i_public_key NULL
+#define mldsa65_rsa3072_pkcs15_sha512_d2i_key_params NULL
+#define mldsa65_rsa3072_pkcs15_sha512_check NULL
+#define mldsa65_rsa3072_pkcs15_sha512_adjust NULL
+#define mldsa65_rsa3072_pkcs15_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_rsa4096_pss_sha512_evp_type             0
-# define mldsa65_rsa4096_pss_sha512_d2i_private_key     NULL
-# define mldsa65_rsa4096_pss_sha512_d2i_public_key      NULL
-# define mldsa65_rsa4096_pss_sha512_d2i_key_params      NULL
-# define mldsa65_rsa4096_pss_sha512_check                NULL
-# define mldsa65_rsa4096_pss_sha512_adjust               NULL
-# define mldsa65_rsa4096_pss_sha512_free    (free_key_fn *)ossl_composite_key_free
+#define mldsa65_rsa4096_pss_sha512_evp_type 0
+#define mldsa65_rsa4096_pss_sha512_d2i_private_key NULL
+#define mldsa65_rsa4096_pss_sha512_d2i_public_key NULL
+#define mldsa65_rsa4096_pss_sha512_d2i_key_params NULL
+#define mldsa65_rsa4096_pss_sha512_check NULL
+#define mldsa65_rsa4096_pss_sha512_adjust NULL
+#define mldsa65_rsa4096_pss_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_rsa4096_pkcs15_sha512_evp_type          0
-# define mldsa65_rsa4096_pkcs15_sha512_d2i_private_key  NULL
-# define mldsa65_rsa4096_pkcs15_sha512_d2i_public_key   NULL
-# define mldsa65_rsa4096_pkcs15_sha512_d2i_key_params   NULL
-# define mldsa65_rsa4096_pkcs15_sha512_check             NULL
-# define mldsa65_rsa4096_pkcs15_sha512_adjust            NULL
-# define mldsa65_rsa4096_pkcs15_sha512_free  (free_key_fn *)ossl_composite_key_free
+#define mldsa65_rsa4096_pkcs15_sha512_evp_type 0
+#define mldsa65_rsa4096_pkcs15_sha512_d2i_private_key NULL
+#define mldsa65_rsa4096_pkcs15_sha512_d2i_public_key NULL
+#define mldsa65_rsa4096_pkcs15_sha512_d2i_key_params NULL
+#define mldsa65_rsa4096_pkcs15_sha512_check NULL
+#define mldsa65_rsa4096_pkcs15_sha512_adjust NULL
+#define mldsa65_rsa4096_pkcs15_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_ecdsa_p256_sha512_evp_type              0
-# define mldsa65_ecdsa_p256_sha512_d2i_private_key      NULL
-# define mldsa65_ecdsa_p256_sha512_d2i_public_key       NULL
-# define mldsa65_ecdsa_p256_sha512_d2i_key_params       NULL
-# define mldsa65_ecdsa_p256_sha512_check                 NULL
-# define mldsa65_ecdsa_p256_sha512_adjust                NULL
-# define mldsa65_ecdsa_p256_sha512_free     (free_key_fn *)ossl_composite_key_free
+#define mldsa65_ecdsa_p256_sha512_evp_type 0
+#define mldsa65_ecdsa_p256_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_p256_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_p256_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_p256_sha512_check NULL
+#define mldsa65_ecdsa_p256_sha512_adjust NULL
+#define mldsa65_ecdsa_p256_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_ecdsa_p384_sha512_evp_type              0
-# define mldsa65_ecdsa_p384_sha512_d2i_private_key      NULL
-# define mldsa65_ecdsa_p384_sha512_d2i_public_key       NULL
-# define mldsa65_ecdsa_p384_sha512_d2i_key_params       NULL
-# define mldsa65_ecdsa_p384_sha512_check                 NULL
-# define mldsa65_ecdsa_p384_sha512_adjust                NULL
-# define mldsa65_ecdsa_p384_sha512_free     (free_key_fn *)ossl_composite_key_free
+#define mldsa65_ecdsa_p384_sha512_evp_type 0
+#define mldsa65_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_p384_sha512_check NULL
+#define mldsa65_ecdsa_p384_sha512_adjust NULL
+#define mldsa65_ecdsa_p384_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_evp_type   0
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_private_key NULL
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_public_key  NULL
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_key_params  NULL
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_check       NULL
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_adjust      NULL
-# define mldsa65_ecdsa_brainpoolP256r1_sha512_free (free_key_fn *)ossl_composite_key_free
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_evp_type 0
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_check NULL
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_adjust NULL
+#define mldsa65_ecdsa_brainpoolP256r1_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa65_ed25519_sha512_evp_type                 0
-# define mldsa65_ed25519_sha512_d2i_private_key         NULL
-# define mldsa65_ed25519_sha512_d2i_public_key          NULL
-# define mldsa65_ed25519_sha512_d2i_key_params          NULL
-# define mldsa65_ed25519_sha512_check                    NULL
-# define mldsa65_ed25519_sha512_adjust                   NULL
-# define mldsa65_ed25519_sha512_free        (free_key_fn *)ossl_composite_key_free
+#define mldsa65_ed25519_sha512_evp_type 0
+#define mldsa65_ed25519_sha512_d2i_private_key NULL
+#define mldsa65_ed25519_sha512_d2i_public_key NULL
+#define mldsa65_ed25519_sha512_d2i_key_params NULL
+#define mldsa65_ed25519_sha512_check NULL
+#define mldsa65_ed25519_sha512_adjust NULL
+#define mldsa65_ed25519_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_ecdsa_p384_sha512_evp_type              0
-# define mldsa87_ecdsa_p384_sha512_d2i_private_key      NULL
-# define mldsa87_ecdsa_p384_sha512_d2i_public_key       NULL
-# define mldsa87_ecdsa_p384_sha512_d2i_key_params       NULL
-# define mldsa87_ecdsa_p384_sha512_check                 NULL
-# define mldsa87_ecdsa_p384_sha512_adjust                NULL
-# define mldsa87_ecdsa_p384_sha512_free     (free_key_fn *)ossl_composite_key_free
+#define mldsa87_ecdsa_p384_sha512_evp_type 0
+#define mldsa87_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p384_sha512_check NULL
+#define mldsa87_ecdsa_p384_sha512_adjust NULL
+#define mldsa87_ecdsa_p384_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_evp_type   0
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_private_key NULL
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_public_key  NULL
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_key_params  NULL
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_check       NULL
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_adjust      NULL
-# define mldsa87_ecdsa_brainpoolP384r1_sha512_free (free_key_fn *)ossl_composite_key_free
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_evp_type 0
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_check NULL
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_adjust NULL
+#define mldsa87_ecdsa_brainpoolP384r1_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_ed448_shake256_evp_type                 0
-# define mldsa87_ed448_shake256_d2i_private_key         NULL
-# define mldsa87_ed448_shake256_d2i_public_key          NULL
-# define mldsa87_ed448_shake256_d2i_key_params          NULL
-# define mldsa87_ed448_shake256_check                    NULL
-# define mldsa87_ed448_shake256_adjust                   NULL
-# define mldsa87_ed448_shake256_free        (free_key_fn *)ossl_composite_key_free
+#define mldsa87_ed448_shake256_evp_type 0
+#define mldsa87_ed448_shake256_d2i_private_key NULL
+#define mldsa87_ed448_shake256_d2i_public_key NULL
+#define mldsa87_ed448_shake256_d2i_key_params NULL
+#define mldsa87_ed448_shake256_check NULL
+#define mldsa87_ed448_shake256_adjust NULL
+#define mldsa87_ed448_shake256_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_rsa3072_pss_sha512_evp_type             0
-# define mldsa87_rsa3072_pss_sha512_d2i_private_key     NULL
-# define mldsa87_rsa3072_pss_sha512_d2i_public_key      NULL
-# define mldsa87_rsa3072_pss_sha512_d2i_key_params      NULL
-# define mldsa87_rsa3072_pss_sha512_check                NULL
-# define mldsa87_rsa3072_pss_sha512_adjust               NULL
-# define mldsa87_rsa3072_pss_sha512_free    (free_key_fn *)ossl_composite_key_free
+#define mldsa87_rsa3072_pss_sha512_evp_type 0
+#define mldsa87_rsa3072_pss_sha512_d2i_private_key NULL
+#define mldsa87_rsa3072_pss_sha512_d2i_public_key NULL
+#define mldsa87_rsa3072_pss_sha512_d2i_key_params NULL
+#define mldsa87_rsa3072_pss_sha512_check NULL
+#define mldsa87_rsa3072_pss_sha512_adjust NULL
+#define mldsa87_rsa3072_pss_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_rsa4096_pss_sha512_evp_type             0
-# define mldsa87_rsa4096_pss_sha512_d2i_private_key     NULL
-# define mldsa87_rsa4096_pss_sha512_d2i_public_key      NULL
-# define mldsa87_rsa4096_pss_sha512_d2i_key_params      NULL
-# define mldsa87_rsa4096_pss_sha512_check                NULL
-# define mldsa87_rsa4096_pss_sha512_adjust               NULL
-# define mldsa87_rsa4096_pss_sha512_free    (free_key_fn *)ossl_composite_key_free
+#define mldsa87_rsa4096_pss_sha512_evp_type 0
+#define mldsa87_rsa4096_pss_sha512_d2i_private_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_public_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_key_params NULL
+#define mldsa87_rsa4096_pss_sha512_check NULL
+#define mldsa87_rsa4096_pss_sha512_adjust NULL
+#define mldsa87_rsa4096_pss_sha512_free (free_key_fn *)ossl_composite_key_free
 
-# define mldsa87_ecdsa_p521_sha512_evp_type              0
-# define mldsa87_ecdsa_p521_sha512_d2i_private_key      NULL
-# define mldsa87_ecdsa_p521_sha512_d2i_public_key       NULL
-# define mldsa87_ecdsa_p521_sha512_d2i_key_params       NULL
-# define mldsa87_ecdsa_p521_sha512_check                 NULL
-# define mldsa87_ecdsa_p521_sha512_adjust                NULL
-# define mldsa87_ecdsa_p521_sha512_free     (free_key_fn *)ossl_composite_key_free
+#define mldsa87_ecdsa_p521_sha512_evp_type 0
+#define mldsa87_ecdsa_p521_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p521_sha512_check NULL
+#define mldsa87_ecdsa_p521_sha512_adjust NULL
+#define mldsa87_ecdsa_p521_sha512_free (free_key_fn *)ossl_composite_key_free
 
 #endif /* OPENSSL_NO_COMPOSITE */
 
@@ -1666,42 +1664,42 @@ MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, SubjectPublicKeyInfo);
 #endif
 
 #ifndef OPENSSL_NO_COMPOSITE
-MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256",         mldsa44_rsa2048_pss_sha256,         mldsa44_rsa2048_pss_sha256,         PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256",         mldsa44_rsa2048_pss_sha256,         mldsa44_rsa2048_pss_sha256,         SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-44-RSA2048-PKCS15-SHA256",      mldsa44_rsa2048_pkcs15_sha256,      mldsa44_rsa2048_pkcs15_sha256,      PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-44-RSA2048-PKCS15-SHA256",      mldsa44_rsa2048_pkcs15_sha256,      mldsa44_rsa2048_pkcs15_sha256,      SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-44-Ed25519-SHA512",             mldsa44_ed25519_sha512,             mldsa44_ed25519_sha512,             PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-44-Ed25519-SHA512",             mldsa44_ed25519_sha512,             mldsa44_ed25519_sha512,             SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256",          mldsa44_ecdsa_p256_sha256,          mldsa44_ecdsa_p256_sha256,          PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256",          mldsa44_ecdsa_p256_sha256,          mldsa44_ecdsa_p256_sha256,          SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA3072-PSS-SHA512",         mldsa65_rsa3072_pss_sha512,         mldsa65_rsa3072_pss_sha512,         PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA3072-PSS-SHA512",         mldsa65_rsa3072_pss_sha512,         mldsa65_rsa3072_pss_sha512,         SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA3072-PKCS15-SHA512",      mldsa65_rsa3072_pkcs15_sha512,      mldsa65_rsa3072_pkcs15_sha512,      PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA3072-PKCS15-SHA512",      mldsa65_rsa3072_pkcs15_sha512,      mldsa65_rsa3072_pkcs15_sha512,      SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA4096-PSS-SHA512",         mldsa65_rsa4096_pss_sha512,         mldsa65_rsa4096_pss_sha512,         PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA4096-PSS-SHA512",         mldsa65_rsa4096_pss_sha512,         mldsa65_rsa4096_pss_sha512,         SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA4096-PKCS15-SHA512",      mldsa65_rsa4096_pkcs15_sha512,      mldsa65_rsa4096_pkcs15_sha512,      PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-RSA4096-PKCS15-SHA512",      mldsa65_rsa4096_pkcs15_sha512,      mldsa65_rsa4096_pkcs15_sha512,      SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512",          mldsa65_ecdsa_p256_sha512,          mldsa65_ecdsa_p256_sha512,          PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512",          mldsa65_ecdsa_p256_sha512,          mldsa65_ecdsa_p256_sha512,          SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512",          mldsa65_ecdsa_p384_sha512,          mldsa65_ecdsa_p384_sha512,          PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512",          mldsa65_ecdsa_p384_sha512,          mldsa65_ecdsa_p384_sha512,          SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-44-RSA2048-PKCS15-SHA256", mldsa44_rsa2048_pkcs15_sha256, mldsa44_rsa2048_pkcs15_sha256, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-RSA2048-PKCS15-SHA256", mldsa44_rsa2048_pkcs15_sha256, mldsa44_rsa2048_pkcs15_sha256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-44-Ed25519-SHA512", mldsa44_ed25519_sha512, mldsa44_ed25519_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-Ed25519-SHA512", mldsa44_ed25519_sha512, mldsa44_ed25519_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256", mldsa44_ecdsa_p256_sha256, mldsa44_ecdsa_p256_sha256, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256", mldsa44_ecdsa_p256_sha256, mldsa44_ecdsa_p256_sha256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA3072-PSS-SHA512", mldsa65_rsa3072_pss_sha512, mldsa65_rsa3072_pss_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA3072-PSS-SHA512", mldsa65_rsa3072_pss_sha512, mldsa65_rsa3072_pss_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA3072-PKCS15-SHA512", mldsa65_rsa3072_pkcs15_sha512, mldsa65_rsa3072_pkcs15_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA3072-PKCS15-SHA512", mldsa65_rsa3072_pkcs15_sha512, mldsa65_rsa3072_pkcs15_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA4096-PSS-SHA512", mldsa65_rsa4096_pss_sha512, mldsa65_rsa4096_pss_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA4096-PSS-SHA512", mldsa65_rsa4096_pss_sha512, mldsa65_rsa4096_pss_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA4096-PKCS15-SHA512", mldsa65_rsa4096_pkcs15_sha512, mldsa65_rsa4096_pkcs15_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-RSA4096-PKCS15-SHA512", mldsa65_rsa4096_pkcs15_sha512, mldsa65_rsa4096_pkcs15_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512", mldsa65_ecdsa_p256_sha512, mldsa65_ecdsa_p256_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512", mldsa65_ecdsa_p256_sha512, mldsa65_ecdsa_p256_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512", mldsa65_ecdsa_p384_sha512, mldsa65_ecdsa_p384_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512", mldsa65_ecdsa_p384_sha512, mldsa65_ecdsa_p384_sha512, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-65-ECDSA-brainpoolP256r1-SHA512", mldsa65_ecdsa_brainpoolP256r1_sha512, mldsa65_ecdsa_brainpoolP256r1_sha512, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-65-ECDSA-brainpoolP256r1-SHA512", mldsa65_ecdsa_brainpoolP256r1_sha512, mldsa65_ecdsa_brainpoolP256r1_sha512, SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-65-Ed25519-SHA512",             mldsa65_ed25519_sha512,             mldsa65_ed25519_sha512,             PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-65-Ed25519-SHA512",             mldsa65_ed25519_sha512,             mldsa65_ed25519_sha512,             SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512",          mldsa87_ecdsa_p384_sha512,          mldsa87_ecdsa_p384_sha512,          PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512",          mldsa87_ecdsa_p384_sha512,          mldsa87_ecdsa_p384_sha512,          SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-Ed25519-SHA512", mldsa65_ed25519_sha512, mldsa65_ed25519_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-Ed25519-SHA512", mldsa65_ed25519_sha512, mldsa65_ed25519_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-87-ECDSA-brainpoolP384r1-SHA512", mldsa87_ecdsa_brainpoolP384r1_sha512, mldsa87_ecdsa_brainpoolP384r1_sha512, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87-ECDSA-brainpoolP384r1-SHA512", mldsa87_ecdsa_brainpoolP384r1_sha512, mldsa87_ecdsa_brainpoolP384r1_sha512, SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-87-Ed448-SHAKE256",             mldsa87_ed448_shake256,             mldsa87_ed448_shake256,             PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-87-Ed448-SHAKE256",             mldsa87_ed448_shake256,             mldsa87_ed448_shake256,             SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-87-RSA3072-PSS-SHA512",         mldsa87_rsa3072_pss_sha512,         mldsa87_rsa3072_pss_sha512,         PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-87-RSA3072-PSS-SHA512",         mldsa87_rsa3072_pss_sha512,         mldsa87_rsa3072_pss_sha512,         SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512",         mldsa87_rsa4096_pss_sha512,         mldsa87_rsa4096_pss_sha512,         PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512",         mldsa87_rsa4096_pss_sha512,         mldsa87_rsa4096_pss_sha512,         SubjectPublicKeyInfo);
-MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512",          mldsa87_ecdsa_p521_sha512,          mldsa87_ecdsa_p521_sha512,          PrivateKeyInfo);
-MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512",          mldsa87_ecdsa_p521_sha512,          mldsa87_ecdsa_p521_sha512,          SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-Ed448-SHAKE256", mldsa87_ed448_shake256, mldsa87_ed448_shake256, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-Ed448-SHAKE256", mldsa87_ed448_shake256, mldsa87_ed448_shake256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA3072-PSS-SHA512", mldsa87_rsa3072_pss_sha512, mldsa87_rsa3072_pss_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA3072-PSS-SHA512", mldsa87_rsa3072_pss_sha512, mldsa87_rsa3072_pss_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512", mldsa87_ecdsa_p521_sha512, mldsa87_ecdsa_p521_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512", mldsa87_ecdsa_p521_sha512, mldsa87_ecdsa_p521_sha512, SubjectPublicKeyInfo);
 #endif
 
 #ifndef OPENSSL_NO_LMS
