@@ -72,6 +72,28 @@ OpenSSL 3.5
 
    *Mounir IDRASSI*
 
+ * Fixed TLS 1.3 external PSK connections being wrongly rejected when
+   the client sets a non-empty session ID context.
+   <!-- https://github.com/openssl/openssl/pull/31964 -->
+
+   *Viktor Dukhovni*
+
+ * Fixed a TLS 1.3 server with no session ID context to accept external PSK
+   connections. A server that sets `SSL_VERIFY_PEER` without a session ID
+   context also no longer issues session tickets, TLS 1.2 or TLS 1.3, that
+   would make the next handshake fail.
+
+   The check uses the session ID context of the session, which takes it from
+   the connection when the session is created, before the servername callback
+   runs. Such a server must therefore set its session ID context before the
+   handshake or in the ClientHello callback. A server that sets it later, in
+   the servername callback or only before post-handshake authentication, gets
+   no session tickets.
+   <!-- https://github.com/openssl/openssl/pull/31964 -->
+   <!-- https://github.com/openssl/openssl/pull/34301 -->
+
+   *Viktor Dukhovni*
+
  * Do not issue TLS 1.3 session tickets if the server has explicitly disabled
    them via `SSL_OP_NO_TICKET` and also turned off the session cache with
    `SSL_SESS_CACHE_OFF`. Both conditions together indicate a clear intent to
