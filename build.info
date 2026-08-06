@@ -562,6 +562,13 @@ GENERATE[providers/implementations/rands/test_rng.inc]=\
     providers/implementations/rands/test_rng.inc.in
 GENERATE[include/openssl/core_names.h]=include/openssl/core_names.h.in
 GENERATE[crypto/core_names.c]=crypto/core_names.c.in
+IF[{- !$disabled{cmp} -}]
+  GENERATE[include/libcmp/names.h]=util/mklibcmpnames.pl
+  DEPEND[include/libcmp/names.h]=util/libcmp.num \
+      cmp/cmp_local.h cmp/crmf_local.h include/internal/crmf.h \
+      cmp/cmp_asn.c cmp/crmf_asn.c
+  DEPEND[]=include/libcmp/names.h
+ENDIF
 
 IF[{- defined $target{shared_defflag} -}]
   SHARED_SOURCE[libcrypto]=libcrypto.ld
