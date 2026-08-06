@@ -6,16 +6,17 @@
 # in the file LICENSE in the source distribution or at
 # https://www.openssl.org/source/license.html
 
-# Emit libcmp_names.h on standard output: one object-like macro
+# Emit include/libcmp/names.h on standard output: one object-like macro
 # per symbol the CMP and CRMF sources define with external linkage,
 # renaming it to the same name with the LIBCMP_ prefix.  The macros are
 # only active when OSSL_LIBCMP_NAMES is defined.
 #
 # The public symbols come from util/libcmp.num.  The internal ones are not
-# recorded anywhere, so they are collected from the sources: the
-# ossl_cmp_*() and ossl_crmf_*() functions from the headers that declare
-# them, and the ASN.1 items and functions the templates define, which the
-# ASN.1 macros paste together from the type name.  A symbol missed here
+# recorded anywhere, so they are collected from the sources: the functions
+# from the headers that declare them, and the ASN.1 items and functions the
+# templates in cmp/cmp_asn.c and cmp/crmf_asn.c define, which the ASN.1
+# macros paste together from the type name.  build.info lists these same
+# files as the dependencies of the generated header.  A symbol missed here
 # keeps the name libcrypto's copy of the same source uses, which shows up
 # as a duplicate definition when both libraries are linked statically.
 
@@ -41,25 +42,29 @@ close $num;
 # headers also define macros with names of the same shape; a macro has no
 # symbol to rename, and renaming it here would collide with its own
 # definition, so skip the preprocessor directives and what they continue
-# onto.
+# onto.  Comments can name a type followed by a parenthesis, so they are
+# removed first.
+my $function = qr/\b(ossl_(?:cmp|crmf)_\w+|OSSL_(?:CMP|CRMF)_\w+)\s*\(/;
 foreach my $header ("$top/cmp/cmp_local.h", "$top/cmp/crmf_local.h",
                     "$top/include/internal/crmf.h") {
     open my $fh, '<', $header or die "$header: $!\n";
+    my $text = do { local $/; <$fh> };
+    close $fh;
+    $text =~ s{/\*.*?\*/}{ }gs;
     my $in_directive = 0;
-    while (<$fh>) {
+    foreach (split /\n/, $text) {
         my $continues = m{\\\s*$};
         if ($in_directive || m{^\s*#}) {
             $in_directive = $continues;
             next;
         }
-        $names{$1} = 1 while /\b(ossl_(?:cmp|crmf)_[A-Za-z0-9_]+)\s*\(/g;
+        $names{$1} = 1 while /$function/g;
     }
-    close $fh;
 }
 
 # The error strings loaders.  The files defining them, cmp/cmp_err.c and
 # cmp/crmf_err.c, are themselves generated, later in the build than this
-# header, so the glob below does not see them.
+# header.
 $names{'ossl_err_load_CMP_strings'} = 1;
 $names{'ossl_err_load_CRMF_strings'} = 1;
 
@@ -67,7 +72,7 @@ $names{'ossl_err_load_CRMF_strings'} = 1;
 # form defines a static item, which cannot collide, so only the others
 # matter.  The IMPLEMENT_ASN1_* macros define the encode and allocate
 # functions for the same types.
-foreach my $src (glob("$top/cmp/*.c")) {
+foreach my $src ("$top/cmp/cmp_asn.c", "$top/cmp/crmf_asn.c") {
     open my $fh, '<', $src or die "$src: $!\n";
     while (<$fh>) {
         # Every template names its type in the _END macro, wherever the
@@ -115,8 +120,8 @@ print <<"_____";
  * https://www.openssl.org/source/license.html
  */
 
-#if !defined(OSSL_LIBCMP_NAMES_H)
-#define OSSL_LIBCMP_NAMES_H
+#if !defined(LIBCMP_NAMES_H)
+#define LIBCMP_NAMES_H
 #if defined(OSSL_LIBCMP_NAMES)
 _____
 foreach (sort keys %names) {
@@ -124,5 +129,5 @@ foreach (sort keys %names) {
 }
 print <<"_____";
 #endif /* defined(OSSL_LIBCMP_NAMES) */
-#endif /* !defined(OSSL_LIBCMP_NAMES_H) */
+#endif /* !defined(LIBCMP_NAMES_H) */
 _____
