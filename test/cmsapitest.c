@@ -285,6 +285,25 @@ static int test_encrypt_decrypt_aes_256_gcm(void)
     return test_encrypt_decrypt(EVP_aes_256_gcm());
 }
 
+/* AES-CCM is not supported as a content cipher. */
+static int test_encrypt_aes_128_ccm(void)
+{
+    STACK_OF(X509) *certstack = sk_X509_new_null();
+    BIO *msgbio = BIO_new_mem_buf("Hello world", -1);
+    CMS_ContentInfo *content = NULL;
+    int ret;
+
+    ret = TEST_ptr(certstack) && TEST_ptr(msgbio)
+        && TEST_int_gt(sk_X509_push(certstack, cert), 0)
+        && TEST_ptr_null(content = CMS_encrypt(certstack, msgbio,
+                             EVP_aes_128_ccm(), CMS_TEXT));
+    ERR_clear_error();
+    CMS_ContentInfo_free(content);
+    BIO_free(msgbio);
+    sk_X509_free(certstack);
+    return ret;
+}
+
 static int test_encrypt_decrypt_empty(const EVP_CIPHER *cipher)
 {
     int testresult = 0;
@@ -2259,6 +2278,7 @@ int setup_tests(void)
     ADD_TEST(test_encrypt_decrypt_aes_128_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_192_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_256_gcm);
+    ADD_TEST(test_encrypt_aes_128_ccm);
     ADD_TEST(test_encrypt_decrypt_empty_aes_ofb);
     ADD_TEST(test_encrypt_decrypt_empty_aes_gcm);
     ADD_TEST(test_non_aead_on_auth_envelope_enc);
