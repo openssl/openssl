@@ -532,6 +532,39 @@ static int test_CMS_add1_cert(void)
     return ret;
 }
 
+/* An attribute whose OID is already present can be added again. */
+static int test_CMS_add1_attr_repeated(void)
+{
+    CMS_ContentInfo *cms = NULL;
+    CMS_SignerInfo *si;
+    X509_ATTRIBUTE *attr = NULL;
+    ASN1_OBJECT *obj;
+    const char *txt = "1.3.6.1.4.1.99999.1";
+    const unsigned char val[] = { 0x01 };
+    int ret = 0;
+
+    if (!TEST_ptr(obj = OBJ_txt2obj(txt, 1))
+        || !TEST_ptr(attr = X509_ATTRIBUTE_create_by_OBJ(NULL, obj,
+                         V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_ptr(cms = CMS_ContentInfo_new())
+        || !TEST_ptr(si = CMS_add1_signer(cms, cert, privkey, NULL, 0)))
+        goto end;
+
+    if (!TEST_true(CMS_unsigned_add1_attr(si, attr))
+        || !TEST_true(CMS_unsigned_add1_attr_by_OBJ(si, obj,
+            V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_true(CMS_unsigned_add1_attr_by_txt(si, txt,
+            V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_int_eq(CMS_unsigned_get_attr_count(si), 3))
+        goto end;
+    ret = 1;
+end:
+    X509_ATTRIBUTE_free(attr);
+    ASN1_OBJECT_free(obj);
+    CMS_ContentInfo_free(cms);
+    return ret;
+}
+
 static int test_CMS_SignerInfo_verify_sigalg_oid(void)
 {
     static const char msg[] = "Hello World!\r\n";
@@ -2235,6 +2268,7 @@ int setup_tests(void)
     ADD_TEST(test_decrypt_with_wrong_key);
     ADD_ALL_TESTS(test_decrypt_key_length, 8);
     ADD_TEST(test_CMS_add1_cert);
+    ADD_TEST(test_CMS_add1_attr_repeated);
     ADD_TEST(test_CMS_SignerInfo_verify_sigalg_oid);
     ADD_TEST(test_CMS_verify_result_no_signer_cert);
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
