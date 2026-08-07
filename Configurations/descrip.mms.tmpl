@@ -1006,9 +1006,13 @@ EOF
           my $case_insensitive =
               $target{$args{intent}.'_cflags'} =~ m|/NAMES=[^/]*AS_IS|i
               ? '' : ' --case-insensitive';
+          # Quoted, as DCL would otherwise not preserve their case
+          my $ord_renames =
+              join("", map { /^--/ ? " \"$_\"" : " --rename \"$_\"" }
+                       @{$args{generator}}[3 .. $#{$args{generator}}]);
           return <<"EOF";
 $target : $gen0 $deps $mkdef
-	\$(PERL) $mkdef$ord_ver --type $args{intent} --ordinals $gen0 --name $ord_name "--OS" "VMS"$case_insensitive > $target
+	\$(PERL) $mkdef$ord_ver --type $args{intent} --ordinals $gen0 --name $ord_name$ord_renames "--OS" "VMS"$case_insensitive > $target
 EOF
       } elsif (platform->isasm($args{src})
                || platform->iscppasm($args{src})) {
