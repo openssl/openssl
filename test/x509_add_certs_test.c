@@ -89,7 +89,7 @@ static int test_dedup_prepend(void)
         exp, OSSL_NELEM(exp));
 }
 
-/* Deduplicating a modified certificate must not cache unfinished extensions. */
+/* Deduplicating a modified certificate must not finalize it. */
 static int test_dedup_modified(void)
 {
     X509 *x = X509_dup(b);
@@ -101,8 +101,7 @@ static int test_dedup_modified(void)
         || !TEST_ptr(usage = X509_delete_ext(x,
                          X509_get_ext_by_NID(x, NID_key_usage, -1)))
         || !check(NULL, 0, in, OSSL_NELEM(in), 0, &x, 1)
-        || !TEST_true(X509_add_ext(x, usage, -1))
-        || !TEST_uint_eq(X509_get_key_usage(x), X509_get_key_usage(b)))
+        || !TEST_false(X509_get_extension_flags(x) & EXFLAG_SET))
         goto end;
     ret = 1;
 end:
@@ -264,8 +263,8 @@ static int test_dedup_invalid(void)
 }
 
 /*
- * Deduplicate through the hash table with an uncached certificate that has
- * an invalid extension, so that caching it raises an error.
+ * Deduplicate through the hash table with a certificate that has an invalid
+ * extension.
  */
 static int dedup_uncached_invalid(void)
 {
