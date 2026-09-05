@@ -138,6 +138,12 @@ struct X509_crl_st {
     ASN1_INTEGER *base_crl_number;
     STACK_OF(GENERAL_NAMES) *issuers;
     /*
+     * The revoked entries of the decoded CRL sorted by serial number, for
+     * lookups. The entries belong to crl.revoked, which keeps the encoded
+     * order. NULL once an entry is added.
+     */
+    STACK_OF(X509_REVOKED) *revoked_sorted;
+    /*
      * Internal-use fingerprint for X509_CRL_match(), see
      * ossl_x509_internal_fingerprint(). Not cryptographically secure and
      * not collision free: a match is confirmed by comparing the CRLs.
@@ -146,7 +152,6 @@ struct X509_crl_st {
     /* alternative method to handle this CRL */
     const X509_CRL_METHOD *meth;
     void *meth_data;
-    CRYPTO_RWLOCK *lock;
 
     OSSL_LIB_CTX *libctx;
     char *propq;

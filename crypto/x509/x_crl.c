@@ -51,11 +51,8 @@ static int crl_inf_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
     if (!a || !a->revoked)
         return 1;
     switch (operation) {
-        /*
-         * Just set cmp function here. We don't sort because that would
-         * affect the output of X509_CRL_print().
-         */
     case ASN1_OP_D2I_POST:
+        /* The comparison function orders the entries by serial number */
         (void)sk_X509_REVOKED_set_cmp_func(a->revoked, X509_REVOKED_cmp);
         break;
     }
@@ -230,9 +227,11 @@ static int crl_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         ASN1_INTEGER_free(crl->crl_number);
         ASN1_INTEGER_free(crl->base_crl_number);
         sk_GENERAL_NAMES_pop_free(crl->issuers, GENERAL_NAMES_free);
+        sk_X509_REVOKED_free(crl->revoked_sorted);
         /* fall through */
 
     case ASN1_OP_NEW_POST:
+        crl->revoked_sorted = NULL;
         crl->idp = NULL;
         crl->akid = NULL;
         crl->flags = 0;
@@ -312,6 +311,19 @@ static int crl_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         if (!crl_set_issuers(crl))
             return 0;
 
+        /*
+         * Index the revoked entries by serial number for
+         * X509_CRL_get0_by_serial(). An indirect CRL's entries take their
+         * issuer from the entries before them, so crl.revoked keeps the
+         * encoded order.
+         */
+        if (crl->crl.revoked != NULL) {
+            crl->revoked_sorted = sk_X509_REVOKED_dup(crl->crl.revoked);
+            if (crl->revoked_sorted == NULL)
+                return 0;
+            sk_X509_REVOKED_sort(crl->revoked_sorted);
+        }
+
         if (crl->meth->crl_init) {
             if (crl->meth->crl_init(crl) == 0)
                 return 0;
@@ -330,6 +342,7 @@ static int crl_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         ASN1_INTEGER_free(crl->crl_number);
         ASN1_INTEGER_free(crl->base_crl_number);
         sk_GENERAL_NAMES_pop_free(crl->issuers, GENERAL_NAMES_free);
+        sk_X509_REVOKED_free(crl->revoked_sorted);
         OPENSSL_free(crl->propq);
         break;
     case ASN1_OP_DUP_POST: {
@@ -392,7 +405,7 @@ static int setup_idp(X509_CRL *crl, ISSUING_DIST_POINT *idp)
     return ret;
 }
 
-ASN1_SEQUENCE_ref(X509_CRL, crl_cb) = {
+ASN1_SEQUENCE_ref_nolock(X509_CRL, crl_cb) = {
     ASN1_EMBED(X509_CRL, crl, X509_CRL_INFO),
     ASN1_EMBED(X509_CRL, sig_alg, X509_ALGOR),
     ASN1_EMBED(X509_CRL, signature, ASN1_BIT_STRING)
@@ -439,6 +452,8 @@ int X509_CRL_add0_revoked(X509_CRL *crl, X509_REVOKED *rev)
         return 0;
     }
     inf->enc.modified = 1;
+    sk_X509_REVOKED_free(crl->revoked_sorted);
+    crl->revoked_sorted = NULL;
     return 1;
 }
 
@@ -522,31 +537,34 @@ static int def_crl_lookup(X509_CRL *crl,
     X509_REVOKED **ret, const ASN1_INTEGER *serial,
     const X509_NAME *issuer)
 {
+    STACK_OF(X509_REVOKED) *revoked = crl->crl.revoked;
     X509_REVOKED rtmp, *rev;
-    int idx, num;
+    int idx, num, sorted;
 
-    if (crl->crl.revoked == NULL)
+    if (revoked == NULL)
         return 0;
+    /* Entries added through X509_CRL_get_REVOKED() are not in the index. */
+    if (crl->revoked_sorted != NULL
+        && sk_X509_REVOKED_num(crl->revoked_sorted) == sk_X509_REVOKED_num(revoked))
+        revoked = crl->revoked_sorted;
 
-    /*
-     * Sort revoked into serial number order if not already sorted. Do this
-     * under a lock to avoid race condition.
-     */
-    if (!sk_X509_REVOKED_is_sorted(crl->crl.revoked)) {
-        if (!CRYPTO_THREAD_write_lock(crl->lock))
-            return 0;
-        sk_X509_REVOKED_sort(crl->crl.revoked);
-        CRYPTO_THREAD_unlock(crl->lock);
-    }
     rtmp.serialNumber = *serial;
-    idx = sk_X509_REVOKED_find(crl->crl.revoked, &rtmp);
+    idx = sk_X509_REVOKED_find(revoked, &rtmp);
     if (idx < 0)
         return 0;
-    /* Need to look for matching name */
-    for (num = sk_X509_REVOKED_num(crl->crl.revoked); idx < num; idx++) {
-        rev = sk_X509_REVOKED_value(crl->crl.revoked, idx);
-        if (ASN1_INTEGER_cmp(&rev->serialNumber, serial))
-            return 0;
+    /*
+     * Need to look for matching name. Entries with the same serial are
+     * adjacent only while the list is sorted: an entry appended after the
+     * CRL was decoded can follow other serials.
+     */
+    sorted = sk_X509_REVOKED_is_sorted(revoked);
+    for (num = sk_X509_REVOKED_num(revoked); idx < num; idx++) {
+        rev = sk_X509_REVOKED_value(revoked, idx);
+        if (ASN1_INTEGER_cmp(&rev->serialNumber, serial)) {
+            if (sorted)
+                return 0;
+            continue;
+        }
         if (crl_revoked_issuer_match(crl, issuer, rev)) {
             if (ret)
                 *ret = rev;
