@@ -1538,7 +1538,7 @@ ordinals: build_generated
                 --symhacks $(SRCDIR)/include/openssl/symhacks.h \
                 $(SSLHEADERS)
 
-test_ordinals:
+test_ordinals: util/libcrypto.num util/libssl.num
 	"$(MAKE)" run_tests TESTS=test_ordinals
 
 tags TAGS: FORCE build_generated
