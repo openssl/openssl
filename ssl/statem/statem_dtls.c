@@ -1055,8 +1055,10 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     }
 
     if (dtls_msg_needs_ack(!s->server, msg_hdr->type)
-        && !add_record_to_ack_list(s))
+        && !add_record_to_ack_list(s)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
+    }
 
     return DTLS1_HM_FRAGMENT_RETRY;
 
@@ -1155,8 +1157,10 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
             && s->s3.tmp.record_epoch >= 2
             && msg_hdr->seq < s->d1->handshake_read_seq
             && dtls_msg_needs_ack(!s->server, msg_hdr->type)) {
-            if (!add_record_to_ack_list(s))
+            if (!add_record_to_ack_list(s)) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                 goto err;
+            }
             s->statem.ack_for_retransmit = 1;
         }
     } else {
@@ -1205,6 +1209,7 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
             && !add_record_to_ack_list(s)) {
             pitem_free(item);
             item = NULL;
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
         }
 
