@@ -74,6 +74,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         ctx->ivlen = ivlen;
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_state = IV_STATE_BUFFERED;
+        ctx->iv_gen_rand = 0;
     }
 
     if (key != NULL) {
