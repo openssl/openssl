@@ -125,7 +125,7 @@ DEPEND[]=crypto/core_names.c \
          providers/implementations/keymgmt/keymgmtcommon.inc \
          providers/implementations/keymgmt/lms_kmgmt.inc \
          providers/implementations/keymgmt/mac_legacy_kmgmt.inc \
-         providers/implementations/keymgmt/composite_kmgmt.inc \
+         providers/implementations/keymgmt/ml_dsa_composite_kmgmt.inc \
          providers/implementations/keymgmt/ml_dsa_kmgmt.inc \
          providers/implementations/keymgmt/ml_kem_kmgmt.inc \
          providers/implementations/keymgmt/mlx_kmgmt.inc \
@@ -137,7 +137,7 @@ DEPEND[]=crypto/core_names.c \
          providers/implementations/signature/lms_signature.inc \
          providers/implementations/signature/mac_legacy_sig.inc \
          providers/implementations/signature/ml_dsa_sig.inc \
-         providers/implementations/signature/composite_sig.inc \
+         providers/implementations/signature/ml_dsa_composite_sig.inc \
          providers/implementations/signature/rsa_sig.inc \
          providers/implementations/signature/slh_dsa_sig.inc \
          providers/implementations/signature/sm2_sig.inc \
@@ -274,7 +274,7 @@ DEPEND[crypto/core_names.c \
        providers/implementations/keymgmt/keymgmtcommon.inc \
        providers/implementations/keymgmt/lms_kmgmt.inc \
        providers/implementations/keymgmt/mac_legacy_kmgmt.inc \
-       providers/implementations/keymgmt/composite_kmgmt.inc \
+       providers/implementations/keymgmt/ml_dsa_composite_kmgmt.inc \
        providers/implementations/keymgmt/ml_dsa_kmgmt.inc \
        providers/implementations/keymgmt/ml_kem_kmgmt.inc \
        providers/implementations/keymgmt/mlx_kmgmt.inc \
@@ -286,7 +286,7 @@ DEPEND[crypto/core_names.c \
        providers/implementations/signature/lms_signature.inc \
        providers/implementations/signature/mac_legacy_sig.inc \
        providers/implementations/signature/ml_dsa_sig.inc \
-       providers/implementations/signature/composite_sig.inc \
+       providers/implementations/signature/ml_dsa_composite_sig.inc \
        providers/implementations/signature/rsa_sig.inc \
        providers/implementations/signature/slh_dsa_sig.inc \
        providers/implementations/signature/sm2_sig.inc \
@@ -432,8 +432,8 @@ GENERATE[providers/implementations/keymgmt/lms_kmgmt.inc]=\
     providers/implementations/keymgmt/lms_kmgmt.inc.in
 GENERATE[providers/implementations/keymgmt/mac_legacy_kmgmt.inc]=\
     providers/implementations/keymgmt/mac_legacy_kmgmt.inc.in
-GENERATE[providers/implementations/keymgmt/composite_kmgmt.inc]=\
-    providers/implementations/keymgmt/composite_kmgmt.inc.in
+GENERATE[providers/implementations/keymgmt/ml_dsa_composite_kmgmt.inc]=\
+    providers/implementations/keymgmt/ml_dsa_composite_kmgmt.inc.in
 GENERATE[providers/implementations/keymgmt/ml_dsa_kmgmt.inc]=\
     providers/implementations/keymgmt/ml_dsa_kmgmt.inc.in
 GENERATE[providers/implementations/keymgmt/ml_kem_kmgmt.inc]=\
@@ -456,8 +456,8 @@ GENERATE[providers/implementations/signature/mac_legacy_sig.inc]=\
     providers/implementations/signature/mac_legacy_sig.inc.in
 GENERATE[providers/implementations/signature/ml_dsa_sig.inc]=\
     providers/implementations/signature/ml_dsa_sig.inc.in
-GENERATE[providers/implementations/signature/composite_sig.inc]=\
-    providers/implementations/signature/composite_sig.inc.in
+GENERATE[providers/implementations/signature/ml_dsa_composite_sig.inc]=\
+    providers/implementations/signature/ml_dsa_composite_sig.inc.in
 GENERATE[providers/implementations/signature/rsa_sig.inc]=\
     providers/implementations/signature/rsa_sig.inc.in
 GENERATE[providers/implementations/signature/slh_dsa_sig.inc]=\
