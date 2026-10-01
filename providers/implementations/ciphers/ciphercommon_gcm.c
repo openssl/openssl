@@ -493,6 +493,9 @@ static int gcm_cipher_internal(PROV_GCM_CTX *ctx, unsigned char *out,
     }
 
     if (in != NULL) {
+        /* An empty payload must leave a partial AAD block pending. */
+        if (out != NULL && len == 0)
+            goto finish;
         /*  The input is AAD if out is NULL */
         if (out == NULL) {
             int rv_aad = hw->aadupdate(ctx, in, len);
