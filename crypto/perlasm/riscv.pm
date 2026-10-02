@@ -1038,6 +1038,24 @@ sub vclmul_vx {
     return ".word ".($template | ($vs2 << 20) | ($rs1 << 15) | ($vd << 7));
 }
 
+sub vclmul_vv {
+    # vclmul.vv vd, vs2, vs1
+    my $template = 0b0011001_00000_00000_010_00000_1010111;
+    my $vd = read_vreg shift;
+    my $vs2 = read_vreg shift;
+    my $vs1 = read_vreg shift;
+    return ".word ".($template | ($vs2 << 20) | ($vs1 << 15) | ($vd << 7));
+}
+
+sub vclmulh_vv {
+    # vclmulh.vv vd, vs2, vs1
+    my $template = 0b0011011_00000_00000_010_00000_1010111;
+    my $vd = read_vreg shift;
+    my $vs2 = read_vreg shift;
+    my $vs1 = read_vreg shift;
+    return ".word ".($template | ($vs2 << 20) | ($vs1 << 15) | ($vd << 7));
+}
+
 ## Zvkg instructions
 
 sub vghsh_vv {
