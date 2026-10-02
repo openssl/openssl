@@ -11,6 +11,7 @@
 # or
 #
 # Copyright (c) 2023, Christoph Müllner <christoph.muellner@vrull.eu>
+# Copyright (c) 2026, Julian Zhu <jz531210@gmail.com>
 # Copyright (c) 2026, Julian Zhu <julian.oerv@isrc.iscas.ac.cn>
 # All rights reserved.
 #
@@ -78,8 +79,7 @@ $code .= <<___;
 gcm_init_rv64i_zbc:
     ld      $VAL0,0($H)
     ld      $VAL1,8($H)
-    @{[brev8_rv64i   $VAL0, $TMP0, $TMP1, $TMP2]}
-    @{[brev8_rv64i   $VAL1, $TMP0, $TMP1, $TMP2]}
+    @{[brev8_rv64i   $VAL0, $VAL1, $TMP0, $TMP1, $TMP2]}
     @{[sd_rev8_rv64i $VAL0, $Htable, 0, $TMP0]}
     @{[sd_rev8_rv64i $VAL1, $Htable, 8, $TMP0]}
 
@@ -165,8 +165,7 @@ $code .= <<___;
 gcm_init_rv64i_zbc__zbb:
     ld      $VAL0,0($H)
     ld      $VAL1,8($H)
-    @{[brev8_rv64i $VAL0, $TMP0, $TMP1, $TMP2]}
-    @{[brev8_rv64i $VAL1, $TMP0, $TMP1, $TMP2]}
+    @{[brev8_rv64i $VAL0, $VAL1, $TMP0, $TMP1, $TMP2]}
     @{[rev8 $VAL0, $VAL0]}
     @{[rev8 $VAL1, $VAL1]}
     sd      $VAL0,0($Htable)
@@ -355,8 +354,7 @@ gcm_gmult_rv64i_zbc:
     # Load Xi and bit-reverse it
     ld        $x0, 0($Xi)
     ld        $x1, 8($Xi)
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i $x0, $x1, $z0, $z1, $z2]}
 
     # Load the key (already bit-reversed)
     ld        $y0, 0($Htable)
@@ -391,8 +389,7 @@ gcm_gmult_rv64i_zbc:
     xor       $x0, $z0, $t0
 
     # Bit-reverse Xi back and store it
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i $x0, $x1, $z0, $z1, $z2]}
     sd        $x0, 0($Xi)
     sd        $x1, 8($Xi)
     ret
@@ -475,7 +472,10 @@ my ($z0,$z1,$z2,$z3,$t0,$t1,$polymod) = ("t0","t1","t2","t3","t4","t5","t6");
 # Additional regs for 2-block aggregation path
 my ($sXi,$sH0,$sH1,$sH2_0,$sH2_1,$sP) = ("s0","s1","s2","s3","s4","s5");
 # Additional regs for 4-block aggregation path
-my ($sH3_0,$sH3_1,$sH4_0,$sH4_1) = ("s6","s7","s8","s9");
+# ($sH4_1 is in a0, reloaded from the stack in each iteration)
+my ($sH3_0,$sH3_1,$sH4_0,$sH4_1) = ("s6","s7","s8","a0");
+# brev8 masks for the multi-block path
+my ($bAA,$bCC,$bF0) = ("s10","s11","s9");
 
 $code .= <<___;
 .p2align 3
@@ -489,8 +489,7 @@ gcm_ghash_rv64i_zbc:
     # --- Original single-block path (no s-reg overhead) ---
     ld        $x0, 0($Xi)
     ld        $x1, 8($Xi)
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i $x0, $x1, $z0, $z1, $z2]}
     ld        $y0, 0($Htable)
     ld        $y1, 8($Htable)
     la        $polymod, Lpolymod
@@ -501,8 +500,7 @@ Lghash_orig_loop:
     ld        $t1, 8($inp)
     add       $inp, $inp, 16
     add       $len, $len, -16
-    @{[brev8_rv64i $t0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $t1, $z0, $z1, $z2]}
+    @{[brev8_rv64i $t0, $t1, $z0, $z1, $z2]}
     xor       $x0, $x0, $t0
     xor       $x1, $x1, $t1
 
@@ -530,21 +528,23 @@ Lghash_orig_loop:
 
     bnez      $len, Lghash_orig_loop
 
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i $x0, $x1, $z0, $z1, $z2]}
     sd        $x0, 0($Xi)
     sd        $x1, 8($Xi)
     ret
 
 Lghash_2x_enter:
     # --- Multi-block aggregation path ---
-    addi    sp, sp, -48
+    addi    sp, sp, -80
     sd      $sXi, 0(sp)
     sd      $sH0, 8(sp)
     sd      $sH1, 16(sp)
     sd      $sH2_0, 24(sp)
     sd      $sH2_1, 32(sp)
     sd      $sP, 40(sp)
+    sd      $bF0, 48(sp)
+    sd      $bAA, 56(sp)
+    sd      $bCC, 64(sp)
 
     mv      $sXi, $Xi
     ld      $sH0, 0($Htable)
@@ -554,41 +554,46 @@ Lghash_2x_enter:
     la      $sP, Lpolymod
     lbu     $sP, 0($sP)
 
+    # Load brev8 masks
+    la      $bAA, Lbrev8_const
+    ld      $bCC, 8($bAA)
+    ld      $bF0, 16($bAA)
+    ld      $bAA, 0($bAA)
+
     ld      $x0, 0($sXi)
     ld      $x1, 8($sXi)
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $x0, $x1, $z0, $z1, $bAA, $bCC, $bF0]}
 
     # Check if 4-block aggregation is possible (>= 64 bytes = 4 blocks)
     li      $z0, 64
     blt     $len, $z0, Lghash_2x
 
-    # Save additional s6-s9, load H^3 and H^4
+    # Save s6-s8, load H^3 and H^4 (H^4_1 is also kept on the stack)
     addi    sp, sp, -32
     sd      $sH3_0, 0(sp)
     sd      $sH3_1, 8(sp)
     sd      $sH4_0, 16(sp)
-    sd      $sH4_1, 24(sp)
     ld      $sH3_0, 32($Htable)
     ld      $sH3_1, 40($Htable)
     ld      $sH4_0, 48($Htable)
     ld      $sH4_1, 56($Htable)
+    sd      $sH4_1, 24(sp)
 
 Lghash_4x:
+    # Reload H^4_1 (a0 is clobbered in phase 2)
+    ld      $sH4_1, 24(sp)
     # --- 4-block iteration: processes 64 bytes ---
     # Phase 1: A = (Xi^C1)*H^4, B = C2*H^3
 
     ld      $z3, 0($inp)
     ld      $t0, 8($inp)
-    @{[brev8_rv64i $z3, $z0, $z1, $z2]}
-    @{[brev8_rv64i $t0, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $z3, $t0, $z0, $z1, $bAA, $bCC, $bF0]}
     xor     $x0, $x0, $z3
     xor     $x1, $x1, $t0
 
     ld      $y0, 16($inp)
     ld      $y1, 24($inp)
-    @{[brev8_rv64i $y0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $y1, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $y0, $y1, $z0, $z1, $bAA, $bCC, $bF0]}
 
     # Interleaved multiply A = (x1:x0)*H^4, B = (y1:y0)*H^3
     @{[clmulh $z3, $x1, $sH4_1]}
@@ -624,17 +629,15 @@ Lghash_4x:
     xor     $z0, $z0, $t1
 
     # Phase 1 product in z3:z2:z1:z0 = t3:t2:t1:t0.
-    # Load C3, C4 — use $t0/$t1/$polymod (t4/t5/t6) as brev8 temps
+    # Load C3, C4 - use $t0/$t1 (t4/t5) as brev8 temps
     # to avoid clobbering Phase 1 product in t0-t3.
     ld      $x0, 32($inp)
     ld      $x1, 40($inp)
-    @{[brev8_rv64i $x0, $t0, $t1, $polymod]}
-    @{[brev8_rv64i $x1, $t0, $t1, $polymod]}
+    @{[brev8_rv64i_masks $x0, $x1, $t0, $t1, $bAA, $bCC, $bF0]}
 
     ld      $y0, 48($inp)
     ld      $y1, 56($inp)
-    @{[brev8_rv64i $y0, $t0, $t1, $polymod]}
-    @{[brev8_rv64i $y1, $t0, $t1, $polymod]}
+    @{[brev8_rv64i_masks $y0, $y1, $t0, $t1, $bAA, $bCC, $bF0]}
 
     addi    $inp, $inp, 64
     addi    $len, $len, -64
@@ -694,11 +697,10 @@ Lghash_4x:
     li      $z0, 64
     bge     $len, $z0, Lghash_4x
 
-    # Restore s6-s9
+    # Restore s6-s8
     ld      $sH3_0, 0(sp)
     ld      $sH3_1, 8(sp)
     ld      $sH4_0, 16(sp)
-    ld      $sH4_1, 24(sp)
     addi    sp, sp, 32
 
 Lghash_2x:
@@ -709,16 +711,14 @@ Lghash_2x:
     # Load first input block, bit-reverse, XOR with Xi
     ld      $z3, 0($inp)
     ld      $t0, 8($inp)
-    @{[brev8_rv64i $z3, $z0, $z1, $z2]}
-    @{[brev8_rv64i $t0, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $z3, $t0, $z0, $z1, $bAA, $bCC, $bF0]}
     xor     $x0, $x0, $z3
     xor     $x1, $x1, $t0
 
     # Load second input block, bit-reverse
     ld      $y0, 16($inp)
     ld      $y1, 24($inp)
-    @{[brev8_rv64i $y0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $y1, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $y0, $y1, $z0, $z1, $bAA, $bCC, $bF0]}
 
     addi    $inp, $inp, 32
     addi    $len, $len, -32
@@ -785,8 +785,7 @@ Lghash_1x_tail:
     ld      $t0, 8($inp)
     addi    $inp, $inp, 16
     addi    $len, $len, -16
-    @{[brev8_rv64i $z3, $z0, $z1, $z2]}
-    @{[brev8_rv64i $t0, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $z3, $t0, $z0, $z1, $bAA, $bCC, $bF0]}
     xor     $x0, $x0, $z3
     xor     $x1, $x1, $t0
 
@@ -813,8 +812,7 @@ Lghash_1x_tail:
     xor     $x0, $z0, $t0
 
 Lghash_2x_done:
-    @{[brev8_rv64i $x0, $z0, $z1, $z2]}
-    @{[brev8_rv64i $x1, $z0, $z1, $z2]}
+    @{[brev8_rv64i_masks $x0, $x1, $z0, $z1, $bAA, $bCC, $bF0]}
     sd      $x0, 0($sXi)
     sd      $x1, 8($sXi)
 
@@ -824,7 +822,10 @@ Lghash_2x_done:
     ld      $sH2_0, 24(sp)
     ld      $sH2_1, 32(sp)
     ld      $sP, 40(sp)
-    addi    sp, sp, 48
+    ld      $bF0, 48(sp)
+    ld      $bAA, 56(sp)
+    ld      $bCC, 64(sp)
+    addi    sp, sp, 80
     ret
 .size gcm_ghash_rv64i_zbc,.-gcm_ghash_rv64i_zbc
 ___

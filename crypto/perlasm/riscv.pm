@@ -2,7 +2,7 @@
 # This file is dual-licensed, meaning that you can use it under your
 # choice of either of the following two licenses:
 #
-# Copyright 2023-2025 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2023-2026 The OpenSSL Project Authors. All Rights Reserved.
 #
 # Licensed under the Apache License 2.0 (the "License"). You can obtain
 # a copy in the file LICENSE in the source distribution or at
@@ -14,6 +14,8 @@
 # Copyright (c) 2023, Jerry Shih <jerry.shih@sifive.com>
 # Copyright (c) 2023, Phoebe Chen <phoebe.chen@sifive.com>
 # Copyright (c) 2025, Julian Zhu <julian.oerv@isrc.iscas.ac.cn>
+# Copyright (c) 2026, Julian Zhu <jz531210@gmail.com>
+# 
 # All rights reserved.
 #
 # Redistribution and use in source and binary forms, with or without
@@ -210,8 +212,9 @@ sub read_mask_vreg {
 
 sub brev8_rv64i {
     # brev8 without `brev8` instruction (only in Zbkb)
-    # Bit-reverses the first argument and needs two scratch registers
-    my $val = shift;
+    # Bit-reverses the first two arguments and needs three scratch registers
+    my $val0 = shift;
+    my $val1 = shift;
     my $t0 = shift;
     my $t1 = shift;
     my $brev8_const = shift;
@@ -219,25 +222,87 @@ sub brev8_rv64i {
         la      $brev8_const, Lbrev8_const
 
         ld      $t0, 0($brev8_const)  # 0xAAAAAAAAAAAAAAAA
-        slli    $t1, $val, 1
+        slli    $t1, $val0, 1
         and     $t1, $t1, $t0
-        and     $val, $val, $t0
-        srli    $val, $val, 1
-        or      $val, $t1, $val
+        and     $val0, $val0, $t0
+        srli    $val0, $val0, 1
+        or      $val0, $t1, $val0
+        slli    $t1, $val1, 1
+        and     $t1, $t1, $t0
+        and     $val1, $val1, $t0
+        srli    $val1, $val1, 1
+        or      $val1, $t1, $val1
 
         ld      $t0, 8($brev8_const)  # 0xCCCCCCCCCCCCCCCC
-        slli    $t1, $val, 2
+        slli    $t1, $val0, 2
         and     $t1, $t1, $t0
-        and     $val, $val, $t0
-        srli    $val, $val, 2
-        or      $val, $t1, $val
+        and     $val0, $val0, $t0
+        srli    $val0, $val0, 2
+        or      $val0, $t1, $val0
+        slli    $t1, $val1, 2
+        and     $t1, $t1, $t0
+        and     $val1, $val1, $t0
+        srli    $val1, $val1, 2
+        or      $val1, $t1, $val1
 
         ld      $t0, 16($brev8_const) # 0xF0F0F0F0F0F0F0F0
-        slli    $t1, $val, 4
+        slli    $t1, $val0, 4
         and     $t1, $t1, $t0
-        and     $val, $val, $t0
-        srli    $val, $val, 4
-        or      $val, $t1, $val
+        and     $val0, $val0, $t0
+        srli    $val0, $val0, 4
+        or      $val0, $t1, $val0
+        slli    $t1, $val1, 4
+        and     $t1, $t1, $t0
+        and     $val1, $val1, $t0
+        srli    $val1, $val1, 4
+        or      $val1, $t1, $val1
+___
+    return $seq;
+}
+
+sub brev8_rv64i_masks {
+    # Same as brev8_rv64i, but with the three masks already loaded
+    # into registers by the caller
+    my $val0 = shift;
+    my $val1 = shift;
+    my $t0 = shift;
+    my $t1 = shift;
+    my $mask_aa = shift;
+    my $mask_cc = shift;
+    my $mask_f0 = shift;
+    my $seq = <<___;
+        slli    $t0, $val0, 1
+        slli    $t1, $val1, 1
+        and     $t0, $t0, $mask_aa
+        and     $t1, $t1, $mask_aa
+        and     $val0, $val0, $mask_aa
+        and     $val1, $val1, $mask_aa
+        srli    $val0, $val0, 1
+        srli    $val1, $val1, 1
+        or      $val0, $t0, $val0
+        or      $val1, $t1, $val1
+
+        slli    $t0, $val0, 2
+        slli    $t1, $val1, 2
+        and     $t0, $t0, $mask_cc
+        and     $t1, $t1, $mask_cc
+        and     $val0, $val0, $mask_cc
+        and     $val1, $val1, $mask_cc
+        srli    $val0, $val0, 2
+        srli    $val1, $val1, 2
+        or      $val0, $t0, $val0
+        or      $val1, $t1, $val1
+
+        slli    $t0, $val0, 4
+        slli    $t1, $val1, 4
+        and     $t0, $t0, $mask_f0
+        and     $t1, $t1, $mask_f0
+        and     $val0, $val0, $mask_f0
+        and     $val1, $val1, $mask_f0
+        srli    $val0, $val0, 4
+        srli    $val1, $val1, 4
+        or      $val0, $t0, $val0
+        or      $val1, $t1, $val1
 ___
     return $seq;
 }
