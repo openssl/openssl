@@ -635,3 +635,7 @@ SSL_set1_ech_config_list                                ECH
 SSL_get0_sigalg
 SSL_get0_shared_sigalg
 SSL_send_fatal_alert
+SSL_CTX_set_grease_mask
+SSL_CTX_get_grease_mask
+SSL_set_grease_mask
+SSL_get_grease_mask
