@@ -37,6 +37,7 @@ typedef struct prov_ccm_st {
     unsigned int iv_set : 1; /* Set if an iv is set */
     unsigned int tag_set : 1; /* Set if tag is valid */
     unsigned int len_set : 1; /* Set if message length set */
+    unsigned int aad_set : 1; /* Set if AAD has been passed */
     size_t l, m; /* L and M parameters from RFC3610 */
     size_t msg_m; /* M encoded for the current or the last message */
     size_t keylen;
