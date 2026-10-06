@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * `EVP_PKEY_derive_set_peer_ex()` now exports the peer key to the provider
+   that performs the key exchange with `OSSL_KEYMGMT_SELECT_PUBLIC_KEY` and
+   `OSSL_KEYMGMT_SELECT_ALL_PARAMETERS` instead of `OSSL_KEYMGMT_SELECT_ALL`.
+   A peer key is only used for its public part and parameters, so providers
+   are no longer asked to import a private key that the peer does not have.
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
