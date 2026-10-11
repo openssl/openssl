@@ -11,6 +11,7 @@ use feature 'state';
 
 use OpenSSL::Test qw/:DEFAULT cmdstr srctop_file bldtop_dir/;
 use OpenSSL::Test::Utils;
+use File::Temp qw(tempfile);
 use TLSProxy::Proxy;
 use TLSProxy::Message;
 use Cwd qw(abs_path);
@@ -54,7 +55,11 @@ my $nst_msgseq;
 $epoch_check_failed = 0;
 $latest_epoch = 0;
 $proxy->serverflags("-min_protocol DTLSv1.3 -max_protocol DTLSv1.3");
-$proxy->clientflags("-min_protocol DTLSv1.3 -max_protocol DTLSv1.3 -groups ?X25519:?P-256");
+# s_client exits once its handshake is done; with a session file it waits
+# for the NewSessionTicket test 2 checks.
+(undef, my $session) = tempfile();
+$proxy->clientflags("-min_protocol DTLSv1.3 -max_protocol DTLSv1.3 -groups ?X25519:?P-256 -sess_out $session");
+$proxy->sessionfile($session);
 $proxy->filter(\&current_record_epoch_filter);
 TLSProxy::Message->successondata(1);
 SKIP: {
