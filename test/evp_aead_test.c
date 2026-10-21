@@ -2069,6 +2069,105 @@ static int test_aes_gcm_ivlen_change_cve_2023_5363(void)
             gcm_ct, sizeof(gcm_ct), gcm_tag, sizeof(gcm_tag));
 }
 
+/*
+ * With AEAD ciphers, a tag is an input for decryption (the value to verify)
+ * and an output of encryption (the generated value). Therefore:
+ *   - supplying a tag value while encrypting must fail
+ *   - reading a tag while decrypting must fail
+ *   - error codes should be consistent across all AEADs
+ */
+static int test_evp_aead_tag_direction(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* set tag while encrypting: must fail */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* get tag while decrypting: must fail */
+
+    OSSL_PARAM tagparams[2];
+
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    int i = 0, testresult = 0;
+
+    /* filter out various modes */
+    if (info->taglen == 0
+        /* skip TLS stitched MTE cipher */
+        || EVP_CIPHER_is_a(info->ciph, "AES-128-CBC-HMAC-SHA1")
+        /* skip TLS stitched MTE cipher */
+        || EVP_CIPHER_is_a(info->ciph, "AES-256-CBC-HMAC-SHA1")
+        /* skip TLS stitched MTE cipher */
+        || EVP_CIPHER_is_a(info->ciph, "AES-128-CBC-HMAC-SHA256")
+        /* skip TLS stitched MTE cipher */
+        || EVP_CIPHER_is_a(info->ciph, "AES-256-CBC-HMAC-SHA256"))
+        return 1;
+
+    for (i = 0; i < info->keylen && i < (int)sizeof(key); i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < info->ivlen && i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+
+    /*
+     * a tag value supplied while encrypting must be rejected. data is non-NULL
+     * so this is a value-set, not the data == NULL tag-length query.
+     */
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())) {
+        TEST_info("test_evp_tag_direction: ENC_ALLOC");
+        goto err;
+    }
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))) {
+        TEST_info("test_evp_tag_direction: ENC_INIT");
+        goto err;
+    }
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, tagparams))) {
+        TEST_info("test_evp_tag_direction: ENC_SET_TAG_NOT_REJECTED");
+        goto err;
+    }
+
+    if (!TEST_err_r(ERR_LIB_PROV, PROV_R_TAG_NOT_NEEDED)) {
+        TEST_info("test_evp_tag_direction: ENC_SET_TAG_WRONG_REASON");
+        goto err;
+    }
+
+    /* a tag read while decrypting must be rejected */
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())) {
+        TEST_info("test_evp_tag_direction: DEC_ALLOC");
+        goto err;
+    }
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))) {
+        TEST_info("test_evp_tag_direction: DEC_INIT");
+        goto err;
+    }
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+
+    /* set a tag so the get below is exercised with one present */
+    if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))) {
+        TEST_info("test_evp_tag_direction: DEC_SET_TAG_REJECTED");
+        goto err;
+    }
+
+    /* but a tag must never be readable back while decrypting */
+    if (!TEST_false(EVP_CIPHER_CTX_get_params(ctx_dec, tagparams))) {
+        TEST_info("test_evp_tag_direction: DEC_GET_TAG_NOT_REJECTED");
+        goto err;
+    }
+    if (!TEST_err_r(ERR_LIB_PROV, PROV_R_TAG_NOT_SET)) {
+        TEST_info("test_evp_tag_direction: DEC_GET_TAG_WRONG_REASON");
+        goto err;
+    }
+    testresult = 1;
+
+err:
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
 static int test_evp_aead_tag_reject(int idx)
 {
     const AEAD_DATA *info = &aead_list[idx];
@@ -2280,11 +2379,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_stale_key_reinit, OSSL_NELEM(aead_list));
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
-<<<<<<< HEAD
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
-=======
     ADD_ALL_TESTS(test_evp_aead_tag_direction, OSSL_NELEM(aead_list));
->>>>>>> b0f1b8fec8 (Migrate test_evp_aead_tag_direction to evp_aead_test.c)
     return 1;
 }
 
