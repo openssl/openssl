@@ -30,7 +30,7 @@ sub verify {
     run(app([@args]));
 }
 
-plan tests => 206;
+plan tests => 207;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -470,6 +470,9 @@ ok(!verify("bad-othername-cert", "", ["root-cert"], ["nccaothername-cert"], ),
 
 ok(verify("nc-uri-cert", "", ["root-cert"], ["ncca4-cert"], ),
    "Name constraints URI with userinfo");
+
+ok(!verify("nc-uri-nul-cert", "", ["root-cert"], ["ncca4-cert"], ),
+   "Name constraints URI with embedded NUL");
 
 #Check that we get the expected failure return code
 with({ exit_checker => sub { return shift == 2; } },
