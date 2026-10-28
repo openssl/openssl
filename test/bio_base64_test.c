@@ -14,6 +14,86 @@
 
 #include "testutil.h"
 
+/*
+ * EVP_EncodeFinal() leaves the last partial block of input in the context.
+ * When that input is a private key, as in PEM_write_bio(), it must not be
+ * left in freed memory, so EVP_ENCODE_CTX_free() has to clear the context.
+ *
+ * EVP_ENCODE_CTX is opaque, so the allocation hook records the size of the
+ * block the context came from rather than taking sizeof() of an internal
+ * struct. That keeps the test out of the private headers.
+ */
+static CRYPTO_malloc_fn saved_malloc;
+static CRYPTO_free_fn saved_free;
+static void *watched_ctx;
+static size_t watched_size;
+static int watching;
+static const unsigned char partial_input[] = "partial block of secret input";
+static int input_left;
+
+static void *watch_malloc(size_t num, const char *file, int line)
+{
+    void *ptr = saved_malloc(num, file, line);
+
+    if (watching && ptr != NULL && watched_ctx == NULL) {
+        watched_ctx = ptr;
+        watched_size = num;
+    }
+    return ptr;
+}
+
+static void watch_free(void *ptr, const char *file, int line)
+{
+    const unsigned char *p = ptr;
+    size_t i;
+
+    if (ptr != NULL && ptr == watched_ctx)
+        for (i = 0; i + sizeof(partial_input) <= watched_size; i++)
+            if (memcmp(p + i, partial_input, sizeof(partial_input)) == 0)
+                input_left = 1;
+    saved_free(ptr, file, line);
+}
+
+static int test_encode_ctx_free_clears_input(void)
+{
+    EVP_ENCODE_CTX *ctx = NULL;
+    unsigned char out[80];
+    int outl, ok = 0;
+
+    CRYPTO_get_mem_functions(&saved_malloc, NULL, &saved_free);
+    if (!CRYPTO_set_mem_functions(watch_malloc, NULL, watch_free))
+        return TEST_skip("the allocator can no longer be replaced");
+
+    watched_ctx = NULL;
+    watched_size = 0;
+    input_left = 0;
+    watching = 1;
+    ctx = EVP_ENCODE_CTX_new();
+    watching = 0;
+
+    if (!TEST_ptr(ctx)
+        || !TEST_ptr_eq(watched_ctx, ctx))
+        goto err;
+
+    EVP_EncodeInit(ctx);
+    if (!TEST_true(EVP_EncodeUpdate(ctx, out, &outl, partial_input,
+            sizeof(partial_input)))
+        || !TEST_int_eq(outl, 0))
+        goto err;
+    EVP_EncodeFinal(ctx, out, &outl);
+    if (!TEST_int_gt(outl, 0))
+        goto err;
+
+    EVP_ENCODE_CTX_free(ctx);
+    ctx = NULL;
+    ok = TEST_false(input_left);
+err:
+    EVP_ENCODE_CTX_free(ctx);
+    watched_ctx = NULL;
+    CRYPTO_set_mem_functions(saved_malloc, NULL, saved_free);
+    return ok;
+}
+
 /* 2047 bytes of "#ooooooooo..." + NUL terminator */
 static char gunk[2048];
 
@@ -863,6 +943,7 @@ int setup_tests(void)
      */
     numidx = 2 * 2;
     ADD_ALL_TESTS(test_bio_base64_corner_case_bug, numidx);
+    ADD_TEST(test_encode_ctx_free_clears_input);
 
     ADD_ALL_TESTS(test_bio_base64_write_retry,
         B64_WRITE_INJECT_COUNT * 2 * B64_WRITE_SCENARIO_COUNT
