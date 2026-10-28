@@ -33,6 +33,21 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The hybrid ML-KEM-1024 + X448 TLS key exchange group (KEM) has
+   been registered by IANA under the name "MLKEM1024X448".  This
+   is now supported by OpenSSL TLS implementation under that name.
+   The algorithm is also available under its original OpenSSL 3.5
+   name "X448MLKEM1024".
+
+   The new name is now the primary name of the algorithm, so it is
+   the one returned by `EVP_PKEY_get0_type_name()` and
+   `EVP_KEYMGMT_get0_name()` for these keys.  Code that compares
+   the returned name with "X448MLKEM1024" should instead use
+   `EVP_PKEY_is_a()` or `EVP_KEYMGMT_is_a()`, which accept either
+   name.
+
+   *Viktor Dukhovni*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
