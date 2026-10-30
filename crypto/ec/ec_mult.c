@@ -1070,7 +1070,8 @@ int ossl_ec_scalar_mul_ladder_fxn(const EC_GROUP *group, EC_POINT *r,
      * than silently truncate, against a wider scalar reaching here through a
      * direct call that bypassed EC_POINT_mul_fxn().
      */
-    if (ossl_unlikely(OSSL_FXN_num_bits(scalar) > (size_t)cardinality_bits)) {
+    if (ossl_unlikely(ossl_ec_fxn_scalar_too_wide(scalar,
+            (size_t)cardinality_bits))) {
         ERR_raise(ERR_LIB_EC, ERR_R_PASSED_INVALID_ARGUMENT);
         goto err;
     }
