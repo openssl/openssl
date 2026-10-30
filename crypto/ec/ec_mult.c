@@ -518,7 +518,7 @@ static ossl_inline int ec_fxn_encode(const EC_GROUP *group, OSSL_FXN *r,
     OSSL_FXN_CTX *ctx)
 {
     return ec_fxn_is_mont(group)
-        ? OSSL_FXN_to_mont(r, r, group->fxn_mont_ctx, ctx)
+        ? OSSL_FXN_to_mont_quick(r, r, group->fxn_mont_ctx, ctx)
         : 1; /* plain representation: nothing to encode */
 }
 
@@ -540,7 +540,7 @@ static size_t ec_fxn_encode_ctx_size(const EC_GROUP *group)
         return OSSL_FXN_CTX_SIZE_NONE; /* plain: no arena needed */
     if ((pl = ec_fxn_field_dsize(group)) == 0)
         return 0;
-    return OSSL_FXN_to_mont_ctx_size_from_sizes(pl, pl, pl);
+    return OSSL_FXN_to_mont_quick_ctx_size_from_sizes(pl, pl, pl);
 }
 
 /*
@@ -558,7 +558,7 @@ static ossl_inline int ec_fxn_finv(const EC_GROUP *group, OSSL_FXN *r,
     if (ec_fxn_is_mont(group))
         return OSSL_FXN_from_mont(r, a, group->fxn_mont_ctx, ctx)
             && OSSL_FXN_mod_inverse_prime(r, r, p_fxn, ctx, group->fxn_mont_ctx)
-            && OSSL_FXN_to_mont(r, r, group->fxn_mont_ctx, ctx);
+            && OSSL_FXN_to_mont_quick(r, r, group->fxn_mont_ctx, ctx);
     return OSSL_FXN_mod_inverse_prime(r, a, p_fxn, ctx, group->fxn_mont_ctx);
 }
 
@@ -581,7 +581,7 @@ static size_t ec_fxn_finv_ctx_size(const EC_GROUP *group)
 
     frm = OSSL_FXN_from_mont_ctx_size_from_sizes(pl, pl, pl);
     inv = OSSL_FXN_mod_inverse_prime_ctx_size_from_sizes(pl, pl, pl, pl);
-    tom = OSSL_FXN_to_mont_ctx_size_from_sizes(pl, pl, pl);
+    tom = OSSL_FXN_to_mont_quick_ctx_size_from_sizes(pl, pl, pl);
     if (frm == 0 || inv == 0 || tom == 0)
         return 0;
     m = frm;
