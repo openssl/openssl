@@ -434,12 +434,61 @@ static ossl_inline int ec_fxn_is_mont(const EC_GROUP *group)
     return group->meth->field_encode != NULL;
 }
 
+/**
+ * Multiply two field elements in the plain representation: multiply in full,
+ * then reduce with OSSL_FXN_mont_reduce(), whose second Montgomery reduction
+ * cancels the R^-1 left by the first, rather than dividing by p as
+ * OSSL_FXN_mod_mul() does.
+ *
+ * @param[in]   group   The group whose field the operands are in.
+ * @param[out]  r       The product, a * b mod p, at the field's width.
+ * @param[in]   a       The first factor, reduced and at the field's width.
+ * @param[in]   b       The second factor, reduced and at the field's width.
+ * @param[in]   ctx     A context to get temporary OSSL_FXN instances from,
+ *                      sized with ec_fxn_fmul_plain_ctx_size().
+ * @returns             1 on success, 0 on error.
+ */
+static int ec_fxn_fmul_plain(const EC_GROUP *group, OSSL_FXN *r,
+    const OSSL_FXN *a, const OSSL_FXN *b, OSSL_FXN_CTX *ctx)
+{
+    size_t w = ossl_fxn_get_dsize(group->field_fxn);
+    const void *token = OSSL_FXN_CTX_start(ctx);
+    OSSL_FXN *t;
+    int ok;
+
+    if (token == NULL)
+        return 0;
+    ok = (t = OSSL_FXN_CTX_get_limbs(ctx, token, 2 * w)) != NULL
+        && OSSL_FXN_mul(t, a, b, ctx)
+        && OSSL_FXN_mont_reduce(r, t, group->fxn_mont_ctx, ctx);
+    OSSL_FXN_CTX_end(ctx, token);
+    return ok;
+}
+
+/**
+ * Calculate the arena payload size that ec_fxn_fmul_plain() needs.
+ *
+ * @param[in]   pl      The width of the field modulus, in limbs.
+ * @returns             The arena payload size, in bytes.
+ * @retval      0       on arithmetic overflow or invalid input.
+ */
+static size_t ec_fxn_fmul_plain_ctx_size(size_t pl)
+{
+    size_t own = OSSL_FXN_CTX_size(1, 1, 2 * pl);
+    size_t mul = OSSL_FXN_mul_ctx_size_from_sizes(2 * pl, pl, pl);
+    size_t red = OSSL_FXN_mont_reduce_ctx_size_from_sizes(pl, 2 * pl, pl);
+
+    if (own == 0 || mul == 0 || red == 0)
+        return 0;
+    return ossl_fxn_ctx_add_size(own, ossl_fxn_ctx_max_size(mul, red));
+}
+
 static ossl_inline int ec_fxn_fmul(const EC_GROUP *group, OSSL_FXN *r,
     const OSSL_FXN *a, const OSSL_FXN *b, OSSL_FXN_CTX *ctx)
 {
     return ec_fxn_is_mont(group)
         ? OSSL_FXN_mul_mont_quick(r, a, b, group->fxn_mont_ctx, ctx)
-        : OSSL_FXN_mod_mul(r, a, b, group->field_fxn, ctx);
+        : ec_fxn_fmul_plain(group, r, a, b, ctx);
 }
 
 /* Copy a BIGNUM field element into 'dst' at fixed width; see ec_local.h. */
@@ -484,7 +533,7 @@ static size_t ec_fxn_fmul_ctx_size(const EC_GROUP *group)
         return 0;
     return ec_fxn_is_mont(group)
         ? OSSL_FXN_mul_mont_quick_ctx_size_from_sizes(pl, pl, pl, pl)
-        : OSSL_FXN_mod_mul_ctx_size_from_sizes(pl, pl, pl, pl);
+        : ec_fxn_fmul_plain_ctx_size(pl);
 }
 
 /* Field squaring; Montgomery has no dedicated square, so it reuses the mul. */
@@ -493,7 +542,7 @@ static ossl_inline int ec_fxn_fsqr(const EC_GROUP *group, OSSL_FXN *r,
 {
     return ec_fxn_is_mont(group)
         ? OSSL_FXN_mul_mont_quick(r, a, a, group->fxn_mont_ctx, ctx)
-        : OSSL_FXN_mod_sqr(r, a, group->field_fxn, ctx);
+        : ec_fxn_fmul_plain(group, r, a, a, ctx);
 }
 
 /**
@@ -511,7 +560,7 @@ static size_t ec_fxn_fsqr_ctx_size(const EC_GROUP *group)
         return 0;
     return ec_fxn_is_mont(group)
         ? OSSL_FXN_mul_mont_quick_ctx_size_from_sizes(pl, pl, pl, pl)
-        : OSSL_FXN_mod_sqr_ctx_size_from_sizes(pl, pl, pl);
+        : ec_fxn_fmul_plain_ctx_size(pl);
 }
 
 /* Encode a plain, reduced value in place into the coordinate representation. */
