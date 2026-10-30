@@ -589,6 +589,16 @@ int ossl_ec_fxn_read(OSSL_FXN *dst, const BIGNUM *src);
 int ossl_ec_fxn_scalar_too_wide(const OSSL_FXN *scalar, size_t bits);
 
 /**
+ * Tell whether a field element is zero, from its fixed-width value rather
+ * than its top, which may have been set from secret limbs.  For values whose
+ * zeroness is public, such as whether a point's Z is zero.
+ *
+ * @param[in]   a       the field element.
+ * @returns             1 if |a| is zero, 0 otherwise.
+ */
+int ossl_ec_fxn_is_zero_public(const BIGNUM *a);
+
+/**
  * OSSL_FXN counterpart of ossl_ec_GFp_simple_ladder_step(), used by
  * ossl_ec_scalar_mul_ladder_fxn() for any prime-field (GF(p)) group.
  *

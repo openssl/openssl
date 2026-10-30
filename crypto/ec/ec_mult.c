@@ -22,6 +22,7 @@
 #include "crypto/fxn.h"
 #include "crypto/fxn_intern.h" /* ossl_fxn_get_dsize() */
 #include "ec_local.h"
+#include "internal/constant_time.h"
 #include "internal/refcount.h"
 
 /*
@@ -768,14 +769,15 @@ int ossl_ec_point_ladder_pre_fxn(const EC_GROUP *group, EC_POINT *r,
      * named-curve group commonly carries a NULL (global default) libctx.
      */
     libctx = OSSL_FXN_CTX_get0_libctx(ctx);
+    /* Whether a draw is rejected says nothing about the factor kept */
     do {
         if (!OSSL_FXN_priv_rand_range(ry, p_fxn, 0, libctx))
             goto err;
-    } while (OSSL_FXN_is_zero(ry));
+    } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(ry)));
     do {
         if (!OSSL_FXN_priv_rand_range(sz, p_fxn, 0, libctx))
             goto err;
-    } while (OSSL_FXN_is_zero(sz));
+    } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(sz)));
 
     /* encode the blinding factors into the coordinate representation, then blind */
     if (!ec_fxn_encode(group, ry, ctx)
@@ -842,10 +844,13 @@ int ossl_ec_point_ladder_post_fxn(const EC_GROUP *group, EC_POINT *r,
     int w = (int)ossl_fxn_get_dsize(p_fxn);
     int ret = 0;
 
-    /* Edge cases, branching on the public result -- as the BIGNUM original. */
-    if (BN_is_zero(r->Z))
+    /*
+     * Edge cases, as in the BIGNUM original.  r or s ends at infinity only for
+     * a scalar of 0 or n - 1, so which case applies is public.
+     */
+    if (ossl_ec_fxn_is_zero_public(r->Z))
         return EC_POINT_set_to_infinity(group, r);
-    if (BN_is_zero(s->Z)) {
+    if (ossl_ec_fxn_is_zero_public(s->Z)) {
         if (!EC_POINT_copy(r, p) || !EC_POINT_invert(group, r, NULL))
             return 0;
         return 1;

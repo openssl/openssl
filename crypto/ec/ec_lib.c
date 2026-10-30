@@ -1286,6 +1286,12 @@ int ossl_ec_fxn_scalar_too_wide(const OSSL_FXN *scalar, size_t bits)
     return (int)constant_time_declassify_u32((uint32_t)wide);
 }
 
+int ossl_ec_fxn_is_zero_public(const BIGNUM *a)
+{
+    return (int)constant_time_declassify_u32(
+        (uint32_t)OSSL_FXN_is_zero(bn_get_ossl_fxn(a)));
+}
+
 int EC_POINT_mul_fxn(const EC_GROUP *group, EC_POINT *r, const OSSL_FXN *scalar,
     const EC_POINT *point, OSSL_FXN_CTX *ctx)
 {
