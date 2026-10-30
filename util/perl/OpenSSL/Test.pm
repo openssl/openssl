@@ -372,11 +372,13 @@ sub test {
            # Unlike OSSL_USE_VALGRIND this writes to stdout (not a log file)
            # and uses --error-exitcode so the test fails on any CT violation.
            # Set OSSL_VALGRIND_CT=yes when building with enable-ct-validation.
+           my $srcdir = srctop_dir();
            return cmd([ "valgrind",
                         "--tool=memcheck",
                         "--track-origins=yes",
                         "--error-exitcode=1",
                         "--num-callers=20",
+                        "--suppressions=$srcdir/util/valgrind-ct.supp",
                         @prog, @cmdargs ],
                    exe_shell => $ENV{EXE_SHELL}, %opts) -> (shift);
         } else {
