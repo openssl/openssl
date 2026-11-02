@@ -37,6 +37,16 @@ OpenSSL 4.2
 
    *Dr Paul Dale*
 
+ * The datagram BIO (L<BIO_s_datagram(3)>) can now use UDP Generic Segmentation
+   Offload (GSO) on Linux. When L<BIO_sendmmsg(3)> is called with the new
+   B<BIO_SENDMMSG_FLAG_GSO> flag and given a run of equal-sized datagrams
+   destined for the same peer, they are submitted to the kernel as a single
+   segmented send. The internal QUIC implementation sets this flag, significantly
+   increasing QUIC transmit throughput and reducing CPU usage. The flag is
+   ignored, with fallback to ordinary sendmmsg(2), where GSO is unavailable.
+
+   *Dimitris Soumis*
+
  * Added TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
    *Filip Skokan*
