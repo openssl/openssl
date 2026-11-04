@@ -33,7 +33,24 @@ OpenSSL 4.1
 
 ### Changes between 4.1.1 and 4.1.2 [xx XXX xxxx]
 
- * none yet
+ * Fixed excessive memory allocation for incomplete DTLS handshake messages.
+
+   Severity: Low
+
+   Issue summary: A DTLS peer can make a server allocate a buffer of the
+   length claimed in a handshake message header, up to `max_cert_list` bytes,
+   for each of the ten future messages the receive window allows, by sending
+   a few small fragments.
+
+   Impact summary: A remote, unauthenticated peer can cause significant
+   memory pressure on a DTLS server, and possibly a Denial of Service.
+
+   Reported by: Yuqi Qiu (Nankai University AOSP Lab), Xiang Li (Nankai
+   University AOSP Lab) and Joel Sing.
+
+   ([CVE-2026-95690])
+
+   *Ryan Hooper*
 
 ### Changes between 4.1.0 and 4.1.1 [1 Dec 2026]
 
@@ -24882,6 +24899,7 @@ ndif
 [CVE-2026-84786]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84786
 [CVE-2026-88822]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88822
 [CVE-2026-88823]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88823
+[CVE-2026-95690]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95690
 [CVE-2026-95691]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95691
 [CVE-2026-95692]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95692
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
