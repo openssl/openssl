@@ -245,6 +245,13 @@ OpenSSL 4.2
 
    *David von Oheimb*
 
+ * `OSSL_CMP_validate_msg()` now accepts, with a warning, a sender signing
+   certificate that does not have the recommended Subject Key Identifier
+   even when the message contains a senderKID.
+   When the cert has a Subject Key Identifier, it must still match senderKID.
+
+   *David von Oheimb*
+
  * Added the `MLKEM512X25519` and `SecP256r1MLKEM512` hybrid TLS KEMs for the
    newly assigned IANA codepoints per [draft-rosomakho-tls-ecdhe-mlkem512-00].
 

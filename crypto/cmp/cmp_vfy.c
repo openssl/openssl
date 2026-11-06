@@ -186,7 +186,7 @@ static int check_name(const OSSL_CMP_CTX *ctx, int log_success,
     return 0;
 }
 
-/* Return 0 if skid != NULL and there is no matching subject key ID in cert */
+/* Return 0 if senderKID mismatches a present cert SKID; a missing SKID warns and is accepted. */
 static int check_kid(const OSSL_CMP_CTX *ctx,
     const ASN1_OCTET_STRING *ckid,
     const ASN1_OCTET_STRING *skid)
@@ -196,10 +196,10 @@ static int check_kid(const OSSL_CMP_CTX *ctx,
     if (skid == NULL)
         return 1; /* no expectation, thus trivially fulfilled */
 
-    /* make sure that the expected subject key identifier is there */
+    /* if the cert has a subject key identifier, it must match the senderKID */
     if (ckid == NULL) {
         ossl_cmp_warn(ctx, "missing Subject Key Identifier in certificate");
-        return 0;
+        return 1; /* cope also with certs that do not have the recommended SKID */
     }
     str = i2s_ASN1_OCTET_STRING(NULL, ckid);
     if (ASN1_OCTET_STRING_cmp(ckid, skid) == 0) {
