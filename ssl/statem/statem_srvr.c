@@ -1646,8 +1646,13 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
      * so we need to tee that up. The result of that calculation will be put in
      * the ServerHello.random (or ECH extension if HRR) to signal to the client
      * that ECH "worked."
+     * ECH is TLSv1.3 only, so none of this applies to a renegotiation, which
+     * we might yet refuse below. We don't support ECH with DTLS, and
+     * ossl_ech_get_ch_offsets() would misparse a DTLS ClientHello, as it
+     * doesn't know about the cookie.
      */
-    if (s->server && PACKET_remaining(pkt) != 0) {
+    if (s->server && !SSL_CONNECTION_IS_DTLS(s) && SSL_IS_FIRST_HANDSHAKE(s)
+        && PACKET_remaining(pkt) != 0) {
         int rv = 0, innerflag = OSSL_ECH_UNKNOWN_CH_TYPE;
         size_t startofsessid = 0, startofexts = 0, echoffset = 0;
         size_t outersnioffset = 0; /* offset to SNI in outer */
@@ -1656,6 +1661,15 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
 
         /* reset needed in case of HRR */
         s->ext.ech.ch_offsets_done = 0;
+        /*
+         * Only a ClientHello answering our HRR continues the inner transcript,
+         * any other starts it afresh.
+         */
+        if (s->hello_retry_request != SSL_HRR_PENDING) {
+            OPENSSL_free(s->ext.ech.transbuf);
+            s->ext.ech.transbuf = NULL;
+            s->ext.ech.transbuf_len = 0;
+        }
         rv = ossl_ech_get_ch_offsets(s, pkt, &startofsessid, &startofexts,
             &echoffset, &echtype, &innerflag,
             &outersnioffset);

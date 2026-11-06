@@ -12,6 +12,8 @@
 #include "testutil.h"
 #include "helpers/ssltestlib.h"
 #include "internal/packet.h"
+#include "internal/ssl_unwrap.h"
+#include "../ssl/ssl_local.h"
 
 #ifndef OPENSSL_NO_ECH
 
@@ -2243,6 +2245,204 @@ static const char *keylog_line(const char *log, const char *label)
     return NULL;
 }
 
+/*
+ * A ClientHello carrying an encrypted_client_hello extension of type inner,
+ * as a split-mode ECH backend receives it. The server keeps a copy of such a
+ * message as the start of the inner transcript.
+ */
+static const unsigned char inner_ch[] = {
+    0x01, 0x00, 0x00, 0x30, /* handshake header */
+    0x03, 0x03, /* legacy_version */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* random */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, /* session_id */
+    0x00, 0x02, 0x13, 0x01, /* cipher_suites */
+    0x01, 0x00, /* compression_methods */
+    0x00, 0x05, /* extensions */
+    0xfe, 0x0d, 0x00, 0x01, 0x01 /* encrypted_client_hello, inner */
+};
+
+#ifndef OPENSSL_NO_TLS1_2
+/*
+ * A ClientHello sent after a TLSv1.2 handshake is refused with a
+ * no_renegotiation warning and the connection carries on. ECH is TLSv1.3 only,
+ * so such a ClientHello must not touch the ECH state, nor be retained.
+ */
+static int ech_reneg_ch_test(void)
+{
+    int res = 0, i;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    unsigned char buf[16];
+    size_t written;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_2_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    /* The default: client initiated renegotiation is refused */
+    SSL_CTX_clear_options(sctx, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    for (i = 0; i < 3; i++) {
+        if (!TEST_int_gt(ssl3_write_bytes(clientssl, SSL3_RT_HANDSHAKE,
+                             inner_ch, sizeof(inner_ch), &written),
+                0)
+            || !TEST_int_le(SSL_read(serverssl, buf, sizeof(buf)), 0)
+            || !TEST_int_eq(SSL_get_error(serverssl, 0), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+    if (!TEST_size_t_eq(sc->ext.ech.transbuf_len, 0)
+        || !TEST_int_eq(sc->ext.ech.backend, 0))
+        goto end;
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return res;
+}
+#endif
+
+#if !defined(OPENSSL_NO_DTLS1_2) && !defined(OPENSSL_NO_DGRAM)
+static int dummy_cookie_gen_cb(SSL *ssl, unsigned char *cookie,
+    unsigned int *cookie_len)
+{
+    *cookie = 0;
+    *cookie_len = 1;
+    return 1;
+}
+
+static int dummy_cookie_verify_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    return cookie_len == 1 && *cookie == 0;
+}
+
+/*
+ * A cookie-less DTLS ClientHello with legacy_version 0x0303 and an unknown
+ * extension (0x0002) whose body starts with an inner ECH extension. Parsed as
+ * a TLS ClientHello, without the cookie field, the body is found as an
+ * extension of its own.
+ */
+static const unsigned char dtls_inner_ch[] = {
+    0x16, 0xfe, 0xff, 0x00, 0x00, /* record header */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45,
+    0x01, 0x00, 0x00, 0x39, 0x00, 0x00, /* handshake header */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x39,
+    0x03, 0x03, /* legacy_version */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* random */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, /* session_id */
+    0x00, /* cookie */
+    0x00, 0x02, 0xc0, 0x2f, /* cipher_suites */
+    0x01, 0x00, /* compression_methods */
+    0x00, 0x0d, /* extensions */
+    0x00, 0x02, 0x00, 0x09, /* unknown extension */
+    0xfe, 0x0d, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00
+};
+
+/*
+ * A DTLS server doing cookie exchange answers each cookie-less ClientHello
+ * with a HelloVerifyRequest. Nothing of such a ClientHello may be retained,
+ * and ECH, which we don't support for DTLS, must not be engaged by it.
+ */
+static int ech_dtls_ch_test(void)
+{
+    int res = 0;
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *rbio = NULL, *wbio = NULL;
+    unsigned char rec[64];
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, NULL, DTLS_server_method()))
+        || !TEST_true(SSL_CTX_set_max_proto_version(sctx, DTLS1_2_VERSION)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_cookie_generate_cb(sctx, dummy_cookie_gen_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, dummy_cookie_verify_cb);
+    if (!TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_dgram_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_dgram_mem())))
+        goto end;
+    SSL_set_bio(serverssl, rbio, wbio);
+    if (!TEST_int_eq(BIO_write(rbio, dtls_inner_ch, sizeof(dtls_inner_ch)),
+            (int)sizeof(dtls_inner_ch))
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, 0), SSL_ERROR_WANT_READ)
+        /* the answer is a HelloVerifyRequest */
+        || !TEST_int_ge(BIO_read(wbio, rec, sizeof(rec)), 14)
+        || !TEST_int_eq(rec[0], SSL3_RT_HANDSHAKE)
+        || !TEST_int_eq(rec[13], DTLS1_MT_HELLO_VERIFY_REQUEST)
+        || !TEST_size_t_eq(sc->ext.ech.transbuf_len, 0)
+        || !TEST_int_eq(sc->ext.ech.backend, 0))
+        goto end;
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    return res;
+}
+#endif
+
+/*
+ * SSL_stateless() can be called on the same SSL object again and again, and
+ * each ClientHello it rejects starts afresh. The inner transcript must hold
+ * just the latest ClientHello rather than every one received.
+ */
+static int ech_stateless_ch_test(void)
+{
+    int res = 0, i;
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *rbio = NULL, *wbio = NULL;
+    const unsigned char rechdr[] = {
+        SSL3_RT_HANDSHAKE, 0x03, 0x03, 0x00, sizeof(inner_ch)
+    };
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, NULL, TLS_server_method()))
+        || !TEST_true(SSL_CTX_use_certificate_file(sctx, cert,
+            SSL_FILETYPE_PEM))
+        || !TEST_true(SSL_CTX_use_PrivateKey_file(sctx, privkey,
+            SSL_FILETYPE_PEM))
+        || !TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_mem())))
+        goto end;
+    BIO_set_mem_eof_return(rbio, -1);
+    SSL_set_bio(serverssl, rbio, wbio);
+
+    for (i = 0; i < 3; i++) {
+        if (!TEST_int_eq(BIO_write(rbio, rechdr, sizeof(rechdr)),
+                (int)sizeof(rechdr))
+            || !TEST_int_eq(BIO_write(rbio, inner_ch, sizeof(inner_ch)),
+                (int)sizeof(inner_ch))
+            || !TEST_int_eq(SSL_stateless(serverssl), -1)
+            || !TEST_size_t_eq(sc->ext.ech.transbuf_len, sizeof(inner_ch)))
+            goto end;
+    }
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
 /* compare two keylog lines (each terminated by newline or NUL) */
 static int keylog_line_eq(const char *a, const char *b)
 {
@@ -2638,6 +2838,13 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_in_out_test, 14);
     ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
     ADD_ALL_TESTS(ech_grease_test, 4);
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_TEST(ech_reneg_ch_test);
+#endif
+#if !defined(OPENSSL_NO_DTLS1_2) && !defined(OPENSSL_NO_DGRAM)
+    ADD_TEST(ech_dtls_ch_test);
+#endif
+    ADD_TEST(ech_stateless_ch_test);
     ADD_ALL_TESTS(test_ech_no_inner, suite_combos);
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
