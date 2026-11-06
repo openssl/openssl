@@ -9,6 +9,7 @@
 
 /* Internal tests for the x509 and x509v3 modules */
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -17,10 +18,12 @@
 #include <openssl/x509_vfy.h>
 #include <openssl/provider.h>
 #include <openssl/rand.h>
+#include <openssl/err.h>
 #include "testutil.h"
 #include "internal/cryptlib.h"
 #include "internal/nelem.h"
 #include "crypto/x509.h"
+#include "../crypto/asn1/asn1_local.h"
 
 /**********************************************************************
  *
@@ -1099,6 +1102,134 @@ err:
     return ret;
 }
 
+#if LONG_MAX > INT_MAX
+static X509_CRL *crl_with_cached_enc(const char *cn)
+{
+    EVP_PKEY *pkey = NULL;
+    X509_NAME *name = NULL;
+    ASN1_TIME *tm = NULL;
+    X509_CRL *crl = NULL, *dec = NULL, *out = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *p = NULL;
+    int derlen;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+            (const unsigned char *)cn, -1, -1, 0))
+        || !TEST_ptr(tm = ASN1_TIME_set(NULL, 0))
+        || !TEST_ptr(crl = X509_CRL_new())
+        || !TEST_true(X509_CRL_set_issuer_name(crl, name))
+        || !TEST_true(X509_CRL_set1_lastUpdate(crl, tm))
+        || !TEST_int_gt(X509_CRL_sign(crl, pkey, EVP_sha256()), 0)
+        || !TEST_int_gt(derlen = i2d_X509_CRL(crl, &der), 0))
+        goto err;
+
+    /*
+     * Signing does not cache the tbsCertList on this branch, so parse the
+     * CRL back to obtain one that carries the cached encoding.
+     */
+    p = der;
+    if (!TEST_ptr(dec = d2i_X509_CRL(NULL, &p, derlen))
+        || !TEST_false(dec->crl.enc.modified)
+        || !TEST_ptr(dec->crl.enc.enc))
+        goto err;
+
+    out = dec;
+    dec = NULL;
+err:
+    X509_CRL_free(dec);
+    X509_CRL_free(crl);
+    OPENSSL_free(der);
+    ASN1_TIME_free(tm);
+    X509_NAME_free(name);
+    EVP_PKEY_free(pkey);
+
+    return out;
+}
+
+static int test_enc_restore_too_long(void)
+{
+    X509_CRL *crl = NULL;
+    unsigned char *der = NULL, *der_reenc = NULL;
+    long real_len = 0;
+    int ret = 0, len, len_reenc;
+
+    if (!TEST_ptr(crl = crl_with_cached_enc("enc restore too long")))
+        goto err;
+
+    /* Reference encoding, taken through the valid cache */
+    if (!TEST_int_gt(len = i2d_X509_CRL(crl, &der), 0))
+        goto err;
+
+    real_len = crl->crl.enc.len;
+    crl->crl.enc.len = 0x100000000L + real_len;
+
+    TEST_info("cached tbsCertList length: %ld, (int) of it: %d\n",
+        crl->crl.enc.len, (int)crl->crl.enc.len);
+
+    /*
+     * The unusable cache must be declined and the fields re-encoded,
+     * producing the same DER as the original cached encoding.
+     * Declining a cache is not an error and must leave the queue empty.
+     */
+    ERR_clear_error();
+    if (!TEST_int_gt(len_reenc = i2d_X509_CRL(crl, &der_reenc), 0)
+        || !TEST_mem_eq(der, (size_t)len, der_reenc, (size_t)len_reenc)
+        || !TEST_long_eq(ERR_peek_error(), 0L))
+        goto err;
+
+    ret = 1;
+err:
+    if (crl != NULL)
+        crl->crl.enc.len = real_len;
+    X509_CRL_free(crl);
+    OPENSSL_free(der);
+    OPENSSL_free(der_reenc);
+    return ret;
+}
+
+static int test_enc_save_too_long(void)
+{
+    int ret = 0;
+    X509_CRL *crl = NULL;
+    X509_CRL_INFO *info;
+    unsigned char buf[1] = { 0 };
+    unsigned char *der = NULL, *der_reenc = NULL;
+    int len, len_reenc;
+
+    if (!TEST_ptr(crl = crl_with_cached_enc("enc save too long")))
+        goto err;
+
+    /* Reference encoding taken through the valid cache */
+    if (!TEST_int_gt(len = i2d_X509_CRL(crl, &der), 0))
+        goto err;
+
+    info = &crl->crl;
+
+    ERR_clear_error();
+    if (!TEST_false(ossl_asn1_enc_save((ASN1_VALUE **)&info, buf,
+            (long)INT_MAX + 1, ASN1_ITEM_rptr(X509_CRL_INFO)))
+        || !TEST_err_r(ERR_LIB_ASN1, ASN1_R_TOO_LONG)
+        || !TEST_ptr_null(crl->crl.enc.enc)
+        || !TEST_long_eq(crl->crl.enc.len, 0)
+        || !TEST_true(crl->crl.enc.modified))
+        goto err;
+    ERR_clear_error();
+
+    if (!TEST_int_gt(len_reenc = i2d_X509_CRL(crl, &der_reenc), 0)
+        || !TEST_mem_eq(der, (size_t)len, der_reenc, (size_t)len_reenc))
+        goto err;
+
+    ret = 1;
+err:
+    X509_CRL_free(crl);
+    OPENSSL_free(der);
+    OPENSSL_free(der_reenc);
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     ADD_TEST(test_standard_exts);
@@ -1115,6 +1246,10 @@ int setup_tests(void)
     ADD_TEST(tests_x509_check_ext_duplicity_nid_dynamic);
     ADD_TEST(tests_x509_check_ext_unknown_critical_no_rand);
     ADD_ALL_TESTS(test_x509_attribute_bit_string, 2);
+#if LONG_MAX > INT_MAX
+    ADD_TEST(test_enc_restore_too_long);
+    ADD_TEST(test_enc_save_too_long);
+#endif
 
     return 1;
 }
