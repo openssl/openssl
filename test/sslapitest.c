@@ -20759,7 +20759,19 @@ static void assert_no_end_of_early_data(int write_p, int version, int content_ty
         end_of_early_data = 1;
 }
 
-static int test_quic_tls_early_data(void)
+/*
+ * Test 0-RTT with the QUIC TLS API
+ * Test 0: Resumption with a session ticket
+ * Test 1: An external PSK.  The client is never paused for early data, so the
+ *         ServerHello is processed while still SSL_EARLY_DATA_CONNECTING.
+ *         The binder has already put the PSK's early secret in
+ *         s->early_secret, and it must not be overwritten when the server
+ *         selects the PSK.
+ * Test 2: As test 1, but the client also has a SHA-384 resumption ticket and
+ *         offers only a SHA-256 ciphersuite.  The ticket is skipped, and the
+ *         SHA-256 external PSK is offered first and keys the early data.
+ */
+static int test_quic_tls_early_data(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *serverssl = NULL, *clientssl = NULL;
@@ -20803,24 +20815,57 @@ static int test_quic_tls_early_data(void)
     SSL_CTX_set_max_early_data(sctx, 0xffffffff);
     SSL_CTX_set_max_early_data(cctx, 0xffffffff);
 
+    if (idx == 2
+        && !TEST_true(SSL_CTX_set_ciphersuites(cctx, "TLS_AES_256_GCM_SHA384")))
+        goto end;
+
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
             NULL)))
         goto end;
 
-    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+    if (idx != 1) {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE)))
+            goto end;
+
+        sess = SSL_get1_session(clientssl);
+        SSL_shutdown(clientssl);
+        SSL_shutdown(serverssl);
+        SSL_free(serverssl);
+        SSL_free(clientssl);
+        serverssl = clientssl = NULL;
+
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+                &clientssl, NULL, NULL))
+            || !TEST_true(SSL_set_session(clientssl, sess)))
+            goto end;
+    }
+
+    /* Offer only a SHA-256 ciphersuite, so the SHA-384 ticket is skipped */
+    if (idx == 2
+        && (!TEST_uint_eq(SSL_CIPHER_get_id(SSL_SESSION_get0_cipher(sess)),
+                TLS1_3_CK_AES_256_GCM_SHA384)
+            || !TEST_true(SSL_set_ciphersuites(clientssl,
+                "TLS_AES_128_GCM_SHA256"))))
         goto end;
 
-    sess = SSL_get1_session(clientssl);
-    SSL_shutdown(clientssl);
-    SSL_shutdown(serverssl);
-    SSL_free(serverssl);
-    SSL_free(clientssl);
-    serverssl = clientssl = NULL;
+    if (idx != 0) {
+        size_t mdsize = idx == 1 ? SHA384_DIGEST_LENGTH : SHA256_DIGEST_LENGTH;
 
-    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
-            &clientssl, NULL, NULL))
-        || !TEST_true(SSL_set_session(clientssl, sess)))
-        goto end;
+        SSL_set_psk_use_session_callback(clientssl, use_session_cb);
+        SSL_set_psk_find_session_callback(serverssl, find_session_cb);
+        use_session_cb_cnt = 0;
+        find_session_cb_cnt = 0;
+        srvid = pskid;
+
+        clientpsk = create_a_psk(clientssl, mdsize);
+        if (!TEST_ptr(clientpsk)
+            || !TEST_true(SSL_SESSION_set_max_early_data(clientpsk,
+                0xffffffff))
+            || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+            goto end;
+        serverpsk = clientpsk;
+    }
 
     /* Reset the BIOs we set in create_ssl_objects. We should not need them */
     SSL_set_bio(serverssl, NULL, NULL);
@@ -21985,7 +22030,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_alpn, 4);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_quic_tls, 6);
-    ADD_TEST(test_quic_tls_early_data);
+    ADD_ALL_TESTS(test_quic_tls_early_data, 3);
 #endif
     ADD_ALL_TESTS(test_no_renegotiation, 2);
 #if defined(DO_SSL_TRACE_TEST)
