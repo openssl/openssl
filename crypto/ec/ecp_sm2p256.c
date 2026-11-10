@@ -613,6 +613,18 @@ static int ecp_sm2p256_points_mul(const EC_GROUP *group,
             goto err;
         }
 
+        if ((BN_num_bits(scalar) > 256) || BN_is_negative(scalar)) {
+            BIGNUM *tmp;
+
+            if ((tmp = BN_CTX_get(ctx)) == NULL)
+                goto err;
+            if (!BN_nnmod(tmp, scalar, group->order, ctx)) {
+                ECerr(ERR_LIB_EC, ERR_R_BN_LIB);
+                goto err;
+            }
+            scalar = tmp;
+        }
+
         if (!ecp_sm2p256_bignum_field_elem(k, scalar)) {
             ECerr(ERR_LIB_EC, EC_R_COORDINATES_OUT_OF_RANGE);
             goto err;
