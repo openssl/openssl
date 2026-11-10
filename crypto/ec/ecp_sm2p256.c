@@ -353,12 +353,63 @@ static void ecp_sm2p256_point_add(P256_POINT *R, const P256_POINT *P,
 }
 
 #if !defined(OPENSSL_NO_SM2_PRECOMP)
+/*
+ * Constant-time mixed point add: R <- P + Q, Q affine.
+ *
+ * |q_inf| is all-ones if Q is the point at infinity, otherwise 0; P is
+ * infinity iff P->Z is 0.  Both cases are handled with masks.  P == -Q gives
+ * Z = 0 (infinity) from the formula itself.  P == Q (which would need a
+ * doubling) is NOT handled: the caller must guarantee it cannot happen.
+ * All reads of P and Q happen before R is written, so R may alias P.
+ */
+static void ecp_sm2p256_point_add_affine_ct(P256_POINT *R, const P256_POINT *P,
+    const P256_POINT_AFFINE *Q, BN_ULONG q_inf)
+{
+    unsigned int i;
+    ALIGN32 BN_ULONG tmp0[P256_LIMBS];
+    ALIGN32 BN_ULONG tmp1[P256_LIMBS];
+    ALIGN32 BN_ULONG tmp2[P256_LIMBS];
+    ALIGN32 BN_ULONG tmp3[P256_LIMBS];
+    P256_POINT res, QJ;
+    BN_ULONG p_inf = is_zeros(P->Z);
+
+    ecp_sm2p256_sqr(tmp0, P->Z);
+    ecp_sm2p256_mul(tmp1, tmp0, P->Z);
+    ecp_sm2p256_mul(tmp0, tmp0, Q->X);
+    ecp_sm2p256_mul(tmp1, tmp1, Q->Y);
+    ecp_sm2p256_sub(tmp0, tmp0, P->X);
+    ecp_sm2p256_sub(tmp1, tmp1, P->Y);
+    ecp_sm2p256_mul(res.Z, P->Z, tmp0);
+    ecp_sm2p256_sqr(tmp2, tmp0);
+    ecp_sm2p256_mul(tmp3, tmp2, tmp0);
+    ecp_sm2p256_mul(tmp2, tmp2, P->X);
+    ecp_sm2p256_add(tmp0, tmp2, tmp2);
+    ecp_sm2p256_sqr(res.X, tmp1);
+    ecp_sm2p256_sub(res.X, res.X, tmp0);
+    ecp_sm2p256_sub(res.X, res.X, tmp3);
+    ecp_sm2p256_sub(tmp2, tmp2, res.X);
+    ecp_sm2p256_mul(tmp2, tmp2, tmp1);
+    ecp_sm2p256_mul(tmp3, tmp3, P->Y);
+    ecp_sm2p256_sub(res.Y, tmp2, tmp3);
+
+    for (i = 0; i < P256_LIMBS; ++i) {
+        QJ.X[i] = Q->X[i];
+        QJ.Y[i] = Q->Y[i];
+        QJ.Z[i] = ONE[i];
+    }
+
+    /* P is infinity -> Q; Q is infinity -> P (also covers both) */
+    ecp_sm2p256_cond_copy(&res, &QJ, p_inf);
+    ecp_sm2p256_cond_copy(&res, P, q_inf);
+    memcpy(R, &res, sizeof(res));
+}
+
 /* Base point mul by scalar: k - scalar, G - base point */
 /*
  * Constant-time gather of the affine entry |index| from a 256-entry sub-table.
  * |sub| points to the sub-table for one 8-bit comb window; entry v is stored
  * as X[P256_LIMBS] followed by Y[P256_LIMBS] at sub + v * (2 * P256_LIMBS).
- * Entry 0 is not stored, so index 0 yields the all-zero (X, Y) placeholder,
+ * Entry 0 is never read, so index 0 yields the all-zero (X, Y) placeholder,
  * which the caller turns into the point at infinity.
  */
 static void ecp_sm2p256_select_G(P256_POINT_AFFINE *R, const BN_ULONG *sub,
@@ -380,16 +431,19 @@ static void ecp_sm2p256_select_G(P256_POINT_AFFINE *R, const BN_ULONG *sub,
 
 /*
  * R = k*G using the precomputed comb.  Constant-time: every 8-bit window is
- * gathered from its full 256-entry sub-table with a mask and lifted to a
- * Jacobian point whose Z is 1 for a non-zero window and 0 (infinity) for a
- * zero window, so the unconditional, branch-free addition contributes nothing
- * for a zero window and no secret-dependent branch or table index remains.
+ * gathered from its full 256-entry sub-table with a mask and added with the
+ * branch-free mixed addition; a zero window gathers the all-zero placeholder
+ * and is masked out as the point at infinity, so no secret-dependent branch
+ * or table index remains.
+ *
+ * Window i adds Q = k_i * 2^(8i) * G to R = S * G with S < 2^(8i) <= k_i *
+ * 2^(8i) < n, so R == Q never happens and no doubling is needed.  R == -Q only
+ * if k == n, and the addition then yields infinity on its own.
  */
 static void ecp_sm2p256_point_G_mul_by_scalar(P256_POINT *R, const BN_ULONG *k)
 {
-    unsigned int i, j, index;
+    unsigned int i, index;
     P256_POINT_AFFINE Qaff;
-    P256_POINT QJ;
 
     memset(R, 0, sizeof(P256_POINT));
 
@@ -398,19 +452,8 @@ static void ecp_sm2p256_point_G_mul_by_scalar(P256_POINT *R, const BN_ULONG *k)
         ecp_sm2p256_select_G(&Qaff,
             ecp_sm2p256_precomputed + (size_t)i * 256 * (2 * P256_LIMBS),
             index);
-
-        {
-            /* Z = 1 iff the window is non-zero, else 0 (point at infinity). */
-            BN_ULONG nz = ~constant_time_is_zero_64((BN_ULONG)index);
-
-            for (j = 0; j < P256_LIMBS; ++j) {
-                QJ.X[j] = Qaff.X[j];
-                QJ.Y[j] = Qaff.Y[j];
-                QJ.Z[j] = 0;
-            }
-            QJ.Z[0] = nz & 1;
-        }
-        ecp_sm2p256_point_add(R, R, &QJ);
+        ecp_sm2p256_point_add_affine_ct(R, R, &Qaff,
+            constant_time_is_zero_64((BN_ULONG)index));
     }
 }
 #endif
@@ -740,6 +783,109 @@ static int ecp_sm2p256_field_sqr(const EC_GROUP *group, BIGNUM *r,
     return 1;
 }
 
+/* r = a^(2^n) */
+static void ecp_sm2p256_sqr_n(BN_ULONG *r, const BN_ULONG *a, int n)
+{
+    ecp_sm2p256_sqr(r, a);
+    while (--n > 0)
+        ecp_sm2p256_sqr(r, r);
+}
+
+/*
+ * Constant-time inversion |out| = |in|^(p-2) mod p (Fermat), |in| = 0 gives 0.
+ *
+ * p - 2 = 1^31 0 1^128 0^32 1^62 0 1 (binary, MSB first).  With
+ * x_k = in^(2^k - 1) this is assembled from x1, x31, x32 in 256 squarings and
+ * 15 multiplications.
+ */
+static void ecp_sm2p256_mod_inverse_ct(BN_ULONG *out, const BN_ULONG *in)
+{
+    ALIGN32 BN_ULONG x2[P256_LIMBS], x3[P256_LIMBS], x6[P256_LIMBS];
+    ALIGN32 BN_ULONG x12[P256_LIMBS], x24[P256_LIMBS], x30[P256_LIMBS];
+    ALIGN32 BN_ULONG x31[P256_LIMBS], x32[P256_LIMBS], t[P256_LIMBS];
+    int i;
+
+    ecp_sm2p256_sqr(x2, in);
+    ecp_sm2p256_mul(x2, x2, in);
+    ecp_sm2p256_sqr(x3, x2);
+    ecp_sm2p256_mul(x3, x3, in);
+    ecp_sm2p256_sqr_n(x6, x3, 3);
+    ecp_sm2p256_mul(x6, x6, x3);
+    ecp_sm2p256_sqr_n(x12, x6, 6);
+    ecp_sm2p256_mul(x12, x12, x6);
+    ecp_sm2p256_sqr_n(x24, x12, 12);
+    ecp_sm2p256_mul(x24, x24, x12);
+    ecp_sm2p256_sqr_n(x30, x24, 6);
+    ecp_sm2p256_mul(x30, x30, x6);
+    ecp_sm2p256_sqr(x31, x30);
+    ecp_sm2p256_mul(x31, x31, in);
+    ecp_sm2p256_sqr(x32, x31);
+    ecp_sm2p256_mul(x32, x32, in);
+
+    /* 1^31 0 */
+    ecp_sm2p256_sqr(t, x31);
+    /* 1^128 */
+    for (i = 0; i < 4; i++) {
+        ecp_sm2p256_sqr_n(t, t, 32);
+        ecp_sm2p256_mul(t, t, x32);
+    }
+    /* 0^32 */
+    ecp_sm2p256_sqr_n(t, t, 32);
+    /* 1^62 */
+    for (i = 0; i < 2; i++) {
+        ecp_sm2p256_sqr_n(t, t, 31);
+        ecp_sm2p256_mul(t, t, x31);
+    }
+    /* 0 1 */
+    ecp_sm2p256_sqr_n(t, t, 2);
+    ecp_sm2p256_mul(out, t, in);
+}
+
+static int ecp_sm2p256_field_inv(const EC_GROUP *group, BIGNUM *r,
+    const BIGNUM *a, BN_CTX *ctx)
+{
+    ALIGN32 BN_ULONG a_fe[P256_LIMBS] = { 0 };
+    ALIGN32 BN_ULONG r_fe[P256_LIMBS] = { 0 };
+
+    if (a == NULL || r == NULL)
+        return 0;
+
+    if (BN_is_negative(a) || BN_num_bits(a) > 256) {
+        /* Not a field element, reduce it first */
+        BN_CTX *new_ctx = NULL;
+        BIGNUM *t;
+        int ok = 0;
+
+        if (ctx == NULL
+            && (ctx = new_ctx = BN_CTX_new_ex(group->libctx)) == NULL)
+            return 0;
+        BN_CTX_start(ctx);
+        if ((t = BN_CTX_get(ctx)) != NULL
+            && BN_nnmod(t, a, group->field, ctx))
+            ok = ecp_sm2p256_bignum_field_elem(a_fe, t) > 0;
+        BN_CTX_end(ctx);
+        BN_CTX_free(new_ctx);
+        if (!ok)
+            return 0;
+    } else if (!ecp_sm2p256_bignum_field_elem(a_fe, a)) {
+        ECerr(ERR_LIB_EC, EC_R_COORDINATES_OUT_OF_RANGE);
+        return 0;
+    }
+
+    ecp_sm2p256_mod_inverse_ct(r_fe, a_fe);
+
+    /* a is 0 mod p */
+    if (is_zeros(r_fe)) {
+        ERR_raise(ERR_LIB_EC, EC_R_CANNOT_INVERT);
+        return 0;
+    }
+
+    if (!bn_set_words(r, r_fe, P256_LIMBS))
+        return 0;
+
+    return 1;
+}
+
 const EC_METHOD *EC_GFp_sm2p256_method(void)
 {
     static const EC_METHOD ret = {
@@ -776,7 +922,7 @@ const EC_METHOD *EC_GFp_sm2p256_method(void)
         ecp_sm2p256_field_mul,
         ecp_sm2p256_field_sqr,
         0 /* field_div */,
-        ossl_ec_GFp_simple_field_inv,
+        ecp_sm2p256_field_inv,
         0 /* field_encode */,
         0 /* field_decode */,
         0 /* field_set_to_one */,
