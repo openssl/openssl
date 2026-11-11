@@ -464,15 +464,18 @@ err:
 }
 
 #ifndef OPENSSL_NO_CMS
-static OSSL_CRMF_ENCRYPTEDKEY *enc_privkey(OSSL_CMP_CTX *ctx, const EVP_PKEY *pkey)
+static OSSL_CRMF_ENCRYPTEDKEY *enc_privkey(OSSL_CMP_CTX *ctx, const EVP_PKEY *pkey, const X509 *recip)
 {
     OSSL_CRMF_ENCRYPTEDKEY *ek = NULL;
     CMS_EnvelopedData *envData = NULL;
     BIO *privbio = NULL;
     EVP_CIPHER *cipher = NULL;
-    X509 *recip = ctx->validatedPeerCert; /* this is the client cert */
     STACK_OF(X509) *encryption_recips = sk_X509_new_reserve(NULL, 1);
 
+    if (recip == NULL) { /* should be the client cert from its initial request */
+        ERR_raise(ERR_LIB_CMP, CMP_R_MISSING_REFERENCE_CERT);
+        goto err;
+    }
     if (encryption_recips == NULL
         || !X509_add_cert(encryption_recips, recip, X509_ADD_FLAG_UP_REF))
         goto err;
@@ -534,11 +537,6 @@ OSSL_CMP_MSG *ossl_cmp_certrep_new(OSSL_CMP_CTX *ctx, int bodytype,
     status = ossl_cmp_pkisi_get_status(resp->status);
     if (status != OSSL_CMP_PKISTATUS_rejection
         && status != OSSL_CMP_PKISTATUS_waiting && cert != NULL) {
-        if (encryption_recip != NULL) {
-            ERR_raise(ERR_LIB_CMP, ERR_R_UNSUPPORTED);
-            goto err;
-        }
-
         if ((resp->certifiedKeyPair = OSSL_CMP_CERTIFIEDKEYPAIR_new())
             == NULL)
             goto err;
@@ -549,7 +547,7 @@ OSSL_CMP_MSG *ossl_cmp_certrep_new(OSSL_CMP_CTX *ctx, int bodytype,
 
         if (pkey != NULL) {
 #ifndef OPENSSL_NO_CMS
-            if ((resp->certifiedKeyPair->privateKey = enc_privkey(ctx, pkey)) == NULL)
+            if ((resp->certifiedKeyPair->privateKey = enc_privkey(ctx, pkey, encryption_recip)) == NULL)
                 goto err;
 #else
             ERR_raise(ERR_LIB_CMP, ERR_R_UNSUPPORTED);
