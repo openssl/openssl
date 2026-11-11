@@ -73,8 +73,8 @@ with the given I<certReqId> and I<si> values and optionally with I<cert>,
 I<chain>, and I<caPubs>. The I<cert>, I<chain>, and I<caPubs> arguments
 are not consumed if present but their internal reference counter is increased.
 
-The I<encryption_recip> is currently unsupported,
-neither encrypting the private key using a shared secret.
+The I<encryption_recip> is the certificate to which a centrally generated
+private key is encrypted and must be non-NULL when a private key is returned.
 
 The function does not protect the message if the B<status> value in I<si>
 is B<rejected> and I<unprotectedErrors> is nonzero.

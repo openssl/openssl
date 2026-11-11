@@ -234,6 +234,13 @@ OpenSSL 4.2
 
    *Dr Paul Dale*
 
+ * Make sure that the CMP client certificate used for encrypting a
+   centrally generated key is the certificate from the initial request.
+
+   This work was sponsored by Siemens AG.
+
+   *David von Oheimb*
+
  * Added the `MLKEM512X25519` and `SecP256r1MLKEM512` hybrid TLS KEMs for the
    newly assigned IANA codepoints per [draft-rosomakho-tls-ecdhe-mlkem512-00].
 

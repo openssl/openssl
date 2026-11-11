@@ -17,6 +17,7 @@
 struct ossl_cmp_srv_ctx_st {
     OSSL_CMP_CTX *ctx; /* CMP client context reused for transactionID etc. */
     void *custom_ctx; /* application-specific server context */
+    X509 *first_client_cert; /* 1st request signer cert in transaction */
     int certReqId; /* of ir/cr/kur, OSSL_CMP_CERTREQID_NONE for p10cr */
     int polling; /* current transaction is in polling mode */
 
@@ -41,6 +42,7 @@ void OSSL_CMP_SRV_CTX_free(OSSL_CMP_SRV_CTX *srv_ctx)
     if (srv_ctx == NULL)
         return;
 
+    X509_free(srv_ctx->first_client_cert);
     OSSL_CMP_CTX_free(srv_ctx->ctx);
     OPENSSL_free(srv_ctx);
 }
@@ -291,9 +293,12 @@ static OSSL_CMP_MSG *process_cert_request(OSSL_CMP_SRV_CTX *srv_ctx,
     }
 
     msg = ossl_cmp_certrep_new(srv_ctx->ctx, bodytype, certReqId, si,
-        certOut, keyOut, NULL /* enc */, chainOut, caPubs,
+        certOut, keyOut, srv_ctx->first_client_cert, chainOut, caPubs,
         srv_ctx->sendUnprotectedErrors);
-    /* When supporting OSSL_CRMF_POPO_KEYENC, "enc" will need to be set */
+    /*
+     * first_client_cert is used only for encrypting a centrally generated key.
+     * Supporting OSSL_CRMF_POPO_KEYENC will need returning the cert encrypted.
+     */
     if (msg == NULL)
         ERR_raise(ERR_LIB_CMP, CMP_R_ERROR_CREATING_CERTREP);
 
@@ -621,6 +626,8 @@ static int transaction_reinit(OSSL_CMP_SRV_CTX *srv_ctx)
         ret = 0;
     if (!OSSL_CMP_CTX_set1_senderNonce(srv_ctx->ctx, NULL))
         ret = 0;
+    X509_free(srv_ctx->first_client_cert);
+    srv_ctx->first_client_cert = NULL;
     return ret;
 }
 
@@ -634,6 +641,7 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     ASN1_OCTET_STRING *backup_secret;
     OSSL_CMP_PKIHEADER *hdr;
     int req_type, rsp_type;
+    int new_transaction;
     int req_verified = 0;
     OSSL_CMP_MSG *rsp = NULL;
 
@@ -660,7 +668,8 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     if (!OSSL_CMP_CTX_set1_recipient(ctx, hdr->sender->d.directoryName))
         goto err;
 
-    if (assuming_new_transaction(ctx, req)) {
+    new_transaction = assuming_new_transaction(ctx, req);
+    if (new_transaction) {
         /*
          * Start of a new transaction, resetting transactionID and senderNonce.
          * Must in this case reset transactionID beforehand such that the clean()
@@ -693,6 +702,14 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
         ctx->secretValue = NULL; /* use MSG_SIG_ALG when protecting rsp */
     if (!req_verified)
         goto err;
+
+    if (new_transaction && hdr->protectionAlg != NULL
+        && OBJ_obj2nid(hdr->protectionAlg->algorithm) != NID_id_PasswordBasedMAC
+        && ctx->validatedPeerCert != NULL) {
+        if (!X509_up_ref(ctx->validatedPeerCert))
+            goto err;
+        srv_ctx->first_client_cert = ctx->validatedPeerCert;
+    }
 
     if (req_type == OSSL_CMP_PKIBODY_POLLREQ) {
         if (srv_ctx->process_pollReq == NULL)
