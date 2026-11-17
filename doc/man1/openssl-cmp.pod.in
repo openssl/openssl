@@ -1233,6 +1233,9 @@ Certificate to be returned as mock enrollment result.
 =item B<-rsp_key> I<filename>|I<uri>
 
 Private key to be returned as central key generation result.
+The mock server encrypts this key using the certificate that protected
+the client's initial request.
+Encrypting the private key using a shared secret is not supported.
 
 =item B<-rsp_keypass> I<arg>
 
