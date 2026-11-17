@@ -546,10 +546,22 @@ static OSSL_CMP_MSG *process_pollReq(OSSL_CMP_SRV_CTX *srv_ctx,
 }
 
 /*
+ * For requests without valid protection, do not respond MAC-based
+ * to prevent credential wear-out, and if signing is not possible, respond unprotected.
+ * Any changes done here are restored before return of OSSL_CMP_SRV_process_request().
+ */
+static void avoid_mac_based_response(OSSL_CMP_CTX *ctx)
+{
+    ctx->secretValue = NULL;
+    if (ctx->cert == NULL || ctx->pkey == NULL) /* cannot sign */
+        ctx->unprotectedSend = 1;
+}
+
+/*
  * Determine whether missing/invalid protection of request message is allowed.
  * Return 1 on acceptance, 0 on rejection, or -1 on (internal) error.
  */
-static int unprotected_exception(const OSSL_CMP_CTX *ctx,
+static int unprotected_exception(OSSL_CMP_CTX *ctx,
     const OSSL_CMP_MSG *req,
     int invalid_protection,
     int accept_unprotected_requests)
@@ -560,6 +572,7 @@ static int unprotected_exception(const OSSL_CMP_CTX *ctx,
     if (accept_unprotected_requests) {
         ossl_cmp_log1(WARN, ctx, "ignoring %s protection of request message",
             invalid_protection ? "invalid" : "missing");
+        avoid_mac_based_response(ctx);
         return 1;
     }
     if (OSSL_CMP_MSG_get_bodytype(req) == OSSL_CMP_PKIBODY_ERROR
@@ -631,6 +644,7 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     const OSSL_CMP_MSG *req)
 {
     OSSL_CMP_CTX *ctx;
+    int backup_unprotectedSend;
     ASN1_OCTET_STRING *backup_secret;
     OSSL_CMP_PKIHEADER *hdr;
     int req_type, rsp_type;
@@ -644,6 +658,7 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
         return 0;
     }
     ctx = srv_ctx->ctx;
+    backup_unprotectedSend = ctx->unprotectedSend;
     backup_secret = ctx->secretValue;
     req_type = OSSL_CMP_MSG_get_bodytype(req);
     ossl_cmp_log1(DEBUG, ctx,
@@ -652,7 +667,10 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     /*
      * Some things need to be done already before validating the message in
      * order to be able to send an error message as far as needed and possible.
+     * As long as the request protection has not been checked, send any error
+     * unprotected, to avoid DoS and credential wear-out.
      */
+    ctx->unprotectedSend = 1; /* will be restored before return */
     if (hdr->sender->type != GEN_DIRNAME) {
         ERR_raise(ERR_LIB_CMP, CMP_R_SENDER_GENERALNAME_TYPE_NOT_SUPPORTED);
         goto err;
@@ -686,13 +704,37 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
         }
     }
 
+    ctx->unprotectedSend = backup_unprotectedSend;
+    if (req->header->protectionAlg == NULL)
+        avoid_mac_based_response(ctx);
     req_verified = ossl_cmp_msg_check_update(ctx, req, unprotected_exception,
         srv_ctx->acceptUnprotected);
-    if (ctx->secretValue != NULL && ctx->pkey != NULL
+    if (ctx->secretValue != NULL && ctx->cert != NULL && ctx->pkey != NULL
         && ossl_cmp_hdr_get_protection_nid(hdr) != NID_id_PasswordBasedMAC)
         ctx->secretValue = NULL; /* use MSG_SIG_ALG when protecting rsp */
-    if (!req_verified)
+    if (!req_verified) {
+        unsigned long err = ERR_peek_last_error();
+
+        /*
+         * If the request was rejected before its protection was verified,
+         * which happens on sender check failure or protection check failure,
+         * send error unprotected, to avoid DoS and credential wear-out.
+         */
+        if (ERR_GET_LIB(err) == ERR_LIB_CMP) {
+            switch (ERR_GET_REASON(err)) {
+            case CMP_R_MISSING_SENDER_IDENTIFICATION:
+            case CMP_R_SENDER_GENERALNAME_TYPE_NOT_SUPPORTED:
+            case CMP_R_UNEXPECTED_SENDER:
+            case CMP_R_ERROR_VALIDATING_PROTECTION:
+            case CMP_R_MISSING_PROTECTION:
+                ctx->unprotectedSend = 1; /* will be restored before return */
+                break;
+            default:
+                break;
+            }
+        }
         goto err;
+    }
 
     if (req_type == OSSL_CMP_PKIBODY_POLLREQ) {
         if (srv_ctx->process_pollReq == NULL)
@@ -741,6 +783,7 @@ err:
         }
     }
     OSSL_CMP_CTX_print_errors(ctx);
+    ctx->unprotectedSend = backup_unprotectedSend;
     ctx->secretValue = backup_secret;
 
     rsp_type = rsp != NULL ? OSSL_CMP_MSG_get_bodytype(rsp) : OSSL_CMP_PKIBODY_ERROR;

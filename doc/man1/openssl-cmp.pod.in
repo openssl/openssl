@@ -1198,6 +1198,13 @@ Reference value to use as senderKID of server in case no B<-srv_cert> is given.
 
 Password source for server authentication with a pre-shared key (secret).
 
+The mock server MAC-protects its responses only if the request is MAC-protected
+or no B<-srv_cert> and B<-srv_key> are given, and it never MAC-protects
+responses to requests that are unprotected or whose invalid protection
+is accepted (see B<-accept_unprotected>).
+Error responses to requests rejected before their protection has been verified,
+for instance due to missing or invalid protection, are sent unprotected.
+
 =item B<-srv_cert> I<filename>|I<uri>
 
 Certificate of the server.
@@ -1553,6 +1560,10 @@ The B<-ta_in_ip_extracerts> quirk option was added in OpenSSL 4.0.
 The B<-engine> option was removed in OpenSSL 4.0.
 
 The B<-nonmatched_error_nonces> option was added in OpenSSL 4.1.
+
+Since OpenSSL 4.2, the mock server does not MAC-protect responses to
+requests that are unprotected or whose invalid protection is accepted, and it sends error responses unprotected
+when rejecting requests before their protection has been verified.
 
 =head1 COPYRIGHT
 

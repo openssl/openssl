@@ -324,6 +324,17 @@ OpenSSL 4.2
 
    *Daiki Ueno and Clemens Lang*
 
+ * The CMP server no longer MAC-protects responses to requests that are
+   unprotected or whose invalid protection is accepted,
+   to avoid credential wear-out.
+   The CMP server now sends error responses unprotected when rejecting requests
+   before their protection has been verified, for instance due to missing or
+   invalid protection, to avoid DoS and credential wear-out.
+
+   This work was sponsored by Siemens AG.
+
+   *David von Oheimb*
+
  * Raised the minimum required Perl version from 5.10.0 to 5.26.0.  Perl
    5.26.x is the oldest Perl shipped as the system Perl on maintained
    platforms (RHEL 8, SLES 15, Ubuntu 18.04).
