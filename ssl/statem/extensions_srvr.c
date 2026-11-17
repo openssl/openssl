@@ -1365,6 +1365,27 @@ static SSL_TICKET_STATUS tls_get_stateful_ticket(SSL_CONNECTION *s, PACKET *tick
 }
 
 /*
+ * Look up the resumption PSK |identity| in the session cache or by decrypting
+ * it as a ticket.
+ */
+static SSL_TICKET_STATUS tls_get_psk_ticket(SSL_CONNECTION *s,
+    PACKET *identity, SSL_SESSION **sess)
+{
+    /*
+     * If we are using anti-replay protection then we behave as if
+     * SSL_OP_NO_TICKET is set - we are caching tickets anyway so there
+     * is no point in using full stateless tickets.
+     */
+    if ((s->options & SSL_OP_NO_TICKET) != 0
+        || (s->max_early_data > 0
+            && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0))
+        return tls_get_stateful_ticket(s, identity, sess);
+
+    return tls_decrypt_ticket(s, PACKET_data(identity),
+        PACKET_remaining(identity), NULL, 0, sess);
+}
+
+/*
  * No PSK in the ClientHello can be used. Returns 1 to continue with a full
  * handshake, or 0 after SSLfatal() when there is nothing to fall back to.
  */
@@ -1548,11 +1569,6 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             OSSL_TIME t, age, expire;
             int ret;
 
-            /*
-             * If we are using anti-replay protection then we behave as if
-             * SSL_OP_NO_TICKET is set - we are caching tickets anyway so there
-             * is no point in using full stateless tickets.
-             */
             if (anti_replay
                 && s->hello_retry_request == SSL_HRR_PENDING
                 && s->ext.anti_replay_session != NULL
@@ -1567,12 +1583,8 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
                 sess = s->ext.anti_replay_session;
                 s->ext.ticket_expected = 1;
                 ret = SSL_TICKET_SUCCESS;
-            } else if ((s->options & SSL_OP_NO_TICKET) != 0 || anti_replay) {
-                ret = tls_get_stateful_ticket(s, &identity, &sess);
             } else {
-                ret = tls_decrypt_ticket(s, PACKET_data(&identity),
-                    PACKET_remaining(&identity), NULL, 0,
-                    &sess);
+                ret = tls_get_psk_ticket(s, &identity, &sess);
             }
 
             if (ret == SSL_TICKET_EMPTY) {
