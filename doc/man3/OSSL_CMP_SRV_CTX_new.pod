@@ -177,6 +177,10 @@ focuses on the Lightweight CMP Profile (RFC 9483).
 Among other things, this implies that only commonly used CMP message types are supported
 and that each CMP message may not contain multiple certificate requests or responses.
 
+For central key generation, the server encrypts the returned private key
+using the certificate that protected the client's initial request.
+Encrypting the private key using a shared secret is not supported.
+
 So far, this server implementation is single-threaded and
 should not be called in parallel for any given B<OSSL_CMP_SRV_CTX> I<srv_ctx>.
 It can handle only one CMP transaction at a time (which, of course, is not a problem
