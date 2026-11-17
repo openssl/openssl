@@ -2506,6 +2506,7 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     s->hit = 0;
+    s->ext.cert_with_extern_psk = 0;
     /*
      * Reset here, not in an extension init callback: those do not run for
      * TLS 1.3-only extensions before the version is negotiated.
@@ -3352,6 +3353,7 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
         SSL_SESSION_free(s->session);
         s->session = NULL;
         s->hit = 0;
+        s->ext.cert_with_extern_psk = 0;
         s->ext.psk_deferred = 0;
 
         /*
