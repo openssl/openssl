@@ -6260,3 +6260,4 @@ ERR_HANDLE_new                          ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_debug                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_error                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_vset_error                   ?	4_2_0	EXIST::FUNCTION:
+X509_digest_sig_ex                      ?	4_2_0	EXIST::FUNCTION:
