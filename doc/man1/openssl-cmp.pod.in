@@ -1312,6 +1312,11 @@ WARNING: This setting leads to behavior violating RFC 9810.
 =item B<-accept_unprotected>
 
 Accept missing or invalid protection of requests.
+This option is ignored for the initial request of a transaction
+that asks for central key generation, i.e., such a request must be protected.
+If that request is not protected using a signature with a client certificate,
+for instance because it is MAC-protected, it is rejected
+because the server lacks a certificate for encrypting the generated key.
 
 =item B<-accept_unprot_err>
 

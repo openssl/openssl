@@ -473,7 +473,7 @@ static OSSL_CRMF_ENCRYPTEDKEY *enc_privkey(OSSL_CMP_CTX *ctx, const EVP_PKEY *pk
     STACK_OF(X509) *encryption_recips = sk_X509_new_reserve(NULL, 1);
 
     if (recip == NULL) { /* should be the client cert from its initial request */
-        ERR_raise(ERR_LIB_CMP, CMP_R_MISSING_REFERENCE_CERT);
+        ERR_raise(ERR_LIB_CMP, CMP_R_MISSING_ENCRYPTION_CERT);
         goto err;
     }
     if (encryption_recips == NULL

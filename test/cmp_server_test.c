@@ -17,6 +17,7 @@ typedef struct test_fixture {
     const char *test_case_name;
     int expected;
     int central_key_test;
+    int expect_unprotected_rejection;
     OSSL_CMP_SRV_CTX *srv_ctx;
     OSSL_CMP_MSG *req;
     EVP_PKEY *client_key, *kga_key, *central_key;
@@ -116,7 +117,7 @@ end:
     return cert;
 }
 
-static int prepare_central_keygen_request(CMP_SRV_TEST_FIXTURE *fixture)
+static int prepare_central_keygen_request(CMP_SRV_TEST_FIXTURE *fixture, int unprotected_send)
 {
     OSSL_CMP_CTX *client_ctx = NULL;
     OSSL_CRMF_MSG *crm;
@@ -149,6 +150,8 @@ static int prepare_central_keygen_request(CMP_SRV_TEST_FIXTURE *fixture)
     fixture->req->extraCerts = NULL;
 
     if (!TEST_ptr(client_ctx = OSSL_CMP_CTX_new(libctx, NULL))
+        || !TEST_true(OSSL_CMP_CTX_set_option(client_ctx,
+            OSSL_CMP_OPT_UNPROTECTED_SEND, unprotected_send))
         || !TEST_true(OSSL_CMP_CTX_set1_cert(client_ctx, fixture->client_cert))
         || !TEST_true(OSSL_CMP_CTX_set1_pkey(client_ctx, fixture->client_key))
         || !TEST_true(OSSL_CMP_CTX_set1_referenceValue(client_ctx,
@@ -164,13 +167,22 @@ end:
 }
 #endif
 
+static int check_error_rsp(const OSSL_CMP_MSG *rsp, int reason)
+{
+    OSSL_CMP_ERRORMSGCONTENT *errorContent;
+
+    return TEST_int_eq(OSSL_CMP_MSG_get_bodytype(rsp), OSSL_CMP_PKIBODY_ERROR)
+        && TEST_ptr(errorContent = rsp->body->value.error)
+        && TEST_int_eq(ASN1_INTEGER_get(errorContent->errorCode),
+            ERR_PACK(ERR_LIB_CMP, 0, reason));
+}
+
 static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
 {
     OSSL_CMP_SRV_CTX *ctx = fixture->srv_ctx;
     OSSL_CMP_CTX *client_ctx = NULL, *cmp_ctx;
     void *custom_ctx;
     OSSL_CMP_MSG *rsp = NULL;
-    OSSL_CMP_ERRORMSGCONTENT *errorContent;
     EVP_PKEY *central_key = NULL;
     int res = 0;
 
@@ -184,7 +196,8 @@ static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
         || !TEST_true(custom_ctx == fixture))
         goto end;
     if (!TEST_true(OSSL_CMP_SRV_CTX_set_send_unprotected_errors(ctx, 0))
-        || !TEST_true(OSSL_CMP_SRV_CTX_set_accept_unprotected(ctx, 0))
+        || !TEST_true(OSSL_CMP_SRV_CTX_set_accept_unprotected(ctx,
+            fixture->expect_unprotected_rejection))
         || !TEST_true(OSSL_CMP_SRV_CTX_set_accept_raverified(ctx, 1))
         || !TEST_true(OSSL_CMP_SRV_CTX_set_grant_implicit_confirm(ctx, 1)))
         goto end;
@@ -205,6 +218,10 @@ static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
 
     if (!TEST_ptr(rsp = OSSL_CMP_CTX_server_perform(client_ctx, fixture->req)))
         goto end;
+    if (fixture->expect_unprotected_rejection) {
+        res = check_error_rsp(rsp, CMP_R_MISSING_PROTECTION);
+        goto end;
+    }
     if (fixture->central_key_test) {
 #ifndef OPENSSL_NO_CMS
         OSSL_CMP_CERTRESPONSE *cert_resp;
@@ -237,12 +254,7 @@ static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
 #endif
     }
 
-    if (!TEST_int_eq(OSSL_CMP_MSG_get_bodytype(rsp), OSSL_CMP_PKIBODY_ERROR)
-        || !TEST_ptr(errorContent = rsp->body->value.error)
-        || !TEST_int_eq(ASN1_INTEGER_get(errorContent->errorCode),
-                ERR_PACK(ERR_LIB_CMP, 0, dummy_errorCode)))
-        goto end;
-    res = 1;
+    res = check_error_rsp(rsp, dummy_errorCode);
 
 end:
     OSSL_CMP_MSG_free(rsp);
@@ -269,9 +281,22 @@ static int test_central_key_encryption_uses_initial_client_cert(void)
         return TEST_skip("FIPS does not allow RSA key transport with PKCS#1 v1.5 padding");
     }
     fixture->central_key_test = 1;
-    if (!TEST_true(prepare_central_keygen_request(fixture))) {
+    if (!TEST_true(prepare_central_keygen_request(fixture, 0))) {
         tear_down(fixture);
-        fixture = NULL;
+        return 0;
+    }
+    EXECUTE_TEST(execute_test_handle_request, tear_down);
+    return result;
+}
+
+static int test_central_keygen_rejects_unprotected_request(void)
+{
+    SETUP_TEST_FIXTURE(CMP_SRV_TEST_FIXTURE, set_up);
+    fixture->central_key_test = 1;
+    fixture->expect_unprotected_rejection = 1;
+    if (!TEST_true(prepare_central_keygen_request(fixture, 1))) {
+        tear_down(fixture);
+        return 0;
     }
     EXECUTE_TEST(execute_test_handle_request, tear_down);
     return result;
@@ -330,6 +355,7 @@ int setup_tests(void)
     ADD_TEST(test_handle_request);
 #ifndef OPENSSL_NO_CMS
     ADD_TEST(test_central_key_encryption_uses_initial_client_cert);
+    ADD_TEST(test_central_keygen_rejects_unprotected_request);
 #endif
     return 1;
 }
