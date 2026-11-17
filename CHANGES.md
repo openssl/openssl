@@ -236,6 +236,10 @@ OpenSSL 4.2
 
  * Make sure that the CMP client certificate used for encrypting a
    centrally generated key is the certificate from the initial request.
+   The CMP server now requires that the initial request of a transaction
+   asking for central key generation is signature-protected using a client
+   certificate, even if `OSSL_CMP_SRV_CTX_set_accept_unprotected()` was used
+   to accept unprotected requests; otherwise, it rejects the request.
 
    This work was sponsored by Siemens AG.
 

@@ -160,7 +160,12 @@ OSSL_CMP_SRV_CTX_set_send_unprotected_errors() enables sending error messages
 and other forms of negative responses unprotected.
 
 OSSL_CMP_SRV_CTX_set_accept_unprotected() enables acceptance of requests
-without protection of with invalid protection.
+without protection or with invalid protection.
+This setting is ignored for the initial request of a transaction
+that asks for central key generation, i.e., such a request must be protected.
+If that request is not protected using a signature with a client certificate,
+for instance because it is MAC-protected, it is rejected with
+the error reason B<CMP_R_MISSING_ENCRYPTION_CERT>.
 
 OSSL_CMP_SRV_CTX_set_accept_raverified() enables acceptance of ir/cr/kur
 messages with POPO 'RAVerified'.

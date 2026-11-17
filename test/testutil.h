@@ -722,6 +722,20 @@ X509 *load_cert_pem(const char *file, OSSL_LIB_CTX *libctx);
 X509 *load_cert_der(const unsigned char *bytes, int len);
 STACK_OF(X509) *load_certs_pem(const char *file);
 X509_REQ *load_csr_der(const char *file, OSSL_LIB_CTX *libctx);
+/**
+ * @brief Create a v3 test cert valid for one day from now.
+ *
+ * @param libctx library context to use, or NULL for the default one
+ * @param pkey the public key to certify
+ * @param cn the subject common name
+ * @param issuer the issuer cert, or NULL to create a self-signed CA cert
+ * @param issuer_key the key to sign the cert with
+ * @param skid the Subject Key Identifier to add, or NULL for none
+ * @param eku_nid the extended key usage to add, or NID_undef for none
+ * @return the new cert, or NULL on error
+ */
+X509 *make_test_cert(OSSL_LIB_CTX *libctx, EVP_PKEY *pkey, const char *cn,
+    const X509 *issuer, EVP_PKEY *issuer_key, ASN1_OCTET_STRING *skid, int eku_nid);
 int test_asn1_string_to_time_t(const char *asn1_string, time_t *out_time_t);
 int compare_with_reference_file(BIO *membio, const char *reffile);
 
