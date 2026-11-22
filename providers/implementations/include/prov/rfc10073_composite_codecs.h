@@ -7,14 +7,14 @@
  * https://www.openssl.org/source/license.html
  */
 
-#ifndef PROV_ML_DSA_COMPOSITE_CODECS_H
-#define PROV_ML_DSA_COMPOSITE_CODECS_H
+#ifndef PROV_RFC10073_COMPOSITE_CODECS_H
+#define PROV_RFC10073_COMPOSITE_CODECS_H
 #pragma once
 
-#ifndef OPENSSL_NO_ML_DSA_COMPOSITE
+#ifndef OPENSSL_NO_RFC10073_COMPOSITE
 #include <openssl/bio.h>
 #include <openssl/e_os2.h>
-#include "prov/ml_dsa_composite.h"
+#include "prov/rfc10073_composite.h"
 #include "prov/provider_ctx.h"
 
 /**
@@ -24,7 +24,7 @@
  * frees with OPENSSL_free(); if NULL only the length is computed
  * @returns the length in bytes on success, 0 on error
  */
-__owur int ossl_ml_dsa_composite_i2d_pubkey(const ML_DSA_COMPOSITE_KEY *key,
+__owur int ossl_rfc10073_composite_i2d_pubkey(const RFC10073_COMPOSITE_KEY *key,
     unsigned char **out);
 
 /**
@@ -35,7 +35,7 @@ __owur int ossl_ml_dsa_composite_i2d_pubkey(const ML_DSA_COMPOSITE_KEY *key,
  * if NULL only the length is computed
  * @returns the length in bytes on success, 0 on error
  */
-__owur int ossl_ml_dsa_composite_i2d_prvkey(const ML_DSA_COMPOSITE_KEY *key,
+__owur int ossl_rfc10073_composite_i2d_prvkey(const RFC10073_COMPOSITE_KEY *key,
     unsigned char **out);
 
 /**
@@ -45,7 +45,7 @@ __owur int ossl_ml_dsa_composite_i2d_prvkey(const ML_DSA_COMPOSITE_KEY *key,
  * @param selection an OSSL_KEYMGMT_SELECT_* mask choosing what to print
  * @returns 1 on success, 0 on error
  */
-__owur int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KEY *key,
+__owur int ossl_rfc10073_composite_key_to_text(BIO *out, const RFC10073_COMPOSITE_KEY *key,
     int selection);
 
 /**
@@ -64,7 +64,7 @@ __owur int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KE
  * @param propq the property query string, may be NULL
  * @returns a newly allocated key, or NULL on failure
  */
-__owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned char *pk,
+__owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *pk,
     int pk_len,
     int ml_dsa_evp_type,
     const char *classic_alg,
@@ -88,7 +88,7 @@ __owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned cha
  * @param propq the property query string, may be NULL
  * @returns a newly allocated key, or NULL on failure
  */
-__owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_prvkey(const unsigned char *priv,
+__owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned char *priv,
     int priv_len,
     int ml_dsa_evp_type,
     const char *classic_alg,
@@ -97,5 +97,5 @@ __owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_prvkey(const unsigned cha
     PROV_CTX *provctx,
     const char *propq);
 
-#endif /* OPENSSL_NO_ML_DSA_COMPOSITE */
-#endif /* PROV_ML_DSA_COMPOSITE_CODECS_H */
+#endif /* OPENSSL_NO_RFC10073_COMPOSITE */
+#endif /* PROV_RFC10073_COMPOSITE_CODECS_H */

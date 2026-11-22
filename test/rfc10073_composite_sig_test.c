@@ -100,7 +100,7 @@ err:
 }
 
 /* Table of ml dsa composite algorithm names */
-static const char *ml_dsa_composite_alg_names[] = {
+static const char *rfc10073_composite_alg_names[] = {
     "ML-DSA-44-RSA2048-PSS-SHA256",
 #ifndef OPENSSL_NO_EC
     "ML-DSA-44-ECDSA-P256-SHA256",
@@ -108,19 +108,19 @@ static const char *ml_dsa_composite_alg_names[] = {
 #endif
     "ML-DSA-87-RSA4096-PSS-SHA512",
 };
-#define NUM_ML_DSA_COMPOSITE_ALGS (int)(sizeof(ml_dsa_composite_alg_names) / sizeof(ml_dsa_composite_alg_names[0]))
+#define NUM_RFC10073_COMPOSITE_ALGS (int)(sizeof(rfc10073_composite_alg_names) / sizeof(rfc10073_composite_alg_names[0]))
 
 static uint8_t test_msg[] = "OpenSSL ml dsa composite signature test message";
 
 /*
  * DRBG keygen + sign + verify for each of the algorithms in
- * ml_dsa_composite_alg_names.
- * Parameterised by tst_id (0..NUM_ML_DSA_COMPOSITE_ALGS - 1).
+ * rfc10073_composite_alg_names.
+ * Parameterised by tst_id (0..NUM_RFC10073_COMPOSITE_ALGS - 1).
  */
-static int ml_dsa_composite_drbg_sign_verify_test(int tst_id)
+static int rfc10073_composite_drbg_sign_verify_test(int tst_id)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    const char *alg = rfc10073_composite_alg_names[tst_id];
     EVP_PKEY *key = NULL;
 
     if (!TEST_ptr(key = do_gen_key(alg)))
@@ -140,13 +140,13 @@ err:
  * Two keys of different algorithms must return -1 (incompatible types).
  * Checks EVP_PKEY_eq() and EVP_PKEY_dup() round-trips.
  */
-static int ml_dsa_composite_keygen_drbg_test(void)
+static int rfc10073_composite_keygen_drbg_test(void)
 {
     int ret = 0;
     EVP_PKEY *k1 = NULL, *k2 = NULL, *k3 = NULL, *k1_dup = NULL;
 
-    if (!TEST_ptr(k1 = do_gen_key(ml_dsa_composite_alg_names[0]))
-        || !TEST_ptr(k2 = do_gen_key(ml_dsa_composite_alg_names[0]))
+    if (!TEST_ptr(k1 = do_gen_key(rfc10073_composite_alg_names[0]))
+        || !TEST_ptr(k2 = do_gen_key(rfc10073_composite_alg_names[0]))
         /* same algorithm, different keys */
         || !TEST_int_eq(EVP_PKEY_eq(k1, k2), 0)
         /* dup must produce an equal key */
@@ -155,7 +155,7 @@ static int ml_dsa_composite_keygen_drbg_test(void)
         goto err;
 
     /* every build has at least two algorithms, whichever family is enabled */
-    if (!TEST_ptr(k3 = do_gen_key(ml_dsa_composite_alg_names[1]))
+    if (!TEST_ptr(k3 = do_gen_key(rfc10073_composite_alg_names[1]))
         /* different algorithm must return -1 */
         || !TEST_int_eq(EVP_PKEY_eq(k1, k3), -1))
         goto err;
@@ -178,7 +178,7 @@ err:
  * different ml dsa composite algorithm (cross-algorithm mismatch).  Uses the
  * first two algorithms available in this build, which may differ in ML-DSA level.
  */
-static int ml_dsa_composite_cross_alg_mismatch_test(void)
+static int rfc10073_composite_cross_alg_mismatch_test(void)
 {
     int ret = 0;
     EVP_PKEY *key_a = NULL, *key_b = NULL;
@@ -186,8 +186,8 @@ static int ml_dsa_composite_cross_alg_mismatch_test(void)
     EVP_SIGNATURE *sig_a = NULL, *sig_b = NULL;
     uint8_t *sig = NULL;
     size_t sig_len = 0;
-    const char *alg_a = ml_dsa_composite_alg_names[0];
-    const char *alg_b = ml_dsa_composite_alg_names[1];
+    const char *alg_a = rfc10073_composite_alg_names[0];
+    const char *alg_b = rfc10073_composite_alg_names[1];
 
     if (!TEST_ptr(key_a = do_gen_key(alg_a))
         || !TEST_ptr(key_b = do_gen_key(alg_b))
@@ -230,10 +230,10 @@ err:
 /*
  * A tampered signature (single bit flip) must not verify.
  */
-static int ml_dsa_composite_tampered_sig_test(int tst_id)
+static int rfc10073_composite_tampered_sig_test(int tst_id)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    const char *alg = rfc10073_composite_alg_names[tst_id];
     EVP_PKEY *key = NULL;
     EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
     EVP_SIGNATURE *sig_alg = NULL;
@@ -300,7 +300,7 @@ static int encode_classic_component(EVP_PKEY *pkey, int selection,
  * component is not actually 4096 bits must be rejected: modulus-size
  * downgrade / algorithm-confusion must be caught by the keymgmt import path.
  */
-static int ml_dsa_composite_rsa_size_downgrade_test(void)
+static int rfc10073_composite_rsa_size_downgrade_test(void)
 {
     int ret = 0;
     const char *alg = "ML-DSA-87-RSA4096-PSS-SHA512";
@@ -380,7 +380,7 @@ err:
  * component is on a different curve (P-256, not P-384) must be rejected:
  * curve confusion / downgrade must be caught by the keymgmt import path.
  */
-static int ml_dsa_composite_ec_curve_downgrade_test(void)
+static int rfc10073_composite_ec_curve_downgrade_test(void)
 {
     int ret = 0;
     const char *alg = "ML-DSA-87-ECDSA-P384-SHA512";
@@ -443,7 +443,7 @@ err:
  * belongs to a different parameter set (ML-DSA-65 instead of ML-DSA-44) must
  * be rejected, even when the RSA component is valid for the algorithm.
  */
-static int ml_dsa_composite_mldsa_level_downgrade_test(void)
+static int rfc10073_composite_mldsa_level_downgrade_test(void)
 {
     int ret = 0;
     const char *alg = "ML-DSA-44-RSA2048-PSS-SHA256";
@@ -533,13 +533,13 @@ static long find_bytes(const unsigned char *hay, long hay_len,
 /*
  * A SubjectPublicKeyInfo whose BIT STRING has a non-zero "unused bits" byte
  * is invalid DER for key material.  The hand-rolled composite SPKI parser
- * (ml_dsa_composite_spki_bitstring_body()) must reject it rather than silently
+ * (rfc10073_composite_spki_bitstring_body()) must reject it rather than silently
  * accept it and shift the decoded key material by one byte.
  */
-static int ml_dsa_composite_spki_bad_unused_bits_test(void)
+static int rfc10073_composite_spki_bad_unused_bits_test(void)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[0];
+    const char *alg = rfc10073_composite_alg_names[0];
     EVP_PKEY *key = NULL, *decoded = NULL;
     OSSL_ENCODER_CTX *ectx = NULL;
     OSSL_DECODER_CTX *dctx = NULL;
@@ -617,10 +617,10 @@ err:
  * verify_message_update()/_final()) and via the one-shot API, to confirm
  * both paths agree.
  */
-static int ml_dsa_composite_streaming_sign_verify_test(int tst_id)
+static int rfc10073_composite_streaming_sign_verify_test(int tst_id)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    const char *alg = rfc10073_composite_alg_names[tst_id];
     EVP_PKEY *key = NULL;
     EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
     EVP_SIGNATURE *sig_alg = NULL;
@@ -674,10 +674,10 @@ err:
 /*
  * A tampered signature must not verify via the streaming API either.
  */
-static int ml_dsa_composite_streaming_tampered_sig_test(int tst_id)
+static int rfc10073_composite_streaming_tampered_sig_test(int tst_id)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    const char *alg = rfc10073_composite_alg_names[tst_id];
     EVP_PKEY *key = NULL;
     EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
     EVP_SIGNATURE *sig_alg = NULL;
@@ -718,23 +718,23 @@ err:
 }
 
 /* =========================================================================
- * Externally pre-computed PH(M) tests (OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH)
+ * Externally pre-computed PH(M) tests (OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH)
  * ========================================================================= */
 
 /*
  * A caller may compute PH(M) itself (e.g. on another machine) and hand it
  * to sign()/verify() in place of the raw message, by setting
- * OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH.  PH(M) uses SHA-256 for the
+ * OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH.  PH(M) uses SHA-256 for the
  * ML-DSA-44 variants and SHA-512 for the ML-DSA-87 variants.  This must produce
  * a signature
  * that verifies both via the same flag and via a normal, independently
  * computed PH(M); it must also be interchangeable with a signature made the
  * ordinary way (raw message, no flag).
  */
-static int ml_dsa_composite_external_prehash_test(int tst_id)
+static int rfc10073_composite_external_prehash_test(int tst_id)
 {
     int ret = 0;
-    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    const char *alg = rfc10073_composite_alg_names[tst_id];
     const char *ph_md = strncmp(alg, "ML-DSA-44", 9) == 0 ? "SHA-256" : "SHA-512";
     EVP_PKEY *key = NULL;
     EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
@@ -746,7 +746,7 @@ static int ml_dsa_composite_external_prehash_test(int tst_id)
     int have_prehash = 1;
     OSSL_PARAM params[2];
 
-    params[0] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH,
+    params[0] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH,
         &have_prehash);
     params[1] = OSSL_PARAM_construct_end();
 
@@ -843,25 +843,25 @@ int setup_tests(void)
         return 0;
 
     /* DRBG round-trips for all algorithms */
-    ADD_ALL_TESTS(ml_dsa_composite_drbg_sign_verify_test, NUM_ML_DSA_COMPOSITE_ALGS);
-    ADD_TEST(ml_dsa_composite_keygen_drbg_test);
+    ADD_ALL_TESTS(rfc10073_composite_drbg_sign_verify_test, NUM_RFC10073_COMPOSITE_ALGS);
+    ADD_TEST(rfc10073_composite_keygen_drbg_test);
 
     /* Negative tests */
-    ADD_TEST(ml_dsa_composite_cross_alg_mismatch_test);
-    ADD_ALL_TESTS(ml_dsa_composite_tampered_sig_test, NUM_ML_DSA_COMPOSITE_ALGS);
-    ADD_TEST(ml_dsa_composite_rsa_size_downgrade_test);
+    ADD_TEST(rfc10073_composite_cross_alg_mismatch_test);
+    ADD_ALL_TESTS(rfc10073_composite_tampered_sig_test, NUM_RFC10073_COMPOSITE_ALGS);
+    ADD_TEST(rfc10073_composite_rsa_size_downgrade_test);
 #ifndef OPENSSL_NO_EC
-    ADD_TEST(ml_dsa_composite_ec_curve_downgrade_test);
+    ADD_TEST(rfc10073_composite_ec_curve_downgrade_test);
 #endif
-    ADD_TEST(ml_dsa_composite_mldsa_level_downgrade_test);
-    ADD_TEST(ml_dsa_composite_spki_bad_unused_bits_test);
+    ADD_TEST(rfc10073_composite_mldsa_level_downgrade_test);
+    ADD_TEST(rfc10073_composite_spki_bad_unused_bits_test);
 
     /* Streaming (sign/verify_message_update) tests */
-    ADD_ALL_TESTS(ml_dsa_composite_streaming_sign_verify_test, NUM_ML_DSA_COMPOSITE_ALGS);
-    ADD_ALL_TESTS(ml_dsa_composite_streaming_tampered_sig_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(rfc10073_composite_streaming_sign_verify_test, NUM_RFC10073_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(rfc10073_composite_streaming_tampered_sig_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     /* Externally pre-computed PH(M) tests */
-    ADD_ALL_TESTS(ml_dsa_composite_external_prehash_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(rfc10073_composite_external_prehash_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     return 1;
 }
