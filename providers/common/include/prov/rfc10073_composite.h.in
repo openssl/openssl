@@ -9,19 +9,19 @@
  * https://www.openssl.org/source/license.html
  */
 
-#ifndef PROV_ML_DSA_COMPOSITE_H
-#define PROV_ML_DSA_COMPOSITE_H
+#ifndef PROV_RFC10073_COMPOSITE_H
+#define PROV_RFC10073_COMPOSITE_H
 
 #include "internal/der.h"
 #include "crypto/ml_dsa.h"
 #include "prov/provider_ctx.h"
 
-#define ML_DSA_COMPOSITE_PREFIX "436F6D706F73697465416C676F726974686D5369676E61747572657332303235"
+#define RFC10073_COMPOSITE_PREFIX "436F6D706F73697465416C676F726974686D5369676E61747572657332303235"
 
 /* Well known OIDs precompiled */
 /* clang-format off */
 {-
-    $OUT = oids_to_c::process_leaves('providers/common/der/ml_dsa_composite.asn1',
+    $OUT = oids_to_c::process_leaves('providers/common/der/rfc10073_composite.asn1',
                                      { dir => $config{sourcedir},
                                        filter => \&oids_to_c::filter_to_H });
 -}
@@ -30,7 +30,7 @@
 typedef struct {
     ML_DSA_KEY *ml_dsa_key;
     EVP_PKEY *classic_key;
-} ML_DSA_COMPOSITE_KEY;
+} RFC10073_COMPOSITE_KEY;
 
 typedef struct {
     OSSL_LIB_CTX *libctx;
@@ -53,18 +53,18 @@ typedef struct {
     /* CLASSIC */
     EVP_PKEY_CTX *classic_ctx;
 
-    ML_DSA_COMPOSITE_KEY *key;
+    RFC10073_COMPOSITE_KEY *key;
 
     /* sign vs verify, drives which ctx params (e.g. "signature") apply */
     int operation;
-    /* 1 if the caller supplies PH(M) directly via OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH */
+    /* 1 if the caller supplies PH(M) directly via OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH */
     int have_prehash;
     /* streaming digest for PH(M); lazily created on the first msg_update() */
     EVP_MD_CTX *prehash_ctx;
     /* signature to check against, set via "signature" for verify_message_final() */
     unsigned char *sig;
     size_t siglen;
-} PROV_ML_DSA_COMPOSITE_CTX;
+} PROV_RFC10073_COMPOSITE_CTX;
 
 /**
  * @brief Allocate an empty ML-DSA composite key of the given ML-DSA variant.
@@ -76,13 +76,13 @@ typedef struct {
  * @returns a newly allocated key, or NULL on failure or when the provider is
  * not running
  */
-ML_DSA_COMPOSITE_KEY *ossl_prov_ml_dsa_composite_new(PROV_CTX *ctx, const char *propq,
+RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const char *propq,
     int ml_dsa_evp_type);
 
 /**
  * @brief Free an ML-DSA composite key and both of its components.
  * @param key the key to free, may be NULL
  */
-void ossl_ml_dsa_composite_key_free(ML_DSA_COMPOSITE_KEY *key);
+void ossl_rfc10073_composite_key_free(RFC10073_COMPOSITE_KEY *key);
 
-#endif /* PROV_ML_DSA_COMPOSITE_H */
+#endif /* PROV_RFC10073_COMPOSITE_H */

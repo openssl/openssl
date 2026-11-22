@@ -13,14 +13,14 @@ use OpenSSL::Test qw(:DEFAULT srctop_dir bldtop_dir srctop_file);
 use OpenSSL::Test::Utils;
 
 BEGIN {
-    setup("test_ml_dsa_composite_sig");
+    setup("test_rfc10073_composite_sig");
 }
 
 use lib srctop_dir('Configurations');
 use lib bldtop_dir('.');
 
 plan skip_all => 'ML DSA Composite signatures are not supported in this build'
-    if disabled('ml-dsa-composite');
+    if disabled('rfc10073-composite');
 
 my $provconf = srctop_file("test", "fips-and-base.cnf");
 
@@ -28,7 +28,7 @@ my $provconf = srctop_file("test", "fips-and-base.cnf");
 plan tests => 2;
 
 # ─── C unit test binary ──────────────────────────────────────────────────────
-ok(run(test(["ml_dsa_composite_sig_test"])), "running ml_dsa_composite_sig_test");
+ok(run(test(["rfc10073_composite_sig_test"])), "running rfc10073_composite_sig_test");
 
 # ─── FIPS variant ────────────────────────────────────────────────────────────
 SKIP: {
@@ -36,6 +36,6 @@ SKIP: {
     # binary will fail to load them under a FIPS+base library context.
     skip "ML DSA Composite signatures are not available in the FIPS provider", 1;
 
-    ok(run(test(["ml_dsa_composite_sig_test", "-config", $provconf])),
-       "running ml_dsa_composite_sig_test with FIPS");
+    ok(run(test(["rfc10073_composite_sig_test", "-config", $provconf])),
+       "running rfc10073_composite_sig_test with FIPS");
 }

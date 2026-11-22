@@ -130,7 +130,7 @@ push @files, qw(
                 evppkey_ml_dsa_87_wycheproof_sign.txt
                 evppkey_ml_dsa_87_wycheproof_verify.txt
                ) unless $no_ml_dsa;
-my $no_ml_dsa_composite = disabled("ml-dsa-composite");
+my $no_rfc10073_composite = disabled("rfc10073-composite");
 push @files, qw(
                 evppkey_ml_kem_512_keygen.txt
                 evppkey_ml_kem_512_encap.txt
@@ -197,13 +197,13 @@ push @defltfiles, qw(evppkey_sm2.txt) unless $no_sm2;
 # ML DSA Composite algorithms are not in the FIPS provider — default provider only.
 # The data is split by classical algorithm; the ECDSA files are skipped in no-ec builds.
 push @defltfiles, qw(
-                      evppkey_ml_dsa_composite_keygen_rsa.txt
-                      evppkey_ml_dsa_composite_sigver_rsa.txt
-                     ) unless $no_ml_dsa_composite;
+                      evppkey_rfc10073_composite_keygen_rsa.txt
+                      evppkey_rfc10073_composite_sigver_rsa.txt
+                     ) unless $no_rfc10073_composite;
 push @defltfiles, qw(
-                      evppkey_ml_dsa_composite_keygen_ec.txt
-                      evppkey_ml_dsa_composite_sigver_ec.txt
-                     ) unless $no_ml_dsa_composite || $no_ec;
+                      evppkey_rfc10073_composite_keygen_ec.txt
+                      evppkey_rfc10073_composite_sigver_ec.txt
+                     ) unless $no_rfc10073_composite || $no_ec;
 push @defltfiles, qw(evpciph_aes_gcm_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_aes_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_ascon_aead128.txt) unless $no_ascon128;

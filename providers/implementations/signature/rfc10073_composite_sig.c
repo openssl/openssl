@@ -20,12 +20,12 @@
 #include "prov/implementations.h"
 #include "prov/provider_ctx.h"
 #include "prov/providercommon.h"
-#include "prov/ml_dsa_composite.h"
+#include "prov/rfc10073_composite.h"
 #include "prov/names.h"
 
-#define ml_dsa_composite_set_ctx_params_st ml_dsa_composite_verifymsg_set_ctx_params_st
-#define ml_dsa_composite_set_ctx_params_decoder ml_dsa_composite_verifymsg_set_ctx_params_decoder
-#include "providers/implementations/signature/ml_dsa_composite_sig.inc"
+#define rfc10073_composite_set_ctx_params_st rfc10073_composite_verifymsg_set_ctx_params_st
+#define rfc10073_composite_set_ctx_params_decoder rfc10073_composite_verifymsg_set_ctx_params_decoder
+#include "providers/implementations/signature/rfc10073_composite_sig.inc"
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/rand.h>
@@ -35,23 +35,23 @@
  * Byte encoding of the ASCII string "CompositeAlgorithmSignatures2025":
  *   436F6D706F73697465416C676F726974686D5369676E61747572657332303235
  */
-static const uint8_t ml_dsa_composite_sig_prefix[32] = {
+static const uint8_t rfc10073_composite_sig_prefix[32] = {
     0x43, 0x6F, 0x6D, 0x70, 0x6F, 0x73, 0x69, 0x74, /* Composit */ // codespell:ignore
     0x65, 0x41, 0x6C, 0x67, 0x6F, 0x72, 0x69, 0x74, /* eAlgorit */
     0x68, 0x6D, 0x53, 0x69, 0x67, 0x6E, 0x61, 0x74, /* hmSignat */
     0x75, 0x72, 0x65, 0x73, 0x32, 0x30, 0x32, 0x35 /* ures2025 */
 };
 
-static OSSL_FUNC_signature_sign_fn ml_dsa_composite_sign;
+static OSSL_FUNC_signature_sign_fn rfc10073_composite_sign;
 
-static void *ml_dsa_composite_newctx(void *provctx, int evp_type, const char *propq)
+static void *rfc10073_composite_newctx(void *provctx, int evp_type, const char *propq)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx;
 
     if (!ossl_prov_is_running())
         return NULL;
 
-    ctx = OPENSSL_zalloc(sizeof(PROV_ML_DSA_COMPOSITE_CTX));
+    ctx = OPENSSL_zalloc(sizeof(PROV_RFC10073_COMPOSITE_CTX));
     if (ctx == NULL)
         return NULL;
 
@@ -60,9 +60,9 @@ static void *ml_dsa_composite_newctx(void *provctx, int evp_type, const char *pr
 }
 
 typedef enum {
-    ML_DSA_COMPOSITE_CLASSIC_RSA_PSS,
-    ML_DSA_COMPOSITE_CLASSIC_ECDSA
-} ML_DSA_COMPOSITE_CLASSIC_TYPE;
+    RFC10073_COMPOSITE_CLASSIC_RSA_PSS,
+    RFC10073_COMPOSITE_CLASSIC_ECDSA
+} RFC10073_COMPOSITE_CLASSIC_TYPE;
 
 typedef struct {
     const char *name;
@@ -74,9 +74,9 @@ typedef struct {
     const char *classic_hash; /* hash for traditional component signing (may differ
                                * from prehash_alg per RFC 10073 §6);
                                * NULL for EdDSA (no digest arg needed) */
-    ML_DSA_COMPOSITE_CLASSIC_TYPE classic_type;
+    RFC10073_COMPOSITE_CLASSIC_TYPE classic_type;
     int pss_salt_len; /* RSA-PSS only; 0 otherwise; MGF1 uses classic_hash */
-} ML_DSA_COMPOSITE_ALG_INFO;
+} RFC10073_COMPOSITE_ALG_INFO;
 
 /*
  * prehash_alg: hash used for the composite PH(M) step.
@@ -84,44 +84,44 @@ typedef struct {
  *               which may differ from prehash_alg per RFC 10073 §6;
  *               NULL for EdDSA variants (no digest argument).
  */
-static const ML_DSA_COMPOSITE_ALG_INFO ml_dsa_composite_alg_table[] = {
+static const RFC10073_COMPOSITE_ALG_INFO rfc10073_composite_alg_table[] = {
     /* name,  label,  oid, oid_sz,  prehash, phlen, classic_hash,
        classic_type, pss_salt_len */
     { "ML-DSA-44-RSA2048-PSS-SHA256",
         "COMPSIG-MLDSA44-RSA2048-PSS-SHA256",
         ossl_der_oid_id_mldsa44_rsa2048_pss_sha256,
         DER_OID_SZ_id_mldsa44_rsa2048_pss_sha256,
-        "SHA-256", 32, "SHA-256", ML_DSA_COMPOSITE_CLASSIC_RSA_PSS, 32 },
+        "SHA-256", 32, "SHA-256", RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 32 },
 #ifndef OPENSSL_NO_EC
     { "ML-DSA-44-ECDSA-P256-SHA256",
         "COMPSIG-MLDSA44-ECDSA-P256-SHA256",
         ossl_der_oid_id_mldsa44_ecdsa_p256_sha256,
         DER_OID_SZ_id_mldsa44_ecdsa_p256_sha256,
-        "SHA-256", 32, "SHA-256", ML_DSA_COMPOSITE_CLASSIC_ECDSA, 0 },
+        "SHA-256", 32, "SHA-256", RFC10073_COMPOSITE_CLASSIC_ECDSA, 0 },
     { "ML-DSA-87-ECDSA-P384-SHA512", /* ecdsa-with-SHA384 */
         "COMPSIG-MLDSA87-ECDSA-P384-SHA512",
         ossl_der_oid_id_mldsa87_ecdsa_p384_sha512,
         DER_OID_SZ_id_mldsa87_ecdsa_p384_sha512,
-        "SHA-512", 64, "SHA-384", ML_DSA_COMPOSITE_CLASSIC_ECDSA, 0 },
+        "SHA-512", 64, "SHA-384", RFC10073_COMPOSITE_CLASSIC_ECDSA, 0 },
 #endif
     { "ML-DSA-87-RSA4096-PSS-SHA512",
         "COMPSIG-MLDSA87-RSA4096-PSS-SHA512",
         ossl_der_oid_id_mldsa87_rsa4096_pss_sha512,
         DER_OID_SZ_id_mldsa87_rsa4096_pss_sha512,
-        "SHA-512", 64, "SHA-384", ML_DSA_COMPOSITE_CLASSIC_RSA_PSS, 48 },
+        "SHA-512", 64, "SHA-384", RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 48 },
 };
-#define ML_DSA_COMPOSITE_NUM_ALGS \
-    (sizeof(ml_dsa_composite_alg_table) / sizeof(ml_dsa_composite_alg_table[0]))
+#define RFC10073_COMPOSITE_NUM_ALGS \
+    (sizeof(rfc10073_composite_alg_table) / sizeof(rfc10073_composite_alg_table[0]))
 
-static const ML_DSA_COMPOSITE_ALG_INFO *ml_dsa_composite_find_alg_info(const char *name)
+static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_find_alg_info(const char *name)
 {
     size_t i;
 
     if (name == NULL)
         return NULL;
-    for (i = 0; i < ML_DSA_COMPOSITE_NUM_ALGS; i++) {
-        if (OPENSSL_strcasecmp(name, ml_dsa_composite_alg_table[i].name) == 0)
-            return &ml_dsa_composite_alg_table[i];
+    for (i = 0; i < RFC10073_COMPOSITE_NUM_ALGS; i++) {
+        if (OPENSSL_strcasecmp(name, rfc10073_composite_alg_table[i].name) == 0)
+            return &rfc10073_composite_alg_table[i];
     }
     return NULL;
 }
@@ -130,8 +130,8 @@ static const ML_DSA_COMPOSITE_ALG_INFO *ml_dsa_composite_find_alg_info(const cha
  * Compute PH(M) for M' construction.  Handles both regular digests and the
  * SHAKE256 XOF used by ML-DSA-87-Ed448-SHAKE256.
  */
-static int ml_dsa_composite_compute_prehash(OSSL_LIB_CTX *libctx,
-    const ML_DSA_COMPOSITE_ALG_INFO *info,
+static int rfc10073_composite_compute_prehash(OSSL_LIB_CTX *libctx,
+    const RFC10073_COMPOSITE_ALG_INFO *info,
     const uint8_t *msg, size_t msg_len,
     uint8_t *out)
 {
@@ -143,8 +143,8 @@ static int ml_dsa_composite_compute_prehash(OSSL_LIB_CTX *libctx,
  * newly allocated buffer, per RFC 10073 §2.2.
  * Caller must OPENSSL_free() (or OPENSSL_clear_free()) the result.
  */
-static uint8_t *ml_dsa_composite_build_mprime(PROV_ML_DSA_COMPOSITE_CTX *ctx,
-    const ML_DSA_COMPOSITE_ALG_INFO *info,
+static uint8_t *rfc10073_composite_build_mprime(PROV_RFC10073_COMPOSITE_CTX *ctx,
+    const RFC10073_COMPOSITE_ALG_INFO *info,
     const uint8_t *ph, size_t ph_len,
     size_t *tbs_len)
 {
@@ -160,7 +160,7 @@ static uint8_t *ml_dsa_composite_build_mprime(PROV_ML_DSA_COMPOSITE_CTX *ctx,
         return NULL;
 
     offset = 0;
-    memcpy(tbs + offset, ml_dsa_composite_sig_prefix, 32);
+    memcpy(tbs + offset, rfc10073_composite_sig_prefix, 32);
     offset += 32;
     memcpy(tbs + offset, info->label, strlen(info->label));
     offset += strlen(info->label);
@@ -176,8 +176,8 @@ static uint8_t *ml_dsa_composite_build_mprime(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 /*
  * Sign tbs/tbs_len with the traditional (non-ML-DSA) component key.
  */
-static int ml_dsa_composite_classic_sign(PROV_ML_DSA_COMPOSITE_CTX *ctx,
-    const ML_DSA_COMPOSITE_ALG_INFO *info,
+static int rfc10073_composite_classic_sign(PROV_RFC10073_COMPOSITE_CTX *ctx,
+    const RFC10073_COMPOSITE_ALG_INFO *info,
     const uint8_t *tbs, size_t tbs_len,
     uint8_t *sig, size_t *siglen)
 {
@@ -190,7 +190,7 @@ static int ml_dsa_composite_classic_sign(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 
     switch (info->classic_type) {
 #ifndef OPENSSL_NO_EC
-    case ML_DSA_COMPOSITE_CLASSIC_ECDSA:
+    case RFC10073_COMPOSITE_CLASSIC_ECDSA:
         if (!EVP_DigestSignInit_ex(md_ctx, NULL, info->classic_hash,
                 ctx->libctx, NULL,
                 ctx->key->classic_key, NULL))
@@ -198,7 +198,7 @@ static int ml_dsa_composite_classic_sign(PROV_ML_DSA_COMPOSITE_CTX *ctx,
         break;
 #endif
 
-    case ML_DSA_COMPOSITE_CLASSIC_RSA_PSS:
+    case RFC10073_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestSignInit_ex(md_ctx, &pctx, info->classic_hash,
                 ctx->libctx, NULL,
                 ctx->key->classic_key, NULL))
@@ -227,11 +227,11 @@ err:
  * Shared core of signing: given an already-computed PH(M) — whether from
  * hashing the whole message in one shot, from the streaming msg_update()/
  * msg_final() path, or supplied directly by the caller via
- * OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH — build M' and produce the
+ * OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH — build M' and produce the
  * composite signature (ML-DSA component || classic component).
  */
-static int ml_dsa_composite_sign_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
-    const ML_DSA_COMPOSITE_ALG_INFO *info,
+static int rfc10073_composite_sign_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
+    const RFC10073_COMPOSITE_ALG_INFO *info,
     uint8_t *sig, size_t *siglen, size_t sigsize,
     const uint8_t *ph, size_t ph_len)
 {
@@ -253,7 +253,7 @@ static int ml_dsa_composite_sign_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
         return 1;
     }
 
-    tbs = ml_dsa_composite_build_mprime(ctx, info, ph, ph_len, &tbs_len);
+    tbs = rfc10073_composite_build_mprime(ctx, info, ph, ph_len, &tbs_len);
     if (tbs == NULL)
         goto err;
 
@@ -275,7 +275,7 @@ static int ml_dsa_composite_sign_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 
     /* Traditional component: sign M' with the classic key */
     classic_siglen = sigsize - ml_dsa_siglen;
-    if (!ml_dsa_composite_classic_sign(ctx, info, tbs, tbs_len,
+    if (!rfc10073_composite_classic_sign(ctx, info, tbs, tbs_len,
             sig + ml_dsa_siglen, &classic_siglen))
         goto err;
 
@@ -288,11 +288,11 @@ err:
     return ret;
 }
 
-static int ml_dsa_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_t sigsize,
+static int rfc10073_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_t sigsize,
     const uint8_t *msg, size_t msg_len)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
     uint8_t prehash[64]; /* max prehash output size */
     const uint8_t *ph = NULL;
     size_t ph_len = 0;
@@ -303,7 +303,7 @@ static int ml_dsa_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_
     if (ctx->key == NULL || ctx->alg == NULL)
         return 0;
 
-    info = ml_dsa_composite_find_alg_info(ctx->alg);
+    info = rfc10073_composite_find_alg_info(ctx->alg);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
@@ -315,19 +315,19 @@ static int ml_dsa_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_
             ph = msg;
             ph_len = msg_len;
         } else {
-            if (!ml_dsa_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+            if (!rfc10073_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
                 return 0;
             ph = prehash;
             ph_len = info->prehash_len;
         }
     }
 
-    return ml_dsa_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
+    return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
 }
 
-static void ml_dsa_composite_freectx(void *vctx)
+static void rfc10073_composite_freectx(void *vctx)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
     EVP_MD_CTX_free(ctx->prehash_ctx);
     OPENSSL_free(ctx->sig);
@@ -335,10 +335,10 @@ static void ml_dsa_composite_freectx(void *vctx)
     OPENSSL_free(ctx);
 }
 
-static void *ml_dsa_composite_dupctx(void *vctx)
+static void *rfc10073_composite_dupctx(void *vctx)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *src = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    PROV_ML_DSA_COMPOSITE_CTX *dst;
+    PROV_RFC10073_COMPOSITE_CTX *src = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *dst;
 
     dst = OPENSSL_memdup(src, sizeof(*src));
     if (dst == NULL)
@@ -367,20 +367,20 @@ err:
     return NULL;
 }
 
-static int ml_dsa_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[]);
+static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[]);
 
-static int ml_dsa_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM params[])
+static int rfc10073_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
 
     if (ctx == NULL || vkey == NULL)
         return 0;
 
-    ctx->key = (ML_DSA_COMPOSITE_KEY *)vkey;
+    ctx->key = (RFC10073_COMPOSITE_KEY *)vkey;
     ctx->operation = EVP_PKEY_OP_SIGN;
 
-    info = ml_dsa_composite_find_alg_info(ctx->alg);
+    info = rfc10073_composite_find_alg_info(ctx->alg);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
@@ -391,21 +391,21 @@ static int ml_dsa_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM p
     ctx->prehash_alg = info->prehash_alg;
     ctx->prehash_len = info->prehash_len;
 
-    return ml_dsa_composite_set_ctx_params(ctx, params);
+    return rfc10073_composite_set_ctx_params(ctx, params);
 }
 
-static int ml_dsa_composite_verify_init(void *vctx, void *vkey, const OSSL_PARAM params[])
+static int rfc10073_composite_verify_init(void *vctx, void *vkey, const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
 
     if (ctx == NULL || vkey == NULL)
         return 0;
 
-    ctx->key = (ML_DSA_COMPOSITE_KEY *)vkey;
+    ctx->key = (RFC10073_COMPOSITE_KEY *)vkey;
     ctx->operation = EVP_PKEY_OP_VERIFY;
 
-    info = ml_dsa_composite_find_alg_info(ctx->alg);
+    info = rfc10073_composite_find_alg_info(ctx->alg);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
@@ -416,15 +416,15 @@ static int ml_dsa_composite_verify_init(void *vctx, void *vkey, const OSSL_PARAM
     ctx->prehash_alg = info->prehash_alg;
     ctx->prehash_len = info->prehash_len;
 
-    return ml_dsa_composite_set_ctx_params(ctx, params);
+    return rfc10073_composite_set_ctx_params(ctx, params);
 }
 
 /*
- * Shared core of verification: mirrors ml_dsa_composite_sign_ph(), taking an
+ * Shared core of verification: mirrors rfc10073_composite_sign_ph(), taking an
  * already-computed PH(M) from any of the same three sources.
  */
-static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
-    const ML_DSA_COMPOSITE_ALG_INFO *info,
+static int rfc10073_composite_verify_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
+    const RFC10073_COMPOSITE_ALG_INFO *info,
     const uint8_t *sig, size_t siglen,
     const uint8_t *ph, size_t ph_len)
 {
@@ -441,7 +441,7 @@ static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
         return 0;
     }
 
-    tbs = ml_dsa_composite_build_mprime(ctx, info, ph, ph_len, &tbs_len);
+    tbs = rfc10073_composite_build_mprime(ctx, info, ph, ph_len, &tbs_len);
     if (tbs == NULL)
         goto err;
 
@@ -459,7 +459,7 @@ static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 
     switch (info->classic_type) {
 #ifndef OPENSSL_NO_EC
-    case ML_DSA_COMPOSITE_CLASSIC_ECDSA:
+    case RFC10073_COMPOSITE_CLASSIC_ECDSA:
         if (!EVP_DigestVerifyInit_ex(md_ctx, NULL, info->classic_hash,
                 ctx->libctx, NULL,
                 ctx->key->classic_key, NULL))
@@ -467,7 +467,7 @@ static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
         break;
 #endif
 
-    case ML_DSA_COMPOSITE_CLASSIC_RSA_PSS:
+    case RFC10073_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestVerifyInit_ex(md_ctx, &pctx, info->classic_hash,
                 ctx->libctx, NULL,
                 ctx->key->classic_key, NULL))
@@ -497,11 +497,11 @@ err:
     return ret;
 }
 
-static int ml_dsa_composite_verify(void *vctx, const uint8_t *sig, size_t siglen,
+static int rfc10073_composite_verify(void *vctx, const uint8_t *sig, size_t siglen,
     const uint8_t *msg, size_t msg_len)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
     uint8_t prehash[64]; /* max prehash output size */
     const uint8_t *ph;
     size_t ph_len;
@@ -512,7 +512,7 @@ static int ml_dsa_composite_verify(void *vctx, const uint8_t *sig, size_t siglen
     if (ctx->key == NULL || ctx->alg == NULL || sig == NULL || msg == NULL)
         return 0;
 
-    info = ml_dsa_composite_find_alg_info(ctx->alg);
+    info = rfc10073_composite_find_alg_info(ctx->alg);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
@@ -523,20 +523,20 @@ static int ml_dsa_composite_verify(void *vctx, const uint8_t *sig, size_t siglen
         ph = msg;
         ph_len = msg_len;
     } else {
-        if (!ml_dsa_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+        if (!rfc10073_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
             return 0;
         ph = prehash;
         ph_len = info->prehash_len;
     }
 
-    return ml_dsa_composite_verify_ph(ctx, info, sig, siglen, ph, ph_len);
+    return rfc10073_composite_verify_ph(ctx, info, sig, siglen, ph, ph_len);
 }
 
-static const ML_DSA_COMPOSITE_ALG_INFO *ml_dsa_composite_ctx_alg_info(PROV_ML_DSA_COMPOSITE_CTX *ctx)
+static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_ctx_alg_info(PROV_RFC10073_COMPOSITE_CTX *ctx)
 {
     if (ctx == NULL || ctx->alg == NULL)
         return NULL;
-    return ml_dsa_composite_find_alg_info(ctx->alg);
+    return rfc10073_composite_find_alg_info(ctx->alg);
 }
 
 /*
@@ -545,15 +545,15 @@ static const ML_DSA_COMPOSITE_ALG_INFO *ml_dsa_composite_ctx_alg_info(PROV_ML_DS
  * *_MESSAGE_INIT() functions so that *_MESSAGE_FINAL() can hash an empty
  * message even if *_MESSAGE_UPDATE() is never called.
  */
-static int ml_dsa_composite_start_prehash(PROV_ML_DSA_COMPOSITE_CTX *ctx)
+static int rfc10073_composite_start_prehash(PROV_RFC10073_COMPOSITE_CTX *ctx)
 {
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
     EVP_MD *md;
 
     if (ctx->prehash_ctx != NULL)
         return 1;
 
-    info = ml_dsa_composite_ctx_alg_info(ctx);
+    info = rfc10073_composite_ctx_alg_info(ctx);
     if (info == NULL)
         return 0;
 
@@ -572,49 +572,49 @@ static int ml_dsa_composite_start_prehash(PROV_ML_DSA_COMPOSITE_CTX *ctx)
     return 1;
 }
 
-static int ml_dsa_composite_signverify_msg_update(void *vctx,
+static int rfc10073_composite_signverify_msg_update(void *vctx,
     const unsigned char *data,
     size_t datalen)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
     if (ctx == NULL || !ossl_prov_is_running())
         return 0;
 
-    if (!ml_dsa_composite_start_prehash(ctx))
+    if (!rfc10073_composite_start_prehash(ctx))
         return 0;
 
     return EVP_DigestUpdate(ctx->prehash_ctx, data, datalen);
 }
 
-static int ml_dsa_composite_sign_msg_init(void *vctx, void *vkey,
+static int rfc10073_composite_sign_msg_init(void *vctx, void *vkey,
     const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
-    return ml_dsa_composite_sign_init(vctx, vkey, params)
-        && ml_dsa_composite_start_prehash(ctx);
+    return rfc10073_composite_sign_init(vctx, vkey, params)
+        && rfc10073_composite_start_prehash(ctx);
 }
 
-static int ml_dsa_composite_sign_msg_final(void *vctx, unsigned char *sig,
+static int rfc10073_composite_sign_msg_final(void *vctx, unsigned char *sig,
     size_t *siglen, size_t sigsize)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
     uint8_t ph[64];
     unsigned int ph_len;
 
     if (ctx == NULL || !ossl_prov_is_running())
         return 0;
 
-    info = ml_dsa_composite_ctx_alg_info(ctx);
+    info = rfc10073_composite_ctx_alg_info(ctx);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
     }
 
     if (sig == NULL)
-        return ml_dsa_composite_sign_ph(ctx, info, sig, siglen, sigsize, NULL, 0);
+        return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, NULL, 0);
 
     if (ctx->prehash_ctx == NULL)
         return 0; /* msg_init() was never called */
@@ -624,27 +624,27 @@ static int ml_dsa_composite_sign_msg_final(void *vctx, unsigned char *sig,
     EVP_MD_CTX_free(ctx->prehash_ctx);
     ctx->prehash_ctx = NULL;
 
-    return ml_dsa_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
+    return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
 }
 
-static int ml_dsa_composite_verify_msg_init(void *vctx, void *vkey,
+static int rfc10073_composite_verify_msg_init(void *vctx, void *vkey,
     const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
-    return ml_dsa_composite_verify_init(vctx, vkey, params)
-        && ml_dsa_composite_start_prehash(ctx);
+    return rfc10073_composite_verify_init(vctx, vkey, params)
+        && rfc10073_composite_start_prehash(ctx);
 }
 
 /*
  * Per provider-signature.pod, the signature to check is supplied out of
- * band via OSSL_SIGNATURE_PARAM_SIGNATURE (see ml_dsa_composite_set_ctx_params()),
+ * band via OSSL_SIGNATURE_PARAM_SIGNATURE (see rfc10073_composite_set_ctx_params()),
  * not as an argument here.
  */
-static int ml_dsa_composite_verify_msg_final(void *vctx)
+static int rfc10073_composite_verify_msg_final(void *vctx)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    const RFC10073_COMPOSITE_ALG_INFO *info;
     uint8_t ph[64];
     unsigned int ph_len;
 
@@ -654,7 +654,7 @@ static int ml_dsa_composite_verify_msg_final(void *vctx)
     if (ctx->sig == NULL || ctx->prehash_ctx == NULL)
         return 0; /* msg_init() was never called, or no signature was set */
 
-    info = ml_dsa_composite_ctx_alg_info(ctx);
+    info = rfc10073_composite_ctx_alg_info(ctx);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
@@ -665,15 +665,15 @@ static int ml_dsa_composite_verify_msg_final(void *vctx)
     EVP_MD_CTX_free(ctx->prehash_ctx);
     ctx->prehash_ctx = NULL;
 
-    return ml_dsa_composite_verify_ph(ctx, info, ctx->sig, ctx->siglen, ph, ph_len);
+    return rfc10073_composite_verify_ph(ctx, info, ctx->sig, ctx->siglen, ph, ph_len);
 }
 
-static int ml_dsa_composite_get_ctx_params(void *vctx, OSSL_PARAM params[])
+static int rfc10073_composite_get_ctx_params(void *vctx, OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    struct ml_dsa_composite_get_ctx_params_st p;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    struct rfc10073_composite_get_ctx_params_st p;
 
-    if (ctx == NULL || !ml_dsa_composite_get_ctx_params_decoder(params, &p))
+    if (ctx == NULL || !rfc10073_composite_get_ctx_params_decoder(params, &p))
         return 0;
 
     if (p.id != NULL) {
@@ -707,17 +707,17 @@ static int ml_dsa_composite_get_ctx_params(void *vctx, OSSL_PARAM params[])
     return 1;
 }
 
-static const OSSL_PARAM *ml_dsa_composite_gettable_ctx_params(void *vctx, void *provctx)
+static const OSSL_PARAM *rfc10073_composite_gettable_ctx_params(void *vctx, void *provctx)
 {
-    return ml_dsa_composite_get_ctx_params_list;
+    return rfc10073_composite_get_ctx_params_list;
 }
 
-static int ml_dsa_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[])
+static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    struct ml_dsa_composite_verifymsg_set_ctx_params_st p;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+    struct rfc10073_composite_verifymsg_set_ctx_params_st p;
 
-    if (ctx == NULL || !ml_dsa_composite_verifymsg_set_ctx_params_decoder(params, &p))
+    if (ctx == NULL || !rfc10073_composite_verifymsg_set_ctx_params_decoder(params, &p))
         return 0;
 
     if (p.ctx != NULL) {
@@ -758,16 +758,16 @@ static int ml_dsa_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[]
     return 1;
 }
 
-static const OSSL_PARAM *ml_dsa_composite_settable_ctx_params(void *vctx, void *provctx)
+static const OSSL_PARAM *rfc10073_composite_settable_ctx_params(void *vctx, void *provctx)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
     if (ctx != NULL && ctx->operation == EVP_PKEY_OP_VERIFY)
-        return ml_dsa_composite_verifymsg_set_ctx_params_list;
-    return ml_dsa_composite_set_ctx_params_list;
+        return rfc10073_composite_verifymsg_set_ctx_params_list;
+    return rfc10073_composite_set_ctx_params_list;
 }
 
-static int ml_dsa_composite_digest_signverify_init(void *vctx, const char *mdname,
+static int rfc10073_composite_digest_signverify_init(void *vctx, const char *mdname,
     void *vkey,
     const OSSL_PARAM params[])
 {
@@ -777,88 +777,88 @@ static int ml_dsa_composite_digest_signverify_init(void *vctx, const char *mdnam
             "signature operations");
         return 0;
     }
-    return ml_dsa_composite_sign_init(vctx, vkey, params);
+    return rfc10073_composite_sign_init(vctx, vkey, params);
 }
 
-static int ml_dsa_composite_digest_sign(void *vctx, uint8_t *sig, size_t *siglen,
+static int rfc10073_composite_digest_sign(void *vctx, uint8_t *sig, size_t *siglen,
     size_t sigsize, const uint8_t *tbs,
     size_t tbslen)
 {
-    return ml_dsa_composite_sign(vctx, sig, siglen, sigsize, tbs, tbslen);
+    return rfc10073_composite_sign(vctx, sig, siglen, sigsize, tbs, tbslen);
 }
 
-static int ml_dsa_composite_digest_verify(void *vctx, const uint8_t *sig,
+static int rfc10073_composite_digest_verify(void *vctx, const uint8_t *sig,
     size_t siglen, const uint8_t *tbs,
     size_t tbslen)
 {
-    return ml_dsa_composite_verify(vctx, sig, siglen, tbs, tbslen);
+    return rfc10073_composite_verify(vctx, sig, siglen, tbs, tbslen);
 }
 
 /*
  * Per-algorithm newctx functions and dispatch tables.
  * The alg string is stored in the context for domain separator selection.
  */
-#define MAKE_ML_DSA_COMPOSITE_FUNCTIONS(name, namestr)                               \
-    static void *ml_dsa_composite_##name##_newctx(void *provctx, const char *propq)  \
-    {                                                                                \
-        PROV_ML_DSA_COMPOSITE_CTX *ctx = ml_dsa_composite_newctx(provctx, 0, propq); \
-        if (ctx != NULL)                                                             \
-            ctx->alg = namestr;                                                      \
-        return ctx;                                                                  \
-    }                                                                                \
-    const OSSL_DISPATCH ossl_##name##_signature_functions[] = {                      \
-        { OSSL_FUNC_SIGNATURE_NEWCTX,                                                \
-            (void (*)(void))ml_dsa_composite_##name##_newctx },                      \
-        { OSSL_FUNC_SIGNATURE_FREECTX,                                               \
-            (void (*)(void))ml_dsa_composite_freectx },                              \
-        { OSSL_FUNC_SIGNATURE_DUPCTX,                                                \
-            (void (*)(void))ml_dsa_composite_dupctx },                               \
-        { OSSL_FUNC_SIGNATURE_SIGN_INIT,                                             \
-            (void (*)(void))ml_dsa_composite_sign_init },                            \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT,                                     \
-            (void (*)(void))ml_dsa_composite_sign_msg_init },                        \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,                                   \
-            (void (*)(void))ml_dsa_composite_signverify_msg_update },                \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL,                                    \
-            (void (*)(void))ml_dsa_composite_sign_msg_final },                       \
-        { OSSL_FUNC_SIGNATURE_SIGN,                                                  \
-            (void (*)(void))ml_dsa_composite_sign },                                 \
-        { OSSL_FUNC_SIGNATURE_VERIFY_INIT,                                           \
-            (void (*)(void))ml_dsa_composite_verify_init },                          \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT,                                   \
-            (void (*)(void))ml_dsa_composite_verify_msg_init },                      \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,                                 \
-            (void (*)(void))ml_dsa_composite_signverify_msg_update },                \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL,                                  \
-            (void (*)(void))ml_dsa_composite_verify_msg_final },                     \
-        { OSSL_FUNC_SIGNATURE_VERIFY,                                                \
-            (void (*)(void))ml_dsa_composite_verify },                               \
-        { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT,                                      \
-            (void (*)(void))ml_dsa_composite_digest_signverify_init },               \
-        { OSSL_FUNC_SIGNATURE_DIGEST_SIGN,                                           \
-            (void (*)(void))ml_dsa_composite_digest_sign },                          \
-        { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT,                                    \
-            (void (*)(void))ml_dsa_composite_digest_signverify_init },               \
-        { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY,                                         \
-            (void (*)(void))ml_dsa_composite_digest_verify },                        \
-        { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS,                                        \
-            (void (*)(void))ml_dsa_composite_get_ctx_params },                       \
-        { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS,                                   \
-            (void (*)(void))ml_dsa_composite_gettable_ctx_params },                  \
-        { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS,                                        \
-            (void (*)(void))ml_dsa_composite_set_ctx_params },                       \
-        { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS,                                   \
-            (void (*)(void))ml_dsa_composite_settable_ctx_params },                  \
-        OSSL_DISPATCH_END                                                            \
+#define MAKE_RFC10073_COMPOSITE_FUNCTIONS(name, namestr)                                 \
+    static void *rfc10073_composite_##name##_newctx(void *provctx, const char *propq)    \
+    {                                                                                    \
+        PROV_RFC10073_COMPOSITE_CTX *ctx = rfc10073_composite_newctx(provctx, 0, propq); \
+        if (ctx != NULL)                                                                 \
+            ctx->alg = namestr;                                                          \
+        return ctx;                                                                      \
+    }                                                                                    \
+    const OSSL_DISPATCH ossl_##name##_signature_functions[] = {                          \
+        { OSSL_FUNC_SIGNATURE_NEWCTX,                                                    \
+            (void (*)(void))rfc10073_composite_##name##_newctx },                        \
+        { OSSL_FUNC_SIGNATURE_FREECTX,                                                   \
+            (void (*)(void))rfc10073_composite_freectx },                                \
+        { OSSL_FUNC_SIGNATURE_DUPCTX,                                                    \
+            (void (*)(void))rfc10073_composite_dupctx },                                 \
+        { OSSL_FUNC_SIGNATURE_SIGN_INIT,                                                 \
+            (void (*)(void))rfc10073_composite_sign_init },                              \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT,                                         \
+            (void (*)(void))rfc10073_composite_sign_msg_init },                          \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,                                       \
+            (void (*)(void))rfc10073_composite_signverify_msg_update },                  \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL,                                        \
+            (void (*)(void))rfc10073_composite_sign_msg_final },                         \
+        { OSSL_FUNC_SIGNATURE_SIGN,                                                      \
+            (void (*)(void))rfc10073_composite_sign },                                   \
+        { OSSL_FUNC_SIGNATURE_VERIFY_INIT,                                               \
+            (void (*)(void))rfc10073_composite_verify_init },                            \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT,                                       \
+            (void (*)(void))rfc10073_composite_verify_msg_init },                        \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,                                     \
+            (void (*)(void))rfc10073_composite_signverify_msg_update },                  \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL,                                      \
+            (void (*)(void))rfc10073_composite_verify_msg_final },                       \
+        { OSSL_FUNC_SIGNATURE_VERIFY,                                                    \
+            (void (*)(void))rfc10073_composite_verify },                                 \
+        { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT,                                          \
+            (void (*)(void))rfc10073_composite_digest_signverify_init },                 \
+        { OSSL_FUNC_SIGNATURE_DIGEST_SIGN,                                               \
+            (void (*)(void))rfc10073_composite_digest_sign },                            \
+        { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT,                                        \
+            (void (*)(void))rfc10073_composite_digest_signverify_init },                 \
+        { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY,                                             \
+            (void (*)(void))rfc10073_composite_digest_verify },                          \
+        { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS,                                            \
+            (void (*)(void))rfc10073_composite_get_ctx_params },                         \
+        { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS,                                       \
+            (void (*)(void))rfc10073_composite_gettable_ctx_params },                    \
+        { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS,                                            \
+            (void (*)(void))rfc10073_composite_set_ctx_params },                         \
+        { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS,                                       \
+            (void (*)(void))rfc10073_composite_settable_ctx_params },                    \
+        OSSL_DISPATCH_END                                                                \
     }
 
-MAKE_ML_DSA_COMPOSITE_FUNCTIONS(mldsa44_rsa2048_pss_sha256,
+MAKE_RFC10073_COMPOSITE_FUNCTIONS(mldsa44_rsa2048_pss_sha256,
     "ML-DSA-44-RSA2048-PSS-SHA256");
 #ifndef OPENSSL_NO_EC
-MAKE_ML_DSA_COMPOSITE_FUNCTIONS(mldsa44_ecdsa_p256_sha256,
+MAKE_RFC10073_COMPOSITE_FUNCTIONS(mldsa44_ecdsa_p256_sha256,
     "ML-DSA-44-ECDSA-P256-SHA256");
-MAKE_ML_DSA_COMPOSITE_FUNCTIONS(mldsa87_ecdsa_p384_sha512,
+MAKE_RFC10073_COMPOSITE_FUNCTIONS(mldsa87_ecdsa_p384_sha512,
     "ML-DSA-87-ECDSA-P384-SHA512");
 #endif
-MAKE_ML_DSA_COMPOSITE_FUNCTIONS(mldsa87_rsa4096_pss_sha512,
+MAKE_RFC10073_COMPOSITE_FUNCTIONS(mldsa87_rsa4096_pss_sha512,
     "ML-DSA-87-RSA4096-PSS-SHA512");

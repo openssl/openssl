@@ -13,10 +13,10 @@ use MIME::Base64;
 use OpenSSL::Test qw(:DEFAULT srctop_file);
 use OpenSSL::Test::Utils;
 
-setup("test_ml_dsa_composite_x509");
+setup("test_rfc10073_composite_x509");
 
 plan skip_all => 'ML DSA Composite signatures are not supported in this build'
-    if disabled('ml-dsa-composite');
+    if disabled('rfc10073-composite');
 
 my $no_ec = disabled('ec');
 
