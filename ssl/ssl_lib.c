@@ -6031,6 +6031,14 @@ SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx)
     SSL_CTX_free(ssl->ctx); /* decrement reference count */
     ssl->ctx = ctx;
 
+    /*
+     * The ClientHello extensions collected so far are indexed by the custom
+     * extensions of the previous SSL_CTX.  Have them collected again before
+     * any custom extension is parsed.
+     */
+    if (sc->clienthello != NULL)
+        sc->clienthello->ctx_switched = 1;
+
     return ssl->ctx;
 
 err:
