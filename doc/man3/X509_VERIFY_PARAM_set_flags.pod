@@ -377,6 +377,9 @@ B<X509_V_FLAG_OCSP_RESP_CHECK_ALL> expands OCSP checking to the entire certifica
 chain if B<X509_V_FLAG_OCSP_RESP_CHECK> has also been enabled, and is otherwise
 ignored.
 
+For both OCSP flags, response expiry is checked against B<nextUpdate> when
+that field is present. No maximum response age is imposed when it is absent.
+
 B<X509_V_FLAG_IGNORE_CRITICAL> disables critical extension checking. By default
 any unhandled critical extensions in certificates or (if checked) CRLs result
 in a fatal error. If this flag is set unhandled critical extensions are
