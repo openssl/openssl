@@ -278,6 +278,8 @@ err:
 #define OPK_NOP 23 /* No-op */
 #define OPK_NO_VALIDATION 24 /* Run with an unvalidated TXP (must be first op) */
 #define OPK_ADD_CREDIT 25 /* Add unvalidated path credit */
+#define OPK_MAX_STREAM_DATA 26 /* schedule max stream data frame */
+#define OPK_STREAM_NEW_RX_ONLY 27 /* create stream with rx-only side */
 
 struct script_op {
     uint32_t opcode;
@@ -319,6 +321,8 @@ struct script_op {
     { OPK_CRYPTO_SEND, (pn_space), 0, (buf), sizeof(buf) }
 #define OP_STREAM_NEW(id) \
     { OPK_STREAM_NEW, (id) }
+#define OP_STREAM_NEW_RX_ONLY(id) \
+    { OPK_STREAM_NEW_RX_ONLY, (id) }
 #define OP_STREAM_SEND(id, buf) \
     { OPK_STREAM_SEND, (id), 0, (buf), sizeof(buf) }
 #define OP_STREAM_FIN(id) \
@@ -339,6 +343,8 @@ struct script_op {
     { OPK_NO_VALIDATION }
 #define OP_ADD_CREDIT(credit) \
     { OPK_ADD_CREDIT, (credit) }
+#define OP_MAX_STREAM_DATA(id) \
+    { OPK_MAX_STREAM_DATA, (id) }
 
 static int schedule_handshake_done(struct helper *h)
 {
@@ -1325,6 +1331,138 @@ static const struct script_op script_19[] = {
     OP_END
 };
 
+/* Server-initiated unidirectional stream, received by our client. */
+#define MY_STREAM_ID ((42 << 2) | QUIC_STREAM_INITIATOR_SERVER | QUIC_STREAM_DIR_UNI)
+static uint64_t rxfc_credit;
+static int read_rxfc_credit(struct helper *h)
+{
+    QUIC_STREAM *s = ossl_quic_stream_map_get_by_id(h->args.qsm, MY_STREAM_ID);
+
+    if (!TEST_ptr(s))
+        return 0;
+
+    rxfc_credit = ossl_quic_rxfc_get_cwm(&s->rxfc);
+
+    return 1;
+}
+
+static void skip_padding(struct helper *h);
+
+static int check_MAX_STREAM_DATA_frame(struct helper *h)
+{
+    uint64_t type, id, value;
+    int ok = 0;
+
+    skip_padding(h);
+
+    if (!TEST_true(ossl_quic_wire_peek_frame_header(&h->pkt, &type, NULL)))
+        goto err;
+
+    if (!TEST_uint64_t_eq(type, OSSL_QUIC_FRAME_TYPE_MAX_STREAM_DATA))
+        goto err;
+
+    if (!TEST_true(ossl_quic_wire_decode_frame_max_stream_data(&h->pkt, &id, &value)))
+        goto err;
+
+    if (!TEST_uint64_t_eq(id, MY_STREAM_ID))
+        goto err;
+
+    if (!TEST_uint64_t_eq(value, rxfc_credit))
+        goto err;
+
+    ok = 1;
+
+err:
+    return ok;
+}
+
+static int force_pkt_loss(struct helper *h)
+{
+    QUIC_STREAM *s = ossl_quic_stream_map_get_by_id(h->args.qsm, MY_STREAM_ID);
+    OSSL_QUIC_ACK_RANGE rng = { 3, 3 }; /* ACK 4th packet only (packet No 3) */
+    OSSL_QUIC_FRAME_ACK ack = { 0 };
+    int ok = 0;
+
+    ack.ack_ranges = &rng;
+    ack.num_ack_ranges = 1;
+
+    if (!TEST_ptr(s))
+        goto err;
+
+    /*
+     * want_max_stream_data should not be set,
+     * because it got reset when MAX_STREAM_DATA
+     * frame is put to wire during execution of
+     * OP_TXP_GENERATE().
+     */
+    if (!TEST_false(s->want_max_stream_data))
+        goto err;
+
+    /*
+     * receive the ACK frame. The ACK frame acks the fourth packet only,
+     * we expect QUIC stack to detect the packet loss.
+     */
+    if (!TEST_true(ossl_ackm_on_rx_ack_frame(h->args.ackm, &ack,
+            QUIC_PN_SPACE_APP, ossl_time_now())))
+        goto err;
+
+    /*
+     * when packet loss is detected, the on_lost() callback
+     * calls on_regen_notify() where want_max_stream_data()
+     * should be set to ask for MAX_STREAM_DATA frame
+     * retransmission.
+     */
+    if (!TEST_true(s->want_max_stream_data))
+        goto err;
+
+    ok = 1;
+err:
+    return ok;
+}
+
+/*
+ * Verify MAX_STREAM_DATA is retransmitted for a receive-only stream.
+ * With no sstream, this also exercises the FIFD receive-only loss path.
+ */
+static const struct script_op script_20[] = {
+    OP_PROVIDE_SECRET(QUIC_ENC_LEVEL_1RTT, QRL_SUITE_AES128GCM, secret_1),
+    OP_HANDSHAKE_COMPLETE(),
+    OP_STREAM_NEW_RX_ONLY(MY_STREAM_ID),
+    OP_CHECK(read_rxfc_credit),
+    OP_MAX_STREAM_DATA(MY_STREAM_ID),
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+    OP_CHECK(check_MAX_STREAM_DATA_frame),
+
+    /*
+     * transmit 3 ACK eliciting packets
+     */
+    OP_CHECK(schedule_ack_eliciting_app),
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+    OP_CHECK(schedule_ack_eliciting_app),
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+    OP_CHECK(schedule_ack_eliciting_app),
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+
+    /*
+     * pretend the first ACK eliciting packet
+     * sent earlier got lost and re transmit MAX_STREAM_DATA frame
+     */
+    OP_CHECK(force_pkt_loss),
+    OP_TXP_GENERATE(),
+
+    /*
+     * verify MAX_STREAM_DATA frame got retransmitted.
+     */
+    OP_RX_PKT(),
+    OP_CHECK(check_MAX_STREAM_DATA_frame),
+
+    OP_END
+};
+
 static const struct script_op *const scripts[] = {
     script_1,
     script_2,
@@ -1344,7 +1482,8 @@ static const struct script_op *const scripts[] = {
     script_16,
     script_17,
     script_18,
-    script_19
+    script_19,
+    script_20,
 };
 
 static void skip_padding(struct helper *h)
@@ -1560,7 +1699,7 @@ static int run_script(int script_idx, const struct script_op *script)
             QUIC_STREAM *s;
 
             if (!TEST_ptr(s = ossl_quic_stream_map_alloc(h.args.qsm, op->arg0,
-                              QUIC_STREAM_DIR_BIDI)))
+                              QUIC_STREAM_DIR_BIDI | QUIC_STREAM_INITIATOR_CLIENT)))
                 goto err;
 
             if (!TEST_ptr(s->sstream = ossl_quic_sstream_new(512 * 1024))
@@ -1572,6 +1711,24 @@ static int run_script(int script_idx, const struct script_op *script)
                 || !TEST_ptr(s->rstream = ossl_quic_rstream_new(&s->rxfc,
                                  NULL, rsqp))) {
                 ossl_quic_sstream_free(s->sstream);
+                ossl_quic_stream_map_release(h.args.qsm, s);
+                goto err;
+            }
+        } break;
+        case OPK_STREAM_NEW_RX_ONLY: {
+            QUIC_STREAM *s;
+
+            if (!TEST_ptr(s = ossl_quic_stream_map_alloc(h.args.qsm, op->arg0,
+                              QUIC_STREAM_DIR_UNI | QUIC_STREAM_INITIATOR_SERVER)))
+                goto err;
+
+            if (!TEST_true(ossl_quic_txfc_init(&s->txfc, &h.conn_txfc))
+                || !TEST_true(ossl_quic_rxfc_init(&s->rxfc, &h.conn_rxfc,
+                    1 * 1024 * 1024,
+                    16 * 1024 * 1024,
+                    fake_now, NULL))
+                || !TEST_ptr(s->rstream = ossl_quic_rstream_new(&s->rxfc,
+                                 NULL, rsqp))) {
                 ossl_quic_stream_map_release(h.args.qsm, s);
                 goto err;
             }
@@ -1663,6 +1820,15 @@ static int run_script(int script_idx, const struct script_op *script)
             ossl_quic_tx_packetiser_add_unvalidated_credit(h.txp,
                 (size_t)op->arg0);
             break;
+        case OPK_MAX_STREAM_DATA: {
+            QUIC_STREAM *s = ossl_quic_stream_map_get_by_id(h.args.qsm, op->arg0);
+
+            if (!TEST_ptr(s))
+                goto err;
+
+            s->want_max_stream_data = 1;
+            ossl_quic_stream_map_update_state(h.args.qsm, s);
+        } break;
         default:
             TEST_error("bad opcode");
             goto err;
