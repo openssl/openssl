@@ -752,6 +752,8 @@ typedef struct {
     PACKET extensions;
     size_t pre_proc_exts_len;
     RAW_EXTENSION *pre_proc_exts;
+    /* Set when SSL_set_SSL_CTX() switches to another SSL_CTX */
+    int ctx_switched;
 } CLIENTHELLO_MSG;
 
 /*
