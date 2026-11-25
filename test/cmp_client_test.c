@@ -442,6 +442,56 @@ static int test_exec_IR_ses_poll_total_timeout(void)
         OSSL_CMP_PKISTATUS_trans);
 }
 
+static int num_reqs;
+
+/*
+ * Transfer callback acting as a misbehaving server: any error message is
+ * answered with an error message with status 'waiting' and
+ * any other message with an IP with status 'waiting'.
+ */
+static OSSL_CMP_MSG *transfer_always_waiting(OSSL_CMP_CTX *ctx,
+    const OSSL_CMP_MSG *req)
+{
+    OSSL_CMP_SRV_CTX *srv_ctx = OSSL_CMP_CTX_get_transfer_cb_arg(ctx);
+    OSSL_CMP_CTX *srv_cmp_ctx = OSSL_CMP_SRV_CTX_get0_cmp_ctx(srv_ctx);
+    OSSL_CMP_PKIHEADER *hdr = OSSL_CMP_MSG_get0_header(req);
+    OSSL_CMP_PKISI *si;
+    OSSL_CMP_MSG *rsp;
+
+    if (++num_reqs > 10) /* do not let the test run out of stack */
+        return NULL;
+    if (!OSSL_CMP_CTX_set1_transactionID(srv_cmp_ctx, hdr->transactionID)
+        || !ossl_cmp_ctx_set1_recipNonce(srv_cmp_ctx, hdr->senderNonce)
+        || (si = OSSL_CMP_STATUSINFO_new(OSSL_CMP_PKISTATUS_waiting, 0,
+                NULL))
+            == NULL)
+        return NULL;
+    if (OSSL_CMP_MSG_get_bodytype(req) == OSSL_CMP_PKIBODY_ERROR)
+        rsp = ossl_cmp_error_new(srv_cmp_ctx, si, 0, NULL, 0);
+    else
+        rsp = ossl_cmp_certrep_new(srv_cmp_ctx, OSSL_CMP_PKIBODY_IP,
+            OSSL_CMP_CERTREQID, si, NULL, NULL, NULL, NULL, NULL, 0);
+    OSSL_CMP_PKISI_free(si);
+    return rsp;
+}
+
+/* The error message sent on 'waiting' while polling must not start polling */
+static int test_exec_IR_ses_poll_always_waiting(void)
+{
+    SETUP_TEST_FIXTURE(CMP_SES_TEST_FIXTURE, set_up);
+    fixture->req_type = OSSL_CMP_PKIBODY_IR;
+    fixture->expected = OSSL_CMP_PKISTATUS_rejected_by_client;
+    num_reqs = 0;
+    if (!TEST_true(OSSL_CMP_CTX_set_transfer_cb(fixture->cmp_ctx,
+            transfer_always_waiting))) {
+        tear_down(fixture);
+        fixture = NULL;
+    }
+    EXECUTE_TEST(execute_exec_certrequest_ses_test, tear_down);
+    /* just ir, pollReq, and error */
+    return result && TEST_int_eq(num_reqs, 3);
+}
+
 static int test_exec_CR_ses(int implicit_confirm, int granted, int reject)
 {
     SETUP_TEST_FIXTURE(CMP_SES_TEST_FIXTURE, set_up);
@@ -776,6 +826,7 @@ int setup_tests(void)
     ADD_TEST(test_exec_IR_ses_poll_ok);
     ADD_TEST(test_exec_IR_ses_poll_no_timeout);
     ADD_TEST(test_exec_IR_ses_poll_total_timeout);
+    ADD_TEST(test_exec_IR_ses_poll_always_waiting);
     ADD_TEST(test_exec_KUR_ses_ok);
     ADD_TEST(test_exec_KUR_ses_transfer_error);
     ADD_TEST(test_exec_KUR_bad_pkiConf_protection);
