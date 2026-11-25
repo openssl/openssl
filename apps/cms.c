@@ -1423,7 +1423,7 @@ int cms_main(int argc, char **argv)
             str = ASN1_item_pack(token, ASN1_ITEM_rptr(PKCS7), &str);
             if (str != NULL) {
                 if (!CMS_unsigned_add1_attr_by_NID(si,
-                    NID_id_smime_aa_timeStampToken, V_ASN1_SEQUENCE, str, -1)) {
+                        NID_id_smime_aa_timeStampToken, V_ASN1_SEQUENCE, str, -1)) {
                     BIO_printf(bio_err, "Failed to extend signature\n");
                     ret = 6;
                 }
