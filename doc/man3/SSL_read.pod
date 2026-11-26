@@ -93,6 +93,14 @@ are buffered bytes available for immediate retrieval.
 In this case the read function can be called without blocking or actually
 receiving new data from the underlying socket.
 
+With DTLS, empty datagrams are discarded.
+After several consecutive zero-length reads from the transport, a read function
+returns and sets the error to B<SSL_ERROR_WANT_READ>, even if the underlying BIO
+is blocking or B<SSL_MODE_AUTO_RETRY> is set.
+In this case there might still be unread datagrams available in the transport,
+and an application using edge-triggered notification, such as B<EPOLLET>, is
+not notified about them again.
+
 When used with a QUIC SSL object, calling an I/O function such as SSL_read()
 allows internal network event processing to be performed. It is important that
 this processing is performed regularly. If an application is not using thread
