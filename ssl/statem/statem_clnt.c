@@ -3162,6 +3162,8 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
         OSSL_USDT_new_context_with_data(s, "tls::verify",
             { "tls::signature_algorithm", OSSL_USDT_WORD(s->s3.tmp.peer_sigalg->sigalg) });
 
+        OSSL_USDT_new_child(s, md_ctx);
+
         if (EVP_DigestVerifyInit_ex(md_ctx, &pctx,
                 md == NULL ? NULL : EVP_MD_get0_name(md),
                 sctx->libctx, sctx->propq, pkey,
@@ -3193,6 +3195,7 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
             SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_BAD_SIGNATURE);
             goto err;
         }
+        OSSL_USDT_release_context(md_ctx);
         EVP_MD_CTX_free(md_ctx);
         md_ctx = NULL;
     } else {
@@ -3215,6 +3218,7 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
 
     return MSG_PROCESS_CONTINUE_READING;
 err:
+    OSSL_USDT_release_context(md_ctx);
     EVP_MD_CTX_free(md_ctx);
     return MSG_PROCESS_ERROR;
 }

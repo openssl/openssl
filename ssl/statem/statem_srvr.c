@@ -3655,6 +3655,8 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
         OSSL_USDT_new_context_with_data(s, "tls::sign",
             { "tls::signature_algorithm", OSSL_USDT_WORD(lu->sigalg) });
 
+        OSSL_USDT_new_child(s, md_ctx);
+
         if (EVP_DigestSignInit_ex(md_ctx, &pctx,
                 md == NULL ? NULL : EVP_MD_get0_name(md),
                 sctx->libctx, sctx->propq, pkey,
@@ -3694,6 +3696,7 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
 err:
     EVP_PKEY_free(pkdh);
     OPENSSL_free(encodedPoint);
+    OSSL_USDT_release_context(md_ctx);
     EVP_MD_CTX_free(md_ctx);
     if (freer) {
         BN_free(r[0]);
