@@ -3279,6 +3279,73 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+
+/*
+ * The server requests post-handshake authentication and sends close_notify
+ * while the client's response is in flight. The server must still ACK that
+ * response (RFC 9147 section 7.1), but it must not send fresh session
+ * tickets: after close_notify it sends no more messages (RFC 8446 section
+ * 6.1).
+ */
+static int test_dtls13_pha_after_close(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    struct after_close_trace trace = { 0 };
+    static const unsigned char sid_ctx[] = "dtlstest";
+    unsigned char buf[64];
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        /* Without a session ID context no tickets follow the response */
+        || !TEST_true(SSL_CTX_set_session_id_context(sctx, sid_ctx,
+            sizeof(sid_ctx) - 1))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 2)))
+        goto end;
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        /* This also lets the client read the initial tickets */
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Let the server read the client's ACKs for the initial tickets */
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /* The client sends its response, then the server closes */
+    SSL_set_verify(sssl, SSL_VERIFY_PEER, NULL);
+    if (!TEST_true(SSL_verify_client_post_handshake(sssl))
+        || !TEST_int_eq(SSL_do_handshake(sssl), 1))
+        goto end;
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    SSL_set_msg_callback(sssl, after_close_cb);
+    SSL_set_msg_callback_arg(sssl, &trace);
+    if (!TEST_int_eq(SSL_shutdown(sssl), 0))
+        goto end;
+
+    /* The server reads the response */
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(trace.acks, 1)
+        || !TEST_int_eq(trace.tickets, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
@@ -3347,6 +3414,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_bidi_shutdown, OSSL_NELEM(bidi_shutdown_tests));
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_ALL_TESTS(test_dtls13_keyupdate_after_close, 2);
+    ADD_TEST(test_dtls13_pha_after_close);
 #endif
 
     return 1;
