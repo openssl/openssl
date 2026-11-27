@@ -18,6 +18,7 @@
 #include "internal/provider.h"
 #include "internal/core.h"
 #include "internal/common.h"
+#include "internal/usdt.h"
 #include "crypto/evp.h"
 #include "evp_local.h"
 
@@ -61,6 +62,7 @@ static int evp_md_ctx_reset_ex(EVP_MD_CTX *ctx, int keep_fetched)
      * if EVP_MD_CTX_FLAG_KEEP_PKEY_CTX is set
      */
     if (!EVP_MD_CTX_test_flags(ctx, EVP_MD_CTX_FLAG_KEEP_PKEY_CTX)) {
+        OSSL_USDT_release_context(ctx->pctx);
         EVP_PKEY_CTX_free(ctx->pctx);
         ctx->pctx = NULL;
     }
@@ -499,6 +501,7 @@ int EVP_MD_CTX_copy_ex(EVP_MD_CTX *out, const EVP_MD_CTX *in)
 
         in->digest->copyctx(out->algctx, in->algctx);
 
+        OSSL_USDT_release_context(out->pctx);
         EVP_PKEY_CTX_free(out->pctx);
         out->pctx = NULL;
 

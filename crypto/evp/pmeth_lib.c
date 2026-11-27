@@ -205,8 +205,10 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *pkey,
 void evp_pkey_ctx_free_old_ops(EVP_PKEY_CTX *ctx)
 {
     if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)) {
-        if (ctx->op.sig.algctx != NULL && ctx->op.sig.signature != NULL)
+        if (ctx->op.sig.algctx != NULL && ctx->op.sig.signature != NULL) {
+            OSSL_USDT_release_context(ctx->op.sig.algctx);
             ctx->op.sig.signature->freectx(ctx->op.sig.algctx);
+        }
         EVP_SIGNATURE_free(ctx->op.sig.signature);
         ctx->op.sig.algctx = NULL;
         ctx->op.sig.signature = NULL;
