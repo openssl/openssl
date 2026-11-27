@@ -3652,6 +3652,9 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
             goto err;
         }
 
+        OSSL_USDT_new_context_with_data(s, "tls::sign",
+            { "tls::signature_algorithm", OSSL_USDT_WORD(lu->sigalg) });
+
         if (EVP_DigestSignInit_ex(md_ctx, &pctx,
                 md == NULL ? NULL : EVP_MD_get0_name(md),
                 sctx->libctx, sctx->propq, pkey,
