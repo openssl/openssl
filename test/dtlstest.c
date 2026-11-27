@@ -3088,15 +3088,18 @@ static long defer_one_write_cb(BIO *bio, int oper, const char *argp,
 
 static const struct {
     int version;
-    /* How the client completes its shutdown */
+    /* Which side sends close_notify first */
+    int server_closes;
+    /* How the client completes its shutdown, if it closes first */
     int finish_with_shutdown;
     /* Make the client's first write after the server's reply fail, once */
     int defer_write;
 } bidi_shutdown_tests[] = {
-    { DTLS1_2_VERSION, 0, 0 },
-    { DTLS1_3_VERSION, 0, 0 },
-    { DTLS1_3_VERSION, 1, 0 },
-    { DTLS1_3_VERSION, 1, 1 },
+    { DTLS1_2_VERSION, 0, 0, 0 },
+    { DTLS1_3_VERSION, 0, 0, 0 },
+    { DTLS1_3_VERSION, 0, 1, 0 },
+    { DTLS1_3_VERSION, 0, 1, 1 },
+    { DTLS1_3_VERSION, 1, 0, 0 },
 };
 
 /*
@@ -3111,11 +3114,17 @@ static const struct {
  * An application may finish with SSL_shutdown() instead of SSL_read(). It
  * then has to work through the tickets and their ACKs, and if writing an ACK
  * must be retried, retrying SSL_shutdown() has to finish the job.
+ *
+ * The tickets must not just be skipped: the client keeps them, so its
+ * session can be resumed. When the server closes first instead, the client's
+ * ACKs for the tickets are queued ahead of its close_notify. The server must
+ * get through them, and they must stop the tickets' retransmission.
  */
 static int test_dtls_bidi_shutdown(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *sssl = NULL, *cssl = NULL;
+    struct timeval tv;
     unsigned char buf[64];
     int version = bidi_shutdown_tests[idx].version;
     int ret, testresult = 0;
@@ -3133,40 +3142,71 @@ static int test_dtls_bidi_shutdown(int idx)
     if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
             DTLS_client_method(), version, version,
             &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 2))
         || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
             NULL, NULL))
         || !TEST_true(create_bare_ssl_connection(sssl, cssl, SSL_ERROR_NONE,
             0, 0)))
         goto end;
 
-    /* The client initiates the shutdown */
-    if (!TEST_int_eq(SSL_shutdown(cssl), 0))
-        goto end;
+    if (!bidi_shutdown_tests[idx].server_closes) {
+        /* The client initiates the shutdown */
+        if (!TEST_int_eq(SSL_shutdown(cssl), 0))
+            goto end;
 
-    /* The server sees the client's close_notify and replies with its own */
-    ret = SSL_read(sssl, buf, sizeof(buf));
-    if (!TEST_int_le(ret, 0)
-        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_ZERO_RETURN)
-        || !TEST_int_eq(SSL_shutdown(sssl), 1))
-        goto end;
+        /* The server sees the client's close_notify and replies */
+        ret = SSL_read(sssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_ZERO_RETURN)
+            || !TEST_int_eq(SSL_shutdown(sssl), 1))
+            goto end;
 
-    /* The client must see the server's close_notify, completing the shutdown */
-    if (!bidi_shutdown_tests[idx].finish_with_shutdown) {
+        /* The client must see the server's close_notify */
+        if (!bidi_shutdown_tests[idx].finish_with_shutdown) {
+            ret = SSL_read(cssl, buf, sizeof(buf));
+            if (!TEST_int_le(ret, 0)
+                || !TEST_int_eq(SSL_get_error(cssl, ret),
+                    SSL_ERROR_ZERO_RETURN))
+                goto end;
+        } else if (bidi_shutdown_tests[idx].defer_write) {
+            /* Writing the ACK for the first ticket has to be retried */
+            BIO_set_callback_ex(SSL_get_wbio(cssl), defer_one_write_cb);
+            ret = SSL_shutdown(cssl);
+            if (!TEST_int_eq(ret, -1)
+                || !TEST_int_eq(SSL_get_error(cssl, ret),
+                    SSL_ERROR_WANT_WRITE))
+                goto end;
+        }
+        if (!TEST_int_eq(SSL_shutdown(cssl), 1)
+            || !TEST_int_eq(SSL_get_shutdown(cssl),
+                SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN))
+            goto end;
+    } else {
+        /* The server closes with its tickets not yet acknowledged */
+        if (!TEST_int_eq(SSL_shutdown(sssl), 0))
+            goto end;
+
+        /* The client ACKs the tickets, sees the close_notify and replies */
         ret = SSL_read(cssl, buf, sizeof(buf));
         if (!TEST_int_le(ret, 0)
-            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN))
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN)
+            || !TEST_int_eq(SSL_shutdown(cssl), 1))
             goto end;
-    } else if (bidi_shutdown_tests[idx].defer_write) {
-        /* Writing the ACK for the first ticket has to be retried */
-        BIO_set_callback_ex(SSL_get_wbio(cssl), defer_one_write_cb);
-        ret = SSL_shutdown(cssl);
-        if (!TEST_int_eq(ret, -1)
-            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_WRITE))
+
+        /*
+         * The server must get through the ACKs to the client's close_notify,
+         * and the ACKs must stop the tickets' retransmission
+         */
+        if (!TEST_int_eq(SSL_shutdown(sssl), 1)
+            || !TEST_int_eq(SSL_get_shutdown(sssl),
+                SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)
+            || !TEST_int_eq((int)DTLSv1_get_timeout(sssl, &tv), 0))
             goto end;
     }
-    if (!TEST_int_eq(SSL_shutdown(cssl), 1)
-        || !TEST_int_eq(SSL_get_shutdown(cssl),
-            SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN))
+
+    /* With DTLS 1.3 the tickets arrive after the handshake; keep them */
+    if (version == DTLS1_3_VERSION
+        && !TEST_true(SSL_SESSION_is_resumable(SSL_get_session(cssl))))
         goto end;
 
     testresult = 1;
