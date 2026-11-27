@@ -3177,7 +3177,16 @@ int SSL_shutdown(SSL *s)
         ossl_statem_set_in_init(sc, 0);
     }
 
-    if (!SSL_in_init(s)) {
+    /*
+     * After we have sent close_notify, a post-handshake message read on the
+     * way to the peer's close_notify can leave us in init, e.g. while a
+     * DTLS 1.3 ACK for a NewSessionTicket waits to be written. Let
+     * ssl_shutdown() continue: reading towards the peer's close_notify
+     * completes that work.
+     */
+    if (!SSL_in_init(s)
+        || ((sc->shutdown & SSL_SENT_SHUTDOWN) != 0
+            && !SSL_IS_FIRST_HANDSHAKE(sc))) {
         if ((sc->mode & SSL_MODE_ASYNC) && ASYNC_get_current_job() == NULL) {
             struct ssl_async_args args;
 

@@ -3073,6 +3073,32 @@ end:
     return testresult;
 }
 
+/* Make the next write on |bio| fail with a retry, once */
+static long defer_one_write_cb(BIO *bio, int oper, const char *argp,
+    size_t len, int argi, long argl, int ret, size_t *processed)
+{
+    if (oper == BIO_CB_WRITE) {
+        BIO_set_callback_ex(bio, NULL);
+        BIO_clear_retry_flags(bio);
+        BIO_set_retry_write(bio);
+        return -1;
+    }
+    return ret;
+}
+
+static const struct {
+    int version;
+    /* How the client completes its shutdown */
+    int finish_with_shutdown;
+    /* Make the client's first write after the server's reply fail, once */
+    int defer_write;
+} bidi_shutdown_tests[] = {
+    { DTLS1_2_VERSION, 0, 0 },
+    { DTLS1_3_VERSION, 0, 0 },
+    { DTLS1_3_VERSION, 1, 0 },
+    { DTLS1_3_VERSION, 1, 1 },
+};
+
 /*
  * Check a bidirectional shutdown where the client sends close_notify first,
  * before reading anything after the handshake. With DTLS 1.3 the server's
@@ -3081,13 +3107,17 @@ end:
  * close_notify: otherwise it can never learn that the peer closed cleanly,
  * and SSL_read() fails with SSL_ERROR_SYSCALL on an empty error queue instead
  * (issue #33654).
+ *
+ * An application may finish with SSL_shutdown() instead of SSL_read(). It
+ * then has to work through the tickets and their ACKs, and if writing an ACK
+ * must be retried, retrying SSL_shutdown() has to finish the job.
  */
 static int test_dtls_bidi_shutdown(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *sssl = NULL, *cssl = NULL;
     unsigned char buf[64];
-    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int version = bidi_shutdown_tests[idx].version;
     int ret, testresult = 0;
 
 #ifdef OPENSSL_NO_DTLS1_2
@@ -3121,12 +3151,22 @@ static int test_dtls_bidi_shutdown(int idx)
         goto end;
 
     /* The client must see the server's close_notify, completing the shutdown */
-    ret = SSL_read(cssl, buf, sizeof(buf));
-    if (!TEST_int_le(ret, 0)
-        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN)
+    if (!bidi_shutdown_tests[idx].finish_with_shutdown) {
+        ret = SSL_read(cssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN))
+            goto end;
+    } else if (bidi_shutdown_tests[idx].defer_write) {
+        /* Writing the ACK for the first ticket has to be retried */
+        BIO_set_callback_ex(SSL_get_wbio(cssl), defer_one_write_cb);
+        ret = SSL_shutdown(cssl);
+        if (!TEST_int_eq(ret, -1)
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_WRITE))
+            goto end;
+    }
+    if (!TEST_int_eq(SSL_shutdown(cssl), 1)
         || !TEST_int_eq(SSL_get_shutdown(cssl),
-            SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)
-        || !TEST_int_eq(SSL_shutdown(cssl), 1))
+            SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN))
         goto end;
 
     testresult = 1;
@@ -3201,7 +3241,7 @@ int setup_tests(void)
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
-    ADD_ALL_TESTS(test_dtls_bidi_shutdown, 2);
+    ADD_ALL_TESTS(test_dtls_bidi_shutdown, OSSL_NELEM(bidi_shutdown_tests));
 
     return 1;
 }
