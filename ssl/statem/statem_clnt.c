@@ -3891,6 +3891,13 @@ static int tls_construct_cke_dhe(SSL_CONNECTION *s, WPACKET *pkt)
         goto err;
     }
 
+    /*
+     * The client does not identify the FFDHE group from the parameters,
+     * so this reports 0 as the group
+     */
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
+
     ckey = ssl_generate_pkey(s, skey);
     if (ckey == NULL) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
@@ -3951,6 +3958,9 @@ static int tls_construct_cke_ecdhe(SSL_CONNECTION *s, WPACKET *pkt)
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return 0;
     }
+
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
 
     ckey = ssl_generate_pkey(s, skey);
     if (ckey == NULL) {

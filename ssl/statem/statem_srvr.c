@@ -3970,6 +3970,10 @@ static int tls_process_cke_dhe(SSL_CONNECTION *s, PACKET *pkt)
         goto err;
     }
 
+    /* kex_group is 0 if custom DH parameters are used */
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
+
     if (ssl_derive(s, skey, ckey, 1) == 0) {
         /* SSLfatal() already called */
         goto err;
@@ -4027,6 +4031,9 @@ static int tls_process_cke_ecdhe(SSL_CONNECTION *s, PACKET *pkt)
             goto err;
         }
     }
+
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
 
     if (ssl_derive(s, skey, ckey, 1) == 0) {
         /* SSLfatal() already called */
