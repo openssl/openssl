@@ -3178,6 +3178,109 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DTLS1_3
+/* What an endpoint writes after it has sent close_notify */
+struct after_close_trace {
+    int sent_close;
+    int acks;
+    int key_updates;
+    int tickets;
+};
+
+static void after_close_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct after_close_trace *t = arg;
+    const unsigned char *msg = buf;
+
+    if (!write_p || len == 0)
+        return;
+    if (content_type == SSL3_RT_ALERT && len == 2
+        && msg[1] == SSL_AD_CLOSE_NOTIFY)
+        t->sent_close = 1;
+    if (!t->sent_close)
+        return;
+    if (content_type == SSL3_RT_ACK)
+        t->acks++;
+    else if (content_type == SSL3_RT_HANDSHAKE && msg[0] == SSL3_MT_KEY_UPDATE)
+        t->key_updates++;
+    else if (content_type == SSL3_RT_HANDSHAKE
+        && msg[0] == SSL3_MT_NEWSESSION_TICKET)
+        t->tickets++;
+}
+
+/*
+ * The peer sends a KeyUpdate that requests one in return, and it arrives
+ * after we have sent close_notify. We must still ACK it (RFC 9147 section 8),
+ * but we must not reply with a KeyUpdate of our own: that reply is only due
+ * before our next application data record (RFC 8446 section 4.6.3), and
+ * after close_notify there is none. Sending it would also leave us waiting
+ * for its ACK, so that SSL_shutdown() fails while in init.
+ */
+static int test_dtls13_keyupdate_after_close(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL, *closer, *peer;
+    struct after_close_trace trace = { 0 };
+    struct timeval tv;
+    unsigned char buf[64];
+    int i, ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        /* No tickets, so that only the KeyUpdate is in flight */
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
+            NULL, NULL))
+        || !TEST_true(create_bare_ssl_connection(sssl, cssl, SSL_ERROR_NONE,
+            0, 0)))
+        goto end;
+
+    closer = idx == 0 ? cssl : sssl;
+    peer = idx == 0 ? sssl : cssl;
+    SSL_set_msg_callback(closer, after_close_cb);
+    SSL_set_msg_callback_arg(closer, &trace);
+
+    /* The peer's KeyUpdate is in flight when we close */
+    if (!TEST_true(SSL_key_update(peer, SSL_KEY_UPDATE_REQUESTED)))
+        goto end;
+    ret = SSL_do_handshake(peer);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(peer, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(SSL_shutdown(closer), 0))
+        goto end;
+
+    /* Process the KeyUpdate, and anything it might make us send */
+    for (i = 0; i < 2; i++) {
+        ret = SSL_read(closer, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(closer, ret), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+
+    if (!TEST_int_eq(trace.acks, 1)
+        || !TEST_int_eq(trace.key_updates, 0)
+        || !TEST_false(SSL_in_init(closer))
+        || !TEST_int_eq((int)DTLSv1_get_timeout(closer, &tv), 0))
+        goto end;
+
+    /* Still waiting for the peer's close_notify, but not failing */
+    ret = SSL_shutdown(closer);
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(closer, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_3 */
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -3242,6 +3345,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
     ADD_ALL_TESTS(test_dtls_bidi_shutdown, OSSL_NELEM(bidi_shutdown_tests));
+#ifndef OPENSSL_NO_DTLS1_3
+    ADD_ALL_TESTS(test_dtls13_keyupdate_after_close, 2);
+#endif
 
     return 1;
 }
