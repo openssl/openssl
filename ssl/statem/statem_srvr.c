@@ -2151,6 +2151,13 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
         }
         s->renegotiate = 1;
         s->new_session = 1;
+
+        /*
+         * The state machine didn't know this was a new handshake when it
+         * was entered, so emit the handshake context here.
+         */
+        OSSL_USDT_new_context_with_data(s, "tls::handshake",
+            { "tls::role", OSSL_USDT_STRING("server") });
     }
 
     clienthello = OPENSSL_zalloc(sizeof(*clienthello));

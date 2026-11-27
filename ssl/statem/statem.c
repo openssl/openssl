@@ -393,9 +393,6 @@ static int state_machine(SSL_CONNECTION *s, int server)
 
     st->in_handshake++;
 
-    OSSL_USDT_new_context_with_data(s, "tls::handshake",
-        { "tls::role", OSSL_USDT_STRING(s->server ? "server" : "client") });
-
     if (!SSL_in_init(ssl) || SSL_in_before(ssl)) {
         /*
          * If we are stateless then we already called SSL_clear() - don't do
@@ -486,6 +483,9 @@ static int state_machine(SSL_CONNECTION *s, int server)
 
         if ((SSL_in_before(ssl))
             || s->renegotiate) {
+            OSSL_USDT_new_context_with_data(s, "tls::handshake",
+                { "tls::role", OSSL_USDT_STRING(server ? "server" : "client") });
+
             if (!tls_setup_handshake(s)) {
                 /* SSLfatal() already called */
                 goto end;
