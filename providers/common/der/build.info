@@ -179,7 +179,7 @@ IF[{- !$disabled{'slh-dsa'} -}]
 ENDIF
 
 IF[{- !$disabled{'rfc10073-composite'} -}]
-  $COMMON = $COMMON $DER_RFC10073_COMPOSITE_GEN
+  $NONFIPS = $NONFIPS $DER_RFC10073_COMPOSITE_GEN
 ENDIF
 
 SOURCE[../../libcommon.a]= $COMMON
