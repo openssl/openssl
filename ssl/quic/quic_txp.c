@@ -84,8 +84,6 @@ struct ossl_quic_tx_packetiser_st {
 
     /*
      * Internal state - connection close terminal state.
-     * Once this is set, it is not unset unlike other want_ flags - we keep
-     * sending it in every packet.
      */
     unsigned int want_conn_close : 1;
 
