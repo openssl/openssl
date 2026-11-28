@@ -2293,6 +2293,39 @@ static const struct script_op pto_script_14[] = {
 };
 #endif
 
+/* No Initial CRYPTO in a probe once a CONNECTION_CLOSE is scheduled */
+static const struct script_op pto_script_15[] = {
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_INITIAL, 0, pto_crypto_2,
+        sizeof(pto_crypto_2) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    /* the application closes the connection before the PTO expires */
+    { OPK_CHECK, 0, 0, NULL, 0, gen_conn_close },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CONN_CLOSE_TRANSPORT },
+    { OPK_EXPECT_NO_FRAME },
+    /*
+     * The PTO expires and yields one PING probe, with no CRYPTO data and no
+     * second probe.
+     */
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_PING },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
 /* TODO: move these into scripts[] once #34049 is merged into 3.5 and 4.0 */
 static const struct script_op *const pto_scripts[] = {
     pto_script_1,
@@ -2311,6 +2344,7 @@ static const struct script_op *const pto_scripts[] = {
     pto_script_13,
     pto_script_14,
 #endif
+    pto_script_15,
 };
 
 static int test_pto_script(int idx)
