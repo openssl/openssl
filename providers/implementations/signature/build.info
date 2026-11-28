@@ -50,7 +50,7 @@ IF[{- !$disabled{'slh-dsa'} -}]
   SOURCE[$SLH_DSA_GOAL]=slh_dsa_sig.c
 ENDIF
 
-IF[{- !$disabled{'ml-dsa'} -}]
+IF[{- !$disabled{'rfc10073-composite'} -}]
   SOURCE[$RFC10073_COMPOSITE_GOAL]=rfc10073_composite_sig.c
   DEPEND[rfc10073_composite_sig.o]=../../common/include/prov/rfc10073_composite.h
 ENDIF
