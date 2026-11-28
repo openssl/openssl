@@ -28,6 +28,7 @@
 #include <openssl/posix_time.h>
 #include <openssl/core_names.h>
 #include "internal/dane.h"
+#include "internal/usdt.h"
 #include "crypto/x509.h"
 #include "x509_local.h"
 
@@ -2637,9 +2638,17 @@ static int internal_verify(X509_STORE_CTX *ctx)
                 CB_FAIL_IF(1, ctx, xi, issuer_depth,
                     X509_V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY);
             } else {
-                CB_FAIL_IF(ossl_x509_verify_ex(xs, pkey, ctx->libctx,
-                               ctx->propq)
-                        <= 0,
+                int verified;
+
+                /*
+                 * Bridge to the EVP_MD_CTX created in ASN1_item_verify_ex(),
+                 * which receives &xs->cert_info as the data to verify
+                 */
+                OSSL_USDT_new_child(ctx, &xs->cert_info);
+                verified = ossl_x509_verify_ex(xs, pkey, ctx->libctx,
+                    ctx->propq);
+                OSSL_USDT_release_context(&xs->cert_info);
+                CB_FAIL_IF(verified <= 0,
                     ctx, xs, n, X509_V_ERR_CERT_SIGNATURE_FAILURE);
             }
         }

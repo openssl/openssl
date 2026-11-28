@@ -27,6 +27,7 @@
 #include "ssl_cert_table.h"
 #include "internal/thread_once.h"
 #include "internal/ssl_unwrap.h"
+#include "internal/usdt.h"
 #ifndef OPENSSL_NO_POSIX_IO
 #include <sys/stat.h>
 #ifdef _WIN32
@@ -457,6 +458,8 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
         return 0;
     }
 
+    OSSL_USDT_new_child(s, ctx);
+
     if (sk != NULL) {
         x = sk_X509_value(sk, 0);
         if (!X509_STORE_CTX_init(ctx, verify_store, x, sk)) {
@@ -547,6 +550,7 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
     X509_VERIFY_PARAM_move_peername(s->param, param);
 
 end:
+    OSSL_USDT_release_context(ctx);
     X509_STORE_CTX_free(ctx);
     return i;
 }

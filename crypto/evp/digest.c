@@ -97,6 +97,7 @@ EVP_MD_CTX *evp_md_ctx_new_ex(EVP_PKEY *pkey, const ASN1_OCTET_STRING *id,
         goto err;
 
     EVP_MD_CTX_set_pkey_ctx(ctx, pctx);
+    OSSL_USDT_new_child(ctx, pctx);
     return ctx;
 
 err:
