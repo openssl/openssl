@@ -89,6 +89,9 @@ struct ossl_quic_tx_packetiser_st {
      */
     unsigned int want_conn_close : 1;
 
+    /* Connection close terminal state, not unset unlike want_conn_close. */
+    unsigned int conn_close_scheduled : 1;
+
     /* Has the handshake been completed? */
     unsigned int handshake_complete : 1;
 
@@ -2181,7 +2184,7 @@ static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
     if (probe_info->pto[pn_space] == 0)
         return;
 
-    if (txp->want_conn_close) {
+    if (txp->conn_close_scheduled) {
         probe_info->pto[pn_space] = 0;
         return;
     }
@@ -3364,6 +3367,7 @@ int ossl_quic_tx_packetiser_schedule_conn_close(OSSL_QUIC_TX_PACKETISER *txp,
     txp->conn_close_frame.reason = reason;
     txp->conn_close_frame.reason_len = reason_len;
     txp->want_conn_close = 1;
+    txp->conn_close_scheduled = 1;
     return 1;
 }
 
