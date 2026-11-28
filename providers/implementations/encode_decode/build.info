@@ -35,7 +35,7 @@ IF[{- !$disabled{'ml-dsa'} || !$disabled{'ml-kem'} -}]
   SOURCE[$DECODER_GOAL]=ml_common_codecs.c
 ENDIF
 
-IF[{- !$disabled{'ml-dsa'} -}]
+IF[{- !$disabled{'rfc10073-composite'} -}]
   SOURCE[$DECODER_GOAL]=rfc10073_composite_codecs.c
   DEPEND[rfc10073_composite_codecs.o]=../../common/include/prov/rfc10073_composite.h
   DEPEND[decode_der2key.o]=../../common/include/prov/rfc10073_composite.h

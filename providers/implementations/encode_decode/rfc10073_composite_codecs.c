@@ -282,11 +282,8 @@ int ossl_rfc10073_composite_key_to_text(BIO *out, const RFC10073_COMPOSITE_KEY *
 static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_curve)
 {
     int actual_nid = OBJ_txt2nid(grp);
-    int expected_nid = NID_undef;
+    int expected_nid = EC_curve_nist2nid(ec_curve);
 
-#ifndef OPENSSL_NO_EC
-    expected_nid = EC_curve_nist2nid(ec_curve);
-#endif
     if (expected_nid == NID_undef)
         expected_nid = OBJ_txt2nid(ec_curve);
     return actual_nid != NID_undef && actual_nid == expected_nid;

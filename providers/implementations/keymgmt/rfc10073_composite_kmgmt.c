@@ -145,11 +145,8 @@ static int ossl_rfc10073_composite_key_get_max_size(const RFC10073_COMPOSITE_KEY
 static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_curve)
 {
     int actual_nid = OBJ_txt2nid(grp);
-    int expected_nid = NID_undef;
+    int expected_nid = EC_curve_nist2nid(ec_curve);
 
-#ifndef OPENSSL_NO_EC
-    expected_nid = EC_curve_nist2nid(ec_curve);
-#endif
     if (expected_nid == NID_undef)
         expected_nid = OBJ_txt2nid(ec_curve);
     return actual_nid != NID_undef && actual_nid == expected_nid;
@@ -1059,8 +1056,6 @@ err:
 
 /* alg                                  ml_dsa_evp_type    classic_alg  bits  ec_curve          */
 MAKE_KEYMGMT_FUNCTIONS(mldsa44_rsa2048_pss_sha256, EVP_PKEY_ML_DSA_44, "RSA", 2048, NULL);
-#ifndef OPENSSL_NO_EC
 MAKE_KEYMGMT_FUNCTIONS(mldsa44_ecdsa_p256_sha256, EVP_PKEY_ML_DSA_44, "EC", 256, "P-256");
 MAKE_KEYMGMT_FUNCTIONS(mldsa87_ecdsa_p384_sha512, EVP_PKEY_ML_DSA_87, "EC", 384, "P-384");
-#endif
 MAKE_KEYMGMT_FUNCTIONS(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA", 4096, NULL);
