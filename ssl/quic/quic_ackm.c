@@ -1362,10 +1362,10 @@ static void ackm_queue_probe(OSSL_ACKM *ackm, int pkt_space)
 {
     /*
      * We may send one or two probe packets (RFC 9002 s. 6.2.4). Request two
-     * for Initial, so that Initial CRYPTO data of two packets can be resent.
-     * Probes still pending from an earlier PTO count towards the two.
+     * for Initial and Handshake, so that CRYPTO data of two packets can be
+     * resent. Probes still pending from an earlier PTO count towards the two.
      */
-    if (pkt_space == QUIC_PN_SPACE_INITIAL)
+    if (pkt_space < QUIC_PN_SPACE_APP)
         ackm->pending_probe.pto[pkt_space] = 2;
     else
         ++ackm->pending_probe.pto[pkt_space];

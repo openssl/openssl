@@ -69,8 +69,8 @@ struct ossl_quic_tx_packetiser_st {
 
     size_t unvalidated_credit; /* Limit of data we can send until validated */
 
-    /* Initial CRYPTO offset from which the next PTO probe resends */
-    uint64_t crypto_probe_initial_offset;
+    /* CRYPTO offset for the next PTO probe */
+    uint64_t crypto_probe_offset[QUIC_PN_SPACE_NUM];
 
     /* Internal state - frame (re)generation flags. */
     unsigned int want_handshake_done : 1;
@@ -2154,13 +2154,16 @@ static int determine_stream_len(struct tx_helper *h,
     return determine_len(space_left, orig_len, base_hdr_len, hlen, len);
 }
 
-/*
- * Resend unacknowledged Initial CRYPTO data, such as the ClientHello, in a PTO
- * probe rather than a bare PING (RFC 9002 s. 6.2.4), until the Handshake keys
- * are available. Data still queued goes out first. Otherwise each probe takes
- * what fits after the data of the probe before it, and the rest stays in
- * flight. On allocation failure the probe carries what was queued, or a PING.
- */
+/* Whether a PTO probe should skip requeuing the CRYPTO data of pn_space */
+static int txp_should_skip_requeue_crypto(OSSL_QUIC_TX_PACKETISER *txp,
+    uint32_t pn_space)
+{
+    return ossl_qtx_is_enc_level_provisioned(txp->args.qtx,
+        pn_space == QUIC_PN_SPACE_INITIAL ? QUIC_ENC_LEVEL_HANDSHAKE
+                                          : QUIC_ENC_LEVEL_INITIAL);
+}
+
+/* Resend unacknowledged CRYPTO data in a PTO probe (RFC 9002 s. 6.2.4). */
 static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
     struct txp_pkt *pkt, uint32_t pn_space)
 {
@@ -2170,16 +2173,14 @@ static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
     uint64_t probe_offset, start, end, hdr_bytes;
     size_t space_left;
 
-    /* TODO(QUIC FUTURE): resend Handshake CRYPTO data too */
-    if (pn_space != QUIC_PN_SPACE_INITIAL)
-        return;
-
-    if (ossl_qtx_is_enc_level_provisioned(txp->args.qtx,
-            QUIC_ENC_LEVEL_HANDSHAKE))
+    if (pn_space >= QUIC_PN_SPACE_APP)
         return;
 
     probe_info = ossl_ackm_get0_probe_request(txp->args.ackm);
     if (probe_info->pto[pn_space] == 0)
+        return;
+
+    if (txp_should_skip_requeue_crypto(txp, pn_space))
         return;
 
     if (txp->conn_close_scheduled) {
@@ -2199,7 +2200,7 @@ static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
             pkt->h.max_ppl + pkt->geom.pkt_overhead))
         return;
 
-    probe_offset = txp->crypto_probe_initial_offset;
+    probe_offset = txp->crypto_probe_offset[pn_space];
     space_left = tx_helper_get_space_left_ack_eliciting(&pkt->h);
     while (space_left >= MIN_FRAME_SIZE_CRYPTO) {
         if (!ossl_quic_sstream_get_first_unacked(crypto, probe_offset,
@@ -2220,11 +2221,9 @@ static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
 }
 
 /*
- * After a PTO probe is sent, move the start of the next probe past the CRYPTO
- * data this one carried, unless unacknowledged data between the start and that
- * data is still to be resent. With nothing more to resend, or once the
- * Handshake keys are available, a single probe is enough. When no probe is
- * left, the next PTO starts from the beginning again.
+ * Advance the CRYPTO offset for the next PTO probe past the data in this probe,
+ * stopping at any earlier unacknowledged data. When no probe is left or nothing
+ * more can be resent, end the probes and reset the offset.
  */
 static void txp_crypto_probe_sent(OSSL_QUIC_TX_PACKETISER *txp,
     QUIC_TXPIM_PKT *tpkt, OSSL_ACKM_PROBE_INFO *probe_info, uint32_t pn_space)
@@ -2234,19 +2233,19 @@ static void txp_crypto_probe_sent(OSSL_QUIC_TX_PACKETISER *txp,
     size_t i, num_chunks;
     uint64_t probe_offset, start, end;
 
-    /* TODO(QUIC FUTURE): resend Handshake CRYPTO data too */
-    if (pn_space != QUIC_PN_SPACE_INITIAL)
+    if (pn_space >= QUIC_PN_SPACE_APP)
         return;
 
-    if (probe_info->pto[pn_space] == 0
-        || ossl_qtx_is_enc_level_provisioned(txp->args.qtx,
-            QUIC_ENC_LEVEL_HANDSHAKE))
+    if (probe_info->pto[pn_space] == 0)
+        goto reset;
+
+    if (txp_should_skip_requeue_crypto(txp, pn_space))
         goto reset;
 
     crypto = txp->args.crypto[pn_space];
     chunks = ossl_quic_txpim_pkt_get_chunks(tpkt);
     num_chunks = ossl_quic_txpim_pkt_get_num_chunks(tpkt);
-    probe_offset = txp->crypto_probe_initial_offset;
+    probe_offset = txp->crypto_probe_offset[pn_space];
     for (i = 0; i < num_chunks; ++i) {
         if (chunks[i].stream_id != UINT64_MAX || chunks[i].end < probe_offset)
             continue;
@@ -2269,7 +2268,7 @@ reset:
     probe_offset = 0;
 
 update:
-    txp->crypto_probe_initial_offset = probe_offset;
+    txp->crypto_probe_offset[pn_space] = probe_offset;
 }
 
 static int txp_generate_crypto_frames(OSSL_QUIC_TX_PACKETISER *txp,
