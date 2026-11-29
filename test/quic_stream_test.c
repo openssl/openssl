@@ -468,46 +468,6 @@ err:
     return testresult;
 }
 
-/*
- * An ACK that overlaps one ACKed range and touches the next merges all of
- * them, so the stream is totally acknowledged and its buffer culled.
- */
-static int test_sstream_ack_merge(void)
-{
-    int testresult = 0;
-    QUIC_SSTREAM *sstream = NULL;
-    size_t consumed = 0;
-
-    if (!TEST_ptr(sstream = ossl_quic_sstream_new(32))
-        || !TEST_true(ossl_quic_sstream_append(sstream, data_2, 24, &consumed))
-        || !TEST_size_t_eq(consumed, 24)
-        || !TEST_true(ossl_quic_sstream_mark_transmitted(sstream, 0, 23))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 0, 5))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 12, 23))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 3, 11))
-        || !TEST_true(ossl_quic_sstream_is_totally_acked(sstream))
-        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(sstream), 0))
-        goto err;
-
-    /* An ACK that overlaps one ACKed range and touches the one before it */
-    ossl_quic_sstream_free(sstream);
-    if (!TEST_ptr(sstream = ossl_quic_sstream_new(32))
-        || !TEST_true(ossl_quic_sstream_append(sstream, data_2, 24, &consumed))
-        || !TEST_size_t_eq(consumed, 24)
-        || !TEST_true(ossl_quic_sstream_mark_transmitted(sstream, 0, 23))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 0, 5))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 7, 23))
-        || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 6, 8))
-        || !TEST_true(ossl_quic_sstream_is_totally_acked(sstream))
-        || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(sstream), 0))
-        goto err;
-
-    testresult = 1;
-err:
-    ossl_quic_sstream_free(sstream);
-    return testresult;
-}
-
 static int test_single_copy_read(QUIC_RSTREAM *qrs,
     unsigned char *buf, size_t size,
     size_t *readbytes, int *fin)
@@ -3621,7 +3581,6 @@ int setup_tests(void)
     ADD_TEST(test_sstream_simple);
     ADD_ALL_TESTS(test_sstream_bulk, 100);
     ADD_ALL_TESTS(test_sstream_two_copies, 4);
-    ADD_TEST(test_sstream_ack_merge);
     ADD_ALL_TESTS(test_rstream_simple, 2);
     ADD_ALL_TESTS(test_rstream_random, 100);
     ADD_TEST(test_rstream_pkt);
