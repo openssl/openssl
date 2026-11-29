@@ -68,6 +68,20 @@ const EVP_CIPHER *ossl_prov_cipher_cipher(const PROV_CIPHER *pc)
     return pc->cipher;
 }
 
+const char *ossl_prov_cipher_skey_type(const char *cipher_name)
+{
+    /*
+     * Matching on the family prefix rather than on each individual algorithm
+     * keeps this in step with the skeymgmts that are actually registered: an
+     * AES key is an AES key whichever mode it is later used in.
+     */
+    if (cipher_name != NULL
+        && OPENSSL_strncasecmp(cipher_name, "AES-", 4) == 0)
+        return OSSL_SKEY_TYPE_AES;
+
+    return OSSL_SKEY_TYPE_GENERIC;
+}
+
 void ossl_prov_digest_reset(PROV_DIGEST *pd)
 {
     EVP_MD_free(pd->alloc_md);
@@ -132,13 +146,13 @@ int ossl_prov_set_macctx(EVP_MAC_CTX *macctx,
     int ret;
 
     if (mdname != NULL)
-        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_digest,
             (char *)mdname, 0);
     if (ciphername != NULL)
-        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_CIPHER,
+        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_cipher,
             (char *)ciphername, 0);
     if (properties != NULL)
-        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_PROPERTIES,
+        *mp++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_properties,
             (char *)properties, 0);
 
     *mp = OSSL_PARAM_construct_end();

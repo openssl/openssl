@@ -38,6 +38,10 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/33684 -->
 
    *Gustaf Neumann*
+ * Added parameter name pointers for faster `OSSL_PARAM` decoding.
+
+   *Dr Paul Dale*
+
  * Added TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
    *Filip Skokan*
@@ -58,6 +62,10 @@ OpenSSL 4.2
 
    *Matt Caswell*
 
+ * Added optimized ML-KEM NTT and inverse NTT implementations for AArch64.
+
+   *Shane Lontis*
+
  * Added `BIO_dgram_pair_set0_pcap_file()` which intercepts and writes UDP
    datagrams exchanged of over `BIO_dgram_pair` bio memory object to file
    in libpcap format. To enable `BIO_dgram_pair_set0_pcap_file()` the build
@@ -65,6 +73,18 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/32266 -->
 
    *Alexandr Nedvedicky*
+
+ * Added `SSL_send_fatal_alert()`, which lets an application send a fatal
+   alert on a TLS or DTLS connection and abort it, for example when it detects
+   an error after the handshake that libssl cannot see. RFC 9846 recommends
+   sending an appropriate fatal alert before closing on a fatal error, but
+   until now there was no public API to do so. After the call the connection
+   is in the same failed state as after an internally detected fatal error,
+   and `SSL_shutdown()` does not send a close_notify. The function has the
+   same signature as in BoringSSL and compatible behaviour. It is not
+   supported on QUIC objects.
+
+   *kinchpik*
 
  * s390x: Disable mod-expo offloading to a crypto card for small exponents.
    Add a new keyword `cex_min_bits:<bits>` for the `OPENSSL_s390xcap`
@@ -86,6 +106,10 @@ OpenSSL 4.2
 
    *Dmitry Misharov*
 
+ * Added optimized ML-DSA NTT for armv8.
+
+   *Shane Lontis*
+
  * Changed TLS 1.3 clients to offer a PSK, and to attempt 0-RTT early data,
    only when it can actually be used. A resumption ticket or external PSK is
    offered only if some offered ciphersuite shares its handshake digest, and
@@ -105,10 +129,12 @@ OpenSSL 4.2
    life_cycle-mac(7).  `EVP_MAC_update()`, `EVP_MAC_final()` and
    `EVP_MAC_finalXOF()` fail with an error when called on an `EVP_MAC_CTX`
    that has not been initialised with `EVP_MAC_init()` or
-   `EVP_MAC_init_SKEY()`, including one whose key was only supplied through
-   `EVP_MAC_CTX_set_params()`, or that has already been finalised and not
-   been re-initialised since.  A failed `EVP_MAC_init()` or
-   `EVP_MAC_init_SKEY()` leaves the context uninitialised.
+   `EVP_MAC_init_SKEY()`, or that has already been finalised and not been
+   re-initialised since.  A failed `EVP_MAC_init()` or `EVP_MAC_init_SKEY()`
+   leaves the context uninitialised.  Supplying the key through
+   `EVP_MAC_CTX_set_params()` initialises the context too: with the
+   `OSSL_MAC_PARAM_KEY` parameter it is equivalent to `EVP_MAC_init()` with
+   a NULL key and the same parameters, for every MAC implementation.
    <!-- https://github.com/openssl/openssl/pull/33084-->
 
    *Daniel Kubec*
@@ -122,6 +148,21 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/33035 -->
 
    *Iva Marinova*
+
+ * Added support for deriving several symmetric keys and IVs from a single
+   KDF operation. `EVP_KDF_derive_SKEYs()` performs the derivation and
+   `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` collect the
+   individual results by purpose, for example "client_cipher_key" or
+   "server_iv". TLS1-PRF and TLS13-KDF implement it, so a TLS 1.2 key block
+   can be produced in one call. The caller names the cipher and MAC the keys
+   are for and the provider chooses the key type accordingly, which lets a
+   provider holding its keys on a token derive them all in a single
+   operation without ever exposing the raw bytes. Providers implement this
+   through the new `OSSL_FUNC_kdf_derive_multi()` and its companion
+   functions.
+   <!-- https://github.com/openssl/openssl/pull/33082 -->
+
+   *Dmitry Belyavskiy*
 
  * `X509_OBJECT_up_ref_count()` has been deprecated. Despite its name,
    `X509_OBJECT_up_ref_count()` does not reference count the `X509_OBJECT`
@@ -209,6 +250,14 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/32777 -->
 
    *Alex Gaynor*
+
+ * `libcrypto` and `libssl` are instrumented with eBPF probes to trace
+   TLS and crypto usage, in a compatible manner with the
+   [crypto-auditing](https://github.com/latchset/crypto-auditing)
+   project. This is enabled by default if the system has a usable
+   `<sys/sdt.h>` header. Use `no-usdt` to disable the support.
+
+   *Daiki Ueno and Clemens Lang*
 
 OpenSSL 4.1
 -----------
