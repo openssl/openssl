@@ -18,7 +18,7 @@ TS_STATUS_INFO_get0_failure_info
 
 These functions provide access to the fields of a B<TS_STATUS_INFO> structure,
 which represents the status information in a Time-Stamp Protocol (TSP)
-response as defined in RFC 3161.
+response as defined in RFC 3161 (see B<PKIStatusInfo>).
 
 TS_STATUS_INFO_get0_status() returns the status field, which is an
 B<ASN1_INTEGER> containing the PKIStatus value. The possible values are:
@@ -51,9 +51,10 @@ A revocation notification is present.
 
 =back
 
-TS_STATUS_INFO_get0_text() returns a stack of B<ASN1_UTF8STRING> values
-containing human-readable status text, or NULL if no text is present.
-This text provides additional information about the status.
+TS_STATUS_INFO_get0_text() returns the optional B<statusString> field, a
+B<PKIFreeText> defined as a sequence of UTF8String values (see RFC 9810),
+as a stack of B<ASN1_UTF8STRING>, or NULL if the field is absent.
+This text provides additional human-readable information about the status.
 
 TS_STATUS_INFO_get0_failure_info() returns the failure information as an
 B<ASN1_BIT_STRING>, which is present when the status indicates a failure.
