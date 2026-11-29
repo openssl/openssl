@@ -6,7 +6,19 @@ ASN1_STRING_new,
 ASN1_STRING_type_new,
 ASN1_STRING_new_not_owned,
 ASN1_STRING_free,
-ASN1_STRING_clear_free
+ASN1_STRING_clear_free,
+ASN1_STRING_dup,
+ASN1_OCTET_STRING_new, ASN1_OCTET_STRING_free,
+ASN1_ENUMERATED_new, ASN1_ENUMERATED_free,
+ASN1_UTF8STRING_new, ASN1_UTF8STRING_free,
+ASN1_IA5STRING_new, ASN1_IA5STRING_free,
+ASN1_GENERALSTRING_new, ASN1_GENERALSTRING_free,
+ASN1_PRINTABLESTRING_new, ASN1_PRINTABLESTRING_free,
+ASN1_T61STRING_new, ASN1_T61STRING_free,
+ASN1_VISIBLESTRING_new, ASN1_VISIBLESTRING_free,
+ASN1_UNIVERSALSTRING_new, ASN1_UNIVERSALSTRING_free,
+ASN1_BMPSTRING_new, ASN1_BMPSTRING_free,
+ASN1_OCTET_STRING_dup
 - ASN1_STRING allocation functions
 
 =head1 SYNOPSIS
@@ -23,6 +35,40 @@ ASN1_STRING_clear_free
  void ASN1_STRING_free(ASN1_STRING *a);
 
  void ASN1_STRING_clear_free(ASN1_STRING *a);
+
+ ASN1_STRING *ASN1_STRING_dup(const ASN1_STRING *a);
+
+ ASN1_OCTET_STRING *ASN1_OCTET_STRING_new(void);
+ void ASN1_OCTET_STRING_free(ASN1_OCTET_STRING *a);
+
+ ASN1_ENUMERATED *ASN1_ENUMERATED_new(void);
+ void ASN1_ENUMERATED_free(ASN1_ENUMERATED *a);
+
+ ASN1_UTF8STRING *ASN1_UTF8STRING_new(void);
+ void ASN1_UTF8STRING_free(ASN1_UTF8STRING *a);
+
+ ASN1_IA5STRING *ASN1_IA5STRING_new(void);
+ void ASN1_IA5STRING_free(ASN1_IA5STRING *a);
+
+ ASN1_GENERALSTRING *ASN1_GENERALSTRING_new(void);
+ void ASN1_GENERALSTRING_free(ASN1_GENERALSTRING *a);
+
+ ASN1_PRINTABLESTRING *ASN1_PRINTABLESTRING_new(void);
+ void ASN1_PRINTABLESTRING_free(ASN1_PRINTABLESTRING *a);
+
+ ASN1_T61STRING *ASN1_T61STRING_new(void);
+ void ASN1_T61STRING_free(ASN1_T61STRING *a);
+
+ ASN1_VISIBLESTRING *ASN1_VISIBLESTRING_new(void);
+ void ASN1_VISIBLESTRING_free(ASN1_VISIBLESTRING *a);
+
+ ASN1_UNIVERSALSTRING *ASN1_UNIVERSALSTRING_new(void);
+ void ASN1_UNIVERSALSTRING_free(ASN1_UNIVERSALSTRING *a);
+
+ ASN1_BMPSTRING *ASN1_BMPSTRING_new(void);
+ void ASN1_BMPSTRING_free(ASN1_BMPSTRING *a);
+
+ ASN1_OCTET_STRING *ASN1_OCTET_STRING_dup(const ASN1_OCTET_STRING *a);
 
 =head1 DESCRIPTION
 
@@ -47,10 +93,24 @@ If I<a> is NULL nothing is done.
 ASN1_STRING_clear_free() is similar to ASN1_STRING_free() in behaviour,
 but uses OPENSSL_clear_free() instead of OPENSSL_free() to free up memory.
 
+ASN1_STRING_dup() returns a copy of the structure I<a>.
+
+The type-specific allocation functions, such as
+ASN1_OCTET_STRING_new(), return an allocated string of the corresponding
+type. For example, ASN1_OCTET_STRING_new() is equivalent to calling
+ASN1_STRING_type_new(V_ASN1_OCTET_STRING).
+
+The type-specific free functions, such as ASN1_OCTET_STRING_free(),
+free I<a> like ASN1_STRING_free(). If I<a> is NULL nothing is done.
+
+ASN1_OCTET_STRING_dup() is equivalent to ASN1_STRING_dup() and is provided
+for type safety when working with B<ASN1_OCTET_STRING> values.
+
 =head1 NOTES
 
-Other string types call the B<ASN1_STRING> functions. For example
-ASN1_OCTET_STRING_new() calls ASN1_STRING_type_new(V_ASN1_OCTET_STRING).
+Almost all ASN.1 types in OpenSSL are represented as an B<ASN1_STRING>
+structure. The type-specific variants such as B<ASN1_OCTET_STRING> are
+typedef aliases for B<ASN1_STRING>.
 
 ASN1_STRING_new_not_owned() does not automatically call strlen()
 to determine a length, or guarantee that the data is a C string. The
@@ -59,15 +119,18 @@ responsibility of the caller.
 
 =head1 RETURN VALUES
 
-ASN1_STRING_new(), ASN1_STRING_type_new(), and
-ASN1_STRING_new_not_owned() return a valid B<ASN1_STRING>
-structure or NULL if an error occurred.
+ASN1_STRING_new(), ASN1_STRING_type_new(), ASN1_STRING_new_not_owned(),
+ASN1_STRING_dup(), ASN1_OCTET_STRING_dup(), and the type-specific
+allocation functions return a valid B<ASN1_STRING> structure or NULL
+if an error occurred.
 
-ASN1_STRING_free() and ASN1_STRING_clear_free() do not return a value.
+ASN1_STRING_free(), ASN1_STRING_clear_free(), and the type-specific
+free functions do not return a value.
 
 =head1 SEE ALSO
 
-L<ERR_get_error(3)>
+L<ASN1_STRING_length(3)>, L<ASN1_BIT_STRING_new(3)>,
+L<ASN1_INTEGER_get_int64(3)>, L<ERR_get_error(3)>
 
 =head1 HISTORY
 

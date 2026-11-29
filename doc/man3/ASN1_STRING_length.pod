@@ -4,7 +4,6 @@
 
 ASN1_STRING_get0_data,
 ASN1_STRING_copy,
-ASN1_STRING_dup,
 ASN1_STRING_cmp,
 ASN1_STRING_type,
 ASN1_STRING_to_UTF8,
@@ -14,7 +13,9 @@ ASN1_STRING_set0,
 ASN1_STRING_get_length,
 ASN1_STRING_set,
 ASN1_STRING_length,
-ASN1_STRING_length_set
+ASN1_STRING_length_set,
+ASN1_OCTET_STRING_cmp,
+ASN1_OCTET_STRING_set
 - ASN1_STRING utility functions
 
 =head1 SYNOPSIS
@@ -24,8 +25,6 @@ ASN1_STRING_length_set
  const unsigned char *ASN1_STRING_get0_data(const ASN1_STRING *x);
 
  int ASN1_STRING_copy(ASN1_STRING *dst, const ASN1_STRING *str);
-
- ASN1_STRING *ASN1_STRING_dup(const ASN1_STRING *a);
 
  int ASN1_STRING_cmp(ASN1_STRING *a, ASN1_STRING *b);
 
@@ -40,6 +39,12 @@ ASN1_STRING_length_set
  void ASN1_STRING_set0(ASN1_STRING *str, void *data, int len);
 
  size_t ASN1_STRING_get_length(const ASN1_STRING *x);
+
+ int ASN1_OCTET_STRING_cmp(const ASN1_OCTET_STRING *a,
+                           const ASN1_OCTET_STRING *b);
+
+ int ASN1_OCTET_STRING_set(ASN1_OCTET_STRING *str,
+                           const unsigned char *data, int len);
 
 The following functions have been deprecated since OpenSSL 4.1, and can be
 hidden entirely by defining B<OPENSSL_API_COMPAT> with a suitable version value,
@@ -73,8 +78,6 @@ modified in any way. I<x> B<MUST NOT> be NULL.
 
 ASN1_STRING_copy() copies the string type and content (along with the relevant
 internal attributes) from I<str> to I<dst>.
-
-ASN1_STRING_dup() returns a copy of the structure I<a>.
 
 ASN1_STRING_cmp() compares I<a> and I<b> returning 0 if the two
 are identical. The string types and content are compared.
@@ -118,6 +121,15 @@ Note that ASN1_STRING_set0() does not reset the unused bits field,
 used by B<ASN1_BIT_STRING> (contrary to what ASN1_STRING_set(),
 ASN1_STRING_set1_data(), and ASN1_STRING_set1_string() do),
 so it is not suitable for this type of string.
+
+ASN1_OCTET_STRING_cmp() is equivalent to ASN1_STRING_cmp() and is provided
+for type safety when working with B<ASN1_OCTET_STRING> values.
+
+ASN1_OCTET_STRING_set() sets the content of I<str> to a copy of I<len>
+bytes from I<data>, like ASN1_STRING_set1_data(). If I<len> is -1, I<data>
+must point to a NUL-terminated C string and it is copied as if by
+ASN1_STRING_set1_string(). A I<len> value less than -1 is an error.
+No NUL byte is appended to the data copied into I<str>.
 
 ASN1_STRING_type() returns the type of I<x>, using standard constants
 such as B<V_ASN1_OCTET_STRING>.
@@ -189,14 +201,12 @@ ASN1_STRING_copy() returns 1 on success, or 0 on error or failure.
 If the call was not successful, I<dst> may be left in an inconsistent state,
 and can no longer be used.
 
-ASN1_STRING_dup() returns a valid B<ASN1_STRING> structure or NULL if an
-error occurred.
-
-ASN1_STRING_cmp() returns an integer greater than, equal to, or less than 0,
+ASN1_STRING_cmp() and ASN1_OCTET_STRING_cmp() return an integer greater
+than, equal to, or less than 0,
 according to whether I<a> is greater than, equal to, or less than I<b>.
 
-ASN1_STRING_set(), ASN1_STRING_set1_data(), and
-ASN1_STRING_set1_string() return 1 on success or 0 on error or failure.
+ASN1_STRING_set(), ASN1_STRING_set1_data(), ASN1_STRING_set1_string(),
+and ASN1_OCTET_STRING_set() return 1 on success or 0 on error or failure.
 
 ASN1_STRING_type() returns the type of I<x>.
 
@@ -207,7 +217,7 @@ ASN1_STRING_set0() and ASN1_STRING_length_set() do not return a value.
 
 =head1 SEE ALSO
 
-L<ERR_get_error(3)>
+L<ASN1_STRING_new(3)>, L<ERR_get_error(3)>
 
 =head1 HISTORY
 
