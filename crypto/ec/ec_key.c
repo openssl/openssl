@@ -239,12 +239,9 @@ static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
     if (ctx == NULL)
         goto err;
 
-    if (eckey->priv_key == NULL) {
-        priv_key = BN_secure_new();
-        if (priv_key == NULL)
-            goto err;
-    } else
-        priv_key = eckey->priv_key;
+    priv_key = BN_secure_new();
+    if (priv_key == NULL)
+        goto err;
 
     /*
      * Steps (1-2): Check domain parameters and security strength.
@@ -286,20 +283,19 @@ static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
             goto err;
     while (BN_is_zero(priv_key));
 
-    if (eckey->pub_key == NULL) {
-        pub_key = EC_POINT_new(group);
-        if (pub_key == NULL)
-            goto err;
-    } else
-        pub_key = eckey->pub_key;
+    pub_key = EC_POINT_new(group);
+    if (pub_key == NULL)
+        goto err;
 
     /* Step (8) : pub_key = priv_key * G (where G is a point on the curve) */
     if (!EC_POINT_mul(group, pub_key, priv_key, NULL, NULL, ctx))
         goto err;
 
+    BN_clear_free(eckey->priv_key);
     eckey->priv_key = priv_key;
-    eckey->pub_key = pub_key;
     priv_key = NULL;
+    EC_POINT_free(eckey->pub_key);
+    eckey->pub_key = pub_key;
     pub_key = NULL;
 
     eckey->dirty_cnt++;
@@ -319,9 +315,16 @@ static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
 err:
     /* Step (9): If there is an error return an invalid keypair. */
     if (!ok) {
-        BN_clear(eckey->priv_key);
-        if (eckey->pub_key != NULL)
-            EC_POINT_set_to_infinity(group, eckey->pub_key);
+        BN_clear_free(eckey->priv_key);
+        eckey->priv_key = NULL;
+        if (eckey->pub_key != NULL) {
+            if (eckey->pub_key->meth == group->meth) {
+                EC_POINT_set_to_infinity(group, eckey->pub_key);
+            } else {
+                EC_POINT_free(eckey->pub_key);
+                eckey->pub_key = NULL;
+            }
+        }
     }
 
     EC_POINT_free(pub_key);

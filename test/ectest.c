@@ -2464,6 +2464,68 @@ err:
     return ret;
 }
 
+static int keygen_regenerate_failure_test(void)
+{
+    int ret = 0;
+    EC_KEY *key = NULL;
+    EC_GROUP *empty = NULL;
+    EC_GROUP *group_bad_order = NULL;
+    EC_GROUP *group_384 = NULL;
+    EC_POINT *generator = NULL;
+    BIGNUM *order = NULL;
+
+    /* 1. Failed regeneration after switching to a zero-order group */
+    if (!TEST_ptr(key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_true(EC_KEY_generate_key(key))
+        || !TEST_ptr(empty = EC_GROUP_new(EC_GFp_mont_method()))
+        || !TEST_true(EC_KEY_set_group(key, empty))
+        || !TEST_false(EC_KEY_generate_key(key))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            EC_R_INVALID_GROUP_ORDER))
+        goto err;
+
+    ERR_clear_error();
+    EC_KEY_free(key);
+    key = NULL;
+
+    /* 2. Failed regeneration on same-method group with order == 1 */
+    if (!TEST_ptr(key = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_true(EC_KEY_generate_key(key))
+        || !TEST_ptr(group_bad_order = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_ptr(generator = EC_POINT_dup(
+                         EC_GROUP_get0_generator(group_bad_order),
+                         group_bad_order))
+        || !TEST_ptr(order = BN_new())
+        || !TEST_true(BN_one(order))
+        || !TEST_true(EC_GROUP_set_generator(group_bad_order, generator, order,
+            BN_value_one()))
+        || !TEST_true(EC_KEY_set_group(key, group_bad_order))
+        || !TEST_false(EC_KEY_generate_key(key))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            EC_R_INVALID_GROUP_ORDER))
+        goto err;
+
+    ERR_clear_error();
+
+    /* 3. Subsequent regeneration after switching to a valid different curve */
+    if (!TEST_ptr(group_384 = EC_GROUP_new_by_curve_name(NID_secp384r1))
+        || !TEST_true(EC_KEY_set_group(key, group_384))
+        || !TEST_true(EC_KEY_generate_key(key))
+        || !TEST_true(EC_KEY_check_key(key)))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    BN_free(order);
+    EC_POINT_free(generator);
+    EC_GROUP_free(group_384);
+    EC_GROUP_free(group_bad_order);
+    EC_GROUP_free(empty);
+    EC_KEY_free(key);
+    return ret;
+}
+
 /*
  * Helper for ec_point_hex2point_test
  *
@@ -3290,6 +3352,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(check_named_curve_lookup_test, (int)crv_len);
     ADD_ALL_TESTS(check_ec_key_field_public_range_test, (int)crv_len);
     ADD_TEST(keygen_invalid_order_test);
+    ADD_TEST(keygen_regenerate_failure_test);
     ADD_ALL_TESTS(check_named_curve_from_ecparameters, (int)crv_len);
     ADD_ALL_TESTS(ec_point_hex2point_test, (int)crv_len);
     ADD_ALL_TESTS(custom_generator_test, (int)crv_len);
