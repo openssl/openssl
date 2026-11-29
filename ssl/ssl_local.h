@@ -1872,8 +1872,8 @@ struct ssl_connection_st {
          * Server side, with anti-replay: the session whose ticket this
          * connection removed from the session cache. A HelloRetryRequest for
          * a key_share group is decided only after that, so the retried
-         * ClientHello uses this session instead of the cache. Freed at
-         * handshake reset and connection free.
+         * ClientHello uses this session instead of the cache. Freed when the
+         * server sends a ServerHello that is not a HelloRetryRequest.
          */
         SSL_SESSION *anti_replay_session;
 
