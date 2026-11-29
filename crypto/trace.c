@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -537,23 +538,43 @@ int OSSL_trace_string(BIO *out, int text, int full,
     const unsigned char *data, size_t size)
 {
     unsigned char buf[OSSL_TRACE_STRING_MAX + 1];
-    int len, i;
+    size_t rem;
+    int total = 0, ret, i;
 
     if (!full && size > OSSL_TRACE_STRING_MAX) {
-        BIO_printf(out, "[len %zu limited to %d]: ",
-            size, OSSL_TRACE_STRING_MAX);
-        len = OSSL_TRACE_STRING_MAX;
+        if (BIO_printf(out, "[len %zu limited to %d]: ",
+                size, OSSL_TRACE_STRING_MAX)
+            < 0)
+            return -1;
+        rem = OSSL_TRACE_STRING_MAX;
     } else {
-        len = (int)size;
+        rem = size;
     }
-    if (!text) { /* mask control characters while preserving newlines */
-        for (i = 0; i < len; i++, data++)
+    if (text) {
+        if (rem > INT_MAX)
+            return -1;
+        return BIO_printf(out, "%.*s", (int)rem, data);
+    }
+    if (rem > INT_MAX - 1)
+        return -1;
+    if (rem == 0)
+        return BIO_printf(out, "\n");
+
+    /* mask control characters while preserving newlines */
+    while (rem > 0) {
+        int n = (int)(rem > OSSL_TRACE_STRING_MAX ? OSSL_TRACE_STRING_MAX : rem);
+
+        for (i = 0; i < n; i++, data++)
             buf[i] = (char)*data != '\n' && ossl_iscntrl((int)*data)
                 ? ' '
                 : *data;
-        if (len == 0 || data[-1] != '\n')
-            buf[len++] = '\n';
-        data = buf;
+        rem -= (size_t)n;
+        if (rem == 0 && buf[n - 1] != '\n')
+            buf[n++] = '\n';
+        ret = BIO_printf(out, "%.*s", n, buf);
+        if (ret < 0)
+            return -1;
+        total += ret;
     }
-    return BIO_printf(out, "%.*s", len, data);
+    return total;
 }
