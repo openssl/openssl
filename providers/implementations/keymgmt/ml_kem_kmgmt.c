@@ -409,7 +409,7 @@ static int check_pubenc(const uint8_t *pubenc, ML_KEM_KEY *key)
                 key->vinfo->algorithm_name);
         ossl_ml_kem_key_reset(key);
     }
-    OPENSSL_free(buf);
+    OPENSSL_clear_free(buf, len);
     return ret;
 }
 
@@ -443,7 +443,10 @@ static int ml_kem_key_fromdata(ML_KEM_KEY *key, const OSSL_PARAM params[],
         }
     }
 
-    /* Used only for validation when a seed or private key is provided. */
+    /*
+     * When seed or private material is also supplied, the public key is
+     * used for a consistency check. Otherwise it is imported directly.
+     */
     if (p.pubkey != NULL) {
         if (OSSL_PARAM_get_octet_string_ptr(p.pubkey, &pubenc, &publen) != 1)
             return 0;
@@ -490,7 +493,6 @@ static int ml_kem_key_fromdata(ML_KEM_KEY *key, const OSSL_PARAM params[],
             return check_pubenc(pubenc, key);
         return 1;
     }
-    /* Public key consistency already checked above */
     if (prvlen != 0)
         return ossl_ml_kem_parse_private_key(prvenc, prvlen, key);
     return ossl_ml_kem_parse_public_key(pubenc, publen, key);
