@@ -149,9 +149,11 @@ buffer prior to signing.
 
 =item "properties" (B<OSSL_PKEY_PARAM_PROPERTIES>) <UTF8 string>
 
-Can be used when importing raw keys using L<EVP_PKEY_fromdata(3)>, to fetch
-internal algorithm implementations used for the ML-DSA and classical
-component operations.
+Can be used when creating a key or importing raw keys using
+L<EVP_PKEY_fromdata(3)>. The property query is used to fetch the algorithm
+implementations for the B<ML-DSA> component (the B<SHAKE> digests) and for the
+classical component (decoding and encoding of the classical key). It is kept
+with the key.
 
 =back
 

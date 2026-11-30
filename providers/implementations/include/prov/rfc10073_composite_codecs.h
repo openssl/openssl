@@ -13,6 +13,7 @@
 #if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 #include <openssl/bio.h>
 #include <openssl/e_os2.h>
+#include <openssl/evp.h>
 #include "prov/rfc10073_composite.h"
 #include "prov/provider_ctx.h"
 
@@ -95,6 +96,30 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned
     const char *ec_curve,
     PROV_CTX *provctx,
     const char *propq);
+
+/**
+ * @brief Import an EC private key from its canonical RFC 5915 encoding using
+ * the given library context and property query.
+ *
+ * Unlike the stock type-specific decoder, which derives a missing public key
+ * through the default library context, this imports the private scalar
+ * through libctx, so it works when only libctx has providers loaded. The
+ * encoding must be exactly the canonical form RFC 10073 requires:
+ * SEQUENCE { INTEGER 1, OCTET STRING privateKey, [0] { namedCurve OID } }, in
+ * strict DER with no publicKey field and no trailing data. The curve is taken
+ * from ec_curve, and the caller is responsible for checking that it matches
+ * the curve in the encoding (for example by re-encoding and comparing).
+ * @param libctx the library context
+ * @param propq the property query string, may be NULL
+ * @param ec_curve the curve name, for example "P-256"
+ * @param buf the DER-encoded ECPrivateKey
+ * @param buf_len the number of bytes at buf
+ * @returns a newly allocated key, or NULL if the encoding is not canonical or
+ * the import fails
+ */
+__owur EVP_PKEY *ossl_rfc10073_composite_ec_priv_from_der(OSSL_LIB_CTX *libctx,
+    const char *propq, const char *ec_curve,
+    const unsigned char *buf, size_t buf_len);
 
 #endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 #endif /* defined(OPENSSL_RFC10073_COMPOSITE_CODECS_H) */

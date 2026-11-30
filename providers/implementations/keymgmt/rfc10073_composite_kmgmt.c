@@ -26,6 +26,7 @@
 #include "prov/provider_ctx.h"
 #include "prov/ml_dsa.h"
 #include "prov/rfc10073_composite.h"
+#include "prov/rfc10073_composite_codecs.h"
 #include "providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc"
 
 /**
@@ -81,8 +82,16 @@ static RFC10073_COMPOSITE_KEY *composite_key_new(OSSL_LIB_CTX *libctx,
 
     if (key == NULL)
         return NULL;
+    if (propq != NULL) {
+        key->propq = OPENSSL_strdup(propq);
+        if (key->propq == NULL) {
+            OPENSSL_free(key);
+            return NULL;
+        }
+    }
     key->ml_dsa_key = ossl_ml_dsa_key_new(libctx, propq, ml_dsa_evp_type);
     if (key->ml_dsa_key == NULL) {
+        OPENSSL_free(key->propq);
         OPENSSL_free(key);
         return NULL;
     }
@@ -95,6 +104,7 @@ void ossl_rfc10073_composite_key_free(RFC10073_COMPOSITE_KEY *key)
         return;
     ossl_ml_dsa_key_free(key->ml_dsa_key);
     EVP_PKEY_free(key->classic_key);
+    OPENSSL_free(key->propq);
     OPENSSL_free(key);
 }
 
@@ -185,9 +195,11 @@ static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_c
 }
 
 /* Forward declarations for helpers defined later in this file */
-static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey, int include_priv,
+static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
+    const char *propq, int include_priv,
     unsigned char **out, size_t *out_len);
 static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
+    const char *propq,
     const char *classic_alg, int classic_bits, const char *ec_curve,
     int include_priv, const unsigned char *buf, size_t buf_len);
 
@@ -373,7 +385,8 @@ static void *rfc10073_composite_gen(void *genctx, int evp_type,
             goto err;
         }
         key->classic_key = rfc10073_composite_decode_classic_key(
-            PROV_LIBCTX_OF(gctx->provctx), classic_alg, classic_bits, ec_curve, 1,
+            PROV_LIBCTX_OF(gctx->provctx), gctx->propq, classic_alg,
+            classic_bits, ec_curve, 1,
             gctx->priv_seed + ML_DSA_SEED_BYTES,
             gctx->priv_seed_len - ML_DSA_SEED_BYTES);
         if (key->classic_key == NULL)
@@ -487,7 +500,7 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 
         if (ml_dsa_seed == NULL || key->classic_key == NULL)
             return 0;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, 1,
+        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 1,
                 &classic_priv, &classic_priv_len))
             return 0;
         priv_len = ML_DSA_SEED_BYTES + classic_priv_len;
@@ -515,7 +528,7 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 
         if (ml_dsa_pub == NULL || key->classic_key == NULL)
             return 0;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, 0,
+        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 0,
                 &classic_pub, &classic_pub_len))
             return 0;
         pub_len = kp->pk_len + classic_pub_len;
@@ -592,100 +605,6 @@ static const OSSL_PARAM *rfc10073_composite_export_types(int selection)
 }
 
 /**
- * @brief Read a strict DER length: definite, and in its minimal form.
- * @param p in/out cursor, advanced past the length octets
- * @param end the end of the available data
- * @param len receives the decoded length, which is guaranteed to fit in the
- * data remaining after the length octets
- * @returns 1 on success, 0 on indefinite, non-minimal or truncated lengths
- */
-static int rfc10073_composite_der_len(const unsigned char **p,
-    const unsigned char *end, size_t *len)
-{
-    size_t l = 0;
-    int nb;
-
-    if (*p >= end)
-        return 0;
-    if ((**p & 0x80) == 0) {
-        l = *(*p)++;
-    } else {
-        nb = *(*p)++ & 0x7f;
-        /* nb == 0 is the indefinite form, which DER forbids */
-        if (nb == 0 || nb > 2 || end - *p < nb || **p == 0)
-            return 0;
-        while (nb--)
-            l = (l << 8) | *(*p)++;
-        /* lengths below 128 must use the short form */
-        if (l < 0x80)
-            return 0;
-    }
-    if ((size_t)(end - *p) < l)
-        return 0;
-    *len = l;
-    return 1;
-}
-
-/**
- * @brief Extract the privateKey OCTET STRING content from a canonical
- * ECPrivateKey (RFC 5915) as required by RFC 10073.
- *
- * The only accepted structure is strict DER with exactly these fields, and
- * nothing after them:
- *
- *   SEQUENCE { INTEGER 1, OCTET STRING privateKey,
- *              [0] { OBJECT IDENTIFIER namedCurve } }
- *
- * A publicKey field, trailing data and non-minimal or indefinite lengths are
- * all rejected.
- * @param buf the DER-encoded ECPrivateKey
- * @param buf_len the number of bytes available at buf
- * @param priv_len receives the length in bytes of the privateKey content
- * @returns a pointer into buf at the privateKey content, or NULL if the
- * encoding is not in the canonical form
- */
-static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
-    size_t buf_len, size_t *priv_len)
-{
-    const unsigned char *p = buf;
-    const unsigned char *end = buf + buf_len;
-    const unsigned char *priv;
-    size_t len, key_len;
-
-    /* SEQUENCE spanning the whole input */
-    if (p >= end || *p++ != 0x30
-        || !rfc10073_composite_der_len(&p, end, &len)
-        || (size_t)(end - p) != len)
-        return NULL;
-
-    /* version: 02 01 01 */
-    if (end - p < 3 || p[0] != 0x02 || p[1] != 0x01 || p[2] != 0x01)
-        return NULL;
-    p += 3;
-
-    /* privateKey OCTET STRING */
-    if (p >= end || *p++ != 0x04
-        || !rfc10073_composite_der_len(&p, end, &key_len)
-        || key_len == 0)
-        return NULL;
-    priv = p;
-    p += key_len;
-
-    /* parameters [0] holding a single OID, which must end the structure */
-    if (p >= end || *p++ != 0xa0
-        || !rfc10073_composite_der_len(&p, end, &len)
-        || (size_t)(end - p) != len)
-        return NULL;
-    if (p >= end || *p++ != 0x06
-        || !rfc10073_composite_der_len(&p, end, &len)
-        || len == 0 || (size_t)(end - p) != len)
-        return NULL;
-
-    *priv_len = key_len;
-    return priv;
-}
-
-/**
  * @brief Require that buf is the unique canonical encoding of the classic key.
  *
  * The key is re-encoded with rfc10073_composite_encode_classic_key() and the
@@ -694,6 +613,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
  * lack the NamedCurve parameters. EC public points must also start with 0x04,
  * so compressed and hybrid forms are rejected.
  * @param pkey the decoded classic key
+ * @param propq property query for the re-encode, may be NULL
  * @param classic_alg the classical algorithm: "RSA" or "EC"
  * @param include_priv nonzero if buf is a private key encoding
  * @param buf the bytes that were decoded
@@ -701,6 +621,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
  * @returns 1 if buf is canonical, 0 otherwise
  */
 static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
+    const char *propq,
     const char *classic_alg,
     int include_priv,
     const unsigned char *buf,
@@ -712,7 +633,7 @@ static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
 
     if (!(strcmp(classic_alg, "EC") == 0 && !include_priv
             && (buf_len == 0 || buf[0] != 0x04))
-        && rfc10073_composite_encode_classic_key(pkey, include_priv,
+        && rfc10073_composite_encode_classic_key(pkey, propq, include_priv,
             &enc, &enc_len))
         ok = enc_len == buf_len && CRYPTO_memcmp(enc, buf, buf_len) == 0;
     if (include_priv)
@@ -734,6 +655,7 @@ static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
  *
  * The decoded key must match the composite variant's RSA size or EC curve.
  * @param libctx library context for the decode
+ * @param propq property query for the decode and import fetches, may be NULL
  * @param classic_alg classic algorithm: "RSA" or "EC"; other values fail
  * @param classic_bits expected RSA modulus size in bits; unused for EC
  * @param ec_curve expected EC group name; unused for RSA
@@ -744,6 +666,7 @@ static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
  * mismatch of RSA size or EC curve
  */
 static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
+    const char *propq,
     const char *classic_alg,
     int classic_bits,
     const char *ec_curve,
@@ -770,7 +693,7 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             &pkey, "DER", "type-specific", "RSA",
             include_priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
                          : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
-            libctx, NULL);
+            libctx, propq);
         if (dctx == NULL)
             return NULL;
         if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
@@ -791,7 +714,7 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             ptrlen = buf_len;
             dctx = OSSL_DECODER_CTX_new_for_pkey(
                 &pkey, "DER", "type-specific", "EC",
-                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
+                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, propq);
             if (dctx != NULL) {
                 if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen)
                     || ptrlen != 0) {
@@ -801,48 +724,9 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
                 OSSL_DECODER_CTX_free(dctx);
             }
             if (pkey == NULL) {
-                const unsigned char *priv_bytes;
-                size_t priv_len;
-                BIGNUM *priv_bn = NULL;
-                OSSL_PARAM_BLD *bld = NULL;
-                OSSL_PARAM *built = NULL;
-
                 ERR_clear_error();
-                priv_bytes = rfc5915_extract_privkey(buf, buf_len, &priv_len);
-                if (priv_bytes == NULL) {
-                    ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
-                    return NULL;
-                }
-
-                priv_bn = BN_bin2bn(priv_bytes, (int)priv_len, NULL);
-                bld = priv_bn != NULL ? OSSL_PARAM_BLD_new() : NULL;
-                if (bld == NULL
-                    || !OSSL_PARAM_BLD_push_utf8_string(bld,
-                        OSSL_PKEY_PARAM_GROUP_NAME, ec_curve, 0)
-                    || !OSSL_PARAM_BLD_push_BN(bld,
-                        OSSL_PKEY_PARAM_PRIV_KEY, priv_bn)
-                    || (built = OSSL_PARAM_BLD_to_param(bld)) == NULL) {
-                    OSSL_PARAM_BLD_free(bld);
-                    BN_clear_free(priv_bn);
-                    return NULL;
-                }
-                OSSL_PARAM_BLD_free(bld);
-                BN_clear_free(priv_bn);
-
-                pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
-                if (pctx == NULL) {
-                    OSSL_PARAM_free(built);
-                    return NULL;
-                }
-                if (EVP_PKEY_fromdata_init(pctx) <= 0
-                    || EVP_PKEY_fromdata(pctx, &pkey,
-                           OSSL_KEYMGMT_SELECT_PRIVATE_KEY
-                               | OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS,
-                           built)
-                        <= 0)
-                    pkey = NULL;
-                EVP_PKEY_CTX_free(pctx);
-                OSSL_PARAM_free(built);
+                pkey = ossl_rfc10073_composite_ec_priv_from_der(libctx, propq,
+                    ec_curve, buf, buf_len);
             }
             /* composite draft requires ECPrivateKey without publicKey field */
             if (pkey != NULL)
@@ -860,7 +744,7 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
                 OSSL_PKEY_PARAM_PUB_KEY, (void *)buf, buf_len);
             params[2] = OSSL_PARAM_construct_end();
 
-            pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
+            pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq);
             if (pctx == NULL)
                 return NULL;
             if (EVP_PKEY_fromdata_init(pctx) <= 0
@@ -898,7 +782,7 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
     }
 
     /* Accept only the unique canonical encoding of the classic key */
-    if (!rfc10073_composite_is_canonical_classic(pkey, classic_alg,
+    if (!rfc10073_composite_is_canonical_classic(pkey, propq, classic_alg,
             include_priv, buf, buf_len)) {
         EVP_PKEY_free(pkey);
         return NULL;
@@ -953,6 +837,23 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
     kp = ossl_ml_dsa_key_params(key->ml_dsa_key);
     libctx = ossl_ml_dsa_key_get0_libctx(key->ml_dsa_key);
 
+    /*
+     * The caller's property query applies to every fetch from here on, for
+     * both components. It is kept in the key for later encodings.
+     */
+    p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PROPERTIES);
+    if (p != NULL) {
+        char *propq = NULL;
+
+        if (p->data_type != OSSL_PARAM_UTF8_STRING
+            || !OSSL_PARAM_get_utf8_string(p, &propq, 0))
+            return 0;
+        OPENSSL_free(key->propq);
+        key->propq = propq;
+        if (!ossl_ml_dsa_key_fetch_digests(key->ml_dsa_key, key->propq))
+            return 0;
+    }
+
     /* 1. Extract the combined octet string (ml_dsa_bytes || classic_bytes).
      *
      * EVP_PKEY_new_raw_public_key_ex() calls EVP_PKEY_fromdata() with
@@ -1001,7 +902,7 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
     }
 
     /* 3. Decode the classic portion from its raw wire format */
-    key->classic_key = rfc10073_composite_decode_classic_key(libctx,
+    key->classic_key = rfc10073_composite_decode_classic_key(libctx, key->propq,
         classic_alg, classic_bits, ec_curve,
         include_priv,
         buf + ml_dsa_len,
@@ -1019,6 +920,7 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
  * On success, *out points to a newly-allocated buffer and *out_len holds its
  * length.  The caller must OPENSSL_free(*out) (or OPENSSL_clear_free for priv).
  * @param pkey the classic key
+ * @param propq property query for the encoder fetch, may be NULL
  * @param include_priv nonzero to encode the private key, zero for the public key
  * @param out receives the newly allocated encoding; NULL on failure
  * @param out_len receives the length in bytes of *out; 0 on failure
@@ -1026,6 +928,7 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
  * allocation failure)
  */
 static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
+    const char *propq,
     int include_priv,
     unsigned char **out,
     size_t *out_len)
@@ -1046,7 +949,7 @@ static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
             pkey,
             include_priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
                          : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
-            "DER", "type-specific", NULL);
+            "DER", "type-specific", propq);
         if (ectx == NULL)
             return 0;
         if (!OSSL_ENCODER_to_data(ectx, out, out_len))
@@ -1055,7 +958,7 @@ static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
     } else if (keytype == EVP_PKEY_EC) {
         if (include_priv) {
             ectx = OSSL_ENCODER_CTX_new_for_pkey(
-                pkey, OSSL_KEYMGMT_SELECT_ALL, "DER", "type-specific", NULL);
+                pkey, OSSL_KEYMGMT_SELECT_ALL, "DER", "type-specific", propq);
             if (ectx == NULL)
                 return 0;
             if (!OSSL_ENCODER_to_data(ectx, out, out_len))
@@ -1129,7 +1032,7 @@ static int rfc10073_composite_export(void *keydata, int selection,
         ml_dsa_bytes = ossl_ml_dsa_key_get_seed(key->ml_dsa_key);
         if (ml_dsa_bytes == NULL)
             goto done; /* seed required; key was not loaded from seed */
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, 1,
+        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 1,
                 &classic_priv, &classic_priv_len))
             goto done;
         priv_len = ML_DSA_SEED_BYTES + classic_priv_len;
@@ -1147,7 +1050,7 @@ static int rfc10073_composite_export(void *keydata, int selection,
         ml_dsa_bytes = ossl_ml_dsa_key_get_pub(key->ml_dsa_key);
         if (ml_dsa_bytes == NULL)
             goto done;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, 0,
+        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 0,
                 &classic_pub, &classic_pub_len))
             goto done;
         pub_len = kp->pk_len + classic_pub_len;
@@ -1203,10 +1106,15 @@ static void *rfc10073_composite_dup_key(const void *keydata_from, int selection)
     if (key->classic_key == NULL)
         goto err;
 
+    if (src->propq != NULL) {
+        key->propq = OPENSSL_strdup(src->propq);
+        if (key->propq == NULL)
+            goto err;
+    }
+
     return key;
 err:
-    ossl_ml_dsa_key_free(key->ml_dsa_key);
-    OPENSSL_free(key);
+    ossl_rfc10073_composite_key_free(key);
     return NULL;
 }
 
@@ -1298,9 +1206,34 @@ err:
 }
 
 /**
+ * @brief OSSL_FUNC_keymgmt_new_ex: allocate an empty key, using the caller's
+ * property query from OSSL_PKEY_PARAM_PROPERTIES if one is given.
+ * @param provctx the provider context
+ * @param params parameters that may hold OSSL_PKEY_PARAM_PROPERTIES, may be NULL
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87
+ * @returns the new key, or NULL on failure or a non-string "properties"
+ */
+static void *rfc10073_composite_new_key_ex(void *provctx,
+    const OSSL_PARAM params[], int ml_dsa_evp_type)
+{
+    struct rfc10073_composite_new_key_ex_params_st p;
+    const char *propq = NULL;
+
+    if (!rfc10073_composite_new_key_ex_params_decoder(params, &p))
+        return NULL;
+    if (p.propq != NULL) {
+        if (p.propq->data_type != OSSL_PARAM_UTF8_STRING)
+            return NULL;
+        propq = p.propq->data;
+    }
+    return ossl_prov_rfc10073_composite_new(provctx, propq, ml_dsa_evp_type);
+}
+
+/**
  * @def MAKE_KEYMGMT_FUNCTIONS(alg, ml_dsa_evp_type, classic_alg_, classic_bits_, ec_curve_)
  * Define the per-algorithm keymgmt callbacks and dispatch table.
- * Defines rfc10073_composite_<alg>_new_key (OSSL_FUNC_keymgmt_new, allocates an
+ * Defines rfc10073_composite_<alg>_new_key and _new_key_ex
+ * (OSSL_FUNC_keymgmt_new and OSSL_FUNC_keymgmt_new_ex, allocate an
  * empty key), rfc10073_composite_<alg>_gen (OSSL_FUNC_keymgmt_gen, calls
  * rfc10073_composite_gen()), rfc10073_composite_<alg>_import
  * (OSSL_FUNC_keymgmt_import, calls rfc10073_composite_import_internal()) and
@@ -1314,11 +1247,16 @@ err:
  */
 #define MAKE_KEYMGMT_FUNCTIONS(alg, ml_dsa_evp_type, classic_alg_, classic_bits_, ec_curve_)               \
     static OSSL_FUNC_keymgmt_new_fn rfc10073_composite_##alg##_new_key;                                    \
+    static OSSL_FUNC_keymgmt_new_ex_fn rfc10073_composite_##alg##_new_key_ex;                              \
     static OSSL_FUNC_keymgmt_gen_fn rfc10073_composite_##alg##_gen;                                        \
     static OSSL_FUNC_keymgmt_import_fn rfc10073_composite_##alg##_import;                                  \
     static void *rfc10073_composite_##alg##_new_key(void *provctx)                                         \
     {                                                                                                      \
         return ossl_prov_rfc10073_composite_new(provctx, NULL, ml_dsa_evp_type);                           \
+    }                                                                                                      \
+    static void *rfc10073_composite_##alg##_new_key_ex(void *provctx, const OSSL_PARAM params[])           \
+    {                                                                                                      \
+        return rfc10073_composite_new_key_ex(provctx, params, ml_dsa_evp_type);                            \
     }                                                                                                      \
     static void *rfc10073_composite_##alg##_gen(void *genctx,                                              \
         OSSL_CALLBACK *osslcb, void *cbarg)                                                                \
@@ -1334,6 +1272,7 @@ err:
     }                                                                                                      \
     const OSSL_DISPATCH ossl_##alg##_keymgmt_functions[] = {                                               \
         { OSSL_FUNC_KEYMGMT_NEW, (void (*)(void))rfc10073_composite_##alg##_new_key },                     \
+        { OSSL_FUNC_KEYMGMT_NEW_EX, (void (*)(void))rfc10073_composite_##alg##_new_key_ex },               \
         { OSSL_FUNC_KEYMGMT_FREE, (void (*)(void))rfc10073_composite_free_key },                           \
         { OSSL_FUNC_KEYMGMT_HAS, (void (*)(void))rfc10073_composite_has },                                 \
         { OSSL_FUNC_KEYMGMT_MATCH, (void (*)(void))rfc10073_composite_match },                             \

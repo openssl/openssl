@@ -48,7 +48,7 @@ static OSSL_FUNC_signature_sign_fn rfc10073_composite_sign;
  * @brief Allocate a zeroed composite signature context.
  * @param provctx the provider context, used for the library context
  * @param evp_type unused
- * @param propq unused
+ * @param propq the property query for algorithm fetches, copied; may be NULL
  * @returns the new context, or NULL if the provider is not running or
  * allocation fails
  */
@@ -64,6 +64,10 @@ static void *rfc10073_composite_newctx(void *provctx, int evp_type, const char *
         return NULL;
 
     ctx->libctx = PROV_LIBCTX_OF(provctx);
+    if (propq != NULL && (ctx->propq = OPENSSL_strdup(propq)) == NULL) {
+        OPENSSL_free(ctx);
+        return NULL;
+    }
     return ctx;
 }
 
@@ -148,6 +152,7 @@ static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_find_alg_info(const
  * - PH(M): prehash of the message, output in out
  *
  * @param libctx library context for the digest fetch
+ * @param propq property query for the digest fetch, may be NULL
  * @param info algorithm entry selecting the prehash digest
  * @param msg the message M
  * @param msg_len length in bytes of msg
@@ -155,11 +160,12 @@ static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_find_alg_info(const
  * @returns 1 on success, 0 on failure
  */
 static int rfc10073_composite_compute_prehash(OSSL_LIB_CTX *libctx,
+    const char *propq,
     const RFC10073_COMPOSITE_ALG_INFO *info,
     const uint8_t *msg, size_t msg_len,
     uint8_t *out)
 {
-    return EVP_Q_digest(libctx, info->prehash_alg, NULL, msg, msg_len, out, NULL);
+    return EVP_Q_digest(libctx, info->prehash_alg, propq, msg, msg_len, out, NULL);
 }
 
 /**
@@ -238,19 +244,19 @@ static int rfc10073_composite_classic_sign(PROV_RFC10073_COMPOSITE_CTX *ctx,
     switch (info->classic_type) {
     case RFC10073_COMPOSITE_CLASSIC_ECDSA:
         if (!EVP_DigestSignInit_ex(md_ctx, NULL, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         break;
 
     case RFC10073_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestSignInit_ex(md_ctx, &pctx, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         if (EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0
             || EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, info->pss_salt_len) <= 0
-            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, NULL) <= 0)
+            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, ctx->propq) <= 0)
             goto err;
         break;
 
@@ -387,7 +393,7 @@ static int rfc10073_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, siz
             ph = msg;
             ph_len = msg_len;
         } else {
-            if (!rfc10073_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+            if (!rfc10073_composite_compute_prehash(ctx->libctx, ctx->propq, info, msg, msg_len, prehash))
                 return 0;
             ph = prehash;
             ph_len = info->prehash_len;
@@ -408,6 +414,7 @@ static void rfc10073_composite_freectx(void *vctx)
 
     EVP_MD_CTX_free(ctx->prehash_ctx);
     OPENSSL_free(ctx->sig);
+    OPENSSL_free(ctx->propq);
     OPENSSL_cleanse(ctx->test_entropy, sizeof(ctx->test_entropy));
     OPENSSL_free(ctx);
 }
@@ -429,6 +436,13 @@ static void *rfc10073_composite_dupctx(void *vctx)
 
     dst->prehash_ctx = NULL;
     dst->sig = NULL;
+    dst->propq = NULL;
+
+    if (src->propq != NULL) {
+        dst->propq = OPENSSL_strdup(src->propq);
+        if (dst->propq == NULL)
+            goto err;
+    }
 
     if (src->prehash_ctx != NULL) {
         dst->prehash_ctx = EVP_MD_CTX_dup(src->prehash_ctx);
@@ -446,6 +460,7 @@ static void *rfc10073_composite_dupctx(void *vctx)
 err:
     EVP_MD_CTX_free(dst->prehash_ctx);
     OPENSSL_free(dst->sig);
+    OPENSSL_free(dst->propq);
     OPENSSL_free(dst);
     return NULL;
 }
@@ -576,19 +591,19 @@ static int rfc10073_composite_verify_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
     switch (info->classic_type) {
     case RFC10073_COMPOSITE_CLASSIC_ECDSA:
         if (!EVP_DigestVerifyInit_ex(md_ctx, NULL, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         break;
 
     case RFC10073_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestVerifyInit_ex(md_ctx, &pctx, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         if (EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0
             || EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, info->pss_salt_len) <= 0
-            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, NULL) <= 0)
+            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, ctx->propq) <= 0)
             goto err;
         break;
 
@@ -648,7 +663,7 @@ static int rfc10073_composite_verify(void *vctx, const uint8_t *sig, size_t sigl
         ph = msg;
         ph_len = msg_len;
     } else {
-        if (!rfc10073_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+        if (!rfc10073_composite_compute_prehash(ctx->libctx, ctx->propq, info, msg, msg_len, prehash))
             return 0;
         ph = prehash;
         ph_len = info->prehash_len;
@@ -691,7 +706,7 @@ static int rfc10073_composite_start_prehash(PROV_RFC10073_COMPOSITE_CTX *ctx)
     if (info == NULL)
         return 0;
 
-    md = EVP_MD_fetch(ctx->libctx, info->prehash_alg, NULL);
+    md = EVP_MD_fetch(ctx->libctx, info->prehash_alg, ctx->propq);
     if (md == NULL)
         return 0;
 

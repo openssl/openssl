@@ -882,6 +882,155 @@ err:
     return ret;
 }
 
+/*
+ * The caller's property query must be carried to the inner fetches and to the
+ * classic key decoding, not dropped. A query that no provider satisfies must
+ * make an import fail. Sign and verify with a satisfiable query must still
+ * work, and the key must keep working after duplication and export.
+ *
+ * Every algorithm in the default provider is registered as "provider=default",
+ * so an unsatisfiable query can't be used for sign/verify: the EVP layer
+ * rejects it before the provider's inner fetches run.
+ */
+static int rfc10073_composite_propq_test(int tst_id)
+{
+    static const char *bad_propq = "provider=nonexistent";
+    static const char *good_propq = "provider=default";
+    int ret = 0;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL, *imported = NULL, *dup = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL, *kctx = NULL, *dctx = NULL;
+    EVP_SIGNATURE *sig_alg = NULL;
+    uint8_t *sig = NULL, *pub = NULL, *pub2 = NULL;
+    size_t sig_len = 0, pub_len = 0, pub2_len = 0;
+    OSSL_PARAM params[3];
+
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL)))
+        goto err;
+
+    /* Sign and verify with an explicit, satisfiable query */
+    if (!TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, good_propq))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, NULL, &sig_len,
+                            test_msg, sizeof(test_msg) - 1),
+            1)
+        || !TEST_ptr(sig = OPENSSL_zalloc(sig_len))
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, sig, &sig_len,
+                            test_msg, sizeof(test_msg) - 1),
+            1))
+        goto err;
+
+    /* Duplicating the context keeps the query usable */
+    if (!TEST_ptr(dctx = EVP_PKEY_CTX_dup(sctx)))
+        goto err;
+
+    if (!TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, good_propq))
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(vctx, sig, sig_len,
+                            test_msg, sizeof(test_msg) - 1),
+            1)
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_signature(vctx, sig, sig_len), 1)
+        || !TEST_int_eq(EVP_PKEY_verify_message_update(vctx, test_msg,
+                            sizeof(test_msg) - 1),
+            1)
+        || !TEST_int_eq(EVP_PKEY_verify_message_final(vctx), 1))
+        goto err;
+
+    /* Import: the "properties" parameter is applied */
+    if (!TEST_true(EVP_PKEY_get_octet_string_param(key, OSSL_PKEY_PARAM_PUB_KEY,
+            NULL, 0, &pub_len))
+        || !TEST_ptr(pub = OPENSSL_malloc(pub_len))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(key, OSSL_PKEY_PARAM_PUB_KEY,
+            pub, pub_len, &pub_len)))
+        goto err;
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY,
+        pub, pub_len);
+    params[1] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_PROPERTIES,
+        (char *)bad_propq, 0);
+    params[2] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(kctx = EVP_PKEY_CTX_new_from_name(lib_ctx, alg, NULL))
+        || !TEST_int_eq(EVP_PKEY_fromdata_init(kctx), 1)
+        || !TEST_int_le(EVP_PKEY_fromdata(kctx, &imported, EVP_PKEY_PUBLIC_KEY,
+                            params),
+            0))
+        goto err;
+
+    /* A satisfiable query imports, and the key still dups and exports */
+    params[1] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_PROPERTIES,
+        (char *)good_propq, 0);
+    if (!TEST_int_eq(EVP_PKEY_fromdata(kctx, &imported, EVP_PKEY_PUBLIC_KEY,
+                         params),
+            1)
+        || !TEST_ptr(dup = EVP_PKEY_dup(imported))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(dup, OSSL_PKEY_PARAM_PUB_KEY,
+            NULL, 0, &pub2_len))
+        || !TEST_size_t_eq(pub2_len, pub_len)
+        || !TEST_ptr(pub2 = OPENSSL_malloc(pub2_len))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(dup, OSSL_PKEY_PARAM_PUB_KEY,
+            pub2, pub2_len, &pub2_len))
+        || !TEST_mem_eq(pub, pub_len, pub2, pub2_len))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(imported);
+    EVP_PKEY_free(dup);
+    EVP_SIGNATURE_free(sig_alg);
+    OPENSSL_free(sig);
+    OPENSSL_free(pub);
+    OPENSSL_free(pub2);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_CTX_free(dctx);
+    EVP_PKEY_CTX_free(vctx);
+    EVP_PKEY_CTX_free(kctx);
+    return ret;
+}
+
+/*
+ * A composite private key must load in a library context that is not the
+ * default one. The ECDSA variants encode no public key in the classical
+ * private key, so decoding has to derive it using the given library context,
+ * not the default one (which has no providers in this test).
+ */
+static int rfc10073_composite_pkcs8_libctx_test(int tst_id)
+{
+    int ret = 0;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL, *decoded = NULL;
+    OSSL_ENCODER_CTX *ectx = NULL;
+    OSSL_DECODER_CTX *dctx = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    size_t der_len = 0;
+
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(ectx = OSSL_ENCODER_CTX_new_for_pkey(key, EVP_PKEY_KEYPAIR,
+                         "DER", "PrivateKeyInfo", NULL))
+        || !TEST_int_eq(OSSL_ENCODER_to_data(ectx, &der, &der_len), 1))
+        goto err;
+
+    p = der;
+    if (!TEST_ptr(dctx = OSSL_DECODER_CTX_new_for_pkey(&decoded, "DER", NULL, alg,
+                      EVP_PKEY_KEYPAIR, lib_ctx, NULL))
+        || !TEST_int_eq(OSSL_DECODER_from_data(dctx, &p, &der_len), 1)
+        || !TEST_ptr(decoded)
+        || !TEST_int_eq(EVP_PKEY_eq(key, decoded), 1))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(decoded);
+    OSSL_ENCODER_CTX_free(ectx);
+    OSSL_DECODER_CTX_free(dctx);
+    OPENSSL_clear_free(der, der_len);
+    return ret;
+}
+
 /* =========================================================================
  * Test registration
  * ========================================================================= */
@@ -937,6 +1086,12 @@ int setup_tests(void)
     ADD_ALL_TESTS(rfc10073_composite_external_prehash_test, NUM_RFC10073_COMPOSITE_ALGS);
     ADD_ALL_TESTS(rfc10073_composite_streaming_prehash_rejected_test,
         NUM_RFC10073_COMPOSITE_ALGS);
+
+    /* Property query propagation */
+    ADD_ALL_TESTS(rfc10073_composite_propq_test, NUM_RFC10073_COMPOSITE_ALGS);
+
+    /* Decoding in a non-default library context */
+    ADD_ALL_TESTS(rfc10073_composite_pkcs8_libctx_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     return 1;
 }
