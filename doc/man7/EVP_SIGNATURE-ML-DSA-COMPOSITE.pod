@@ -231,7 +231,7 @@ L<RFC 10073|https://datatracker.ietf.org/doc/html/rfc10073>
 
 =head1 HISTORY
 
-This functionality was added in OpenSSL 4.1.
+This functionality was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
