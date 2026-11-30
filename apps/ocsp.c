@@ -339,10 +339,11 @@ int ocsp_main(int argc, char **argv)
     * regardless of command-line option order.
     */
     for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-rfc9919") == 0) {
+        if (strcmp(argv[i], "-rfc9919") == 0
+            || strcmp(argv[i], "--rfc9919") == 0) {
             rfc9919_mode = 1;
             break;
-        }
+            }
     }
     opt_set_unknown_name("digest");
     prog = opt_init(argc, argv, ocsp_options);
@@ -1117,6 +1118,7 @@ end:
     OPENSSL_free(thost);
     OPENSSL_free(tport);
     OPENSSL_free(tpath);
+    OPENSSL_free(cache_path);
 
     return ret;
 }
@@ -1776,6 +1778,7 @@ static char *ocsp_cache_path(const char *dir, const char *host,
     const char *port, const char *path, int use_ssl, OCSP_REQUEST *req)
 {
     EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    EVP_MD *sha256 = NULL;
     unsigned char *der = NULL, md[EVP_MAX_MD_SIZE];
     unsigned int mdlen = 0;
     char id[1024], *out = NULL;
@@ -1786,8 +1789,11 @@ static char *ocsp_cache_path(const char *dir, const char *host,
         use_ssl == 1 ? "https" : "http", host,
         port != NULL ? port : "", path != NULL ? path : "");
     derlen = i2d_OCSP_REQUEST(req, &der);
-    if (ctx == NULL || idlen < 0 || (size_t)idlen >= sizeof(id) || derlen <= 0
-        || !EVP_DigestInit_ex(ctx, EVP_sha256(), NULL)
+    sha256 = EVP_MD_fetch(app_get0_libctx(), "SHA256", app_get0_propq());
+
+    if (ctx == NULL || sha256 == NULL
+        || idlen < 0 || (size_t)idlen >= sizeof(id) || derlen <= 0
+        || !EVP_DigestInit_ex(ctx, sha256, NULL)
         || !EVP_DigestUpdate(ctx, id, (size_t)idlen + 1) /* includes NUL */
         || !EVP_DigestUpdate(ctx, der, (size_t)derlen)
         || !EVP_DigestFinal_ex(ctx, md, &mdlen))
@@ -1803,6 +1809,7 @@ static char *ocsp_cache_path(const char *dir, const char *host,
 end:
     OPENSSL_free(der);
     EVP_MD_CTX_free(ctx);
+    EVP_MD_free(sha256);
     return out;
 }
 
@@ -1955,9 +1962,10 @@ static OCSP_RESPONSE *process_responder_get(
     OCSP_RESPONSE *resp = NULL;
     int der_len, b64_len;
     size_t base_len, encoded_len = 0;
-    size_t i, url_len;
+    size_t i, url_len, path_len;
     const char *scheme = use_ssl == 1 ? "https" : "http";
-    const char *req_path = path != NULL ? path : "/";
+    const char *req_path = path != NULL && *path != '\0' ? path : "/";
+    const char *leading_slash, *trailing_slash;
 
     *attempted = 0;
 
@@ -1969,6 +1977,10 @@ static OCSP_RESPONSE *process_responder_get(
     if (strchr(req_path, '?') != NULL
         || strchr(req_path, '#') != NULL)
         return NULL;
+    /* Normalize the path separators before constructing the GET URL. */
+    path_len = strlen(req_path);
+    leading_slash = req_path[0] == '/' ? "" : "/";
+    trailing_slash = req_path[path_len - 1] == '/' ? "" : "/";
 
     /* DER-encode the OCSP request. */
     der_len = i2d_OCSP_REQUEST(req, &der);
@@ -1996,11 +2008,12 @@ static OCSP_RESPONSE *process_responder_get(
         else
             encoded_len++;
     }
-    /* Append a path separator when necessary. */
+    /* Include any required leading and trailing path separators. */
     base_len = strlen(scheme) + 3 + strlen(host)
         + (port != NULL ? strlen(port) + 1 : 0)
-        + strlen(req_path)
-        + (req_path[strlen(req_path) - 1] == '/' ? 0 : 1);
+        + strlen(leading_slash)
+        + path_len
+        + strlen(trailing_slash);
     url_len = base_len + encoded_len;
 
     /*
@@ -2015,13 +2028,13 @@ static OCSP_RESPONSE *process_responder_get(
         goto end;
 
     if (port != NULL) {
-        snprintf(url, url_len + 1, "%s://%s:%s%s%s",
-            scheme, host, port, req_path,
-            req_path[strlen(req_path) - 1] == '/' ? "" : "/");
+        snprintf(url, url_len + 1, "%s://%s:%s%s%s%s",
+            scheme, host, port, leading_slash, req_path,
+            trailing_slash);
     } else {
-        snprintf(url, url_len + 1, "%s://%s%s%s",
-            scheme, host, req_path,
-            req_path[strlen(req_path) - 1] == '/' ? "" : "/");
+        snprintf(url, url_len + 1, "%s://%s%s%s%s",
+            scheme, host, leading_slash, req_path,
+            trailing_slash);
     }
     /* Append the URL-encoded Base64 request. */
     p = url + strlen(url);

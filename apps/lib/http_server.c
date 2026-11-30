@@ -197,28 +197,20 @@ int http_date(const ASN1_TIME *t, char *out, size_t n)
     static const char *wd[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
     static const char *mo[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                 "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-    ASN1_TIME *epoch = NULL, *now = NULL;
-    int days, secs, r, ok = 0;
-    time_t tt;
     struct tm tm;
+    int r;
 
     if (out == NULL || n < HTTP_DATE_MAX)
         return 0;
-    if (t == NULL && (t = now = X509_gmtime_adj(NULL, 0)) == NULL)
+
+    if (!ASN1_TIME_to_tm(t, &tm))
         return 0;
-    if ((epoch = ASN1_TIME_set(NULL, 0)) != NULL
-        && ASN1_TIME_diff(&days, &secs, epoch, t)) {
-        tt = (time_t)days * 86400 + secs;
-        if (OPENSSL_gmtime(&tt, &tm) != NULL) {
-            r = snprintf(out, n, "%s, %02d %s %04d %02d:%02d:%02d GMT",
-                wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon], tm.tm_year + 1900,
-                tm.tm_hour, tm.tm_min, tm.tm_sec);
-            ok = r > 0 && (size_t)r < n;
-        }
-    }
-    ASN1_TIME_free(epoch);
-    ASN1_TIME_free(now);
-    return ok;
+
+    r = snprintf(out, n, "%s, %02d %s %04d %02d:%02d:%02d GMT",
+        wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon], tm.tm_year + 1900,
+        tm.tm_hour, tm.tm_min, tm.tm_sec);
+
+    return r > 0 && (size_t)r < n;
 }
 
 #ifndef OPENSSL_NO_SOCK
