@@ -42,10 +42,10 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 #include "prov/rfc10073_composite_codecs.h"
 #include <openssl/obj_mac.h>
-#endif
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 #include "providers/implementations/encode_decode/encode_key2any.inc"
 
 #include <crypto/asn1.h>
@@ -1789,7 +1789,7 @@ MAKE_ENCODER(lms, lms, SubjectPublicKeyInfo, der);
 MAKE_ENCODER(lms, lms, SubjectPublicKeyInfo, pem);
 #endif
 
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 static int rfc10073_composite_spki_pub_to_der(const void *vkey, unsigned char **pder,
     ossl_unused void *ctx)
 {
@@ -1843,4 +1843,4 @@ MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, PrivateKeyInfo, der
 MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, PrivateKeyInfo, pem);
 MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, SubjectPublicKeyInfo, der);
 MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, SubjectPublicKeyInfo, pem);
-#endif /* OPENSSL_NO_RFC10073_COMPOSITE */
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */

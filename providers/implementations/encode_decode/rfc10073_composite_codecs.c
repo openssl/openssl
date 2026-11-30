@@ -21,10 +21,10 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/provider_ctx.h"
 
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 
-/*
- * Encode the classic sub-key public component to its raw wire format
+/**
+ * @brief Encode the classic sub-key public component to its raw wire format
  * (RFC 10073):
  *
  *   RSA:      RSAPublicKey DER (PKCS#1)
@@ -32,6 +32,10 @@
  *
  * On success, *out is a newly-allocated buffer of *out_len bytes.
  * Caller must OPENSSL_free(*out).
+ * @param pkey the classic RSA or EC key
+ * @param out receives the encoding; NULL on failure
+ * @param out_len receives the length of the encoding in bytes
+ * @returns 1 on success, 0 on failure or unsupported key type
  */
 static int rfc10073_composite_encode_classic_pub(const EVP_PKEY *pkey,
     unsigned char **out,
@@ -75,14 +79,18 @@ static int rfc10073_composite_encode_classic_pub(const EVP_PKEY *pkey,
     return *out != NULL;
 }
 
-/*
- * Encode the classic sub-key private component to its raw wire format:
+/**
+ * @brief Encode the classic sub-key private component to its raw wire format:
  *
  *   RSA:      RSAPrivateKey DER (PKCS#1)
  *   EC:       ECPrivateKey DER with NamedCurve (RFC5915)
  *
  * On success, *out is a newly-allocated buffer of *out_len bytes.
  * Caller must OPENSSL_clear_free(*out, *out_len).
+ * @param pkey the classic RSA or EC key
+ * @param out receives the encoding; NULL on failure
+ * @param out_len receives the length of the encoding in bytes
+ * @returns 1 on success, 0 on failure or unsupported key type
  */
 static int rfc10073_composite_encode_classic_priv(const EVP_PKEY *pkey,
     unsigned char **out,
@@ -278,7 +286,13 @@ int ossl_rfc10073_composite_key_to_text(BIO *out, const RFC10073_COMPOSITE_KEY *
     return 1;
 }
 
-/* Compares EC group names, resolving NIST aliases (e.g. "P-256") to their canonical NID. */
+/**
+ * @brief Compare EC group names, resolving NIST aliases (e.g. "P-256") to
+ * their canonical NID.
+ * @param grp the group name of the decoded key
+ * @param ec_curve the expected curve name
+ * @returns 1 if both names resolve to the same known NID, 0 otherwise
+ */
 static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_curve)
 {
     int actual_nid = OBJ_txt2nid(grp);
@@ -289,7 +303,18 @@ static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_c
     return actual_nid != NID_undef && actual_nid == expected_nid;
 }
 
-/* Bind the decoded classic component's actual parameters to the composite variant */
+/**
+ * @brief Bind the decoded classic component's actual parameters to the
+ * composite variant.
+ *
+ * RSA keys are checked for modulus size, EC keys for curve; other
+ * algorithms are not checked.
+ * @param pkey the decoded classic key
+ * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_bits the expected key size in bits, checked for RSA only
+ * @param ec_curve the expected curve name, used for EC only
+ * @returns 1 if the parameters match, 0 otherwise
+ */
 static int rfc10073_composite_codecs_check_classic_params(EVP_PKEY *pkey,
     const char *classic_alg, int classic_bits, const char *ec_curve)
 {
@@ -312,9 +337,21 @@ static int rfc10073_composite_codecs_check_classic_params(EVP_PKEY *pkey,
     return 1;
 }
 
-/*
- * Decode the classic sub-key from its raw wire format.
+/**
+ * @brief Decode the classic sub-key from its raw wire format.
+ *
  * Used by ossl_rfc10073_composite_d2i_pubkey() and ossl_rfc10073_composite_d2i_prvkey().
+ * RSA is RSAPublicKey DER (PKCS#1); EC is an uncompressed X9.62 point on
+ * the curve ec_curve. The decoded key must satisfy
+ * rfc10073_composite_codecs_check_classic_params().
+ * @param libctx the library context
+ * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_bits the expected key size in bits, checked for RSA only
+ * @param ec_curve the expected curve name, used for EC only
+ * @param buf the encoded public key
+ * @param buf_len the number of bytes at buf
+ * @returns a newly allocated key, or NULL on failure or unsupported
+ * classic_alg
  */
 static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libctx,
     const char *classic_alg,
@@ -364,6 +401,21 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
     return pkey;
 }
 
+/**
+ * @brief Decode the classic sub-key private component from its raw wire
+ * format.
+ *
+ * Both RSA and EC use type-specific DER (RSAPrivateKey, ECPrivateKey). The
+ * decoded key must satisfy rfc10073_composite_codecs_check_classic_params().
+ * @param libctx the library context
+ * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_bits the expected key size in bits, checked for RSA only
+ * @param ec_curve the expected curve name, used for EC only
+ * @param buf the encoded private key
+ * @param buf_len the number of bytes at buf
+ * @returns a newly allocated key, or NULL on failure or unsupported
+ * classic_alg
+ */
 static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *libctx,
     const char *classic_alg,
     int classic_bits,
@@ -495,4 +547,4 @@ err:
     return NULL;
 }
 
-#endif /* OPENSSL_NO_RFC10073_COMPOSITE */
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */

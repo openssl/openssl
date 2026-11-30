@@ -16,27 +16,27 @@ use OpenSSL::paramnames qw(produce_param_decoder);
  * Params are parsed manually in rfc10073_composite_import_internal() via
  * OSSL_PARAM_locate_const(), so the generated decoder is omitted.
  */
-#ifndef rfc10073_composite_import_params_list
+#if !defined(rfc10073_composite_import_params_list)
 static const OSSL_PARAM rfc10073_composite_import_params_list[] = {
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_PROPERTIES, NULL, 0),
     OSSL_PARAM_END
 };
-#endif
+#endif /* !defined(rfc10073_composite_import_params_list) */
 
 /*
  * rfc10073_composite_export_params: only the list is needed.
  * Params are assembled manually in rfc10073_composite_export(), so the generated
  * decoder is omitted.
  */
-#ifndef rfc10073_composite_export_params_list
+#if !defined(rfc10073_composite_export_params_list)
 static const OSSL_PARAM rfc10073_composite_export_params_list[] = {
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PUB_KEY, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0),
     OSSL_PARAM_END
 };
-#endif
+#endif /* !defined(rfc10073_composite_export_params_list) */
 
 {- produce_param_decoder('rfc10073_composite_get_params',
                          (['OSSL_PKEY_PARAM_BITS',          'bits',    'int'],

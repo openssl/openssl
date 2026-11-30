@@ -102,10 +102,8 @@ err:
 /* Table of ml dsa composite algorithm names */
 static const char *rfc10073_composite_alg_names[] = {
     "ML-DSA-44-RSA2048-PSS-SHA256",
-#ifndef OPENSSL_NO_EC
     "ML-DSA-44-ECDSA-P256-SHA256",
     "ML-DSA-87-ECDSA-P384-SHA512",
-#endif
     "ML-DSA-87-RSA4096-PSS-SHA512",
 };
 #define NUM_RFC10073_COMPOSITE_ALGS (int)(sizeof(rfc10073_composite_alg_names) / sizeof(rfc10073_composite_alg_names[0]))
@@ -374,7 +372,6 @@ err:
     return ret;
 }
 
-#ifndef OPENSSL_NO_EC
 /*
  * Importing an ML-DSA-87-ECDSA-P384-SHA512 private key whose embedded EC
  * component is on a different curve (P-256, not P-384) must be rejected:
@@ -436,7 +433,6 @@ err:
     OPENSSL_free(blob);
     return ret;
 }
-#endif /* OPENSSL_NO_EC */
 
 /*
  * Importing an ML-DSA-44-RSA2048-PSS-SHA256 public key whose ML-DSA component
@@ -850,9 +846,7 @@ int setup_tests(void)
     ADD_TEST(rfc10073_composite_cross_alg_mismatch_test);
     ADD_ALL_TESTS(rfc10073_composite_tampered_sig_test, NUM_RFC10073_COMPOSITE_ALGS);
     ADD_TEST(rfc10073_composite_rsa_size_downgrade_test);
-#ifndef OPENSSL_NO_EC
     ADD_TEST(rfc10073_composite_ec_curve_downgrade_test);
-#endif
     ADD_TEST(rfc10073_composite_mldsa_level_downgrade_test);
     ADD_TEST(rfc10073_composite_spki_bad_unused_bits_test);
 
