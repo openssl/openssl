@@ -242,6 +242,15 @@ int ossl_qtx_write_pkt(OSSL_QTX *qtx, const OSSL_QTX_PKT *pkt);
  */
 void ossl_qtx_finish_dgram(OSSL_QTX *qtx);
 
+/**
+ * @brief Pads the current coalescing datagram with trailing zeros.
+ *
+ * @param qtx the QTX
+ * @param min_len the minimum length of the datagram in bytes
+ * @returns 1 on success, 0 on failure
+ */
+int ossl_qtx_pad_dgram(OSSL_QTX *qtx, size_t min_len);
+
 /*
  * (Attempt to) flush any datagrams which are queued for transmission. Note that
  * this does not cancel coalescing; call ossl_qtx_finish_dgram() first if that
