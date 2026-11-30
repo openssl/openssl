@@ -9,6 +9,7 @@
 
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
+#include <openssl/crypto.h>
 #include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
@@ -591,65 +592,136 @@ static const OSSL_PARAM *rfc10073_composite_export_types(int selection)
 }
 
 /**
- * @brief Extract the privateKey OCTET STRING content from an RFC 5915 ECPrivateKey DER.
- * Requires version 1 and does not interpret fields after privateKey.
+ * @brief Read a strict DER length: definite, and in its minimal form.
+ * @param p in/out cursor, advanced past the length octets
+ * @param end the end of the available data
+ * @param len receives the decoded length, which is guaranteed to fit in the
+ * data remaining after the length octets
+ * @returns 1 on success, 0 on indefinite, non-minimal or truncated lengths
+ */
+static int rfc10073_composite_der_len(const unsigned char **p,
+    const unsigned char *end, size_t *len)
+{
+    size_t l = 0;
+    int nb;
+
+    if (*p >= end)
+        return 0;
+    if ((**p & 0x80) == 0) {
+        l = *(*p)++;
+    } else {
+        nb = *(*p)++ & 0x7f;
+        /* nb == 0 is the indefinite form, which DER forbids */
+        if (nb == 0 || nb > 2 || end - *p < nb || **p == 0)
+            return 0;
+        while (nb--)
+            l = (l << 8) | *(*p)++;
+        /* lengths below 128 must use the short form */
+        if (l < 0x80)
+            return 0;
+    }
+    if ((size_t)(end - *p) < l)
+        return 0;
+    *len = l;
+    return 1;
+}
+
+/**
+ * @brief Extract the privateKey OCTET STRING content from a canonical
+ * ECPrivateKey (RFC 5915) as required by RFC 10073.
+ *
+ * The only accepted structure is strict DER with exactly these fields, and
+ * nothing after them:
+ *
+ *   SEQUENCE { INTEGER 1, OCTET STRING privateKey,
+ *              [0] { OBJECT IDENTIFIER namedCurve } }
+ *
+ * A publicKey field, trailing data and non-minimal or indefinite lengths are
+ * all rejected.
  * @param buf the DER-encoded ECPrivateKey
  * @param buf_len the number of bytes available at buf
  * @param priv_len receives the length in bytes of the privateKey content
  * @returns a pointer into buf at the privateKey content, or NULL if the
- * encoding is malformed or truncated
+ * encoding is not in the canonical form
  */
 static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
     size_t buf_len, size_t *priv_len)
 {
     const unsigned char *p = buf;
     const unsigned char *end = buf + buf_len;
-    size_t seq_len, key_len;
+    const unsigned char *priv;
+    size_t len, key_len;
 
-    /* Outer SEQUENCE tag */
-    if (p >= end || *p++ != 0x30)
+    /* SEQUENCE spanning the whole input */
+    if (p >= end || *p++ != 0x30
+        || !rfc10073_composite_der_len(&p, end, &len)
+        || (size_t)(end - p) != len)
         return NULL;
-    /* DER length of SEQUENCE content */
-    if (p >= end)
-        return NULL;
-    if (*p & 0x80) {
-        int nb = (int)(*p++ & 0x7f);
-        if (nb == 0 || nb > 4 || p + nb > end)
-            return NULL;
-        seq_len = 0;
-        while (nb--)
-            seq_len = (seq_len << 8) | (unsigned char)*p++;
-    } else {
-        seq_len = (unsigned char)*p++;
-    }
-    if ((size_t)(end - p) < seq_len)
-        return NULL;
-    end = p + seq_len;
 
     /* version: 02 01 01 */
     if (end - p < 3 || p[0] != 0x02 || p[1] != 0x01 || p[2] != 0x01)
         return NULL;
     p += 3;
 
-    /* privateKey OCTET STRING: 04 <len> <bytes> */
-    if (p >= end || *p++ != 0x04)
+    /* privateKey OCTET STRING */
+    if (p >= end || *p++ != 0x04
+        || !rfc10073_composite_der_len(&p, end, &key_len)
+        || key_len == 0)
         return NULL;
-    if (p >= end)
+    priv = p;
+    p += key_len;
+
+    /* parameters [0] holding a single OID, which must end the structure */
+    if (p >= end || *p++ != 0xa0
+        || !rfc10073_composite_der_len(&p, end, &len)
+        || (size_t)(end - p) != len)
         return NULL;
-    if (*p & 0x80) {
-        int nb = (int)(*p++ & 0x7f);
-        if (nb == 0 || nb > 2 || p + nb > end)
-            return NULL;
-        key_len = 0;
-        while (nb--)
-            key_len = (key_len << 8) | (unsigned char)*p++;
-    } else {
-        key_len = (unsigned char)*p++;
-    }
-    if ((size_t)(end - p) < key_len)
+    if (p >= end || *p++ != 0x06
+        || !rfc10073_composite_der_len(&p, end, &len)
+        || len == 0 || (size_t)(end - p) != len)
         return NULL;
+
     *priv_len = key_len;
-    return p;
+    return priv;
+}
+
+/**
+ * @brief Require that buf is the unique canonical encoding of the classic key.
+ *
+ * The key is re-encoded with rfc10073_composite_encode_classic_key() and the
+ * result must match buf byte for byte. This rejects trailing data, BER or
+ * non-minimal lengths, and ECPrivateKey structures that carry a publicKey or
+ * lack the NamedCurve parameters. EC public points must also start with 0x04,
+ * so compressed and hybrid forms are rejected.
+ * @param pkey the decoded classic key
+ * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param include_priv nonzero if buf is a private key encoding
+ * @param buf the bytes that were decoded
+ * @param buf_len the number of bytes at buf
+ * @returns 1 if buf is canonical, 0 otherwise
+ */
+static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
+    const char *classic_alg,
+    int include_priv,
+    const unsigned char *buf,
+    size_t buf_len)
+{
+    unsigned char *enc = NULL;
+    size_t enc_len = 0;
+    int ok = 0;
+
+    if (!(strcmp(classic_alg, "EC") == 0 && !include_priv
+            && (buf_len == 0 || buf[0] != 0x04))
+        && rfc10073_composite_encode_classic_key(pkey, include_priv,
+            &enc, &enc_len))
+        ok = enc_len == buf_len && CRYPTO_memcmp(enc, buf, buf_len) == 0;
+    if (include_priv)
+        OPENSSL_clear_free(enc, enc_len);
+    else
+        OPENSSL_free(enc);
+    if (!ok)
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+    return ok;
 }
 
 /**
@@ -701,21 +773,31 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             libctx, NULL);
         if (dctx == NULL)
             return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
+            EVP_PKEY_free(pkey);
             pkey = NULL;
+        }
         OSSL_DECODER_CTX_free(dctx);
     } else if (strcmp(classic_alg, "EC") == 0) {
         if (include_priv) {
-            /* Try the standard decoder first; fall back to manual RFC 5915
-             * parsing on targets where the decoder chain is unavailable. */
+            /*
+             * Try the standard decoder first. It derives the missing public
+             * key with the default library context, which fails when only
+             * libctx has providers loaded; then fall back to importing the
+             * scalar through libctx. The fallback parses strictly, and the
+             * canonical re-encode check below applies to both paths.
+             */
             ptr = buf;
             ptrlen = buf_len;
             dctx = OSSL_DECODER_CTX_new_for_pkey(
                 &pkey, "DER", "type-specific", "EC",
                 OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
             if (dctx != NULL) {
-                if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+                if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen)
+                    || ptrlen != 0) {
+                    EVP_PKEY_free(pkey);
                     pkey = NULL;
+                }
                 OSSL_DECODER_CTX_free(dctx);
             }
             if (pkey == NULL) {
@@ -727,8 +809,10 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
 
                 ERR_clear_error();
                 priv_bytes = rfc5915_extract_privkey(buf, buf_len, &priv_len);
-                if (priv_bytes == NULL)
+                if (priv_bytes == NULL) {
+                    ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
                     return NULL;
+                }
 
                 priv_bn = BN_bin2bn(priv_bytes, (int)priv_len, NULL);
                 bld = priv_bn != NULL ? OSSL_PARAM_BLD_new() : NULL;
@@ -739,11 +823,11 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
                         OSSL_PKEY_PARAM_PRIV_KEY, priv_bn)
                     || (built = OSSL_PARAM_BLD_to_param(bld)) == NULL) {
                     OSSL_PARAM_BLD_free(bld);
-                    BN_free(priv_bn);
+                    BN_clear_free(priv_bn);
                     return NULL;
                 }
                 OSSL_PARAM_BLD_free(bld);
-                BN_free(priv_bn);
+                BN_clear_free(priv_bn);
 
                 pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
                 if (pctx == NULL) {
@@ -811,6 +895,13 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             EVP_PKEY_free(pkey);
             return NULL;
         }
+    }
+
+    /* Accept only the unique canonical encoding of the classic key */
+    if (!rfc10073_composite_is_canonical_classic(pkey, classic_alg,
+            include_priv, buf, buf_len)) {
+        EVP_PKEY_free(pkey);
+        return NULL;
     }
 
     return pkey;

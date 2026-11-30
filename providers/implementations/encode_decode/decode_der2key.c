@@ -1172,14 +1172,29 @@ rfc10073_composite_d2i_prvkey_common(const unsigned char *der, long der_len,
 {
     PKCS8_PRIV_KEY_INFO *p8inf = NULL;
     const unsigned char *ptr = der;
+    unsigned char *reenc = NULL;
     RFC10073_COMPOSITE_KEY *key = NULL;
     const unsigned char *privbytes;
     const X509_ALGOR *alg = NULL;
-    int privlen;
+    int privlen, reenc_len = 0;
 
     p8inf = d2i_PKCS8_PRIV_KEY_INFO(NULL, &ptr, der_len);
     if (p8inf == NULL)
         return NULL;
+
+    /*
+     * Accept strict DER only: no data after the PrivateKeyInfo, and the parsed
+     * structure must re-encode to exactly the input (rejects BER, indefinite
+     * and non-minimal lengths).
+     */
+    if (ptr != der + der_len)
+        goto done;
+    reenc_len = i2d_PKCS8_PRIV_KEY_INFO(p8inf, &reenc);
+    if (reenc_len < 0)
+        goto done;
+    if ((long)reenc_len != der_len
+        || CRYPTO_memcmp(reenc, der, (size_t)der_len) != 0)
+        goto done;
 
     if (!PKCS8_pkey_get0(NULL, &privbytes, &privlen, &alg, p8inf))
         goto done;
@@ -1192,6 +1207,7 @@ rfc10073_composite_d2i_prvkey_common(const unsigned char *der, long der_len,
         classic_alg, classic_bits, ec_curve,
         ctx->provctx, ctx->propq);
 done:
+    OPENSSL_clear_free(reenc, reenc_len > 0 ? (size_t)reenc_len : 0);
     PKCS8_PRIV_KEY_INFO_free(p8inf);
     return key;
 }
