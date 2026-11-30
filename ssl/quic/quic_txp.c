@@ -1003,6 +1003,13 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
             res = 1;
             goto out;
         }
+
+        /* A datagram with a minimum size is sent whole or not at all. */
+        if (!ossl_quic_tx_packetiser_check_unvalidated_credit(txp,
+                total_dgram_size)) {
+            res = TXP_ERR_SPACE;
+            goto out;
+        }
     }
 
     /* 4. Commit */
@@ -1975,6 +1982,12 @@ static int txp_generate_pre_token(OSSL_QUIC_TX_PACKETISER *txp,
                 return 0;
 
             tpkt->had_ack_frame = 1;
+
+            /*
+             * Generating the ACK clears the ACKM's request, so keep the ACK
+             * pending until its packet is committed.
+             */
+            txp->want_ack |= (1UL << pn_space);
 
             if (ack->num_ack_ranges > 0)
                 tpkt->ackm_pkt.largest_acked = ack->ack_ranges[0].end;
