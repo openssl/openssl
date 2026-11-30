@@ -1,5 +1,5 @@
 /*
- * Copyright 1999-2024 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 1999-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -49,7 +49,8 @@ int SMIME_write_PKCS7(BIO *bio, PKCS7 *p7, BIO *data, int flags)
         ossl_pkcs7_ctx_get0_propq(ctx));
 }
 
-PKCS7 *SMIME_read_PKCS7_ex(BIO *bio, BIO **bcont, PKCS7 **p7)
+PKCS7 *SMIME_read_PKCS7_ex2(BIO *bio, int flags, BIO **bcont,
+    PKCS7 **p7)
 {
     PKCS7 *ret;
     OSSL_LIB_CTX *libctx = NULL;
@@ -60,11 +61,17 @@ PKCS7 *SMIME_read_PKCS7_ex(BIO *bio, BIO **bcont, PKCS7 **p7)
         propq = (*p7)->ctx.propq;
     }
 
-    ret = (PKCS7 *)SMIME_read_ASN1_ex(bio, 0, bcont, ASN1_ITEM_rptr(PKCS7),
+    ret = (PKCS7 *)SMIME_read_ASN1_ex(bio, flags, bcont,
+        ASN1_ITEM_rptr(PKCS7),
         (ASN1_VALUE **)p7, libctx, propq);
     if (ret != NULL)
         ossl_pkcs7_SignerInfos_set_ctx(ret);
     return ret;
+}
+
+PKCS7 *SMIME_read_PKCS7_ex(BIO *bio, BIO **bcont, PKCS7 **p7)
+{
+    return SMIME_read_PKCS7_ex2(bio, 0, bcont, p7);
 }
 
 PKCS7 *SMIME_read_PKCS7(BIO *bio, BIO **bcont)

@@ -11,11 +11,12 @@ use strict;
 use warnings;
 
 use File::Spec;
+use File::Compare qw/compare/;
 use OpenSSL::Test qw/:DEFAULT srctop_file data_file/;
 
 setup("test_pkcs7");
 
-plan tests => 10;
+plan tests => 11;
 
 require_ok(srctop_file('test','recipes','tconversion.pl'));
 
@@ -56,3 +57,63 @@ ok(grep(/Certificate Revocation List \(CRL\):/, @crlout) == 1,
    "print_certs shows the CRL contents");
 ok(grep(/-----BEGIN X509 CRL-----/, @crlout) == 1,
    "print_certs outputs the CRL in PEM form");
+
+# Regression test for issue #29492.
+subtest "S/MIME binary signing and verification" => sub {
+    plan tests => 11;
+
+    my $input = srctop_file("test", "smcont.bin");
+    my $signer = srctop_file("test", "smime-certs", "smrsa1.pem");
+    my $root = srctop_file("test", "smime-certs", "smroot.pem");
+    my $signed = "smime-binary.signed";
+    my $verified = "smime-binary.verified";
+
+    ok(run(app(["openssl", "smime", "-sign", "-binary",
+                "-in", $input, "-signer", $signer,
+                "-out", $signed])),
+       "Sign binary content");
+
+    ok(run(app(["openssl", "smime", "-verify", "-binary",
+                "-in", $signed, "-CAfile", $root,
+                "-out", $verified])),
+       "Verify binary content");
+
+    is(compare($input, $verified), 0,
+       "Preserve binary content exactly");
+
+    ok(run(app(["openssl", "smime", "-sign",
+                "-in", $input, "-signer", $signer,
+                "-out", $signed])),
+       "Sign without binary mode");
+
+    ok(run(app(["openssl", "smime", "-verify",
+                "-in", $signed, "-CAfile", $root,
+                "-out", $verified])),
+       "Verify without binary mode");
+
+    is(compare($input, $verified), 1,
+       "Non-binary content is canonicalized");
+
+    ok(run(app(["openssl", "smime", "-sign", "-binary",
+                "-in", $input, "-signer", $signer,
+                "-out", $signed])),
+       "Sign binary content with default MIME line endings");
+
+    ok(!run(app(["openssl", "smime", "-verify", "-binary",
+                 "-crlfeol", "-in", $signed,
+                 "-CAfile", $root, "-out", $verified])),
+       "Reject incorrect MIME line-ending option");
+
+    ok(run(app(["openssl", "smime", "-sign", "-binary",
+                "-crlfeol", "-in", $input,
+                "-signer", $signer, "-out", $signed])),
+       "Sign binary content with CRLF MIME line endings");
+
+    ok(run(app(["openssl", "smime", "-verify", "-binary",
+                "-crlfeol", "-in", $signed,
+                "-CAfile", $root, "-out", $verified])),
+       "Verify binary content with CRLF MIME line endings");
+
+    is(compare($input, $verified), 0,
+       "Preserve binary content with CRLF MIME line endings");
+};
