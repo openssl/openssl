@@ -50,7 +50,7 @@ IF[{- !$disabled{'slh-dsa'} -}]
   SOURCE[$SLH_DSA_GOAL]=slh_dsa_sig.c
 ENDIF
 
-IF[{- !$disabled{'ml-dsa'} -}]
+IF[{- !$disabled{'ml-dsa-composite'} -}]
   SOURCE[$ML_DSA_COMPOSITE_GOAL]=ml_dsa_composite_sig.c
   DEPEND[ml_dsa_composite_sig.o]=../../common/include/prov/ml_dsa_composite.h
 ENDIF

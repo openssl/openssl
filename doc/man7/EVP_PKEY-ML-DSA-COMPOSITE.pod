@@ -282,7 +282,7 @@ L<EVP_SIGNATURE-ML-DSA-COMPOSITE(7)>
 
 =head1 HISTORY
 
-This functionality was added in OpenSSL 4.1.
+This functionality was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

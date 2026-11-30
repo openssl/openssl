@@ -9,7 +9,6 @@
 
 #ifndef PROV_ML_DSA_COMPOSITE_CODECS_H
 #define PROV_ML_DSA_COMPOSITE_CODECS_H
-#pragma once
 
 #ifndef OPENSSL_NO_ML_DSA_COMPOSITE
 #include <openssl/bio.h>
@@ -56,7 +55,7 @@ __owur int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KE
  * @param pk_len the number of bytes at pk
  * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
  * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
- * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_alg the classical algorithm: "RSA", "EC" or "ED25519"
  * @param classic_bits the expected classical key size in bits, checked for
  * RSA only
  * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
@@ -80,7 +79,7 @@ __owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned cha
  * @param priv_len the number of bytes at priv
  * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
  * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
- * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_alg the classical algorithm: "RSA", "EC" or "ED25519"
  * @param classic_bits the expected classical key size in bits, checked for
  * RSA only
  * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
