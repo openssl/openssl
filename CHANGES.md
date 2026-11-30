@@ -263,18 +263,18 @@ OpenSSL 4.1
 
    Severity: Low
 
-   Issue summary: A QUIC peer that sends many small out-of-order STREAM
+   Issue summary: A QUIC peer that sends many small out-of-order `STREAM`
    fragments while withholding the first byte of the stream may cause OpenSSL
-   to buffer a large number of reassembly nodes occupying much larger memory
-   than the actual data sent.
+   QUIC stack to buffer a large number of reassembly nodes occupying much
+   larger memory than the actual data sent.
 
    Impact summary: A remote peer can pin large amounts of memory on a server
    that accepts incoming QUIC streams, potentially exhausting memory and
    causing Denial of Service.
 
    A receiver now buffers at most 1024 disjoint ranges of out-of-order
-   data per stream. A peer that exceeds the limit is treated as violating
-   flow control and the connection is closed with FLOW_CONTROL_ERROR.
+   data per stream.  A peer that exceeds the limit is treated as violating
+   flow control and the connection is closed with `FLOW_CONTROL_ERROR`.
 
    Reported by: Duc Anh Luu (University of Melbourne) and Jiwoo Kim (Arpe).
 
@@ -291,8 +291,8 @@ OpenSSL 4.1
    pointer when processing an unusual combination of certificate and TLSA
    records.
 
-   Impact summary: The impact is limited to a client crash (potential Denial of
-   Service).
+   Impact summary: The impact is limited to a client crash (potential Denial
+   of Service).
 
    Reported by: Sanjay Rawat and Mohammed Alquraini (HUMAIN).
 
@@ -301,18 +301,18 @@ OpenSSL 4.1
 
    *Viktor Dukhovni*
 
- * Fixed unbounded QUIC RETIRE_CONNECTION_ID frame sending queue.
+ * Fixed unbounded QUIC `RETIRE_CONNECTION_ID` frame sending queue.
 
    Severity: Low
 
-   Issue summary: The QUIC stack queues a RETIRE_CONNECTION_ID frame also for
-   retransmitted NEW_CONNECTION_ID frames. This allows a remote malicious QUIC
-   stack to queue an unlimited number of RETIRE_CONNECTION_ID frames.
+   Issue summary: The QUIC stack queues a `RETIRE_CONNECTION_ID` frame also
+   for retransmitted `NEW_CONNECTION_ID` frames.  This allows a remote malicious
+   QUIC stack to queue an unlimited number of `RETIRE_CONNECTION_ID` frames.
 
    Impact summary: A malicious remote QUIC peer can trigger an out-of-memory
    condition causing a Denial of Service.
 
-   Reported by: moltenbit, Duc Anh Luu (University of Melbourne) and hataehoon.
+   Reported by: moltenbit, Duc Anh Luu (University of Melbourne), and hataehoon.
 
    ([CVE-2026-107494])
    <!-- https://github.com/openssl/openssl/pull/33544 -->
@@ -324,11 +324,11 @@ OpenSSL 4.1
 
    Severity: Low
 
-   Issue summary: Verifying a maliciously crafted CMS or PKCS#7 SignedData
+   Issue summary: Verifying a maliciously crafted CMS or PKCS#7 `SignedData`
    message with CRL checking enabled may consume excessive CPU time, growing
    with the square of the message size.
 
-   Impact summary: An attacker who can submit a CMS or PKCS#7 SignedData
+   Impact summary: An attacker who can submit a CMS or PKCS#7 `SignedData`
    message to an application that verifies it with CRL checking enabled can
    occupy a CPU core for seconds to minutes, causing Denial of Service.
    Applications that leave CRL checking disabled are not affected.
@@ -346,20 +346,19 @@ OpenSSL 4.1
 
    Issue summary: A server configured with the Suite B certificate flag through
    `SSL_CTX_set_cert_flags()` and with TLS 1.3 enabled may read past the end of
-   a fixed group list when it processes a ClientHello whose supported_groups and
-   key_share contain no Suite B group.
+   a fixed group list when it processes a `ClientHello` whose `supported_groups`
+   and `key_share` contain no Suite B group.
 
-   Impact summary: A remote client can send a ClientHello that makes the server
-   read past the end of a static array. The values read are never returned to
-   the client, so no memory is disclosed; on builds with sanitizers or hardened
-   allocators the read may crash the process, causing Denial of Service.
+   Impact summary: A remote client can send a `ClientHello` that makes
+   the server read past the end of a static array.  The values read are never
+   returned to the client, so no memory is disclosed;  on builds with sanitizers
+   or hardened allocators the read may crash the process, causing Denial
+   of Service.
 
    Reported by: Laurent Gaffie (secorizon.com).
 
    ([CVE-2026-35190])
    <!-- https://github.com/openssl/openssl/pull/33617 -->
-   <!-- https://github.com/openssl/openssl/pull/33720 -->
-   <!-- https://github.com/openssl/openssl/pull/33721 -->
 
    *Daniel Kubec*
 
@@ -374,8 +373,8 @@ OpenSSL 4.1
 
    Impact summary: An application that passes an existing stack to
    `PEM_X509_INFO_read_bio_ex()` and keeps using it after a failed read may use
-   memory that was already freed. This can cause a crash or, in principle,
-   memory corruption. Malformed PEM data can make the read fail, but only
+   memory that was already freed.  This can cause a crash or, in principle,
+   memory corruption.  Malformed PEM data can make the read fail, but only
    applications that pass an existing stack are affected, and OpenSSL itself
    does not do this.
 
@@ -442,7 +441,7 @@ OpenSSL 4.1
    a message is silently left unauthenticated. An attacker can forge the AAD
    of such a message.
 
-   Reported by: Jérémy Jean (ANSSI), Bhargava Shastry and Jonathan Bateman
+   Reported by: Jérémy Jean (ANSSI), Bhargava Shastry, and Jonathan Bateman
    (Rochester Institute of Technology).
 
    ([CVE-2026-88823])
@@ -450,11 +449,11 @@ OpenSSL 4.1
 
    *Daniel Kubec*
 
- * Fixed use-after-free on retransmitted QUIC CRYPTO frames.
+ * Fixed use-after-free on retransmitted QUIC `CRYPTO` frames.
 
    Severity: Low
 
-   Issue summary: A retransmitted QUIC CRYPTO frame can release packet storage
+   Issue summary: A retransmitted QUIC `CRYPTO` frame can release packet storage
    while the TLS record layer retains a direct pointer into that storage
    causing use after free.
 
@@ -487,7 +486,7 @@ OpenSSL 4.1
    ([CVE-2026-95692])
    <!-- https://github.com/openssl/openssl/pull/33512 -->
 
-   *Billy Brumley*
+   *Billy Bob Brumley*
 
  * Fixed infinite loop in `CMS_encrypt()` with an EC group order of 1.
 

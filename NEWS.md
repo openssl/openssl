@@ -54,7 +54,7 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed possible NULL dereference in non-SMTP DANE clients.
     ([CVE-2026-84786])
 
-  * Fixed unbounded QUIC RETIRE_CONNECTION_ID frame sending queue.
+  * Fixed unbounded QUIC `RETIRE_CONNECTION_ID` frame sending queue.
     ([CVE-2026-107494])
 
   * Fixed relative CRL distribution point names rebuilt per CRL in X.509
@@ -77,7 +77,7 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed AES-GCM-SIV AAD forgery after a zero-length incremental AAD update.
     ([CVE-2026-88823])
 
-  * Fixed use-after-free on retransmitted QUIC CRYPTO frames.
+  * Fixed use-after-free on retransmitted QUIC `CRYPTO` frames.
     ([CVE-2026-95691])
 
   * Fixed out-of-bounds read and incorrect IV length handling in AES-GCM-SIV.
