@@ -245,12 +245,14 @@ static const SHORT_AEAD_RECORD_TEST short_aead_record_tests[] = {
         EVP_CCM_TLS_EXPLICIT_IV_LEN + EVP_CCM8_TLS_TAG_LEN - 1,
         SHORT_AEAD_RECORD_AES },
 #endif
+#ifndef OPENSSL_NO_EC
     { TLS1_TXT_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         EVP_GCM_TLS_EXPLICIT_IV_LEN + EVP_GCM_TLS_TAG_LEN - 1,
         SHORT_AEAD_RECORD_AES },
     { TLS1_TXT_ECDHE_RSA_WITH_ARIA_128_GCM_SHA256,
         EVP_GCM_TLS_EXPLICIT_IV_LEN + EVP_GCM_TLS_TAG_LEN - 1,
         SHORT_AEAD_RECORD_ARIA },
+#endif
     { TLS1_TXT_ECDHE_RSA_WITH_CHACHA20_POLY1305,
         EVP_CHACHAPOLY_TLS_TAG_LEN - 1, SHORT_AEAD_RECORD_CHACHA },
 };
@@ -360,8 +362,8 @@ static int test_dtls12_short_aead_record(void)
     size_t readbytes = 0;
     unsigned char buf = 0, alert[2] = { 0 };
 
-#ifdef OPENSSL_NO_AES
-    return TEST_skip("AES is disabled");
+#if defined(OPENSSL_NO_AES) || defined(OPENSSL_NO_EC)
+    return TEST_skip("AES or EC is disabled");
 #endif
 
     if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
