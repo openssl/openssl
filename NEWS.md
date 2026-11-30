@@ -28,9 +28,20 @@ OpenSSL 4.0
 ### Major changes between OpenSSL 4.0.3 and OpenSSL 4.0.4 [under development]
 
 OpenSSL 4.0.4 is a security patch release.  The most severe CVE fixed
-in this release is Low.
+in this release is Moderate.
 
 This release incorporates the following bug fixes and mitigations:
+
+  * Fixed ECH server name verification bypass after `HelloRetryRequest`.
+    ([CVE-2026-120665])
+
+  * Fixed heap buffer overflow when re-encoding cached ASN.1 items above
+    `INT_MAX`.
+    ([CVE-2026-120667])
+
+  * Fixed unbounded memory growth in ECH transcript buffer from repeated
+    `ClientHello`s.
+    ([CVE-2026-123780])
 
   * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
     ([CVE-2026-35190])
@@ -62,6 +73,10 @@ This release incorporates the following bug fixes and mitigations:
 
   * Fixed infinite loop in `CMS_encrypt()` with an EC group order of 1.
     ([CVE-2026-107496])
+
+  * Fixed AES-SIV silently ignoring Additional Authenticated Data supplied
+    after plaintext.
+    ([CVE-2026-120666])
 
   * Fixed relative CRL distribution point names rebuilt per CRL in X.509
     verification.
@@ -2650,7 +2665,11 @@ OpenSSL 0.9.x
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120665]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120665
+[CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
+[CVE-2026-120667]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120667
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
+[CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
