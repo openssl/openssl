@@ -85,6 +85,7 @@ void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fm
     size_t buf_size = 0;
     unsigned long flags = 0;
     size_t i;
+    va_list args_copy;
 
     if (hdl == NULL)
         return;
@@ -101,8 +102,10 @@ void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fm
         int printed_len = 0;
         char *rbuf = NULL;
 
-        buf = es->err_data[i];
-        buf_size = es->err_data_size[i];
+        if ((es->err_data_flags[i] & ERR_TXT_MALLOCED) != 0) {
+            buf = es->err_data[i];
+            buf_size = es->err_data_size[i];
+        }
 
         /*
          * To protect the string we just grabbed from tampering by other
@@ -115,36 +118,42 @@ void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fm
         es->err_data_flags[i] = 0;
 
         /*
-         * Try to maximize the space available.  If that fails, we use what
-         * we have.
+         * Try to use the space we have first, and expand if needed
+         * we can tell if we need to because vsprintf returns the number
+         * of bytes that would have been written if it didn't have to truncate
+         * due to input buffer limitations
          */
-        if (buf_size < ERR_MAX_DATA_SIZE
-            && (rbuf = OPENSSL_realloc(buf, ERR_MAX_DATA_SIZE)) != NULL) {
-            buf = rbuf;
-            buf_size = ERR_MAX_DATA_SIZE;
+        va_copy(args_copy, args);
+        printed_len = vsnprintf(buf, buf_size, fmt, args_copy);
+        va_end(args_copy);
+        if (buf == NULL || printed_len < 0 || printed_len >= (int)buf_size) {
+            /*
+             * if vsnprintf returned a negative value above, its either
+             * a format parsing issue, or an older libc/crt implementation
+             * that doesn't follow the posix specification, returning -1 on
+             * an insufficiently sized output buffer.
+             * In either case, just allocate the maximal buffer we allow.
+             * In the latter case this will satisfy the next call to vsnprintf
+             * below. In the former case the vsnprintf below will also fail
+             * and we will produce a string null terminated at index 0, which is
+             * fine
+             */
+            if (printed_len > ERR_MAX_DATA_SIZE || printed_len < 0)
+                printed_len = ERR_MAX_DATA_SIZE - 1;
+            if ((rbuf = OPENSSL_realloc(buf, printed_len + 1)) != NULL) {
+                buf = rbuf;
+                buf_size = printed_len + 1;
+            }
+
+            if (buf != NULL)
+                printed_len = vsnprintf(buf, buf_size, fmt, args);
         }
 
-        if (buf != NULL) {
-            printed_len = vsnprintf(buf, buf_size, fmt, args);
-            if (printed_len < 0)
-                printed_len = 0;
-            else if ((size_t)printed_len >= buf_size)
-                printed_len = (int)(buf_size - 1);
-            buf[printed_len] = '\0';
+        if (printed_len < 0) {
+            printed_len = 0;
+            if (buf != NULL)
+                buf[printed_len] = '\0';
         }
-
-        /*
-         * Try to reduce the size, but only if we maximized above.  If that
-         * fails, we keep what we have.
-         * (According to documentation, realloc leaves the old buffer untouched
-         * if it fails)
-         */
-        if ((rbuf = OPENSSL_realloc(buf, printed_len + 1)) != NULL) {
-            buf = rbuf;
-            buf_size = printed_len + 1;
-            buf[printed_len] = '\0';
-        }
-
         if (buf != NULL)
             flags = ERR_TXT_MALLOCED | ERR_TXT_STRING;
     }
