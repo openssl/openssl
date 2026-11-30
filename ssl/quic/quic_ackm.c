@@ -1361,14 +1361,28 @@ static void ackm_queue_probe_anti_deadlock_initial(OSSL_ACKM *ackm)
 static void ackm_queue_probe(OSSL_ACKM *ackm, int pkt_space)
 {
     /*
-     * We may send one or two probe packets (RFC 9002 s. 6.2.4). Request two
-     * for Initial and Handshake, so that CRYPTO data of two packets can be
-     * resent. Probes still pending from an earlier PTO count towards the two.
+     * We may send up to two datagrams of probes (RFC 9002 s. 6.2.4). Request
+     * two probes for Initial or Handshake, so that CRYPTO data of two packets
+     * can be resent. Probes still pending from an earlier PTO count towards
+     * the two. A server probing both spaces requests only one for Initial on
+     * a Handshake PTO, so that the second datagram is left for a Handshake
+     * probe. One datagram can carry probes of both spaces.
      */
-    if (pkt_space < QUIC_PN_SPACE_APP)
-        ackm->pending_probe.pto[pkt_space] = 2;
-    else
+    if (pkt_space >= QUIC_PN_SPACE_APP) {
         ++ackm->pending_probe.pto[pkt_space];
+    } else if (ackm->is_server
+        && ackm->ack_eliciting_bytes_in_flight[QUIC_PN_SPACE_INITIAL] > 0
+        && ackm->ack_eliciting_bytes_in_flight[QUIC_PN_SPACE_HANDSHAKE] > 0) {
+        ackm->pending_probe.pto[QUIC_PN_SPACE_INITIAL]
+            = pkt_space == QUIC_PN_SPACE_INITIAL ? 2 : 1;
+        ackm->pending_probe.pto[QUIC_PN_SPACE_HANDSHAKE] = 2;
+        ackm->pending_probe.pto_spaces = pkt_space == QUIC_PN_SPACE_INITIAL
+            ? OSSL_ACKM_PTO_BOTH_ON_INITIAL
+            : OSSL_ACKM_PTO_BOTH_ON_HANDSHAKE;
+    } else {
+        ackm->pending_probe.pto[pkt_space] = 2;
+        ackm->pending_probe.pto_spaces = OSSL_ACKM_PTO_ONE_SPACE;
+    }
 }
 
 int ossl_ackm_on_timeout(OSSL_ACKM *ackm)
