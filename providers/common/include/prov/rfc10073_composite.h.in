@@ -34,6 +34,7 @@
 typedef struct rfc10073_composite_key_st {
     ML_DSA_KEY *ml_dsa_key; /**< The ML-DSA component */
     EVP_PKEY *classic_key; /**< The RSA or EC component */
+    char *propq; /**< Property query for the classical component's fetches, NULL if unset */
 } RFC10073_COMPOSITE_KEY;
 
 /**
@@ -42,6 +43,7 @@ typedef struct rfc10073_composite_key_st {
  */
 typedef struct prov_rfc10073_composite_ctx_st {
     OSSL_LIB_CTX *libctx; /**< Library context used for algorithm fetches */
+    char *propq; /**< Property query used for algorithm fetches, NULL if unset */
     const char *alg; /**< Name of the composite algorithm */
     const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
     size_t oid_sz; /**< Length in bytes of oid */

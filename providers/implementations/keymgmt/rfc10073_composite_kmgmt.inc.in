@@ -50,3 +50,7 @@ static const OSSL_PARAM rfc10073_composite_export_params_list[] = {
                          (['OSSL_PKEY_PARAM_PROPERTIES', 'propq', 'utf8_string'],
                           ['OSSL_PKEY_PARAM_PRIV_KEY',   'privkey', 'octet_string'],
                          )); -}
+
+{- produce_param_decoder('rfc10073_composite_new_key_ex_params',
+                         (['OSSL_PKEY_PARAM_PROPERTIES', 'propq', 'utf8_string'],
+                         )); -}
