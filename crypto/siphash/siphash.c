@@ -23,6 +23,7 @@
    <http://creativecommons.org/publicdomain/zero/1.0/>.
  */
 
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <openssl/crypto.h>
@@ -249,4 +250,24 @@ int SipHash_Final(SIPHASH *ctx, unsigned char *out, size_t outlen)
     b = v0 ^ v1 ^ v2 ^ v3;
     U64TO8_LE(out + 8, b);
     return 1;
+}
+
+unsigned long ossl_lh_siphash(const unsigned char *key, const void *data,
+    size_t len)
+{
+    SIPHASH ctx = { 0 };
+    unsigned char out[SIPHASH_MIN_DIGEST_SIZE] = { 0 };
+    uint64_t h;
+
+    /* Neither can fail with a valid digest size and a matching outlen. */
+    (void)SipHash_set_hash_size(&ctx, SIPHASH_MIN_DIGEST_SIZE);
+    (void)SipHash_Init(&ctx, key, 0, 0);
+    SipHash_Update(&ctx, data, len);
+    (void)SipHash_Final(&ctx, out, sizeof(out));
+    h = U8TO64_LE(out);
+#if ULONG_MAX > 0xFFFFFFFFUL
+    return (unsigned long)h;
+#else
+    return (unsigned long)(h ^ (h >> 32));
+#endif
 }
