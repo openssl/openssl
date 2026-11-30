@@ -875,7 +875,7 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
     struct txp_pkt pkt[QUIC_ENC_LEVEL_NUM];
     size_t pkts_done = 0;
     uint64_t cc_limit = txp->args.cc_method->get_tx_allowance(txp->args.cc_data);
-    int need_padding = 0, txpim_pkt_reffed;
+    int need_padding = 0, pad_after_pkts = 0, txpim_pkt_reffed;
 
     memset(status, 0, sizeof(*status));
 
@@ -893,6 +893,15 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
     /* 1. Archetype Selection */
     archetype = txp_determine_archetype(txp, cc_limit);
 
+    /*
+     * An ACK_ONLY datagram cannot carry PADDING frames, so it is padded with
+     * bytes after its last packet instead (RFC 9000 s. 14.1). A server need not
+     * pad it, so padding is skipped while its anti-amplification limit applies.
+     */
+    if (archetype == TX_PACKETISER_ARCHETYPE_ACK_ONLY
+        && txp->unvalidated_credit == SIZE_MAX)
+        pad_after_pkts = 1;
+
     /* 2. Packet Staging */
     for (enc_level = QUIC_ENC_LEVEL_INITIAL;
         enc_level < QUIC_ENC_LEVEL_NUM;
@@ -902,6 +911,15 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
             : 0;
 
         pkt[enc_level].geom.hwm = running_total;
+
+        /*
+         * A 1-RTT packet extends to the end of the datagram and cannot be
+         * followed by padding bytes. Its ACK goes in a later datagram.
+         */
+        if (enc_level == QUIC_ENC_LEVEL_1RTT && pad_after_pkts
+            && pkt[QUIC_ENC_LEVEL_INITIAL].h_valid
+            && pkt[QUIC_ENC_LEVEL_INITIAL].h.bytes_appended > 0)
+            continue;
 
         if (!txp_should_try_staging(txp, enc_level, archetype, cc_limit,
                 &conn_close_enc_level))
@@ -980,13 +998,11 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
         }
 
         /*
-         * If we have failed to make a datagram of adequate size, for example
-         * because we have a padding requirement but are using the ACK_ONLY
-         * archetype (because we are CC limited), which precludes us from
-         * sending padding, give up on generating the datagram - there is
-         * nothing we can do.
+         * If we have failed to make a datagram of adequate size, give up on
+         * generating it, unless it is ACK_ONLY.
          */
-        if (total_dgram_size < min_dpl) {
+        if (total_dgram_size < min_dpl
+            && archetype != TX_PACKETISER_ARCHETYPE_ACK_ONLY) {
             res = 1;
             goto out;
         }
@@ -1042,6 +1058,10 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
 
         ++pkts_done;
     }
+
+    if (need_padding && pad_after_pkts
+        && !ossl_qtx_pad_dgram(txp->args.qtx, QUIC_MIN_INITIAL_DGRAM_LEN))
+        goto out;
 
     /* Flush & Cleanup */
     res = 1;
