@@ -132,6 +132,14 @@ DECODER_w_structure("ML-DSA-44-RSA2048-PSS-SHA256",           der, SubjectPublic
 # ifndef OPENSSL_NO_EC
 DECODER_w_structure("ML-DSA-44-ECDSA-P256-SHA256",            der, PrivateKeyInfo,       mldsa44_ecdsa_p256_sha256,          no, "PKItoMLDSA44-ECDSA-P256-SHA256-DER"),
 DECODER_w_structure("ML-DSA-44-ECDSA-P256-SHA256",            der, SubjectPublicKeyInfo, mldsa44_ecdsa_p256_sha256,          no, "SPKItoMLDSA44-ECDSA-P256-SHA256-DER"),
+DECODER_w_structure("ML-DSA-65-ECDSA-P256-SHA512",            der, PrivateKeyInfo,       mldsa65_ecdsa_p256_sha512,          no, "PKItoMLDSA65-ECDSA-P256-SHA512-DER"),
+DECODER_w_structure("ML-DSA-65-ECDSA-P256-SHA512",            der, SubjectPublicKeyInfo, mldsa65_ecdsa_p256_sha512,          no, "SPKItoMLDSA65-ECDSA-P256-SHA512-DER"),
+#ifndef OPENSSL_NO_ECX
+DECODER_w_structure("ML-DSA-44-Ed25519-SHA512",            der, PrivateKeyInfo,       mldsa44_ed25519_sha512,          no, "PKItoMLDSA44-Ed25519-SHA512-DER"),
+DECODER_w_structure("ML-DSA-44-Ed25519-SHA512",            der, SubjectPublicKeyInfo, mldsa44_ed25519_sha512,          no, "SPKItoMLDSA44-Ed25519-SHA512-DER"),
+DECODER_w_structure("ML-DSA-65-Ed25519-SHA512",            der, PrivateKeyInfo,       mldsa65_ed25519_sha512,          no, "PKItoMLDSA65-Ed25519-SHA512-DER"),
+DECODER_w_structure("ML-DSA-65-Ed25519-SHA512",            der, SubjectPublicKeyInfo, mldsa65_ed25519_sha512,          no, "SPKItoMLDSA65-Ed25519-SHA512-DER"),
+#endif
 DECODER_w_structure("ML-DSA-87-ECDSA-P384-SHA512",            der, PrivateKeyInfo,       mldsa87_ecdsa_p384_sha512,          no, "PKItoMLDSA87-ECDSA-P384-SHA512-DER"),
 DECODER_w_structure("ML-DSA-87-ECDSA-P384-SHA512",            der, SubjectPublicKeyInfo, mldsa87_ecdsa_p384_sha512,          no, "SPKItoMLDSA87-ECDSA-P384-SHA512-DER"),
 # endif

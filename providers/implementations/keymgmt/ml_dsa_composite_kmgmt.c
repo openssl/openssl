@@ -373,6 +373,9 @@ static int ml_dsa_composite_get_params(void *keydata, OSSL_PARAM params[])
     if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, ossl_ml_dsa_composite_key_get_max_size(key)))
         return 0;
 
+    if (p.dgstp != NULL && !OSSL_PARAM_set_utf8_string(p.dgstp, ""))
+        return 0;
+
     if (p.privkey != NULL) {
         /* Build mldsaSeed(32) || tradSK from the composite key */
         const uint8_t *ml_dsa_seed = ossl_ml_dsa_key_get_seed(key->ml_dsa_key);
@@ -546,6 +549,20 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
     OSSL_DECODER_CTX *dctx;
     OSSL_PARAM params[4];
     EVP_PKEY_CTX *pctx;
+
+#ifndef OPENSSL_NO_ECX
+    if (strcmp(classic_alg, "ED25519") == 0) {
+        if (buf_len != 32) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+            return NULL;
+        }
+        if (include_priv)
+            return EVP_PKEY_new_raw_private_key_ex(libctx, classic_alg, NULL,
+                buf, buf_len);
+        return EVP_PKEY_new_raw_public_key_ex(libctx, classic_alg, NULL,
+            buf, buf_len);
+    }
+#endif
 
     if (strcmp(classic_alg, "RSA") == 0) {
         /*
@@ -790,6 +807,24 @@ static int ml_dsa_composite_encode_classic_key(const EVP_PKEY *pkey,
 
     *out = NULL;
     *out_len = 0;
+
+#ifndef OPENSSL_NO_ECX
+    if (keytype == EVP_PKEY_ED25519) {
+        len = 32;
+        if ((*out = OPENSSL_malloc(len)) == NULL)
+            return 0;
+        if ((include_priv
+                    ? EVP_PKEY_get_raw_private_key(pkey, *out, &len)
+                    : EVP_PKEY_get_raw_public_key(pkey, *out, &len))
+            <= 0) {
+            OPENSSL_clear_free(*out, 32);
+            *out = NULL;
+            return 0;
+        }
+        *out_len = len;
+        return 1;
+    }
+#endif
 
     if (keytype == EVP_PKEY_RSA) {
         /*
@@ -1061,6 +1096,11 @@ err:
 MAKE_KEYMGMT_FUNCTIONS(mldsa44_rsa2048_pss_sha256, EVP_PKEY_ML_DSA_44, "RSA", 2048, NULL);
 #ifndef OPENSSL_NO_EC
 MAKE_KEYMGMT_FUNCTIONS(mldsa44_ecdsa_p256_sha256, EVP_PKEY_ML_DSA_44, "EC", 256, "P-256");
+MAKE_KEYMGMT_FUNCTIONS(mldsa65_ecdsa_p256_sha512, EVP_PKEY_ML_DSA_65, "EC", 256, "P-256");
+#ifndef OPENSSL_NO_ECX
+MAKE_KEYMGMT_FUNCTIONS(mldsa44_ed25519_sha512, EVP_PKEY_ML_DSA_44, "ED25519", 256, NULL);
+MAKE_KEYMGMT_FUNCTIONS(mldsa65_ed25519_sha512, EVP_PKEY_ML_DSA_65, "ED25519", 256, NULL);
+#endif
 MAKE_KEYMGMT_FUNCTIONS(mldsa87_ecdsa_p384_sha512, EVP_PKEY_ML_DSA_87, "EC", 384, "P-384");
 #endif
 MAKE_KEYMGMT_FUNCTIONS(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA", 4096, NULL);

@@ -106,6 +106,12 @@ are also available in the default provider.
 
 =item ML-DSA-44-ECDSA-P256-SHA256
 
+=item ML-DSA-65-ECDSA-P256-SHA512
+
+=item ML-DSA-44-Ed25519-SHA512
+
+=item ML-DSA-65-Ed25519-SHA512
+
 =item ML-DSA-87-ECDSA-P384-SHA512
 
 =item ML-DSA-87-RSA4096-PSS-SHA512
@@ -188,6 +194,12 @@ combination with the FIPS provider.
 
 =item ML-DSA-44-ECDSA-P256-SHA256
 
+=item ML-DSA-65-ECDSA-P256-SHA512
+
+=item ML-DSA-44-Ed25519-SHA512
+
+=item ML-DSA-65-Ed25519-SHA512
+
 =item ML-DSA-87-ECDSA-P384-SHA512
 
 =item ML-DSA-87-RSA4096-PSS-SHA512
@@ -260,7 +272,9 @@ Support for B<LMS> Public Key (SubjectPublicKeyInfo) encoders and decoders
 was added in OpenSSL 4.0.
 
 Support for the B<ML-DSA-44-RSA2048-PSS-SHA256>,
-B<ML-DSA-44-ECDSA-P256-SHA256>, B<ML-DSA-87-ECDSA-P384-SHA512> and
+B<ML-DSA-44-ECDSA-P256-SHA256>, B<ML-DSA-65-ECDSA-P256-SHA512>,
+B<ML-DSA-44-Ed25519-SHA512>, B<ML-DSA-65-Ed25519-SHA512>,
+B<ML-DSA-87-ECDSA-P384-SHA512> and
 B<ML-DSA-87-RSA4096-PSS-SHA512> composite signature algorithm encoders and
 decoders was added in OpenSSL 4.1.
 

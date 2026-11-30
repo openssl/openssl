@@ -206,6 +206,10 @@ push @defltfiles, qw(
                       evppkey_ml_dsa_composite_keygen_ec.txt
                       evppkey_ml_dsa_composite_sigver_ec.txt
                      ) unless $no_ml_dsa_composite || $no_ec;
+push @defltfiles, qw(evppkey_ml_dsa_composite_rfc_ec.txt)
+    unless $no_ml_dsa_composite || $no_ec;
+push @defltfiles, qw(evppkey_ml_dsa_composite_rfc_ecx.txt)
+    unless $no_ml_dsa_composite || $no_ecx;
 push @defltfiles, qw(evpciph_aes_gcm_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_aes_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_ascon_aead128.txt) unless $no_ascon128;

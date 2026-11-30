@@ -104,6 +104,11 @@ static const char *ml_dsa_composite_alg_names[] = {
     "ML-DSA-44-RSA2048-PSS-SHA256",
 #ifndef OPENSSL_NO_EC
     "ML-DSA-44-ECDSA-P256-SHA256",
+    "ML-DSA-65-ECDSA-P256-SHA512",
+#ifndef OPENSSL_NO_ECX
+    "ML-DSA-44-Ed25519-SHA512",
+    "ML-DSA-65-Ed25519-SHA512",
+#endif
     "ML-DSA-87-ECDSA-P384-SHA512",
 #endif
     "ML-DSA-87-RSA4096-PSS-SHA512",
@@ -725,7 +730,7 @@ err:
  * A caller may compute PH(M) itself (e.g. on another machine) and hand it
  * to sign()/verify() in place of the raw message, by setting
  * OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH.  PH(M) uses SHA-256 for the
- * ML-DSA-44 variants and SHA-512 for the ML-DSA-87 variants.  This must produce
+ * RSA-2048 and ML-DSA-44/P-256 variants, and SHA-512 for the other variants.  This must produce
  * a signature
  * that verifies both via the same flag and via a normal, independently
  * computed PH(M); it must also be interchangeable with a signature made the
@@ -735,7 +740,7 @@ static int ml_dsa_composite_external_prehash_test(int tst_id)
 {
     int ret = 0;
     const char *alg = ml_dsa_composite_alg_names[tst_id];
-    const char *ph_md = strncmp(alg, "ML-DSA-44", 9) == 0 ? "SHA-256" : "SHA-512";
+    const char *ph_md = strstr(alg, "SHA256") != NULL ? "SHA-256" : "SHA-512";
     EVP_PKEY *key = NULL;
     EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
     EVP_SIGNATURE *sig_alg = NULL;
@@ -822,6 +827,104 @@ const OPTIONS *test_get_options(void)
     return options;
 }
 
+/* RFC 10073 permits contexts up to 255 bytes, including binary strings. */
+static int ml_dsa_composite_context_test(int tst_id)
+{
+    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
+    EVP_SIGNATURE *sig_alg = NULL;
+    unsigned char context[256], *sig = NULL;
+    size_t siglen = 0;
+    OSSL_PARAM params[2];
+    int ret = 0;
+
+    memset(context, 0xa5, sizeof(context));
+    context[0] = 0;
+    params[0] = OSSL_PARAM_construct_octet_string(
+        OSSL_SIGNATURE_PARAM_CONTEXT_STRING, context, 255);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, NULL, &siglen,
+                            test_msg, sizeof(test_msg) - 1),
+            1)
+        || !TEST_ptr(sig = OPENSSL_malloc(siglen))
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, sig, &siglen,
+                            test_msg, sizeof(test_msg) - 1),
+            1)
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(vctx, sig, siglen,
+                            test_msg, sizeof(test_msg) - 1),
+            1))
+        goto end;
+
+    context[254] ^= 1;
+    if (!TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(vctx, sig, siglen,
+                            test_msg, sizeof(test_msg) - 1),
+            0))
+        goto end;
+
+    params[0].data_size = sizeof(context);
+    if (!TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, params), 0)
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, params), 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_PKEY_free(key);
+    EVP_SIGNATURE_free(sig_alg);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_CTX_free(vctx);
+    OPENSSL_free(sig);
+    return ret;
+}
+
+#ifndef OPENSSL_NO_ECX
+/* Both RFC 8032 components are exactly 32 bytes, without an ASN.1 wrapper. */
+static int ml_dsa_composite_ed25519_key_length_test(int tst_id)
+{
+    static const char *algs[] = {
+        "ML-DSA-44-Ed25519-SHA512", "ML-DSA-65-Ed25519-SHA512"
+    };
+    EVP_PKEY *key = NULL, *decoded = NULL;
+    unsigned char *pub = NULL, priv[65];
+    size_t publen = 0, privlen = sizeof(priv);
+    int delta, ret = 0;
+
+    if (!TEST_ptr(key = do_gen_key(algs[tst_id]))
+        || !TEST_true(EVP_PKEY_get_raw_public_key(key, NULL, &publen))
+        || !TEST_ptr(pub = OPENSSL_malloc(publen + 1))
+        || !TEST_true(EVP_PKEY_get_raw_public_key(key, pub, &publen))
+        || !TEST_true(EVP_PKEY_get_raw_private_key(key, priv, &privlen)))
+        goto end;
+    pub[publen] = 0;
+    priv[64] = 0;
+    if (!TEST_size_t_eq(privlen, 64))
+        goto end;
+    for (delta = -1; delta <= 1; delta += 2) {
+        decoded = EVP_PKEY_new_raw_public_key_ex(lib_ctx, algs[tst_id], NULL,
+            pub, publen + delta);
+        if (!TEST_ptr_null(decoded))
+            goto end;
+        decoded = EVP_PKEY_new_raw_private_key_ex(lib_ctx, algs[tst_id], NULL,
+            priv, privlen + delta);
+        if (!TEST_ptr_null(decoded))
+            goto end;
+    }
+    ret = 1;
+end:
+    EVP_PKEY_free(decoded);
+    EVP_PKEY_free(key);
+    OPENSSL_free(pub);
+    OPENSSL_cleanse(priv, sizeof(priv));
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     OPTION_CHOICE o;
@@ -859,6 +962,11 @@ int setup_tests(void)
     /* Streaming (sign/verify_message_update) tests */
     ADD_ALL_TESTS(ml_dsa_composite_streaming_sign_verify_test, NUM_ML_DSA_COMPOSITE_ALGS);
     ADD_ALL_TESTS(ml_dsa_composite_streaming_tampered_sig_test, NUM_ML_DSA_COMPOSITE_ALGS);
+
+    ADD_ALL_TESTS(ml_dsa_composite_context_test, NUM_ML_DSA_COMPOSITE_ALGS);
+#ifndef OPENSSL_NO_ECX
+    ADD_ALL_TESTS(ml_dsa_composite_ed25519_key_length_test, 2);
+#endif
 
     /* Externally pre-computed PH(M) tests */
     ADD_ALL_TESTS(ml_dsa_composite_external_prehash_test, NUM_ML_DSA_COMPOSITE_ALGS);

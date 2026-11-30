@@ -44,6 +44,22 @@ static int ml_dsa_composite_encode_classic_pub(const EVP_PKEY *pkey,
     *out = NULL;
     *out_len = 0;
 
+#ifndef OPENSSL_NO_ECX
+    if (keytype == EVP_PKEY_ED25519) {
+        size_t raw_len = 32;
+
+        if ((*out = OPENSSL_malloc(raw_len)) == NULL)
+            return 0;
+        if (EVP_PKEY_get_raw_public_key(pkey, *out, &raw_len) <= 0) {
+            OPENSSL_clear_free(*out, 32);
+            *out = NULL;
+            return 0;
+        }
+        *out_len = raw_len;
+        return 1;
+    }
+#endif
+
     if (keytype == EVP_PKEY_RSA) {
         ectx = OSSL_ENCODER_CTX_new_for_pkey(
             pkey, OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
@@ -93,6 +109,22 @@ static int ml_dsa_composite_encode_classic_priv(const EVP_PKEY *pkey,
 
     *out = NULL;
     *out_len = 0;
+
+#ifndef OPENSSL_NO_ECX
+    if (keytype == EVP_PKEY_ED25519) {
+        size_t raw_len = 32;
+
+        if ((*out = OPENSSL_malloc(raw_len)) == NULL)
+            return 0;
+        if (EVP_PKEY_get_raw_private_key(pkey, *out, &raw_len) <= 0) {
+            OPENSSL_clear_free(*out, 32);
+            *out = NULL;
+            return 0;
+        }
+        *out_len = raw_len;
+        return 1;
+    }
+#endif
 
     if (keytype == EVP_PKEY_RSA) {
         ectx = OSSL_ENCODER_CTX_new_for_pkey(
@@ -333,6 +365,17 @@ static EVP_PKEY *ml_dsa_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libctx
     OSSL_PARAM params[3];
     EVP_PKEY_CTX *pctx;
 
+#ifndef OPENSSL_NO_ECX
+    if (strcmp(classic_alg, "ED25519") == 0) {
+        if (buf_len != 32) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+            return NULL;
+        }
+        return EVP_PKEY_new_raw_public_key_ex(libctx, classic_alg, NULL,
+            buf, buf_len);
+    }
+#endif
+
     if (strcmp(classic_alg, "RSA") == 0) {
         dctx = OSSL_DECODER_CTX_new_for_pkey(
             &pkey, "DER", "type-specific", "RSA",
@@ -378,6 +421,17 @@ static EVP_PKEY *ml_dsa_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *libct
     const unsigned char *ptr = buf;
     size_t ptrlen = buf_len;
     OSSL_DECODER_CTX *dctx;
+
+#ifndef OPENSSL_NO_ECX
+    if (strcmp(classic_alg, "ED25519") == 0) {
+        if (buf_len != 32) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+            return NULL;
+        }
+        return EVP_PKEY_new_raw_private_key_ex(libctx, classic_alg, NULL,
+            buf, buf_len);
+    }
+#endif
 
     if (strcmp(classic_alg, "RSA") == 0) {
         dctx = OSSL_DECODER_CTX_new_for_pkey(
