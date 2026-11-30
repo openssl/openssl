@@ -248,6 +248,23 @@ int ASN1_BIT_STRING_get_length(const ASN1_BIT_STRING *abs, size_t *out_length,
     return 1;
 }
 
+/*
+ * Return the number of unused bits in the last byte of |str|, or -1 on error.
+ * Mirrors BoringSSL's ASN1_BIT_STRING_unused_bits(). A NULL input is treated
+ * as an empty BIT STRING with no unused bits, matching |length == 0| handling
+ * elsewhere in this file.
+ */
+int ASN1_BIT_STRING_unused_bits(const ASN1_BIT_STRING *str)
+{
+    if (str == NULL || str->length == 0)
+        return 0;
+
+    if ((str->flags & ASN1_STRING_FLAG_BITS_LEFT) == 0)
+        return 0;
+
+    return str->flags & 0x07;
+}
+
 int ASN1_BIT_STRING_set1(ASN1_BIT_STRING *abs, const uint8_t *data, size_t length,
     int unused_bits)
 {
