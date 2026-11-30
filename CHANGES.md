@@ -236,6 +236,27 @@ OpenSSL 3.5
 
    *Jakub Zelenka*
 
+ * Fixed AES-SIV silently ignoring Additional Authenticated Data supplied
+   after plaintext.
+
+   Severity: Low
+
+   Issue summary: An application that passes additional authenticated data
+   to `EVP_EncryptUpdate()` or `EVP_DecryptUpdate()` after the plaintext
+   when using AES-SIV may have that data excluded from authentication,
+   while the call still reports success.
+
+   Impact summary: Data an application intended to authenticate within a message
+   is silently left unauthenticated.  An attacker can forge the AAD in messages
+   sent or received by such an application.
+
+   Reported by: Jonathan Bateman (Rochester Institute of Technology).
+
+   ([CVE-2026-120666])
+   <!-- https://github.com/openssl/openssl/pull/33904 -->
+
+   *Jonathan Bateman*
+
  * Fixed relative CRL distribution point names rebuilt per CRL in X.509
    verification.
 
@@ -278,6 +299,12 @@ OpenSSL 3.5
    <!-- https://github.com/openssl/openssl/pull/33718 -->
 
    *Bhabani Sankar Das*
+
+ * Fixed printing of `INTEGER` attribute values in X.509 text output so they
+   are output as decimal numbers and not as sequences of bytes.
+   <!-- https://github.com/openssl/openssl/pull/33509 -->
+
+   *Kron Kastrati*
 
 ### Changes between 3.5.8 and 3.5.9 [29 Sep 2026]
 
@@ -23102,6 +23129,7 @@ ndif
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations

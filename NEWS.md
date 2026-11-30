@@ -61,6 +61,10 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed infinite loop in `CMS_encrypt()` with an EC group order of 1.
     ([CVE-2026-107496])
 
+  * Fixed AES-SIV silently ignoring Additional Authenticated Data supplied
+    after plaintext.
+    ([CVE-2026-120666])
+
   * Fixed relative CRL distribution point names rebuilt per CRL in X.509
     verification.
     ([CVE-2026-121482])
@@ -2473,6 +2477,7 @@ OpenSSL 0.9.x
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
