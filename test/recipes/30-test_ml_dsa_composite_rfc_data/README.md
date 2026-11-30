@@ -1,3 +1,6 @@
+RFC 10073 and RFC 10082 test vectors
+==================================
+
 These are public test keys, not deployment credentials.
 
 The five certificate and PKCS#8 key pairs and message.bin are taken from
