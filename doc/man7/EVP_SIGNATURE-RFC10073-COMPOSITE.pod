@@ -101,10 +101,16 @@ The default value of 0 causes sign and verify operations to compute
 B<PH(M)> internally from a raw message using the algorithm's pre-hash
 (B<SHA-256> or B<SHA-512>). Setting this to a
 nonzero value causes those operations to assume the input passed to
-L<EVP_PKEY_sign(3)>/L<EVP_PKEY_verify(3)> (or fed via the streaming
-message-update calls) is already the pre-computed B<PH(M)> value (32 bytes
-for the B<ML-DSA-44> variants, 64 bytes for the B<ML-DSA-87> variants),
-skipping the internal hashing step.
+L<EVP_PKEY_sign(3)>/L<EVP_PKEY_verify(3)> is already the pre-computed
+B<PH(M)> value (32 bytes for the B<ML-DSA-44> variants, 64 bytes for the
+B<ML-DSA-87> variants), skipping the internal hashing step.
+
+A nonzero value cannot be combined with the streaming message API. The
+streaming calls always hash their input, so L<EVP_PKEY_sign_message_update(3)>,
+L<EVP_PKEY_sign_message_final(3)>, L<EVP_PKEY_verify_message_update(3)> and
+L<EVP_PKEY_verify_message_final(3)> fail when this parameter is nonzero,
+rather than signing or verifying B<PH(PH(M))>. Only the one-shot
+L<EVP_PKEY_sign(3)> and L<EVP_PKEY_verify(3)> accept a pre-computed B<PH(M)>.
 
 =back
 

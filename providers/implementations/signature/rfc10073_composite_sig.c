@@ -707,13 +707,30 @@ static int rfc10073_composite_start_prehash(PROV_RFC10073_COMPOSITE_CTX *ctx)
 }
 
 /**
+ * @brief Reject the streaming message API when the caller-supplied PH(M) flag
+ * is set. The streaming calls always hash their input, so honouring the flag
+ * would sign PH(PH(M)); the flag only applies to the one-shot sign/verify.
+ * @param ctx the signature context
+ * @returns 1 and raises an error if the flag is set, 0 otherwise
+ */
+static int rfc10073_composite_stream_prehash_rejected(
+    const PROV_RFC10073_COMPOSITE_CTX *ctx)
+{
+    if (!ctx->have_prehash)
+        return 0;
+    ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_STATE,
+        "the prehash parameter cannot be used with the streaming message API");
+    return 1;
+}
+
+/**
  * @brief OSSL_FUNC_signature_sign_message_update and
  * OSSL_FUNC_signature_verify_message_update: feed message data into PH(M).
  * @param vctx the PROV_RFC10073_COMPOSITE_CTX
  * @param data message data
  * @param datalen length in bytes of data
- * @returns 1 on success, 0 on failure, including NULL vctx or provider not
- * running
+ * @returns 1 on success, 0 on failure, including NULL vctx, provider not
+ * running, or the prehash parameter being set
  */
 static int rfc10073_composite_signverify_msg_update(void *vctx,
     const unsigned char *data,
@@ -722,6 +739,9 @@ static int rfc10073_composite_signverify_msg_update(void *vctx,
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
 
     if (ctx == NULL || !ossl_prov_is_running())
+        return 0;
+
+    if (rfc10073_composite_stream_prehash_rejected(ctx))
         return 0;
 
     if (!rfc10073_composite_start_prehash(ctx))
@@ -754,7 +774,8 @@ static int rfc10073_composite_sign_msg_init(void *vctx, void *vkey,
  * @param siglen set to the signature length (an upper bound for a size query)
  * @param sigsize size in bytes of sig
  * @returns 1 on success, 0 on failure, including NULL vctx, provider not
- * running, unknown algorithm, or msg_init() never called
+ * running, unknown algorithm, msg_init() never called, or the prehash
+ * parameter being set (a size query with a NULL sig is still allowed)
  */
 static int rfc10073_composite_sign_msg_final(void *vctx, unsigned char *sig,
     size_t *siglen, size_t sigsize)
@@ -775,6 +796,9 @@ static int rfc10073_composite_sign_msg_final(void *vctx, unsigned char *sig,
 
     if (sig == NULL)
         return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, NULL, 0);
+
+    if (rfc10073_composite_stream_prehash_rejected(ctx))
+        return 0;
 
     if (ctx->prehash_ctx == NULL)
         return 0; /* msg_init() was never called */
@@ -810,8 +834,8 @@ static int rfc10073_composite_verify_msg_init(void *vctx, void *vkey,
  * not as an argument here.
  * @param vctx the PROV_RFC10073_COMPOSITE_CTX
  * @returns 1 if the signature is valid, 0 otherwise, including NULL vctx,
- * provider not running, msg_init() never called, no signature set, or
- * unknown algorithm
+ * provider not running, msg_init() never called, no signature set, unknown
+ * algorithm, or the prehash parameter being set
  */
 static int rfc10073_composite_verify_msg_final(void *vctx)
 {
@@ -821,6 +845,9 @@ static int rfc10073_composite_verify_msg_final(void *vctx)
     unsigned int ph_len;
 
     if (ctx == NULL || !ossl_prov_is_running())
+        return 0;
+
+    if (rfc10073_composite_stream_prehash_rejected(ctx))
         return 0;
 
     if (ctx->sig == NULL || ctx->prehash_ctx == NULL)

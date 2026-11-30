@@ -803,6 +803,85 @@ err:
     return ret;
 }
 
+/*
+ * The prehash parameter only applies to the one-shot API. The streaming calls
+ * must reject it, both when data is fed via update() and when final() is
+ * called without any update(), instead of signing or verifying PH(PH(M)).
+ */
+static int rfc10073_composite_streaming_prehash_rejected_test(int tst_id)
+{
+    int ret = 0;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
+    EVP_SIGNATURE *sig_alg = NULL;
+    uint8_t *sig = NULL;
+    size_t sig_len = 0;
+    int have_prehash = 1;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH,
+        &have_prehash);
+    params[1] = OSSL_PARAM_construct_end();
+
+    /* A valid signature, made without the flag, to verify against */
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_message_update(sctx, test_msg,
+                            sizeof(test_msg) - 1),
+            1)
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, NULL, &sig_len), 1)
+        || !TEST_ptr(sig = OPENSSL_zalloc(sig_len))
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, sig, &sig_len), 1))
+        goto err;
+    EVP_PKEY_CTX_free(sctx);
+    sctx = NULL;
+
+    /* Sign: update() is rejected */
+    if (!TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, params), 1)
+        || !TEST_int_le(EVP_PKEY_sign_message_update(sctx, test_msg,
+                            sizeof(test_msg) - 1),
+            0))
+        goto err;
+    EVP_PKEY_CTX_free(sctx);
+
+    /* Sign: final() without update() is rejected, a size query is not */
+    if (!TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, NULL, &sig_len), 1)
+        || !TEST_int_le(EVP_PKEY_sign_message_final(sctx, sig, &sig_len), 0))
+        goto err;
+
+    /* Verify: update() is rejected */
+    if (!TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_signature(vctx, sig, sig_len), 1)
+        || !TEST_int_le(EVP_PKEY_verify_message_update(vctx, test_msg,
+                            sizeof(test_msg) - 1),
+            0))
+        goto err;
+    EVP_PKEY_CTX_free(vctx);
+
+    /* Verify: final() without update() is rejected */
+    if (!TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, params), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_signature(vctx, sig, sig_len), 1)
+        || !TEST_int_le(EVP_PKEY_verify_message_final(vctx), 0))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_SIGNATURE_free(sig_alg);
+    OPENSSL_free(sig);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_CTX_free(vctx);
+    return ret;
+}
+
 /* =========================================================================
  * Test registration
  * ========================================================================= */
@@ -856,6 +935,8 @@ int setup_tests(void)
 
     /* Externally pre-computed PH(M) tests */
     ADD_ALL_TESTS(rfc10073_composite_external_prehash_test, NUM_RFC10073_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(rfc10073_composite_streaming_prehash_rejected_test,
+        NUM_RFC10073_COMPOSITE_ALGS);
 
     return 1;
 }
