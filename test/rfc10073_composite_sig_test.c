@@ -1031,6 +1031,74 @@ err:
     return ret;
 }
 
+/*
+ * EVP_DigestSignInit(3) and EVP_DigestVerifyInit(3) can be called again on an
+ * initialised context with a NULL key to reset it, keeping the key. Use the
+ * context for a second message after such a re-initialisation.
+ */
+static int rfc10073_composite_digest_reinit_test(int tst_id)
+{
+    int ret = 0;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *sctx = NULL, *vctx = NULL;
+    uint8_t *sig1 = NULL, *sig2 = NULL;
+    size_t sig1_len = 0, sig2_len = 0;
+    size_t msg_len = sizeof(test_msg) - 1;
+    uint8_t other_msg[] = "a second message";
+
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(sctx = EVP_MD_CTX_new())
+        || !TEST_ptr(vctx = EVP_MD_CTX_new()))
+        goto err;
+
+    /* Sign the first message, re-initialise with a NULL key, sign another */
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(sctx, NULL, NULL, lib_ctx, NULL,
+                         key, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestSign(sctx, NULL, &sig1_len, test_msg, msg_len), 1)
+        || !TEST_ptr(sig1 = OPENSSL_zalloc(sig1_len))
+        || !TEST_int_eq(EVP_DigestSign(sctx, sig1, &sig1_len, test_msg, msg_len), 1)
+        || !TEST_int_eq(EVP_DigestSignInit_ex(sctx, NULL, NULL, lib_ctx, NULL,
+                            NULL, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestSign(sctx, NULL, &sig2_len,
+                            other_msg, sizeof(other_msg)),
+            1)
+        || !TEST_ptr(sig2 = OPENSSL_zalloc(sig2_len))
+        || !TEST_int_eq(EVP_DigestSign(sctx, sig2, &sig2_len,
+                            other_msg, sizeof(other_msg)),
+            1))
+        goto err;
+
+    /* Verify both, re-initialising the verify context with a NULL key */
+    if (!TEST_int_eq(EVP_DigestVerifyInit_ex(vctx, NULL, NULL, lib_ctx, NULL,
+                         key, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestVerify(vctx, sig1, sig1_len, test_msg, msg_len), 1)
+        || !TEST_int_eq(EVP_DigestVerifyInit_ex(vctx, NULL, NULL, lib_ctx, NULL,
+                            NULL, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestVerify(vctx, sig2, sig2_len,
+                            other_msg, sizeof(other_msg)),
+            1)
+        /* and the second signature is not valid for the first message */
+        || !TEST_int_eq(EVP_DigestVerifyInit_ex(vctx, NULL, NULL, lib_ctx, NULL,
+                            NULL, NULL),
+            1)
+        || !TEST_int_ne(EVP_DigestVerify(vctx, sig2, sig2_len, test_msg, msg_len), 1))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_MD_CTX_free(sctx);
+    EVP_MD_CTX_free(vctx);
+    OPENSSL_free(sig1);
+    OPENSSL_free(sig2);
+    return ret;
+}
+
 /* =========================================================================
  * Test registration
  * ========================================================================= */
@@ -1092,6 +1160,9 @@ int setup_tests(void)
 
     /* Decoding in a non-default library context */
     ADD_ALL_TESTS(rfc10073_composite_pkcs8_libctx_test, NUM_RFC10073_COMPOSITE_ALGS);
+
+    /* Re-initialising a digest sign/verify context with a NULL key */
+    ADD_ALL_TESTS(rfc10073_composite_digest_reinit_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     return 1;
 }

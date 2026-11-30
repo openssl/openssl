@@ -1020,21 +1020,29 @@ static const OSSL_PARAM *rfc10073_composite_settable_ctx_params(void *vctx, void
  * The digest is fixed by the algorithm, so an explicit digest is rejected.
  * @param vctx the PROV_RFC10073_COMPOSITE_CTX
  * @param mdname must be NULL or empty
- * @param vkey the RFC10073_COMPOSITE_KEY
+ * @param vkey the RFC10073_COMPOSITE_KEY, or NULL to keep the key already
+ * set and only apply params, as EVP_DigestSignInit(3) allows to reset a context
  * @param params context parameters to set, may be NULL
- * @returns 1 on success, 0 on failure, including a non-empty mdname
+ * @returns 1 on success, 0 on failure, including a non-empty mdname, or a
+ * NULL vkey on a context that has no key yet
  * @note Delegates to rfc10073_composite_sign_init() for both operations.
  */
 static int rfc10073_composite_digest_signverify_init(void *vctx, const char *mdname,
     void *vkey,
     const OSSL_PARAM params[])
 {
+    PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
+
     if (mdname != NULL && mdname[0] != '\0') {
         ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_DIGEST,
             "Explicit digest not supported for ml dsa composite "
             "signature operations");
         return 0;
     }
+
+    if (ctx != NULL && vkey == NULL && ctx->key != NULL)
+        return rfc10073_composite_set_ctx_params(ctx, params);
+
     return rfc10073_composite_sign_init(vctx, vkey, params);
 }
 
