@@ -23,10 +23,14 @@ my $no_ec = disabled('ec');
 my @algs = (
     "ML-DSA-44-RSA2048-PSS-SHA256",
     "ML-DSA-44-ECDSA-P256-SHA256",
+    "ML-DSA-65-ECDSA-P256-SHA512",
+    "ML-DSA-44-Ed25519-SHA512",
+    "ML-DSA-65-Ed25519-SHA512",
     "ML-DSA-87-ECDSA-P384-SHA512",
     "ML-DSA-87-RSA4096-PSS-SHA512",
 );
 @algs = grep { $_ !~ /ECDSA/ } @algs if $no_ec;
+@algs = grep { $_ !~ /Ed25519/ } @algs if disabled('ecx');
 
 # Per algorithm: CSR (create, verify, 2 tampered), certificate (create,
 # signature algorithm name, verify, 2 tampered)

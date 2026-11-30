@@ -5,16 +5,17 @@
 EVP_SIGNATURE-ML-DSA-COMPOSITE,
 EVP_SIGNATURE-ML-DSA-44-RSA2048-PSS-SHA256,
 EVP_SIGNATURE-ML-DSA-44-ECDSA-P256-SHA256,
+EVP_SIGNATURE-ML-DSA-65-ECDSA-P256-SHA512,
+EVP_SIGNATURE-ML-DSA-44-Ed25519-SHA512,
+EVP_SIGNATURE-ML-DSA-65-Ed25519-SHA512,
 EVP_SIGNATURE-ML-DSA-87-ECDSA-P384-SHA512,
 EVP_SIGNATURE-ML-DSA-87-RSA4096-PSS-SHA512
 - The EVP_PKEY composite B<ML-DSA> signature implementations
 
 =head1 DESCRIPTION
 
-The B<ML-DSA-44-RSA2048-PSS-SHA256>, B<ML-DSA-44-ECDSA-P256-SHA256>,
-B<ML-DSA-87-ECDSA-P384-SHA512> and B<ML-DSA-87-RSA4096-PSS-SHA512>
-EVP_PKEY implementations support one-shot and streaming (message) sign and
-verify, combining an B<ML-DSA> signature with a classical (RSA or ECDSA)
+The composite ML-DSA EVP_PKEY implementations listed above support one-shot and streaming (message) sign and
+verify, combining an B<ML-DSA> signature with a classical (RSA, ECDSA or Ed25519)
 signature, as described in
 L<RFC 10073|https://datatracker.ietf.org/doc/html/rfc10073>.
 See L<EVP_PKEY-ML-DSA-COMPOSITE(7)> for information related to the
@@ -38,8 +39,8 @@ Signing and verification proceed as follows:
 
 =item 1.
 
-A pre-hash B<PH(M)> of the message is computed using B<SHA-256> for the
-B<ML-DSA-44> variants and B<SHA-512> for the B<ML-DSA-87> variants.
+A pre-hash B<PH(M)> of the message is computed using the hash named at the
+end of the composite algorithm name: B<SHA-256> or B<SHA-512>.
 
 =item 2.
 
@@ -66,6 +67,11 @@ with SHA-256 and a 32-byte salt.
 
 =item * B<ML-DSA-44-ECDSA-P256-SHA256>: B<ECDSA> with SHA-256.
 
+=item * B<ML-DSA-65-ECDSA-P256-SHA512>: B<ECDSA> with SHA-256.
+
+=item * B<ML-DSA-44-Ed25519-SHA512> and B<ML-DSA-65-Ed25519-SHA512>:
+B<Ed25519>, without a separate digest argument.
+
 =item * B<ML-DSA-87-ECDSA-P384-SHA512>: B<ECDSA> with SHA-384.
 
 =item * B<ML-DSA-87-RSA4096-PSS-SHA512>: B<RSASSA-PSS> with SHA-384, MGF1
@@ -81,6 +87,17 @@ B<ML-DSA> signature and the classical signature, in that order.
 A caller may instead compute B<PH(M)> itself (for example on another
 machine) and pass it directly in place of the raw message, by setting the
 "ml-dsa-composite-prehash" parameter described below.
+
+=head2 CMS signatures
+
+When used with L<CMS_sign(3)> and L<CMS_verify(3)>, the CMS digest algorithm
+is the composite pre-hash, as required by
+L<RFC 10082|https://www.rfc-editor.org/rfc/rfc10082.html>.
+The composite context string is empty. Signed attributes, when present,
+are signed as a DER-encoded SET OF; otherwise the content digest is passed
+to the composite implementation using its pre-hash parameter.
+Digest and signature AlgorithmIdentifier parameters are absent. Verification
+rejects a mismatched digest or signature algorithm and encoded parameters.
 
 =head2 Composite Signature Parameters
 
@@ -101,9 +118,8 @@ The default value of 0 causes sign and verify operations to compute
 B<PH(M)> internally from a raw message using the algorithm's pre-hash
 (B<SHA-256> or B<SHA-512>). Setting this to a
 nonzero value causes those operations to assume the input passed to
-L<EVP_PKEY_sign(3)>/L<EVP_PKEY_verify(3)> (or fed via the streaming
-message-update calls) is already the pre-computed B<PH(M)> value (32 bytes
-for the B<ML-DSA-44> variants, 64 bytes for the B<ML-DSA-87> variants),
+the one-shot L<EVP_PKEY_sign(3)>/L<EVP_PKEY_verify(3)> calls is already the
+pre-computed B<PH(M)> value (32 bytes for B<SHA-256>, 64 bytes for B<SHA-512>),
 skipping the internal hashing step.
 
 =back

@@ -1184,8 +1184,9 @@ ml_dsa_composite_d2i_prvkey_common(const unsigned char *der, long der_len,
     if (!PKCS8_pkey_get0(NULL, &privbytes, &privlen, &alg, p8inf))
         goto done;
 
-    /* Reject structures whose OID doesn't match this composite variant. */
-    if (alg == NULL || OBJ_obj2nid(alg->algorithm) != ctx->desc->evp_type)
+    /* RFC 10073 requires the expected OID and absent parameters. */
+    if (alg == NULL || OBJ_obj2nid(alg->algorithm) != ctx->desc->evp_type
+        || alg->parameter != NULL || ptr != der + der_len)
         goto done;
 
     key = ossl_ml_dsa_composite_d2i_prvkey(privbytes, privlen, ml_dsa_evp_type,
@@ -1225,6 +1226,11 @@ done:
 MAKE_ML_DSA_COMPOSITE_D2I(mldsa44_rsa2048_pss_sha256, EVP_PKEY_ML_DSA_44, "RSA", 2048, NULL)
 #ifndef OPENSSL_NO_EC
 MAKE_ML_DSA_COMPOSITE_D2I(mldsa44_ecdsa_p256_sha256, EVP_PKEY_ML_DSA_44, "EC", 0, "P-256")
+MAKE_ML_DSA_COMPOSITE_D2I(mldsa65_ecdsa_p256_sha512, EVP_PKEY_ML_DSA_65, "EC", 0, "P-256")
+#ifndef OPENSSL_NO_ECX
+MAKE_ML_DSA_COMPOSITE_D2I(mldsa44_ed25519_sha512, EVP_PKEY_ML_DSA_44, "ED25519", 256, NULL)
+MAKE_ML_DSA_COMPOSITE_D2I(mldsa65_ed25519_sha512, EVP_PKEY_ML_DSA_65, "ED25519", 256, NULL)
+#endif
 MAKE_ML_DSA_COMPOSITE_D2I(mldsa87_ecdsa_p384_sha512, EVP_PKEY_ML_DSA_87, "EC", 0, "P-384")
 #endif
 MAKE_ML_DSA_COMPOSITE_D2I(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA", 4096, NULL)
@@ -1246,6 +1252,29 @@ MAKE_ML_DSA_COMPOSITE_D2I(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA",
 #define mldsa44_ecdsa_p256_sha256_check NULL
 #define mldsa44_ecdsa_p256_sha256_adjust NULL
 #define mldsa44_ecdsa_p256_sha256_free (free_key_fn *)ossl_ml_dsa_composite_key_free
+#define mldsa65_ecdsa_p256_sha512_evp_type NID_ML_DSA_65_ECDSA_P256_SHA512
+#define mldsa65_ecdsa_p256_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_p256_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_p256_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_p256_sha512_check NULL
+#define mldsa65_ecdsa_p256_sha512_adjust NULL
+#define mldsa65_ecdsa_p256_sha512_free (free_key_fn *)ossl_ml_dsa_composite_key_free
+#ifndef OPENSSL_NO_ECX
+#define mldsa44_ed25519_sha512_evp_type NID_ML_DSA_44_ED25519_SHA512
+#define mldsa44_ed25519_sha512_d2i_private_key NULL
+#define mldsa44_ed25519_sha512_d2i_public_key NULL
+#define mldsa44_ed25519_sha512_d2i_key_params NULL
+#define mldsa44_ed25519_sha512_check NULL
+#define mldsa44_ed25519_sha512_adjust NULL
+#define mldsa44_ed25519_sha512_free (free_key_fn *)ossl_ml_dsa_composite_key_free
+#define mldsa65_ed25519_sha512_evp_type NID_ML_DSA_65_ED25519_SHA512
+#define mldsa65_ed25519_sha512_d2i_private_key NULL
+#define mldsa65_ed25519_sha512_d2i_public_key NULL
+#define mldsa65_ed25519_sha512_d2i_key_params NULL
+#define mldsa65_ed25519_sha512_check NULL
+#define mldsa65_ed25519_sha512_adjust NULL
+#define mldsa65_ed25519_sha512_free (free_key_fn *)ossl_ml_dsa_composite_key_free
+#endif
 
 #define mldsa87_ecdsa_p384_sha512_evp_type NID_ML_DSA_87_ECDSA_P384_SHA512
 #define mldsa87_ecdsa_p384_sha512_d2i_private_key NULL
@@ -1601,6 +1630,14 @@ MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44
 #ifndef OPENSSL_NO_EC
 MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256", mldsa44_ecdsa_p256_sha256, mldsa44_ecdsa_p256_sha256, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256", mldsa44_ecdsa_p256_sha256, mldsa44_ecdsa_p256_sha256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512", mldsa65_ecdsa_p256_sha512, mldsa65_ecdsa_p256_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P256-SHA512", mldsa65_ecdsa_p256_sha512, mldsa65_ecdsa_p256_sha512, SubjectPublicKeyInfo);
+#ifndef OPENSSL_NO_ECX
+MAKE_DECODER("ML-DSA-44-Ed25519-SHA512", mldsa44_ed25519_sha512, mldsa44_ed25519_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-Ed25519-SHA512", mldsa44_ed25519_sha512, mldsa44_ed25519_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-Ed25519-SHA512", mldsa65_ed25519_sha512, mldsa65_ed25519_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-Ed25519-SHA512", mldsa65_ed25519_sha512, mldsa65_ed25519_sha512, SubjectPublicKeyInfo);
+#endif
 MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, SubjectPublicKeyInfo);
 #endif
