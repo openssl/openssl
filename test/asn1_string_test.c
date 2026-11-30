@@ -656,10 +656,41 @@ err:
     return success;
 }
 
+static int asn1_bit_string_unused_bits_test(void)
+{
+    int success = 0;
+    ASN1_BIT_STRING *bs = NULL;
+    const unsigned char data[] = { 0x00, 0x00 };
+
+    /* NULL is treated as an empty BIT STRING: zero unused bits. */
+    if (!TEST_int_eq(ASN1_BIT_STRING_unused_bits(NULL), 0))
+        goto err;
+
+    /* A freshly allocated BIT STRING has no unused bits. */
+    bs = ASN1_BIT_STRING_new();
+    if (!TEST_ptr(bs))
+        goto err;
+    if (!TEST_int_eq(ASN1_BIT_STRING_unused_bits(bs), 0))
+        goto err;
+
+    /* Set 5 unused bits in the last byte and confirm they are reported. */
+    if (!TEST_true(ASN1_BIT_STRING_set1(bs, data, sizeof(data), 5)))
+        goto err;
+    if (!TEST_int_eq(ASN1_BIT_STRING_unused_bits(bs), 5))
+        goto err;
+
+    success = 1;
+
+err:
+    ASN1_BIT_STRING_free(bs);
+    return success;
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(asn1_bit_string_get_length_test, OSSL_NELEM(abs_get_length_tests));
     ADD_ALL_TESTS(asn1_bit_string_set1_test, OSSL_NELEM(abs_set1_tests));
+    ADD_TEST(asn1_bit_string_unused_bits_test);
     ADD_TEST(asn1_string_new_not_owned_test);
     ADD_TEST(asn1_string_set_data_test);
     ADD_TEST(asn1_string_set_string_test);
