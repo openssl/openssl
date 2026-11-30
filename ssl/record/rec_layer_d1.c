@@ -350,7 +350,7 @@ start:
                  * SSL_READING on such a connection without needing one.
                  */
                 if (sc->rwstate == SSL_READING) {
-                    BIO *rbio = sc->rbio;
+                    BIO *rbio = SSL_get_rbio(s);
 
                     if (rbio != NULL && !BIO_should_retry(rbio)) {
                         BIO_clear_retry_flags(rbio);
