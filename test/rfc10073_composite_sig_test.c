@@ -435,11 +435,16 @@ err:
 }
 
 /*
- * Importing an ML-DSA-44-RSA2048-PSS-SHA256 public key whose ML-DSA component
- * belongs to a different parameter set (ML-DSA-65 instead of ML-DSA-44) must
- * be rejected, even when the RSA component is valid for the algorithm.
+ * Importing an ML-DSA-44-RSA2048-PSS-SHA256 public key built from an
+ * ML-DSA-65 public key plus a valid RSA-2048 key must be rejected.
+ *
+ * This is a malformed classical component test, not a check on the ML-DSA
+ * level. The raw ML-DSA public key encoding has no level marker and accepts any
+ * bytes of the right length, so the first ML-DSA-44-sized part of the
+ * ML-DSA-65 key is accepted. The 640 leftover ML-DSA-65 bytes followed by the
+ * RSA key then reach the RSA decoder, which must reject them.
  */
-static int rfc10073_composite_mldsa_level_downgrade_test(void)
+static int rfc10073_composite_oversized_mldsa_component_test(void)
 {
     int ret = 0;
     const char *alg = "ML-DSA-44-RSA2048-PSS-SHA256";
@@ -494,12 +499,21 @@ static int rfc10073_composite_mldsa_level_downgrade_test(void)
         || !TEST_int_eq(EVP_PKEY_fromdata_init(kctx), 1))
         goto err;
 
-    /* Must be rejected: the ML-DSA public key is ML-DSA-65, not ML-DSA-44 */
+    /*
+     * Must be rejected, because the bytes after the ML-DSA-44 sized part are
+     * not a valid RSA public key. The RSA decoder is the only decoder used on
+     * this path, so its "unsupported" error shows the classical component was
+     * the reason.
+     */
+    ERR_clear_error();
     if (!TEST_int_eq(EVP_PKEY_fromdata(kctx, &bad_key,
                          OSSL_KEYMGMT_SELECT_PUBLIC_KEY, import_params),
             0)
-        || !TEST_ptr_null(bad_key))
+        || !TEST_ptr_null(bad_key)
+        || !TEST_int_eq(ERR_GET_LIB(ERR_peek_last_error()), ERR_LIB_OSSL_DECODER)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ERR_R_UNSUPPORTED))
         goto err;
+    ERR_clear_error();
 
     ret = 1;
 err:
@@ -601,6 +615,227 @@ err:
     OPENSSL_free(pub);
     return ret;
 #undef ANCHOR_LEN
+}
+
+/* =========================================================================
+ * Strict DER tests for the SPKI and PKCS#8 decoders
+ * ========================================================================= */
+
+/* Parse the header of the DER element at |p|; handles the DER length forms. */
+static int der_hdr(const unsigned char *p, size_t avail, size_t *hlen, size_t *clen)
+{
+    if (avail < 2)
+        return 0;
+    if (p[1] < 0x80) {
+        *hlen = 2;
+        *clen = p[1];
+    } else if (p[1] == 0x81 && avail >= 3) {
+        *hlen = 3;
+        *clen = p[2];
+    } else if (p[1] == 0x82 && avail >= 4) {
+        *hlen = 4;
+        *clen = ((size_t)p[2] << 8) | p[3];
+    } else {
+        return 0;
+    }
+    return *hlen + *clen <= avail;
+}
+
+/* Write a definite length, using one more length octet than DER allows if |wide| */
+static size_t der_len_enc(unsigned char *out, size_t n, int wide)
+{
+    if (n < 0x80)
+        return wide ? (out[0] = 0x81, out[1] = (unsigned char)n, 2)
+                    : (out[0] = (unsigned char)n, 1);
+    if (n < 0x100)
+        return wide ? (out[0] = 0x82, out[1] = 0, out[2] = (unsigned char)n, 3)
+                    : (out[0] = 0x81, out[1] = (unsigned char)n, 2);
+    return wide ? (out[0] = 0x83, out[1] = 0, out[2] = (unsigned char)(n >> 8),
+                      out[3] = (unsigned char)n, 4)
+                : (out[0] = 0x82, out[1] = (unsigned char)(n >> 8),
+                      out[2] = (unsigned char)n, 3);
+}
+
+enum ber_kind {
+    BER_INDEFINITE, /* outer SEQUENCE with an indefinite length */
+    BER_OUTER_WIDE, /* outer length with a redundant leading zero octet */
+    BER_LAST_WIDE, /* same, on the last element (the key material) */
+    BER_ALGID_WIDE /* same, on the AlgorithmIdentifier SEQUENCE */
+};
+
+/*
+ * Rewrite the DER SEQUENCE |der| into a non-DER encoding of the same content.
+ * Returns a new buffer, or NULL on failure.
+ */
+static unsigned char *make_ber(const unsigned char *der, size_t der_len,
+    enum ber_kind kind, size_t *out_len)
+{
+    size_t ho, co, off = 0, h = 0, c = 0, last = 0, last_h = 0, last_c = 0, n;
+    unsigned char *out, *content;
+
+    if (!der_hdr(der, der_len, &ho, &co)
+        || (out = OPENSSL_malloc(der_len + 16)) == NULL)
+        return NULL;
+    content = (unsigned char *)der + ho;
+    out[0] = der[0];
+
+    switch (kind) {
+    case BER_INDEFINITE:
+        out[1] = 0x80;
+        memcpy(out + 2, content, co);
+        out[2 + co] = out[3 + co] = 0;
+        *out_len = co + 4;
+        return out;
+    case BER_OUTER_WIDE:
+        n = der_len_enc(out + 1, co, 1);
+        memcpy(out + 1 + n, content, co);
+        *out_len = 1 + n + co;
+        return out;
+    case BER_LAST_WIDE:
+    case BER_ALGID_WIDE:
+        /* find the element to widen: the last one, or the first SEQUENCE */
+        for (;;) {
+            if (off >= co || !der_hdr(content + off, co - off, &h, &c)) {
+                if (kind == BER_LAST_WIDE && off == co)
+                    break;
+                OPENSSL_free(out);
+                return NULL;
+            }
+            last = off;
+            last_h = h;
+            last_c = c;
+            off += h + c;
+            if (kind == BER_ALGID_WIDE && content[last] == 0x30)
+                break;
+        }
+        /* content before the element, the widened element, then what follows */
+        {
+            size_t tail = co - (last + last_h + last_c), m;
+            unsigned char *tmp = OPENSSL_malloc(last + 1 + 4 + last_c + tail);
+
+            if (tmp == NULL) {
+                OPENSSL_free(out);
+                return NULL;
+            }
+            memcpy(tmp, content, last);
+            tmp[last] = content[last];
+            m = der_len_enc(tmp + last + 1, last_c, 1);
+            memcpy(tmp + last + 1 + m, content + last + last_h, last_c);
+            memcpy(tmp + last + 1 + m + last_c, content + last + last_h + last_c,
+                tail);
+            n = last + 1 + m + last_c + tail;
+            m = der_len_enc(out + 1, n, 0);
+            memcpy(out + 1 + m, tmp, n);
+            *out_len = 1 + m + n;
+            OPENSSL_free(tmp);
+        }
+        return out;
+    }
+    OPENSSL_free(out);
+    return NULL;
+}
+
+/* Returns 1 if |der| decodes to a key, 0 if rejected, -1 on setup failure. */
+static int decode_composite_der(const char *alg, const char *structure,
+    int selection, const unsigned char *der, size_t der_len)
+{
+    EVP_PKEY *pkey = NULL;
+    OSSL_DECODER_CTX *dctx;
+    const unsigned char *p = der;
+    size_t len = der_len;
+    int ok;
+
+    dctx = OSSL_DECODER_CTX_new_for_pkey(&pkey, "DER", structure, alg,
+        selection, lib_ctx, NULL);
+    if (dctx == NULL)
+        return -1;
+    ok = OSSL_DECODER_from_data(dctx, &p, &len) && pkey != NULL;
+    EVP_PKEY_free(pkey);
+    OSSL_DECODER_CTX_free(dctx);
+    ERR_clear_error();
+    return ok;
+}
+
+/*
+ * The composite SPKI and PKCS#8 decoders must accept only DER. Take a valid
+ * encoding, check it decodes, then check that BER style rewrites of the same
+ * content (indefinite length, non-minimal lengths) do not.
+ *
+ * Data after the structure is not tested here: the generic DER reader in front
+ * of every provider decoder reads one ASN.1 element and drops what follows, so
+ * the provider never sees it.
+ */
+static int rfc10073_composite_strict_der_test(int tst_id)
+{
+    static const struct {
+        const char *structure;
+        int selection;
+    } forms[] = {
+        { "SubjectPublicKeyInfo", OSSL_KEYMGMT_SELECT_PUBLIC_KEY },
+        { "PrivateKeyInfo", OSSL_KEYMGMT_SELECT_KEYPAIR },
+    };
+    static const enum ber_kind kinds[] = {
+        BER_INDEFINITE, BER_OUTER_WIDE, BER_LAST_WIDE, BER_ALGID_WIDE
+    };
+    static const char *kind_names[] = {
+        "indefinite length", "non-minimal outer length",
+        "non-minimal key length", "non-minimal algorithm identifier length"
+    };
+    int ret = 0;
+    size_t f, k;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+
+    if (!TEST_ptr(key = do_gen_key(alg)))
+        goto err;
+
+    for (f = 0; f < OSSL_NELEM(forms); f++) {
+        OSSL_ENCODER_CTX *ectx = NULL;
+        unsigned char *der = NULL;
+        size_t der_len = 0;
+        int good;
+
+        if (!TEST_ptr(ectx = OSSL_ENCODER_CTX_new_for_pkey(key,
+                          forms[f].selection, "DER", forms[f].structure, NULL))
+            || !TEST_true(OSSL_ENCODER_to_data(ectx, &der, &der_len))) {
+            OSSL_ENCODER_CTX_free(ectx);
+            goto err;
+        }
+        OSSL_ENCODER_CTX_free(ectx);
+
+        good = decode_composite_der(alg, forms[f].structure,
+            forms[f].selection, der, der_len);
+        if (!TEST_int_eq(good, 1)) {
+            OPENSSL_clear_free(der, der_len);
+            goto err;
+        }
+
+        for (k = 0; k < OSSL_NELEM(kinds); k++) {
+            size_t bad_len = 0;
+            unsigned char *bad = make_ber(der, der_len, kinds[k], &bad_len);
+            int res;
+
+            if (!TEST_ptr(bad)) {
+                OPENSSL_clear_free(der, der_len);
+                goto err;
+            }
+            res = decode_composite_der(alg, forms[f].structure,
+                forms[f].selection, bad, bad_len);
+            OPENSSL_clear_free(bad, bad_len);
+            if (!TEST_int_eq(res, 0)) {
+                TEST_info("%s %s accepted: %s", alg, forms[f].structure,
+                    kind_names[k]);
+                OPENSSL_clear_free(der, der_len);
+                goto err;
+            }
+        }
+        OPENSSL_clear_free(der, der_len);
+    }
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    return ret;
 }
 
 /* =========================================================================
@@ -1143,8 +1378,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(rfc10073_composite_tampered_sig_test, NUM_RFC10073_COMPOSITE_ALGS);
     ADD_TEST(rfc10073_composite_rsa_size_downgrade_test);
     ADD_TEST(rfc10073_composite_ec_curve_downgrade_test);
-    ADD_TEST(rfc10073_composite_mldsa_level_downgrade_test);
+    ADD_TEST(rfc10073_composite_oversized_mldsa_component_test);
     ADD_TEST(rfc10073_composite_spki_bad_unused_bits_test);
+    ADD_ALL_TESTS(rfc10073_composite_strict_der_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     /* Streaming (sign/verify_message_update) tests */
     ADD_ALL_TESTS(rfc10073_composite_streaming_sign_verify_test, NUM_RFC10073_COMPOSITE_ALGS);
