@@ -56,6 +56,11 @@ jobs:
             tgz: openssl-3.1.2.tar.gz,
             url: "https://www.openssl.org/source/openssl-3.1.2.tar.gz",
           },
+          {
+            dir: openssl-3.5.9,
+            tgz: openssl-3.5.9.tar.gz,
+            url: "https://www.openssl.org/source/openssl-3.5.9.tar.gz",
+          },
         ]
 
     runs-on: ubuntu-latest
@@ -209,7 +214,8 @@ jobs:
         # later providers.  Problems in these situations ought to be
         # caught by cross branch testing before the release.
         tree_a: [ branch-master, branch-4.1, branch-4.0, branch-3.6, branch-3.5,
-                  openssl-3.0.0, openssl-3.0.8, openssl-3.0.9, openssl-3.1.2 ]
+                  openssl-3.0.0, openssl-3.0.8, openssl-3.0.9, openssl-3.1.2,
+                  openssl-3.5.9 ]
         tree_b: [ branch-master, branch-4.1, branch-4.0, branch-3.6, branch-3.5 ]
     steps:
       - name: early exit checks
