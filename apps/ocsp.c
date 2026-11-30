@@ -92,7 +92,8 @@ static int index_changed(CA_DB *);
 #ifndef OPENSSL_NO_SOCK
 static char *ocsp_cache_path(const char *dir, const char *host,
     const char *port, const char *path, int use_ssl, OCSP_REQUEST *req);
-static OCSP_RESPONSE *ocsp_cache_load(const char *file);
+static OCSP_RESPONSE *ocsp_cache_load(const char *file,
+    OCSP_REQUEST *req, long nsec, long maxage);
 static void ocsp_cache_store(const char *file, OCSP_RESPONSE *resp);
 #endif
 
@@ -887,13 +888,52 @@ redo_accept:
          * RFC 9919 s7.1: serve from the local cache while fresh. A request
          * carrying a nonce cannot match a cached response, so it bypasses.
          */
-        if (cache_dir != NULL
+        if (cache_dir != NULL && !noverify
             && OCSP_REQUEST_get_ext_by_NID(req, NID_id_pkix_OCSP_Nonce, -1) < 0
             && (cache_path = ocsp_cache_path(cache_dir, host, port, path,
-                    use_ssl, req)) != NULL
-            && (resp = ocsp_cache_load(cache_path)) != NULL)
+                use_ssl, req)) != NULL
+            && (resp = ocsp_cache_load(cache_path, req, nsec, maxage)) != NULL)
             from_cache = 1;
-        
+
+        /* Verify a cached response before accepting the cache hit. */
+        if (from_cache) {
+            store = setup_verify(CAfile, noCAfile, CApath, noCApath,
+                CAstore, noCAstore);
+            if (store == NULL)
+                goto end;
+
+            if (vpmtouched && !X509_STORE_set1_param(store, vpm))
+                goto end;
+
+            if (verify_certfile != NULL
+                && !load_certs(verify_certfile, 0, &verify_other, NULL,
+                    "validator certificates"))
+                goto end;
+
+            bs = OCSP_response_get1_basic(resp);
+            i = bs != NULL
+                ? OCSP_basic_verify(bs, verify_other, store, verify_flags)
+                : 0;
+
+            if (i <= 0 && bs != NULL && issuers != NULL) {
+                i = OCSP_basic_verify(bs, issuers, store, verify_flags);
+                if (i > 0)
+                    ERR_clear_error();
+            }
+
+            OCSP_BASICRESP_free(bs);
+            bs = NULL;
+
+            if (i <= 0) {
+                OCSP_RESPONSE_free(resp);
+                resp = NULL;
+                from_cache = 0;
+                ERR_clear_error();
+                BIO_puts(bio_err,
+                    "Cached OCSP response verification failed, re-querying responder\n");
+            }
+        }
+
         if (!from_cache) {
         /*
         * RFC 9919: Attempt HTTP GET when the complete
@@ -913,7 +953,12 @@ redo_accept:
                 req_timeout,
                 &get_attempted);
             }
-            if (!get_attempted) {
+            if (resp == NULL) {
+                if (get_attempted) {
+                    ERR_clear_error();
+                    BIO_puts(bio_err,
+                        "HTTP GET failed, retrying using POST\n");
+                }
                 resp = process_responder(req, host, port, path, opt_proxy, opt_no_proxy,
                     use_ssl, headers, req_timeout);
             }
@@ -955,7 +1000,7 @@ done_resp:
         if (i != OCSP_RESPONSE_STATUS_SUCCESSFUL) {
             BIO_printf(out, "Responder Error: %s (%d)\n",
                 OCSP_response_status_str(i), i);
-            if (!ignore_err)
+            if (!ignore_err && !cbio)
                 goto end;
         }
 
@@ -991,7 +1036,7 @@ done_resp:
     }
     if (vpmtouched)
         X509_STORE_set1_param(store, vpm);
-    if (verify_certfile != NULL) {
+    if (verify_certfile != NULL && verify_other == NULL) {
         if (!load_certs(verify_certfile, 0, &verify_other, NULL,
                 "validator certificates"))
             goto end;
@@ -1018,7 +1063,8 @@ done_resp:
             }
         }
 
-        i = OCSP_basic_verify(bs, verify_other, store, verify_flags);
+        i = from_cache ? 1
+            : OCSP_basic_verify(bs, verify_other, store, verify_flags);
         if (i <= 0 && issuers) {
             i = OCSP_basic_verify(bs, issuers, store, verify_flags);
             if (i > 0)
@@ -1766,39 +1812,57 @@ end:
  * or stale entry returns NULL; normal signature verification still follows
  * in the caller before the response can be trusted.
  * @param file path of the cached DER-encoded response
+ * @param req OCSP request the cached response must match
+ * @param nsec permitted clock skew in seconds
+ * @param maxage maximum response age in seconds
  * @returns a newly allocated response or NULL on cache miss
  */
-static OCSP_RESPONSE *ocsp_cache_load(const char *file)
+static OCSP_RESPONSE *ocsp_cache_load(const char *file,
+    OCSP_REQUEST *req, long nsec, long maxage)
 {
     BIO *in = BIO_new_file(file, "rb");
     OCSP_RESPONSE *resp = NULL;
     OCSP_BASICRESP *bs = NULL;
+    OCSP_ONEREQ *one = NULL;
+    OCSP_CERTID *id = NULL;
     ASN1_GENERALIZEDTIME *thisupd = NULL, *nextupd = NULL;
     ASN1_TIME *now = NULL;
     long age, window;
     int ok = 0;
 
-    if (in == NULL)
+    if (in == NULL) {
+        ERR_clear_error();
         return NULL;
+    }
+
     if ((resp = d2i_OCSP_RESPONSE_bio(in, NULL)) != NULL
         && OCSP_response_status(resp) == OCSP_RESPONSE_STATUS_SUCCESSFUL
         && (bs = OCSP_response_get1_basic(resp)) != NULL
         && OCSP_resp_count(bs) == 1
+        && OCSP_request_onereq_count(req) == 1
+        && (one = OCSP_request_onereq_get0(req, 0)) != NULL
+        && (id = OCSP_onereq_get0_id(one)) != NULL
+        && OCSP_resp_find(bs, id, -1) >= 0
+        && OCSP_check_nonce(req, bs) > 0
         && OCSP_single_get0_status(OCSP_resp_get0(bs, 0), NULL, NULL,
                &thisupd, &nextupd) >= 0
         && thisupd != NULL && nextupd != NULL
+        && OCSP_check_validity(thisupd, nextupd, nsec, maxage)
         && (now = X509_gmtime_adj(NULL, 0)) != NULL
         && ocsp_secs(thisupd, now, &age)
         && ocsp_secs(thisupd, nextupd, &window))
         ok = age >= 0 && age < window / 2;
+
     ASN1_TIME_free(now);
     OCSP_BASICRESP_free(bs);
     BIO_free(in);
+
     if (!ok) {
         OCSP_RESPONSE_free(resp);
         resp = NULL;
-        ERR_clear_error(); /* a miss must not leave parse errors queued */
+        ERR_clear_error();
     }
+
     return resp;
 }
 
@@ -1858,7 +1922,7 @@ end:
  * @brief Send an OCSP request using HTTP GET when its URL is short enough.
  * The request is DER encoded, Base64 encoded, and URI percent encoded.
  * A URL longer than 255 bytes is left for the caller to send using POST.
- * A failed attempted GET is not retried automatically using POST.
+ * A failed GET returns NULL so the caller can retry using POST.
  * @param req OCSP request
  * @param host responder hostname
  * @param port responder port, or NULL
@@ -1897,6 +1961,15 @@ static OCSP_RESPONSE *process_responder_get(
 
     *attempted = 0;
 
+    /*
+     * Use POST when the responder URL contains a query string
+     * or fragment, since appending the encoded request would
+     * produce an incorrect GET URL.
+     */
+    if (strchr(req_path, '?') != NULL
+        || strchr(req_path, '#') != NULL)
+        return NULL;
+
     /* DER-encode the OCSP request. */
     der_len = i2d_OCSP_REQUEST(req, &der);
     if (der_len <= 0)
@@ -1908,7 +1981,7 @@ static OCSP_RESPONSE *process_responder_get(
         goto end;
 
     b64_len = EVP_EncodeBlock(b64, der, der_len);
-    if (b64_len<=0)
+    if (b64_len <= 0)
         goto end;
 
     /*
@@ -1919,7 +1992,7 @@ static OCSP_RESPONSE *process_responder_get(
      */
     for (i = 0; i < (size_t)b64_len; i++) {
         if (b64[i] == '+' || b64[i] == '/' || b64[i] == '=')
-            encoded_len +=3;
+            encoded_len += 3;
         else
             encoded_len++;
     }
@@ -1987,9 +2060,6 @@ static OCSP_RESPONSE *process_responder_get(
         req_timeout,
         "application/ocsp-response",
         ASN1_ITEM_rptr(OCSP_RESPONSE));
-
-    if (resp == NULL)
-        BIO_printf(bio_err, "Error querying OCSP responder using GET\n");
 
 end:
     OPENSSL_free(der);

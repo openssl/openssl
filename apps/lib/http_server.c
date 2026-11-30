@@ -412,6 +412,23 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
             goto out;
         }
 
+        if (strlen(meth) == 3) { /* GET */
+            char *last_slash = strrchr(url, '/');
+
+            /*
+             * The encoded OCSP request is the final path segment.
+             * Split before URL decoding because the Base64 request
+             * may contain percent-encoded slashes.
+             */
+            if (last_slash != NULL)
+                url = last_slash + 1;
+
+            if (*url == '\0') {
+                (void)http_server_send_status(prog, cbio, 400, "Bad Request");
+                goto out;
+            }
+        }
+
         len = urldecode(url);
         if (len < 0) {
             log_HTTP2(prog, LOG_WARNING,
@@ -425,7 +442,7 @@ int http_server_get_asn1_req(const ASN1_ITEM *it, ASN1_VALUE **preq,
                 log_HTTP1(prog, LOG_ERR,
                     "could not allocate base64 bio with size = %d", len);
                 goto fatal;
-            }
+                }
             BIO_set_flags(b64, BIO_FLAGS_BASE64_NO_NL);
             getbio = BIO_push(b64, getbio);
         }
