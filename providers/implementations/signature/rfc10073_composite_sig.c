@@ -44,6 +44,14 @@ static const uint8_t rfc10073_composite_sig_prefix[32] = {
 
 static OSSL_FUNC_signature_sign_fn rfc10073_composite_sign;
 
+/**
+ * @brief Allocate a zeroed composite signature context.
+ * @param provctx the provider context, used for the library context
+ * @param evp_type unused
+ * @param propq unused
+ * @returns the new context, or NULL if the provider is not running or
+ * allocation fails
+ */
 static void *rfc10073_composite_newctx(void *provctx, int evp_type, const char *propq)
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx;
@@ -59,30 +67,34 @@ static void *rfc10073_composite_newctx(void *provctx, int evp_type, const char *
     return ctx;
 }
 
+/**
+ * @brief Type of the traditional (non-ML-DSA) component of a composite algorithm.
+ */
 typedef enum {
-    RFC10073_COMPOSITE_CLASSIC_RSA_PSS,
-    RFC10073_COMPOSITE_CLASSIC_ECDSA
+    RFC10073_COMPOSITE_CLASSIC_RSA_PSS, /**< RSASSA-PSS */
+    RFC10073_COMPOSITE_CLASSIC_ECDSA /**< ECDSA */
 } RFC10073_COMPOSITE_CLASSIC_TYPE;
 
+/**
+ * @brief Parameters of one RFC 10073 composite algorithm.
+ */
 typedef struct {
-    const char *name;
-    const char *label; /* ASCII label for M' and ML-DSA ctx per RFC 10073 §6 */
-    const unsigned char *oid;
-    size_t oid_sz;
-    const char *prehash_alg; /* hash for composite PH(M) only */
-    size_t prehash_len; /* prehash output length in bytes */
-    const char *classic_hash; /* hash for traditional component signing (may differ
-                               * from prehash_alg per RFC 10073 §6);
-                               * NULL for EdDSA (no digest arg needed) */
-    RFC10073_COMPOSITE_CLASSIC_TYPE classic_type;
-    int pss_salt_len; /* RSA-PSS only; 0 otherwise; MGF1 uses classic_hash */
+    const char *name; /**< Algorithm name, matched case-insensitively */
+    const char *label; /**< ASCII label for M' and ML-DSA ctx per RFC 10073 §6 */
+    const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
+    size_t oid_sz; /**< Length in bytes of oid */
+    const char *prehash_alg; /**< Hash for composite PH(M) only */
+    size_t prehash_len; /**< Prehash output length in bytes */
+    const char *classic_hash; /**< Hash for traditional component signing (may differ
+                               * from prehash_alg per RFC 10073 §6) */
+    RFC10073_COMPOSITE_CLASSIC_TYPE classic_type; /**< Traditional component type */
+    int pss_salt_len; /**< RSA-PSS only; 0 otherwise; MGF1 uses classic_hash */
 } RFC10073_COMPOSITE_ALG_INFO;
 
 /*
  * prehash_alg: hash used for the composite PH(M) step.
  * classic_hash: hash used by the traditional component signature algorithm,
- *               which may differ from prehash_alg per RFC 10073 §6;
- *               NULL for EdDSA variants (no digest argument).
+ *               which may differ from prehash_alg per RFC 10073 §6.
  */
 static const RFC10073_COMPOSITE_ALG_INFO rfc10073_composite_alg_table[] = {
     /* name,  label,  oid, oid_sz,  prehash, phlen, classic_hash,
@@ -111,6 +123,11 @@ static const RFC10073_COMPOSITE_ALG_INFO rfc10073_composite_alg_table[] = {
 #define RFC10073_COMPOSITE_NUM_ALGS \
     (sizeof(rfc10073_composite_alg_table) / sizeof(rfc10073_composite_alg_table[0]))
 
+/**
+ * @brief Look up a composite algorithm by name.
+ * @param name algorithm name, compared case-insensitively; may be NULL
+ * @returns the matching table entry, or NULL if name is NULL or unknown
+ */
 static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_find_alg_info(const char *name)
 {
     size_t i;
@@ -124,9 +141,18 @@ static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_find_alg_info(const
     return NULL;
 }
 
-/*
- * Compute PH(M) for M' construction.  Handles both regular digests and the
- * SHAKE256 XOF used by ML-DSA-87-Ed448-SHAKE256.
+/**
+ * @brief Compute PH(M) for M' construction per RFC 10073.
+ *
+ * Variable naming follows the spec:
+ * - PH(M): prehash of the message, output in out
+ *
+ * @param libctx library context for the digest fetch
+ * @param info algorithm entry selecting the prehash digest
+ * @param msg the message M
+ * @param msg_len length in bytes of msg
+ * @param out output buffer of at least info->prehash_len bytes
+ * @returns 1 on success, 0 on failure
  */
 static int rfc10073_composite_compute_prehash(OSSL_LIB_CTX *libctx,
     const RFC10073_COMPOSITE_ALG_INFO *info,
@@ -136,10 +162,25 @@ static int rfc10073_composite_compute_prehash(OSSL_LIB_CTX *libctx,
     return EVP_Q_digest(libctx, info->prehash_alg, NULL, msg, msg_len, out, NULL);
 }
 
-/*
- * Build M' = Prefix(32) || Label || uint8(ctx_len) || ctx || PH(M) into a
+/**
+ * @brief Build M' = Prefix(32) || Label || uint8(ctx_len) || ctx || PH(M) into a
  * newly allocated buffer, per RFC 10073 §2.2.
  * Caller must OPENSSL_free() (or OPENSSL_clear_free()) the result.
+ *
+ * Variable naming follows the spec:
+ * - M' (tbs): the message representative to be signed
+ * - PH(M) (ph): prehash of the message
+ * - Label: info->label
+ * - ctx: ctx->context_string
+ *
+ * @param ctx the signature context supplying the context string
+ * @param info algorithm entry supplying Label and the expected PH(M) length
+ * @param ph PH(M)
+ * @param ph_len length in bytes of ph; must equal info->prehash_len
+ * @param tbs_len set to the length in bytes of the returned buffer
+ * @returns the newly allocated M', or NULL if ph_len is wrong or allocation
+ * fails
+ * @see https://datatracker.ietf.org/doc/html/rfc10073
  */
 static uint8_t *rfc10073_composite_build_mprime(PROV_RFC10073_COMPOSITE_CTX *ctx,
     const RFC10073_COMPOSITE_ALG_INFO *info,
@@ -171,8 +212,16 @@ static uint8_t *rfc10073_composite_build_mprime(PROV_RFC10073_COMPOSITE_CTX *ctx
     return tbs;
 }
 
-/*
- * Sign tbs/tbs_len with the traditional (non-ML-DSA) component key.
+/**
+ * @brief Sign tbs/tbs_len with the traditional (non-ML-DSA) component key.
+ * Uses ECDSA or RSA-PSS as selected by info->classic_type.
+ * @param ctx the signature context supplying the library context and key
+ * @param info algorithm entry selecting the type, hash and PSS salt length
+ * @param tbs data to sign (M')
+ * @param tbs_len length in bytes of tbs
+ * @param sig output buffer for the traditional signature
+ * @param siglen on input the size of sig, on output the signature length
+ * @returns 1 on success, 0 on failure
  */
 static int rfc10073_composite_classic_sign(PROV_RFC10073_COMPOSITE_CTX *ctx,
     const RFC10073_COMPOSITE_ALG_INFO *info,
@@ -219,12 +268,27 @@ err:
     return ret;
 }
 
-/*
- * Shared core of signing: given an already-computed PH(M) — whether from
+/**
+ * @brief Shared core of signing: given an already-computed PH(M) — whether from
  * hashing the whole message in one shot, from the streaming msg_update()/
  * msg_final() path, or supplied directly by the caller via
  * OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH — build M' and produce the
  * composite signature (ML-DSA component || classic component).
+ * If sig is NULL, only an upper bound of the signature size is returned.
+ *
+ * Variable naming follows RFC 10073:
+ * - M' (tbs): message representative signed by both components
+ * - PH(M) (ph): prehash of the message
+ *
+ * @param ctx the signature context
+ * @param info algorithm entry for ctx->alg
+ * @param sig output buffer, or NULL for a size query
+ * @param siglen set to the signature length (an upper bound for a size query)
+ * @param sigsize size in bytes of sig
+ * @param ph PH(M); ignored for a size query
+ * @param ph_len length in bytes of ph; ignored for a size query
+ * @returns 1 on success, 0 on failure
+ * @see https://datatracker.ietf.org/doc/html/rfc10073
  */
 static int rfc10073_composite_sign_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
     const RFC10073_COMPOSITE_ALG_INFO *info,
@@ -284,6 +348,18 @@ err:
     return ret;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_sign: one-shot composite sign.
+ * Hashes msg to PH(M), or takes msg as PH(M) if the prehash param is set.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param sig output buffer, or NULL for a size query
+ * @param siglen set to the signature length (an upper bound for a size query)
+ * @param sigsize size in bytes of sig
+ * @param msg the message, or PH(M) if ctx->have_prehash is set
+ * @param msg_len length in bytes of msg
+ * @returns 1 on success, 0 on failure, including provider not running, no
+ * key or algorithm set, or unknown algorithm
+ */
 static int rfc10073_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_t sigsize,
     const uint8_t *msg, size_t msg_len)
 {
@@ -321,6 +397,11 @@ static int rfc10073_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, siz
     return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_freectx: free a composite signature context.
+ * The key is not owned and is not freed.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX to free
+ */
 static void rfc10073_composite_freectx(void *vctx)
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -331,6 +412,12 @@ static void rfc10073_composite_freectx(void *vctx)
     OPENSSL_free(ctx);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_dupctx: duplicate a composite signature context.
+ * The streaming digest and stored signature are deep-copied; the key is shared.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX to duplicate
+ * @returns the new context, or NULL on failure
+ */
 static void *rfc10073_composite_dupctx(void *vctx)
 {
     PROV_RFC10073_COMPOSITE_CTX *src = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -365,6 +452,15 @@ err:
 
 static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[]);
 
+/**
+ * @brief OSSL_FUNC_signature_sign_init: set up a context for composite signing.
+ * Binds the key, selects the algorithm parameters from ctx->alg and applies params.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param vkey the RFC10073_COMPOSITE_KEY to sign with (not owned)
+ * @param params context parameters to set, may be NULL
+ * @returns 1 on success, 0 on failure, including NULL vctx or vkey, or
+ * unknown algorithm
+ */
 static int rfc10073_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM params[])
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -390,6 +486,15 @@ static int rfc10073_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM
     return rfc10073_composite_set_ctx_params(ctx, params);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_verify_init: set up a context for composite verification.
+ * Binds the key, selects the algorithm parameters from ctx->alg and applies params.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param vkey the RFC10073_COMPOSITE_KEY to verify with (not owned)
+ * @param params context parameters to set, may be NULL
+ * @returns 1 on success, 0 on failure, including NULL vctx or vkey, or
+ * unknown algorithm
+ */
 static int rfc10073_composite_verify_init(void *vctx, void *vkey, const OSSL_PARAM params[])
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -415,9 +520,24 @@ static int rfc10073_composite_verify_init(void *vctx, void *vkey, const OSSL_PAR
     return rfc10073_composite_set_ctx_params(ctx, params);
 }
 
-/*
- * Shared core of verification: mirrors rfc10073_composite_sign_ph(), taking an
+/**
+ * @brief Shared core of verification: mirrors rfc10073_composite_sign_ph(), taking an
  * already-computed PH(M) from any of the same three sources.
+ * The signature is the flat concatenation mldsaSig || tradSig; both
+ * components must verify over M'.
+ *
+ * Variable naming follows RFC 10073:
+ * - M' (tbs): message representative verified by both components
+ * - PH(M) (ph): prehash of the message
+ *
+ * @param ctx the signature context
+ * @param info algorithm entry for ctx->alg
+ * @param sig the composite signature
+ * @param siglen length in bytes of sig; must exceed the ML-DSA signature length
+ * @param ph PH(M)
+ * @param ph_len length in bytes of ph
+ * @returns 1 if both components verify, 0 otherwise
+ * @see https://datatracker.ietf.org/doc/html/rfc10073
  */
 static int rfc10073_composite_verify_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
     const RFC10073_COMPOSITE_ALG_INFO *info,
@@ -491,6 +611,17 @@ err:
     return ret;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_verify: one-shot composite verify.
+ * Hashes msg to PH(M), or takes msg as PH(M) if the prehash param is set.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param sig the composite signature
+ * @param siglen length in bytes of sig
+ * @param msg the message, or PH(M) if ctx->have_prehash is set
+ * @param msg_len length in bytes of msg
+ * @returns 1 if the signature is valid, 0 otherwise, including provider not
+ * running, NULL key, algorithm, sig or msg, or unknown algorithm
+ */
 static int rfc10073_composite_verify(void *vctx, const uint8_t *sig, size_t siglen,
     const uint8_t *msg, size_t msg_len)
 {
@@ -526,6 +657,12 @@ static int rfc10073_composite_verify(void *vctx, const uint8_t *sig, size_t sigl
     return rfc10073_composite_verify_ph(ctx, info, sig, siglen, ph, ph_len);
 }
 
+/**
+ * @brief Look up the algorithm entry for a context.
+ * @param ctx the signature context, may be NULL
+ * @returns the entry for ctx->alg, or NULL if ctx or ctx->alg is NULL or the
+ * algorithm is unknown
+ */
 static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_ctx_alg_info(PROV_RFC10073_COMPOSITE_CTX *ctx)
 {
     if (ctx == NULL || ctx->alg == NULL)
@@ -533,11 +670,14 @@ static const RFC10073_COMPOSITE_ALG_INFO *rfc10073_composite_ctx_alg_info(PROV_R
     return rfc10073_composite_find_alg_info(ctx->alg);
 }
 
-/*
- * Start (idempotently) the streaming digest of the message for PH(M), using
- * the algorithm's prehash digest (e.g. SHA-512).  Called eagerly from the
- * *_MESSAGE_INIT() functions so that *_MESSAGE_FINAL() can hash an empty
- * message even if *_MESSAGE_UPDATE() is never called.
+/**
+ * @brief Start (idempotently) the streaming digest of the message for PH(M), using
+ * the algorithm's prehash digest (e.g. SHA-512).
+ * Called eagerly from the *_MESSAGE_INIT() functions; allows
+ * *_MESSAGE_FINAL() to hash an empty message even if *_MESSAGE_UPDATE() is
+ * never called.
+ * @param ctx the signature context; ctx->prehash_ctx is set on success
+ * @returns 1 if the digest is started or already running, 0 on failure
  */
 static int rfc10073_composite_start_prehash(PROV_RFC10073_COMPOSITE_CTX *ctx)
 {
@@ -566,6 +706,15 @@ static int rfc10073_composite_start_prehash(PROV_RFC10073_COMPOSITE_CTX *ctx)
     return 1;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_sign_message_update and
+ * OSSL_FUNC_signature_verify_message_update: feed message data into PH(M).
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param data message data
+ * @param datalen length in bytes of data
+ * @returns 1 on success, 0 on failure, including NULL vctx or provider not
+ * running
+ */
 static int rfc10073_composite_signverify_msg_update(void *vctx,
     const unsigned char *data,
     size_t datalen)
@@ -581,6 +730,13 @@ static int rfc10073_composite_signverify_msg_update(void *vctx,
     return EVP_DigestUpdate(ctx->prehash_ctx, data, datalen);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_sign_message_init: sign_init, then start the PH(M) digest.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param vkey the RFC10073_COMPOSITE_KEY to sign with
+ * @param params context parameters to set, may be NULL
+ * @returns 1 on success, 0 on failure
+ */
 static int rfc10073_composite_sign_msg_init(void *vctx, void *vkey,
     const OSSL_PARAM params[])
 {
@@ -590,6 +746,16 @@ static int rfc10073_composite_sign_msg_init(void *vctx, void *vkey,
         && rfc10073_composite_start_prehash(ctx);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_sign_message_final: finish PH(M) and produce the signature.
+ * With a NULL sig, only the size is queried and the digest is left running.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param sig output buffer, or NULL for a size query
+ * @param siglen set to the signature length (an upper bound for a size query)
+ * @param sigsize size in bytes of sig
+ * @returns 1 on success, 0 on failure, including NULL vctx, provider not
+ * running, unknown algorithm, or msg_init() never called
+ */
 static int rfc10073_composite_sign_msg_final(void *vctx, unsigned char *sig,
     size_t *siglen, size_t sigsize)
 {
@@ -621,6 +787,13 @@ static int rfc10073_composite_sign_msg_final(void *vctx, unsigned char *sig,
     return rfc10073_composite_sign_ph(ctx, info, sig, siglen, sigsize, ph, ph_len);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_verify_message_init: verify_init, then start the PH(M) digest.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param vkey the RFC10073_COMPOSITE_KEY to verify with
+ * @param params context parameters to set, may be NULL
+ * @returns 1 on success, 0 on failure
+ */
 static int rfc10073_composite_verify_msg_init(void *vctx, void *vkey,
     const OSSL_PARAM params[])
 {
@@ -630,10 +803,15 @@ static int rfc10073_composite_verify_msg_init(void *vctx, void *vkey,
         && rfc10073_composite_start_prehash(ctx);
 }
 
-/*
+/**
+ * @brief OSSL_FUNC_signature_verify_message_final: finish PH(M) and verify the signature.
  * Per provider-signature.pod, the signature to check is supplied out of
  * band via OSSL_SIGNATURE_PARAM_SIGNATURE (see rfc10073_composite_set_ctx_params()),
  * not as an argument here.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @returns 1 if the signature is valid, 0 otherwise, including NULL vctx,
+ * provider not running, msg_init() never called, no signature set, or
+ * unknown algorithm
  */
 static int rfc10073_composite_verify_msg_final(void *vctx)
 {
@@ -662,6 +840,15 @@ static int rfc10073_composite_verify_msg_final(void *vctx)
     return rfc10073_composite_verify_ph(ctx, info, ctx->sig, ctx->siglen, ph, ph_len);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_get_ctx_params: get context parameters.
+ * Supports OSSL_SIGNATURE_PARAM_ALGORITHM_ID, the DER AlgorithmIdentifier of
+ * the composite algorithm.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param params parameters to fill in
+ * @returns 1 on success, 0 on failure, including NULL vctx, or an unset OID
+ * when the algorithm id is requested
+ */
 static int rfc10073_composite_get_ctx_params(void *vctx, OSSL_PARAM params[])
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -701,11 +888,27 @@ static int rfc10073_composite_get_ctx_params(void *vctx, OSSL_PARAM params[])
     return 1;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_gettable_ctx_params: list the gettable context parameters.
+ * @param vctx unused
+ * @param provctx unused
+ * @returns the gettable parameter list
+ */
 static const OSSL_PARAM *rfc10073_composite_gettable_ctx_params(void *vctx, void *provctx)
 {
     return rfc10073_composite_get_ctx_params_list;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_set_ctx_params: set context parameters.
+ * Handles the context string, test entropy (32 bytes exactly), the
+ * caller-supplied prehash flag, and, for verification only, the signature
+ * to check.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param params parameters to apply
+ * @returns 1 on success, 0 on failure, including NULL vctx, a bad parameter
+ * or a test entropy of the wrong length
+ */
 static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -752,6 +955,14 @@ static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params
     return 1;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_settable_ctx_params: list the settable context parameters.
+ * The verify list additionally contains OSSL_SIGNATURE_PARAM_SIGNATURE.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX, may be NULL
+ * @param provctx unused
+ * @returns the verify list if ctx->operation is EVP_PKEY_OP_VERIFY, otherwise
+ * the sign list
+ */
 static const OSSL_PARAM *rfc10073_composite_settable_ctx_params(void *vctx, void *provctx)
 {
     PROV_RFC10073_COMPOSITE_CTX *ctx = (PROV_RFC10073_COMPOSITE_CTX *)vctx;
@@ -761,6 +972,17 @@ static const OSSL_PARAM *rfc10073_composite_settable_ctx_params(void *vctx, void
     return rfc10073_composite_set_ctx_params_list;
 }
 
+/**
+ * @brief OSSL_FUNC_signature_digest_sign_init and
+ * OSSL_FUNC_signature_digest_verify_init: init for the digest sign/verify API.
+ * The digest is fixed by the algorithm, so an explicit digest is rejected.
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param mdname must be NULL or empty
+ * @param vkey the RFC10073_COMPOSITE_KEY
+ * @param params context parameters to set, may be NULL
+ * @returns 1 on success, 0 on failure, including a non-empty mdname
+ * @note Delegates to rfc10073_composite_sign_init() for both operations.
+ */
 static int rfc10073_composite_digest_signverify_init(void *vctx, const char *mdname,
     void *vkey,
     const OSSL_PARAM params[])
@@ -774,6 +996,16 @@ static int rfc10073_composite_digest_signverify_init(void *vctx, const char *mdn
     return rfc10073_composite_sign_init(vctx, vkey, params);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_digest_sign: one-shot sign; calls rfc10073_composite_sign().
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param sig output buffer, or NULL for a size query
+ * @param siglen set to the signature length (an upper bound for a size query)
+ * @param sigsize size in bytes of sig
+ * @param tbs the message, or PH(M) if ctx->have_prehash is set
+ * @param tbslen length in bytes of tbs
+ * @returns 1 on success, 0 on failure
+ */
 static int rfc10073_composite_digest_sign(void *vctx, uint8_t *sig, size_t *siglen,
     size_t sigsize, const uint8_t *tbs,
     size_t tbslen)
@@ -781,6 +1013,15 @@ static int rfc10073_composite_digest_sign(void *vctx, uint8_t *sig, size_t *sigl
     return rfc10073_composite_sign(vctx, sig, siglen, sigsize, tbs, tbslen);
 }
 
+/**
+ * @brief OSSL_FUNC_signature_digest_verify: one-shot verify; calls rfc10073_composite_verify().
+ * @param vctx the PROV_RFC10073_COMPOSITE_CTX
+ * @param sig the composite signature
+ * @param siglen length in bytes of sig
+ * @param tbs the message, or PH(M) if ctx->have_prehash is set
+ * @param tbslen length in bytes of tbs
+ * @returns 1 if the signature is valid, 0 otherwise
+ */
 static int rfc10073_composite_digest_verify(void *vctx, const uint8_t *sig,
     size_t siglen, const uint8_t *tbs,
     size_t tbslen)
@@ -788,9 +1029,14 @@ static int rfc10073_composite_digest_verify(void *vctx, const uint8_t *sig,
     return rfc10073_composite_verify(vctx, sig, siglen, tbs, tbslen);
 }
 
-/*
- * Per-algorithm newctx functions and dispatch tables.
+/**
+ * @def MAKE_RFC10073_COMPOSITE_FUNCTIONS(name, namestr)
+ * Define the per-algorithm newctx function and signature dispatch table.
  * The alg string is stored in the context for domain separator selection.
+ * Defines the static function rfc10073_composite_<name>_newctx() and the
+ * table ossl_<name>_signature_functions[].
+ * @param name algorithm identifier, pasted into the function and table names
+ * @param namestr algorithm name string stored in ctx->alg
  */
 #define MAKE_RFC10073_COMPOSITE_FUNCTIONS(name, namestr)                                 \
     static void *rfc10073_composite_##name##_newctx(void *provctx, const char *propq)    \

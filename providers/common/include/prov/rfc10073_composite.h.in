@@ -9,8 +9,8 @@
  * https://www.openssl.org/source/license.html
  */
 
-#ifndef PROV_RFC10073_COMPOSITE_H
-#define PROV_RFC10073_COMPOSITE_H
+#if !defined(OPENSSL_RFC10073_COMPOSITE_H)
+#define OPENSSL_RFC10073_COMPOSITE_H
 
 #include "internal/der.h"
 #include "crypto/ml_dsa.h"
@@ -27,43 +27,46 @@
 -}
 /* clang-format on */
 
-typedef struct {
-    ML_DSA_KEY *ml_dsa_key;
-    EVP_PKEY *classic_key;
+/**
+ * @struct rfc10073_composite_key_st
+ * @brief An RFC 10073 composite key: an ML-DSA key paired with a classical key.
+ */
+typedef struct rfc10073_composite_key_st {
+    ML_DSA_KEY *ml_dsa_key; /**< The ML-DSA component */
+    EVP_PKEY *classic_key; /**< The RSA or EC component */
 } RFC10073_COMPOSITE_KEY;
 
-typedef struct {
-    OSSL_LIB_CTX *libctx;
-    const char *alg;
-    const unsigned char *oid;
-    size_t oid_sz;
-    uint8_t context_string[255]; /* ML_DSA_MAX_CONTEXT_STRING_LEN */
-    size_t context_string_len;
-    /*
+/**
+ * @struct prov_rfc10073_composite_ctx_st
+ * @brief Signature context for an RFC 10073 composite algorithm.
+ */
+typedef struct prov_rfc10073_composite_ctx_st {
+    OSSL_LIB_CTX *libctx; /**< Library context used for algorithm fetches */
+    const char *alg; /**< Name of the composite algorithm */
+    const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
+    size_t oid_sz; /**< Length in bytes of oid */
+    uint8_t context_string[255]; /**< Caller-supplied context string (ML_DSA_MAX_CONTEXT_STRING_LEN) */
+    size_t context_string_len; /**< Length in bytes of context_string */
+    /**
      * Optional fixed entropy for the ML-DSA randomizer (test use only).
      * When test_entropy_len != 0 the 32-byte value is used instead of
      * RAND_priv_bytes_ex, enabling deterministic signing for test vectors.
      * Mirrors OSSL_SIGNATURE_PARAM_TEST_ENTROPY in ml_dsa_sig.c.
      */
     uint8_t test_entropy[ML_DSA_ENTROPY_LEN];
-    size_t test_entropy_len;
-    const char *prehash_alg;
-    size_t prehash_len;
+    size_t test_entropy_len; /**< Length in bytes of test_entropy, 0 if unset */
+    const char *prehash_alg; /**< Hash algorithm used for PH(M) */
+    size_t prehash_len; /**< Output length in bytes of PH(M) */
 
-    /* CLASSIC */
-    EVP_PKEY_CTX *classic_ctx;
+    EVP_PKEY_CTX *classic_ctx; /**< Context for the classical component; currently unused */
 
-    RFC10073_COMPOSITE_KEY *key;
+    RFC10073_COMPOSITE_KEY *key; /**< The key in use */
 
-    /* sign vs verify, drives which ctx params (e.g. "signature") apply */
-    int operation;
-    /* 1 if the caller supplies PH(M) directly via OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH */
-    int have_prehash;
-    /* streaming digest for PH(M); lazily created on the first msg_update() */
-    EVP_MD_CTX *prehash_ctx;
-    /* signature to check against, set via "signature" for verify_message_final() */
-    unsigned char *sig;
-    size_t siglen;
+    int operation; /**< EVP_PKEY_OP_SIGN or EVP_PKEY_OP_VERIFY; selects which ctx params apply */
+    int have_prehash; /**< 1 if the caller supplies PH(M) directly via OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH */
+    EVP_MD_CTX *prehash_ctx; /**< Streaming digest for PH(M), created on the first msg_update() */
+    unsigned char *sig; /**< Signature to check, set via "signature" for verify_message_final() */
+    size_t siglen; /**< Length in bytes of sig */
 } PROV_RFC10073_COMPOSITE_CTX;
 
 /**
@@ -71,8 +74,8 @@ typedef struct {
  * The classical component is not set; the caller fills it in.
  * @param ctx the provider context, used for the library context
  * @param propq the property query string for algorithm fetches, may be NULL
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
- * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
+ * the ML-DSA variant
  * @returns a newly allocated key, or NULL on failure or when the provider is
  * not running
  */
@@ -85,4 +88,4 @@ RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const ch
  */
 void ossl_rfc10073_composite_key_free(RFC10073_COMPOSITE_KEY *key);
 
-#endif /* PROV_RFC10073_COMPOSITE_H */
+#endif /* defined(OPENSSL_RFC10073_COMPOSITE_H) */

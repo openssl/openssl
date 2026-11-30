@@ -375,7 +375,7 @@ ENCODER_w_structure("ML-DSA-87", ml_dsa_87, yes, der, SubjectPublicKeyInfo),
 ENCODER_w_structure("ML-DSA-87", ml_dsa_87, yes, pem, SubjectPublicKeyInfo),
 # endif /* OPENSSL_NO_ML_DSA */
 
-# ifndef OPENSSL_NO_RFC10073_COMPOSITE
+# if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 ENCODER_w_structure("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, yes, der, EncryptedPrivateKeyInfo),
 ENCODER_w_structure("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, yes, pem, EncryptedPrivateKeyInfo),
 ENCODER_w_structure("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, yes, der, PrivateKeyInfo),
@@ -407,7 +407,7 @@ ENCODER_w_structure("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, 
 ENCODER_w_structure("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, yes, der, SubjectPublicKeyInfo),
 ENCODER_w_structure("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, yes, pem, SubjectPublicKeyInfo),
 ENCODER_TEXT("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, yes),
-# endif /* OPENSSL_NO_RFC10073_COMPOSITE */
+# endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 
 /*
  * Entries for key type specific output formats.  These are exactly the

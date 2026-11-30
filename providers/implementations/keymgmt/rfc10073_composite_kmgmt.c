@@ -27,18 +27,19 @@
 #include "prov/rfc10073_composite.h"
 #include "providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc"
 
-/*
- * Per-algorithm generation context.
+/**
+ * @struct rfc10073_composite_gen_ctx_st
+ * @brief Per-algorithm generation context.
  * Allocated in rfc10073_composite_gen_init(), freed in rfc10073_composite_gen_cleanup().
+ * Algorithm-specific constants are passed directly to rfc10073_composite_gen()
+ * from the per-algorithm wrapper in MAKE_KEYMGMT_FUNCTIONS; they are
+ * compile-time literals and do not need to live in the context.
  */
-typedef struct {
-    PROV_CTX *provctx; /* full provider context (not just libctx) */
-    char *propq;
-    /* Algorithm-specific constants are passed directly to rfc10073_composite_gen()
-     * from the per-algorithm wrapper in MAKE_KEYMGMT_FUNCTIONS; they are
-     * compile-time literals and do not need to live in the context. */
-    uint8_t *priv_seed; /* optional: mldsaSeed||tradSK for deterministic gen */
-    size_t priv_seed_len;
+typedef struct rfc10073_composite_gen_ctx_st {
+    PROV_CTX *provctx; /**< Full provider context (not just libctx) */
+    char *propq; /**< Property query for algorithm fetches, NULL if unset */
+    uint8_t *priv_seed; /**< Optional: mldsaSeed||tradSK for deterministic gen, NULL if unset */
+    size_t priv_seed_len; /**< Length in bytes of priv_seed, 0 if unset */
 } RFC10073_COMPOSITE_GEN_CTX;
 
 /* Forward declarations of all static keymgmt functions */
@@ -62,7 +63,16 @@ static OSSL_FUNC_keymgmt_gen_settable_params_fn rfc10073_composite_gen_settable_
  * Key management helpers
  * ========================================================================= */
 
-static RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_key_new(OSSL_LIB_CTX *libctx,
+/**
+ * @brief Allocate a composite key with an empty ML-DSA component.
+ * The classic component is left NULL for the caller to fill in.
+ * @param libctx library context for the ML-DSA key
+ * @param propq property query string for algorithm fetches, may be NULL
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
+ * the ML-DSA variant
+ * @returns a newly allocated key, or NULL on failure
+ */
+static RFC10073_COMPOSITE_KEY *composite_key_new(OSSL_LIB_CTX *libctx,
     const char *propq,
     int ml_dsa_evp_type)
 {
@@ -87,8 +97,14 @@ void ossl_rfc10073_composite_key_free(RFC10073_COMPOSITE_KEY *key)
     OPENSSL_free(key);
 }
 
-/* True only if the ML-DSA half satisfies selection AND the classic half is present. */
-static int ossl_rfc10073_composite_key_has(const RFC10073_COMPOSITE_KEY *key, int selection)
+/**
+ * @brief Check that a composite key holds the selected material.
+ * True only if the ML-DSA half satisfies selection AND the classic half is present.
+ * @param key the composite key
+ * @param selection OSSL_KEYMGMT_SELECT_* bits, applied to the ML-DSA half
+ * @returns 1 if the selected material is present, 0 otherwise
+ */
+static int composite_key_has(const RFC10073_COMPOSITE_KEY *key, int selection)
 {
     if (!ossl_ml_dsa_key_has(key->ml_dsa_key, selection))
         return 0;
@@ -97,25 +113,32 @@ static int ossl_rfc10073_composite_key_has(const RFC10073_COMPOSITE_KEY *key, in
     return 1;
 }
 
-/*
- * Approximate combined public key length in bytes (ML-DSA pk_len plus
- * ceil(classic bits / 8)).  Not the exact DER/point-encoded size — only
- * valid for reporting OSSL_PKEY_PARAM_BITS, never for buffer sizing.
+/**
+ * @brief Get the approximate combined public key length in bytes.
+ * ML-DSA pk_len plus ceil(classic bits / 8).  Not the exact DER/point-encoded
+ * size — only valid for reporting OSSL_PKEY_PARAM_BITS, never for buffer sizing.
+ * @param key the composite key
+ * @returns the approximate length in bytes; the ML-DSA pk_len alone if the
+ * classic component is NULL
  */
-static size_t ossl_rfc10073_composite_key_get_pub_len(const RFC10073_COMPOSITE_KEY *key)
+static size_t composite_key_get_pub_len(const RFC10073_COMPOSITE_KEY *key)
 {
     size_t ml_dsa_len = ossl_ml_dsa_key_get_pub_len(key->ml_dsa_key);
 
     if (key->classic_key == NULL)
-        return ml_dsa_len; // if there is not classic key, composite is malformed
+        return ml_dsa_len; /* no classic key: the composite is malformed */
     return ml_dsa_len + (size_t)((EVP_PKEY_get_bits(key->classic_key) + 7) / 8);
 }
 
-/*
+/**
+ * @brief Get the security strength of a composite key.
  * Security bits of the composite = minimum of ML-DSA collision strength and
  * the classic component's security bits.
+ * @param key the composite key
+ * @returns the security bits; the ML-DSA collision strength alone if the
+ * classic component is NULL or reports no positive strength
  */
-static int ossl_rfc10073_composite_key_get_security_bits(const RFC10073_COMPOSITE_KEY *key)
+static int composite_key_get_security_bits(const RFC10073_COMPOSITE_KEY *key)
 {
     size_t ml_dsa_sec = ossl_ml_dsa_key_get_collision_strength_bits(key->ml_dsa_key);
     int classic_sec = (key->classic_key != NULL)
@@ -127,11 +150,14 @@ static int ossl_rfc10073_composite_key_get_security_bits(const RFC10073_COMPOSIT
     return (int)ml_dsa_sec < classic_sec ? (int)ml_dsa_sec : classic_sec;
 }
 
-/*
- * Maximum composite signature size: ML-DSA fixed sig_len plus the classic
- * component's maximum signature size.
+/**
+ * @brief Get the maximum composite signature size.
+ * ML-DSA fixed sig_len plus the classic component's maximum signature size.
+ * @param key the composite key
+ * @returns the maximum size in bytes; the classic part counts as 0 if the
+ * classic component is NULL or reports no positive size
  */
-static int ossl_rfc10073_composite_key_get_max_size(const RFC10073_COMPOSITE_KEY *key)
+static int composite_key_get_max_size(const RFC10073_COMPOSITE_KEY *key)
 {
     size_t ml_dsa_sig = ossl_ml_dsa_key_get_sig_len(key->ml_dsa_key);
     int classic_sig = (key->classic_key != NULL)
@@ -141,7 +167,12 @@ static int ossl_rfc10073_composite_key_get_max_size(const RFC10073_COMPOSITE_KEY
     return (int)ml_dsa_sig + (classic_sig > 0 ? classic_sig : 0);
 }
 
-/* Compares EC group names, resolving NIST aliases (e.g. "P-256") to their canonical NID. */
+/**
+ * @brief Compare EC group names, resolving NIST aliases (e.g. "P-256") to their canonical NID.
+ * @param grp group name reported by the decoded classic key
+ * @param ec_curve expected curve name for the composite variant
+ * @returns 1 if both names resolve to the same known NID, 0 otherwise
+ */
 static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_curve)
 {
     int actual_nid = OBJ_txt2nid(grp);
@@ -165,14 +196,26 @@ RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const ch
     if (!ossl_prov_is_running())
         return NULL;
 
-    return ossl_rfc10073_composite_key_new(PROV_LIBCTX_OF(ctx), propq, ml_dsa_evp_type);
+    return composite_key_new(PROV_LIBCTX_OF(ctx), propq, ml_dsa_evp_type);
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_free: free a composite key.
+ * @param keydata the RFC10073_COMPOSITE_KEY to free, may be NULL
+ */
 static void rfc10073_composite_free_key(void *keydata)
 {
     ossl_rfc10073_composite_key_free((RFC10073_COMPOSITE_KEY *)keydata);
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_has: check which key material is present.
+ * @param keydata the RFC10073_COMPOSITE_KEY, may be NULL
+ * @param selection OSSL_KEYMGMT_SELECT_* bits to check
+ * @returns 1 if the selected material is present or the selection does not
+ * include a key pair, 0 if it is missing, keydata is NULL or the provider is
+ * not running
+ */
 static int rfc10073_composite_has(const void *keydata, int selection)
 {
     const RFC10073_COMPOSITE_KEY *key = keydata;
@@ -182,9 +225,18 @@ static int rfc10073_composite_has(const void *keydata, int selection)
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
         return 1; /* the selection is not missing */
 
-    return ossl_rfc10073_composite_key_has(key, selection);
+    return composite_key_has(key, selection);
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_gen_init: create a key generation context.
+ * @param provctx the provider context
+ * @param selection OSSL_KEYMGMT_SELECT_* bits; unused
+ * @param params optional OSSL_PARAMs applied as by
+ * rfc10073_composite_gen_set_params()
+ * @returns a newly allocated RFC10073_COMPOSITE_GEN_CTX, or NULL on failure or
+ * when the provider is not running
+ */
 static void *rfc10073_composite_gen_init(void *provctx, int selection,
     const OSSL_PARAM params[])
 {
@@ -204,6 +256,11 @@ static void *rfc10073_composite_gen_init(void *provctx, int selection,
     return gctx;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_gen_cleanup: free a key generation context.
+ * The stored private seed is securely cleared.
+ * @param genctx the RFC10073_COMPOSITE_GEN_CTX to free, may be NULL
+ */
 static void rfc10073_composite_gen_cleanup(void *genctx)
 {
     RFC10073_COMPOSITE_GEN_CTX *gctx = genctx;
@@ -216,12 +273,28 @@ static void rfc10073_composite_gen_cleanup(void *genctx)
     OPENSSL_free(gctx);
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_gen_settable_params: list the settable generation parameters.
+ * @param genctx the generation context; unused
+ * @param provctx the provider context; unused
+ * @returns the OSSL_PARAM descriptor array: OSSL_PKEY_PARAM_PRIV_KEY and
+ * OSSL_PKEY_PARAM_PROPERTIES
+ */
 static const OSSL_PARAM *rfc10073_composite_gen_settable_params(void *genctx,
     void *provctx)
 {
     return rfc10073_composite_gen_set_params_list;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_gen_set_params: set key generation parameters.
+ * OSSL_PKEY_PARAM_PRIV_KEY supplies mldsaSeed||tradSK for deterministic
+ * generation; OSSL_PKEY_PARAM_PROPERTIES supplies the property query.
+ * @param genctx the RFC10073_COMPOSITE_GEN_CTX to update
+ * @param params the parameters to set, absent entries leave the context unchanged
+ * @returns 1 on success, 0 if genctx is NULL, params cannot be decoded or a
+ * value cannot be read or stored
+ */
 static int rfc10073_composite_gen_set_params(void *genctx, const OSSL_PARAM params[])
 {
     RFC10073_COMPOSITE_GEN_CTX *gctx = genctx;
@@ -253,6 +326,20 @@ static int rfc10073_composite_gen_set_params(void *genctx, const OSSL_PARAM para
     return 1;
 }
 
+/**
+ * @brief Generate a composite key; backs OSSL_FUNC_keymgmt_gen.
+ * If the generation context holds a seed (mldsaSeed(32) || tradSK), the ML-DSA
+ * key is expanded from the seed and the classic key is imported from tradSK;
+ * otherwise both components are freshly generated.
+ * @param genctx the RFC10073_COMPOSITE_GEN_CTX
+ * @param evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
+ * the ML-DSA variant
+ * @param classic_alg classic algorithm: "RSA", "EC"
+ * @param classic_bits RSA modulus size in bits; unused for other algorithms
+ * @param ec_curve EC group name, used for "EC" only
+ * @returns a newly allocated key, or NULL on failure or when the provider is
+ * not running
+ */
 static void *rfc10073_composite_gen(void *genctx, int evp_type,
     const char *classic_alg, int classic_bits,
     const char *ec_curve)
@@ -348,11 +435,29 @@ err:
     return NULL;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_gettable_params: list the gettable key parameters.
+ * @param provctx the provider context; unused
+ * @returns the OSSL_PARAM descriptor array: OSSL_PKEY_PARAM_BITS,
+ * OSSL_PKEY_PARAM_SECURITY_BITS, OSSL_PKEY_PARAM_MAX_SIZE,
+ * OSSL_PKEY_PARAM_PUB_KEY and OSSL_PKEY_PARAM_PRIV_KEY
+ */
 static const OSSL_PARAM *rfc10073_composite_gettable_params(void *provctx)
 {
     return rfc10073_composite_get_params_list;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_get_params: get key parameters.
+ * OSSL_PKEY_PARAM_BITS is 8 times the approximate combined public key length.
+ * OSSL_PKEY_PARAM_PRIV_KEY is mldsaSeed(32) || tradSK and
+ * OSSL_PKEY_PARAM_PUB_KEY is mldsaPK || tradPK, per RFC 10073.
+ * @param keydata the RFC10073_COMPOSITE_KEY
+ * @param params the parameters to fill in, absent entries are skipped
+ * @returns 1 on success, 0 if keydata is NULL, params cannot be decoded, a
+ * value cannot be set, or the requested key material is unavailable (no
+ * ML-DSA seed for the private key, no classic key, or classic encoding failure)
+ */
 static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 {
     RFC10073_COMPOSITE_KEY *key = keydata;
@@ -361,13 +466,13 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
     if (key == NULL || !rfc10073_composite_get_params_decoder(params, &p))
         return 0;
 
-    if (p.bits != NULL && !OSSL_PARAM_set_int(p.bits, (int)(8 * ossl_rfc10073_composite_key_get_pub_len(key))))
+    if (p.bits != NULL && !OSSL_PARAM_set_int(p.bits, (int)(8 * composite_key_get_pub_len(key))))
         return 0;
 
-    if (p.secbits != NULL && !OSSL_PARAM_set_int(p.secbits, ossl_rfc10073_composite_key_get_security_bits(key)))
+    if (p.secbits != NULL && !OSSL_PARAM_set_int(p.secbits, composite_key_get_security_bits(key)))
         return 0;
 
-    if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, ossl_rfc10073_composite_key_get_max_size(key)))
+    if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, composite_key_get_max_size(key)))
         return 0;
 
     if (p.privkey != NULL) {
@@ -428,9 +533,15 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
     return 1;
 }
 
-/*
+/**
+ * @brief OSSL_FUNC_keymgmt_validate: validate the key material.
  * Validates the key material itself (pairwise pub/priv consistency for
  * both sub-keys).
+ * @param keydata the RFC10073_COMPOSITE_KEY
+ * @param selection OSSL_KEYMGMT_SELECT_* bits; the pairwise checks run only
+ * when the full key pair is selected
+ * @param check_type check type passed through to the classic key's validation
+ * @returns 1 if valid, 0 if the selected material is missing or a check fails
  */
 static int rfc10073_composite_validate(const void *keydata, int selection,
     int check_type)
@@ -453,6 +564,12 @@ static int rfc10073_composite_validate(const void *keydata, int selection,
     return 1;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_import_types: list the importable parameters.
+ * @param selection OSSL_KEYMGMT_SELECT_* bits
+ * @returns the OSSL_PARAM descriptor array if the selection includes a key
+ * pair, NULL otherwise
+ */
 static const OSSL_PARAM *rfc10073_composite_import_types(int selection)
 {
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
@@ -460,6 +577,12 @@ static const OSSL_PARAM *rfc10073_composite_import_types(int selection)
     return rfc10073_composite_import_params_list;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_export_types: list the exportable parameters.
+ * @param selection OSSL_KEYMGMT_SELECT_* bits
+ * @returns the OSSL_PARAM descriptor array if the selection includes a key
+ * pair, NULL otherwise
+ */
 static const OSSL_PARAM *rfc10073_composite_export_types(int selection)
 {
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
@@ -467,15 +590,15 @@ static const OSSL_PARAM *rfc10073_composite_export_types(int selection)
     return rfc10073_composite_export_params_list;
 }
 
-/*
- * Decode the traditional sub-key from its raw wire format as defined in
- * RFC 10073:
- *
- *   RSA:      RSAPublicKey DER (pub)  / RSAPrivateKey DER (priv)   — PKCS#1
- *   EC:       Uncompressed X9.62 point 0x04||x||y (pub)
- *             / ECPrivateKey DER with NamedCurve (priv)            — RFC5915
+/**
+ * @brief Extract the privateKey OCTET STRING content from an RFC 5915 ECPrivateKey DER.
+ * Requires version 1 and does not interpret fields after privateKey.
+ * @param buf the DER-encoded ECPrivateKey
+ * @param buf_len the number of bytes available at buf
+ * @param priv_len receives the length in bytes of the privateKey content
+ * @returns a pointer into buf at the privateKey content, or NULL if the
+ * encoding is malformed or truncated
  */
-/* Extract the privateKey OCTET STRING content from an RFC 5915 ECPrivateKey DER. */
 static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
     size_t buf_len, size_t *priv_len)
 {
@@ -529,6 +652,25 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
     return p;
 }
 
+/**
+ * @brief Decode the traditional sub-key from its raw wire format.
+ * Wire format as defined in RFC 10073:
+ *
+ *   RSA:      RSAPublicKey DER (pub)  / RSAPrivateKey DER (priv)   — PKCS#1
+ *   EC:       Uncompressed X9.62 point 0x04||x||y (pub)
+ *             / ECPrivateKey DER with NamedCurve (priv)            — RFC5915
+ *
+ * The decoded key must match the composite variant's RSA size or EC curve.
+ * @param libctx library context for the decode
+ * @param classic_alg classic algorithm: "RSA" or "EC"; other values fail
+ * @param classic_bits expected RSA modulus size in bits; unused for EC
+ * @param ec_curve expected EC group name; unused for RSA
+ * @param include_priv nonzero to decode a private key, zero for a public key
+ * @param buf the encoded sub-key
+ * @param buf_len the number of bytes available at buf
+ * @returns a newly allocated EVP_PKEY, or NULL on a decode failure or a
+ * mismatch of RSA size or EC curve
+ */
 static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
     const char *classic_alg,
     int classic_bits,
@@ -674,15 +816,26 @@ static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
     return pkey;
 }
 
-/*
- * Reconstruct a RFC10073_COMPOSITE_KEY from raw bytes in params[], using the wire
- * format defined in RFC 10073:
+/**
+ * @brief Reconstruct a RFC10073_COMPOSITE_KEY from raw bytes in params[].
+ * Uses the wire format defined in RFC 10073:
  *
  *   Public key:  mldsaPK(fixed size) || tradPK(raw)
  *   Private key: mldsaSeed(32 bytes) || tradSK(raw)
  *
- * classic_alg: "RSA" or "EC"
- * ec_curve:    curve name for EC (e.g. "P-256")
+ * If a private key is selected but params holds only a public key, the public
+ * key is imported.
+ * @param keydata the RFC10073_COMPOSITE_KEY to populate; its ML-DSA component
+ * must be allocated
+ * @param selection OSSL_KEYMGMT_SELECT_* bits; must include a key pair
+ * @param params holds OSSL_PKEY_PARAM_PRIV_KEY or OSSL_PKEY_PARAM_PUB_KEY as an
+ * octet string
+ * @param classic_alg "RSA" or "EC"
+ * @param classic_bits RSA modulus size in bits; unused for EC
+ * @param ec_curve curve name for EC (e.g. "P-256"); unused for RSA
+ * @returns 1 on success, 0 on failure (provider not running, keydata NULL,
+ * selection without a key pair, missing or too short key blob, or ML-DSA or
+ * classic decode failure)
  */
 static int rfc10073_composite_import_internal(void *keydata, int selection,
     const OSSL_PARAM params[],
@@ -765,9 +918,8 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
     return key->classic_key != NULL;
 }
 
-/*
- * Encode the traditional sub-key to its raw wire format per
- * RFC 10073:
+/**
+ * @brief Encode the traditional sub-key to its raw wire format per RFC 10073.
  *
  *   RSA:      RSAPublicKey DER (pub)  / RSAPrivateKey DER (priv)   — PKCS#1
  *   EC:       Uncompressed X9.62 point 0x04||x||y (pub)
@@ -775,6 +927,12 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
  *
  * On success, *out points to a newly-allocated buffer and *out_len holds its
  * length.  The caller must OPENSSL_free(*out) (or OPENSSL_clear_free for priv).
+ * @param pkey the classic key
+ * @param include_priv nonzero to encode the private key, zero for the public key
+ * @param out receives the newly allocated encoding; NULL on failure
+ * @param out_len receives the length in bytes of *out; 0 on failure
+ * @returns 1 on success, 0 on failure (unsupported key type, encoding or
+ * allocation failure)
  */
 static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
     int include_priv,
@@ -837,12 +995,20 @@ static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
     return *out != NULL;
 }
 
-/*
- * rfc10073_composite_export:
- * Serialize both sub-keys into the caller's OSSL_PARAM array.
+/**
+ * @brief OSSL_FUNC_keymgmt_export: serialize both sub-keys into an OSSL_PARAM array.
  * Wire format per RFC 10073:
  *   Public key:  mldsaPK(pk_len bytes) || tradPK(raw)
  *   Private key: mldsaSeed(32 bytes)   || tradSK(raw)
+ * The private key is exported as OSSL_PKEY_PARAM_PRIV_KEY and the public key
+ * as OSSL_PKEY_PARAM_PUB_KEY, in a single param_cb call.
+ * @param keydata the RFC10073_COMPOSITE_KEY
+ * @param selection OSSL_KEYMGMT_SELECT_* bits; must include a key pair
+ * @param param_cb callback receiving the OSSL_PARAM array
+ * @param cbarg opaque argument passed to param_cb
+ * @returns the result of param_cb (1 on success), or 0 if the provider is not
+ * running, keydata is NULL, the selected material is missing, the ML-DSA seed
+ * is unavailable for a private key, or encoding or allocation fails
  */
 static int rfc10073_composite_export(void *keydata, int selection,
     OSSL_CALLBACK *param_cb, void *cbarg)
@@ -918,6 +1084,14 @@ done:
     return ret;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_dup: duplicate a composite key.
+ * @param keydata_from the RFC10073_COMPOSITE_KEY to copy
+ * @param selection OSSL_KEYMGMT_SELECT_* bits, applied to the ML-DSA component;
+ * the classic component is always duplicated in full
+ * @returns a newly allocated key, or NULL on failure or when the provider is
+ * not running
+ */
 static void *rfc10073_composite_dup_key(const void *keydata_from, int selection)
 {
     const RFC10073_COMPOSITE_KEY *src = keydata_from;
@@ -945,6 +1119,15 @@ err:
     return NULL;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_match: compare two composite keys.
+ * @param keydata1 the first RFC10073_COMPOSITE_KEY
+ * @param keydata2 the second RFC10073_COMPOSITE_KEY
+ * @param selection OSSL_KEYMGMT_SELECT_* bits, applied to the ML-DSA components;
+ * the classic components are always compared with EVP_PKEY_eq()
+ * @returns 1 if both components match, 0 if they differ, either key is NULL or
+ * the provider is not running
+ */
 static int rfc10073_composite_match(const void *keydata1, const void *keydata2,
     int selection)
 {
@@ -962,6 +1145,17 @@ static int rfc10073_composite_match(const void *keydata1, const void *keydata2,
     return 1;
 }
 
+/**
+ * @brief OSSL_FUNC_keymgmt_load: take ownership of a key from an object reference.
+ * The reference holds the address of the key; it is cleared on success so the
+ * key has a single owner.  An ML-DSA seed without public key is expanded into
+ * the full key pair.
+ * @param reference pointer to the RFC10073_COMPOSITE_KEY address
+ * @param reference_sz size of the reference, must be sizeof(RFC10073_COMPOSITE_KEY *)
+ * @returns the key, or NULL if the arguments are invalid, the classic component
+ * is not a provider-side key or the ML-DSA expansion fails; the key is freed
+ * in the last two cases
+ */
 static void *rfc10073_composite_load(const void *reference, size_t reference_sz)
 {
     RFC10073_COMPOSITE_KEY *key = NULL;
@@ -1012,6 +1206,21 @@ err:
     return NULL;
 }
 
+/**
+ * @def MAKE_KEYMGMT_FUNCTIONS(alg, ml_dsa_evp_type, classic_alg_, classic_bits_, ec_curve_)
+ * Define the per-algorithm keymgmt callbacks and dispatch table.
+ * Defines rfc10073_composite_<alg>_new_key (OSSL_FUNC_keymgmt_new, allocates an
+ * empty key), rfc10073_composite_<alg>_gen (OSSL_FUNC_keymgmt_gen, calls
+ * rfc10073_composite_gen()), rfc10073_composite_<alg>_import
+ * (OSSL_FUNC_keymgmt_import, calls rfc10073_composite_import_internal()) and
+ * the OSSL_DISPATCH table ossl_<alg>_keymgmt_functions; the other callbacks are
+ * shared by all algorithms.
+ * @param alg algorithm name used to form the generated identifiers
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87
+ * @param classic_alg_ classic algorithm name, "RSA" or "EC"
+ * @param classic_bits_ RSA modulus size in bits, or the EC curve size in bits
+ * @param ec_curve_ EC group name, NULL for RSA
+ */
 #define MAKE_KEYMGMT_FUNCTIONS(alg, ml_dsa_evp_type, classic_alg_, classic_bits_, ec_curve_)               \
     static OSSL_FUNC_keymgmt_new_fn rfc10073_composite_##alg##_new_key;                                    \
     static OSSL_FUNC_keymgmt_gen_fn rfc10073_composite_##alg##_gen;                                        \

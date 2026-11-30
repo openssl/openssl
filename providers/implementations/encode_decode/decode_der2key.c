@@ -1046,7 +1046,7 @@ static ossl_inline void *ml_dsa_d2i_PUBKEY(const uint8_t **der, long der_len,
 
 /* ---------------------------------------------------------------------- */
 
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 /*
  * Composite SPKI/PKCS8 decoder helpers.
  * The d2i_PUBKEY callback receives the full SubjectPublicKeyInfo DER.
@@ -1260,7 +1260,7 @@ MAKE_RFC10073_COMPOSITE_D2I(mldsa87_rsa4096_pss_sha512, EVP_PKEY_ML_DSA_87, "RSA
 #define mldsa87_rsa4096_pss_sha512_adjust NULL
 #define mldsa87_rsa4096_pss_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
 
-#endif /* OPENSSL_NO_RFC10073_COMPOSITE */
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 
 /* ---------------------------------------------------------------------- */
 
@@ -1591,7 +1591,7 @@ MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, SubjectPublicKeyInfo);
 #endif
 
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-44-ECDSA-P256-SHA256", mldsa44_ecdsa_p256_sha256, mldsa44_ecdsa_p256_sha256, PrivateKeyInfo);
@@ -1600,7 +1600,7 @@ MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_e
 MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, SubjectPublicKeyInfo);
-#endif
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 
 #ifndef OPENSSL_NO_LMS
 MAKE_DECODER("LMS", lms, lms, SubjectPublicKeyInfo);

@@ -7,11 +7,10 @@
  * https://www.openssl.org/source/license.html
  */
 
-#ifndef PROV_RFC10073_COMPOSITE_CODECS_H
-#define PROV_RFC10073_COMPOSITE_CODECS_H
-#pragma once
+#if !defined(OPENSSL_RFC10073_COMPOSITE_CODECS_H)
+#define OPENSSL_RFC10073_COMPOSITE_CODECS_H
 
-#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 #include <openssl/bio.h>
 #include <openssl/e_os2.h>
 #include "prov/rfc10073_composite.h"
@@ -54,8 +53,8 @@ __owur int ossl_rfc10073_composite_key_to_text(BIO *out, const RFC10073_COMPOSIT
  * @param pk the raw concatenated public key bytes (the BIT STRING content of
  * a SubjectPublicKeyInfo)
  * @param pk_len the number of bytes at pk
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
- * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
+ * the ML-DSA variant
  * @param classic_alg the classical algorithm: "RSA" or "EC"
  * @param classic_bits the expected classical key size in bits, checked for
  * RSA only
@@ -78,8 +77,8 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned
  * (mldsaSeed[32] || tradSK).
  * @param priv the raw concatenated private key bytes
  * @param priv_len the number of bytes at priv
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
- * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
+ * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
+ * the ML-DSA variant
  * @param classic_alg the classical algorithm: "RSA" or "EC"
  * @param classic_bits the expected classical key size in bits, checked for
  * RSA only
@@ -97,5 +96,5 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned
     PROV_CTX *provctx,
     const char *propq);
 
-#endif /* OPENSSL_NO_RFC10073_COMPOSITE */
-#endif /* PROV_RFC10073_COMPOSITE_CODECS_H */
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
+#endif /* defined(OPENSSL_RFC10073_COMPOSITE_CODECS_H) */
