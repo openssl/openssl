@@ -8,6 +8,7 @@
  */
 
 #include <string.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/ec.h>
@@ -338,6 +339,47 @@ static int rfc10073_composite_codecs_check_classic_params(EVP_PKEY *pkey,
 }
 
 /**
+ * @brief Require that buf is the unique canonical encoding of the classic key.
+ *
+ * The key is re-encoded with the same encoder used for output and the result
+ * must match buf byte for byte. This rejects trailing data, BER or
+ * non-minimal lengths, and ECPrivateKey structures that carry a publicKey or
+ * lack the NamedCurve parameters. EC public points must also start with 0x04,
+ * so compressed and hybrid forms are rejected.
+ * @param pkey the decoded classic key
+ * @param is_priv nonzero if buf is a private key encoding
+ * @param buf the bytes that were decoded
+ * @param buf_len the number of bytes at buf
+ * @returns 1 if buf is canonical, 0 otherwise
+ */
+static int rfc10073_composite_codecs_is_canonical(const EVP_PKEY *pkey,
+    int is_priv,
+    const unsigned char *buf,
+    size_t buf_len)
+{
+    unsigned char *enc = NULL;
+    size_t enc_len = 0;
+    int ok;
+
+    if (!is_priv && EVP_PKEY_get_base_id(pkey) == EVP_PKEY_EC
+        && (buf_len == 0 || buf[0] != 0x04)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+        return 0;
+    }
+
+    ok = is_priv ? rfc10073_composite_encode_classic_priv(pkey, &enc, &enc_len)
+                 : rfc10073_composite_encode_classic_pub(pkey, &enc, &enc_len);
+    ok = ok && enc_len == buf_len && CRYPTO_memcmp(enc, buf, buf_len) == 0;
+    if (is_priv)
+        OPENSSL_clear_free(enc, enc_len);
+    else
+        OPENSSL_free(enc);
+    if (!ok)
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+    return ok;
+}
+
+/**
  * @brief Decode the classic sub-key from its raw wire format.
  *
  * Used by ossl_rfc10073_composite_d2i_pubkey() and ossl_rfc10073_composite_d2i_prvkey().
@@ -373,8 +415,10 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY, libctx, NULL);
         if (dctx == NULL)
             return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
+            EVP_PKEY_free(pkey);
             pkey = NULL;
+        }
         OSSL_DECODER_CTX_free(dctx);
     } else if (strcmp(classic_alg, "EC") == 0) {
         params[0] = OSSL_PARAM_construct_utf8_string(
@@ -393,8 +437,9 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
         EVP_PKEY_CTX_free(pctx);
     }
     if (pkey != NULL
-        && !rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
-            classic_bits, ec_curve)) {
+        && (!rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
+                classic_bits, ec_curve)
+            || !rfc10073_composite_codecs_is_canonical(pkey, 0, buf, buf_len))) {
         EVP_PKEY_free(pkey);
         pkey = NULL;
     }
@@ -434,8 +479,10 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
             OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
         if (dctx == NULL)
             return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
+            EVP_PKEY_free(pkey);
             pkey = NULL;
+        }
         OSSL_DECODER_CTX_free(dctx);
     } else if (strcmp(classic_alg, "EC") == 0) {
         dctx = OSSL_DECODER_CTX_new_for_pkey(
@@ -443,13 +490,16 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
             OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
         if (dctx == NULL)
             return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
+            EVP_PKEY_free(pkey);
             pkey = NULL;
+        }
         OSSL_DECODER_CTX_free(dctx);
     }
     if (pkey != NULL
-        && !rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
-            classic_bits, ec_curve)) {
+        && (!rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
+                classic_bits, ec_curve)
+            || !rfc10073_composite_codecs_is_canonical(pkey, 1, buf, buf_len))) {
         EVP_PKEY_free(pkey);
         pkey = NULL;
     }
