@@ -37,8 +37,6 @@
 #include "crypto/ml_dsa.h"
 #include "crypto/slh_dsa.h"
 #include "crypto/x509.h"
-#include "crypto/asn1_dsa.h" /* ossl_decode_der_length() */
-#include "internal/der.h"
 #include "crypto/ml_kem.h"
 #include "openssl/obj_mac.h"
 #include "prov/bio.h"
@@ -1054,95 +1052,78 @@ static ossl_inline void *ml_dsa_d2i_PUBKEY(const uint8_t **der, long der_len,
  */
 
 /*
- * Read the length octets of a DER element from |pkt| and set |content| to
- * the following bytes.  This is ossl_decode_der_length() plus a check that
- * the length is minimally encoded, as DER requires: the 0x81 form must not
- * be used for a length that fits the short form, nor the 0x82 form for one
- * that fits in a single byte.
- */
-static int rfc10073_composite_der_content(PACKET *pkt, PACKET *content)
-{
-    unsigned int first;
-
-    if (!PACKET_peek_1(pkt, &first)
-        || !ossl_decode_der_length(pkt, content))
-        return 0;
-    if ((first == 0x81 && PACKET_remaining(content) < 0x80)
-        || (first == 0x82 && PACKET_remaining(content) < 0x100))
-        return 0;
-    return 1;
-}
-
-/*
- * Parse SubjectPublicKeyInfo by hand to extract the BIT STRING body
- * (mldsaPK || tradPK) without calling d2i_X509_PUBKEY (which would
- * re-enter the OSSL_DECODER chain and recurse infinitely).
+ * Get the BIT STRING body (mldsaPK || tradPK) of a SubjectPublicKeyInfo.
  *
  * SubjectPublicKeyInfo ::= SEQUENCE {
  *   algorithm   AlgorithmIdentifier,
  *   subjectPublicKey BIT STRING
  * }
  *
- * The encoding must be strict DER: the exact universal tags, minimal
- * lengths, a primitive BIT STRING with no unused bits, no data after the
- * SubjectPublicKeyInfo, and an AlgorithmIdentifier that holds only the OID
- * |expected_nid|, i.e. with the parameters absent.
+ * The SPKI is read with ossl_d2i_X509_PUBKEY_INTERNAL(), which parses it with
+ * the ASN.1 template without decoding the key, so it does not re-enter the
+ * decoder chain. That parser also accepts BER, so the encoding is required to
+ * be the canonical DER one: no data after the SubjectPublicKeyInfo, an
+ * AlgorithmIdentifier that holds only the OID |expected_nid| with the
+ * parameters absent, a BIT STRING with no unused bits, and an exact match with
+ * the DER produced by re-encoding the parsed structure (which rejects
+ * indefinite and non-minimal lengths).
  *
- * On success returns a pointer into |der| at the start of the BIT STRING
- * payload and sets |*out_len|.  Returns NULL on parse failure.
+ * On success returns the parsed structure, which the caller frees with
+ * ossl_X509_PUBKEY_INTERNAL_free(), and sets |*pk| and |*pk_len| to the BIT
+ * STRING payload, which is owned by the returned structure.
+ * Returns NULL on parse failure.
  */
-static const unsigned char *
-rfc10073_composite_spki_bitstring_body(const unsigned char *der, long der_len,
-    int expected_nid, int *out_len)
+static X509_PUBKEY *
+rfc10073_composite_parse_spki(const unsigned char *der, long der_len,
+    int expected_nid, struct der2key_ctx_st *ctx,
+    const unsigned char **pk, int *pk_len)
 {
-    PACKET pkt, spki, algid, bitstr;
-    unsigned int tag, unused_bits;
-    const unsigned char *p;
-    ASN1_OBJECT *oid;
-    int nid;
+    const unsigned char *derp = der;
+    X509_PUBKEY *xpub;
+    X509_ALGOR *algor = NULL;
+    ASN1_OBJECT *oid = NULL;
+    unsigned char *reenc = NULL;
+    int ptype = 0, reenc_len;
 
-    if (der_len <= 0 || !PACKET_buf_init(&pkt, der, (size_t)der_len))
+    if (der_len <= 0)
+        return NULL;
+    xpub = ossl_d2i_X509_PUBKEY_INTERNAL(&derp, der_len,
+        PROV_LIBCTX_OF(ctx->provctx), ctx->propq);
+    if (xpub == NULL)
         return NULL;
 
-    /* SubjectPublicKeyInfo SEQUENCE, with nothing after it */
-    if (!PACKET_get_1(&pkt, &tag)
-        || tag != (DER_F_CONSTRUCTED | DER_P_SEQUENCE)
-        || !rfc10073_composite_der_content(&pkt, &spki)
-        || PACKET_remaining(&pkt) != 0)
-        return NULL;
+    /* Nothing may follow the SubjectPublicKeyInfo */
+    if (derp != der + der_len)
+        goto err;
 
-    /* AlgorithmIdentifier SEQUENCE */
-    if (!PACKET_get_1(&spki, &tag)
-        || tag != (DER_F_CONSTRUCTED | DER_P_SEQUENCE)
-        || !rfc10073_composite_der_content(&spki, &algid))
-        return NULL;
+    /* The OID of this variant, with no parameters */
+    if (!X509_PUBKEY_get0_param(&oid, pk, pk_len, &algor, xpub))
+        goto err;
+    X509_ALGOR_get0(NULL, &ptype, NULL, algor);
+    if (OBJ_obj2nid(oid) != expected_nid || ptype != V_ASN1_UNDEF)
+        goto err;
 
-    /* It must hold exactly one OID, the expected one: no parameters */
-    p = PACKET_data(&algid);
-    oid = d2i_ASN1_OBJECT(NULL, &p, (long)PACKET_remaining(&algid));
-    if (oid == NULL)
-        return NULL;
-    nid = OBJ_obj2nid(oid);
-    ASN1_OBJECT_free(oid);
-    if (nid != expected_nid || p != PACKET_end(&algid))
-        return NULL;
+    /* Canonical DER: re-encoding the parsed structure must give the input */
+    reenc_len = i2d_X509_PUBKEY(xpub, &reenc);
+    if (reenc_len < 0 || (long)reenc_len != der_len
+        || CRYPTO_memcmp(reenc, der, (size_t)der_len) != 0)
+        goto err;
+    OPENSSL_free(reenc);
+    reenc = NULL;
 
-    /* subjectPublicKey BIT STRING (primitive), filling the rest of the SPKI */
-    if (!PACKET_get_1(&spki, &tag)
-        || tag != DER_P_BIT_STRING
-        || !rfc10073_composite_der_content(&spki, &bitstr)
-        || PACKET_remaining(&spki) != 0)
-        return NULL;
+    /*
+     * The BIT STRING is the last element, so its unused-bits octet sits just
+     * before the payload. It must be 0 for DER-encoded key material.
+     */
+    if (*pk_len < 0 || der_len < (long)*pk_len + 1
+        || der[der_len - *pk_len - 1] != 0)
+        goto err;
 
-    /* unused-bits byte must be 0 for DER-encoded key material */
-    if (!PACKET_get_1(&bitstr, &unused_bits) || unused_bits != 0)
-        return NULL;
-
-    if (PACKET_remaining(&bitstr) > INT_MAX)
-        return NULL;
-
-    *out_len = (int)PACKET_remaining(&bitstr);
-    return PACKET_data(&bitstr);
+    return xpub;
+err:
+    OPENSSL_free(reenc);
+    ossl_X509_PUBKEY_INTERNAL_free(xpub);
+    return NULL;
 }
 
 static RFC10073_COMPOSITE_KEY *
@@ -1151,17 +1132,21 @@ rfc10073_composite_d2i_pubkey_common(const unsigned char *der, long der_len,
     const char *classic_alg, int classic_bits, const char *ec_curve,
     struct der2key_ctx_st *ctx)
 {
-    const unsigned char *pk;
-    int pk_len;
+    X509_PUBKEY *xpub;
+    RFC10073_COMPOSITE_KEY *key;
+    const unsigned char *pk = NULL;
+    int pk_len = 0;
 
-    pk = rfc10073_composite_spki_bitstring_body(der, der_len,
-        ctx->desc->evp_type, &pk_len);
-    if (pk == NULL)
+    xpub = rfc10073_composite_parse_spki(der, der_len, ctx->desc->evp_type,
+        ctx, &pk, &pk_len);
+    if (xpub == NULL)
         return NULL;
 
-    return ossl_rfc10073_composite_d2i_pubkey(pk, pk_len, ml_dsa_evp_type,
+    key = ossl_rfc10073_composite_d2i_pubkey(pk, pk_len, ml_dsa_evp_type,
         classic_alg, classic_bits, ec_curve,
         ctx->provctx, ctx->propq);
+    ossl_X509_PUBKEY_INTERNAL_free(xpub);
+    return key;
 }
 
 static RFC10073_COMPOSITE_KEY *
