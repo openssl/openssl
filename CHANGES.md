@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added `EVP_EncodeBlock_ex()` and `EVP_encode_base64()`, which base64
+   encode into a NUL terminated string.
+   `EVP_EncodeBlock_ex()` takes the size of the output buffer;
+   `EVP_encode_base64()` allocates the output.
+
+   *Bob Beck*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

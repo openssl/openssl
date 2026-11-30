@@ -834,6 +834,19 @@ int EVP_EncodeUpdate(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl,
 void EVP_EncodeFinal(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl);
 int EVP_EncodeBlock(unsigned char *t, const unsigned char *f, int n);
 
+/**
+ * @brief Base64 encode a block into a caller-supplied buffer as a C string.
+ * @see EVP_EncodeBlock_ex(3)
+ */
+int EVP_EncodeBlock_ex(char *out, size_t out_size,
+    const uint8_t *in, size_t in_len);
+
+/**
+ * @brief Base64 encode a block into a newly allocated C string.
+ * @see EVP_encode_base64(3)
+ */
+char *EVP_encode_base64(const uint8_t *in, size_t in_len);
+
 void EVP_DecodeInit(EVP_ENCODE_CTX *ctx);
 int EVP_DecodeUpdate(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl);
