@@ -10,6 +10,7 @@
 /* We need to use some deprecated APIs */
 #define OPENSSL_SUPPRESS_DEPRECATED
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9577,6 +9578,124 @@ err:
     return ret;
 }
 
+/* Test vectors from RFC 4648 section 10. */
+static const struct {
+    const char *in;
+    const char *out;
+} base64_vectors[] = {
+    { "", "" },
+    { "f", "Zg==" },
+    { "fo", "Zm8=" },
+    { "foo", "Zm9v" },
+    { "foob", "Zm9vYg==" },
+    { "fooba", "Zm9vYmE=" },
+    { "foobar", "Zm9vYmFy" }
+};
+
+static int check_last_reason(int reason)
+{
+    unsigned long err = ERR_peek_last_error();
+
+    ERR_clear_error();
+    return TEST_int_eq(ERR_GET_REASON(err), reason);
+}
+
+static int test_EVP_EncodeBlock_ex(int idx)
+{
+    const uint8_t *in = (const uint8_t *)base64_vectors[idx].in;
+    const char *expected = base64_vectors[idx].out;
+    size_t in_len = strlen(base64_vectors[idx].in);
+    size_t out_size = strlen(expected) + 1;
+    char buf[16];
+
+    memset(buf, 'X', sizeof(buf));
+    return TEST_false(EVP_EncodeBlock_ex(buf, out_size - 1, in, in_len))
+        && check_last_reason(EVP_R_BUFFER_TOO_SMALL)
+        && TEST_char_eq(buf[0], 'X')
+        && TEST_true(EVP_EncodeBlock_ex(buf, out_size, in, in_len))
+        && TEST_str_eq(buf, expected);
+}
+
+static int test_EVP_encode_base64(int idx)
+{
+    const uint8_t *in = (const uint8_t *)base64_vectors[idx].in;
+    size_t in_len = strlen(base64_vectors[idx].in);
+    char *out = NULL;
+    int ret;
+
+    ret = TEST_ptr(out = EVP_encode_base64(in, in_len))
+        && TEST_str_eq(out, base64_vectors[idx].out);
+    OPENSSL_free(out);
+    return ret;
+}
+
+/* Input lengths that reach the AVX2 encoder loops, with each tail length. */
+static const size_t base64_long_lengths[] = { 28, 100, 1000, 1001, 1002 };
+
+static int test_EVP_EncodeBlock_ex_long(int idx)
+{
+    size_t in_len = base64_long_lengths[idx];
+    size_t enc_len = (in_len + 2) / 3 * 4;
+    size_t dec_len = enc_len / 4 * 3;
+    uint8_t *in = NULL;
+    uint8_t *dec = NULL;
+    char *out = NULL;
+    char *alloc = NULL;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_ptr(in = OPENSSL_malloc(in_len))
+        || !TEST_ptr(out = OPENSSL_malloc(enc_len + 1))
+        || !TEST_ptr(dec = OPENSSL_malloc(dec_len)))
+        goto err;
+    for (i = 0; i < in_len; i++)
+        in[i] = (uint8_t)(i * 7 + 3);
+
+    if (!TEST_true(EVP_EncodeBlock_ex(out, enc_len + 1, in, in_len))
+        || !TEST_size_t_eq(strlen(out), enc_len)
+        || !TEST_int_eq(EVP_DecodeBlock(dec, (unsigned char *)out,
+                            (int)enc_len),
+            (int)dec_len)
+        || !TEST_mem_eq(dec, in_len, in, in_len)
+        || !TEST_ptr(alloc = EVP_encode_base64(in, in_len))
+        || !TEST_str_eq(alloc, out))
+        goto err;
+
+    ret = 1;
+err:
+    OPENSSL_free(in);
+    OPENSSL_free(out);
+    OPENSSL_free(dec);
+    OPENSSL_free(alloc);
+    return ret;
+}
+
+static int test_base64_encode_errors(void)
+{
+    static const uint8_t in[] = { 'f', 'o', 'o' };
+    size_t too_long = (size_t)INT_MAX + 1;
+    char buf[8];
+    char *out = NULL;
+    int ret;
+
+    ret = TEST_false(EVP_EncodeBlock_ex(NULL, sizeof(buf), in, sizeof(in)))
+        && check_last_reason(ERR_R_PASSED_NULL_PARAMETER)
+        && TEST_false(EVP_EncodeBlock_ex(buf, sizeof(buf), NULL, 1))
+        && check_last_reason(ERR_R_PASSED_NULL_PARAMETER)
+        && TEST_false(EVP_EncodeBlock_ex(buf, sizeof(buf), in, too_long))
+        && check_last_reason(ERR_R_PASSED_INVALID_ARGUMENT)
+        && TEST_true(EVP_EncodeBlock_ex(buf, sizeof(buf), NULL, 0))
+        && TEST_str_eq(buf, "")
+        && TEST_ptr_null(EVP_encode_base64(NULL, 1))
+        && check_last_reason(ERR_R_PASSED_NULL_PARAMETER)
+        && TEST_ptr_null(EVP_encode_base64(in, too_long))
+        && check_last_reason(ERR_R_PASSED_INVALID_ARGUMENT)
+        && TEST_ptr(out = EVP_encode_base64(NULL, 0))
+        && TEST_str_eq(out, "");
+    OPENSSL_free(out);
+    return ret;
+}
+
 int setup_tests(void)
 {
     char *config_file = NULL;
@@ -9633,6 +9752,10 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_EVP_Digest);
     ADD_TEST(test_EVP_md_null);
+    ADD_ALL_TESTS(test_EVP_EncodeBlock_ex, OSSL_NELEM(base64_vectors));
+    ADD_ALL_TESTS(test_EVP_encode_base64, OSSL_NELEM(base64_vectors));
+    ADD_ALL_TESTS(test_EVP_EncodeBlock_ex_long, OSSL_NELEM(base64_long_lengths));
+    ADD_TEST(test_base64_encode_errors);
 #ifndef OPENSSL_NO_POLY1305
     ADD_TEST(test_evp_mac_poly1305_no_key);
 #endif

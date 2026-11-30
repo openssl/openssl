@@ -236,6 +236,48 @@ int EVP_EncodeBlock(unsigned char *t, const unsigned char *f, int dlen)
     return (int)evp_encodeblock_int(NULL, t, f, dlen, &wrap_cnt);
 }
 
+int EVP_EncodeBlock_ex(char *out, size_t out_size,
+    const uint8_t *in, size_t in_len)
+{
+    if (out == NULL || (in == NULL && in_len != 0)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if (in_len > INT_MAX) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+    if (out_size < (in_len + 2) / 3 * 4 + 1) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_BUFFER_TOO_SMALL);
+        return 0;
+    }
+    if (in_len == 0)
+        out[0] = '\0';
+    else
+        EVP_EncodeBlock((unsigned char *)out, in, (int)in_len);
+    return 1;
+}
+
+char *EVP_encode_base64(const uint8_t *in, size_t in_len)
+{
+    char *out;
+    size_t out_size;
+
+    if (in_len > INT_MAX) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_INVALID_ARGUMENT);
+        return NULL;
+    }
+    out_size = (in_len + 2) / 3 * 4 + 1;
+    out = OPENSSL_malloc(out_size);
+    if (out == NULL)
+        return NULL;
+    if (!EVP_EncodeBlock_ex(out, out_size, in, in_len)) {
+        OPENSSL_free(out);
+        return NULL;
+    }
+    return out;
+}
+
 void EVP_DecodeInit(EVP_ENCODE_CTX *ctx)
 {
     /* Only ctx->num and ctx->flags are used during decoding. */
