@@ -33,6 +33,70 @@ OpenSSL 4.1
 
 ### Changes between 4.1.0 and 4.1.1 [xx XXX xxxx]
 
+ * Fixed ECH server name verification bypass after `HelloRetryRequest`.
+
+   Severity: Moderate
+
+   Issue summary: A TLS client using Encrypted Client Hello (ECH) can be made
+   to accept a certificate for a domain chosen by an attacker as valid
+   for the server name the application requested.
+
+   Impact summary: An attacker who can forge DNS responses to a client can
+   impersonate any server the client connects to using ECH.  The client
+   then sends its application data to the attacker and accepts the attacker's
+   responses as coming from the requested server.
+
+   Reported by: Anthropic's OSS Scanner (finding ANT-2026-BG6NJO4U),
+   Laurent Gaffie (secorizon.com), Igor Morgensterni and Khaled Suliman (Aisle
+   Research), Sabith Saheb.
+
+   ([CVE-2026-120665])
+
+   *Sabith Saheb*
+
+ * Fixed heap buffer overflow when re-encoding cached ASN.1 items above
+   `INT_MAX`.
+
+   Severity: Moderate
+
+   Issue summary: An application that parses a maliciously crafted DER CRL,
+   certificate or CSR from a buffer larger than 4 GiB may trigger a heap buffer
+   overflow when OpenSSL re-encodes the item's cached encoding.
+
+   Impact summary: An attacker who supplies a crafted CRL, certificate or CSR
+   to an application that parses untrusted DER from a buffer larger than 4 GiB
+   causes a heap out-of-bounds write of attacker-controlled data, crashing
+   the process, resulting in Denial of Service.
+
+   Reported by: Bhabani Sankar Das.
+
+   ([CVE-2026-120667])
+
+   *Nikola Pajkovský and Bhabani Sankar Das*
+
+ * Fixed unbounded memory growth in ECH transcript buffer from repeated
+   `ClientHello`s.
+
+   Severity: Moderate
+
+   Issue summary: A peer that can make an OpenSSL TLS or DTLS server process
+   repeated `ClientHello`s on the same connection, causes the server to append
+   every message to a per-connection buffer without any limit.  This happens
+   even if the server does not use ECH (Encrypted Client Hello) support.
+
+   Impact summary: An unauthenticated peer can exhaust a server's memory
+   by sending `ClientHello`s that the server retains, causing Denial of Service.
+   Servers in their default configuration are affected, including TLS-1.2-only
+   servers.  The attacker must send as much data as is retained, and the memory
+   is released when the connection is freed.
+
+   Reported-by: Anthropic's OSS Scanner (finding ANT-2026-8IUPV8SB),
+   Areg Gasparyan.
+
+   ([CVE-2026-123780])
+
+   *Matt Caswell*
+
  * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
 
    Severity: Low
@@ -239,6 +303,27 @@ OpenSSL 4.1
 
    *Jakub Zelenka*
 
+ * Fixed AES-SIV silently ignoring Additional Authenticated Data supplied
+   after plaintext.
+
+   Severity: Low
+
+   Issue summary: An application that passes additional authenticated data
+   to `EVP_EncryptUpdate()` or `EVP_DecryptUpdate()` after the plaintext
+   when using AES-SIV may have that data excluded from authentication,
+   while the call still reports success.
+
+   Impact summary: Data an application intended to authenticate within a message
+   is silently left unauthenticated.  An attacker can forge the AAD in messages
+   sent or received by such an application.
+
+   Reported by: Jonathan Bateman (Rochester Institute of Technology).
+
+   ([CVE-2026-120666])
+   <!-- https://github.com/openssl/openssl/pull/33904 -->
+
+   *Jonathan Bateman*
+
  * Fixed relative CRL distribution point names rebuilt per CRL in X.509
    verification.
 
@@ -280,6 +365,27 @@ OpenSSL 4.1
    <!-- https://github.com/openssl/openssl/pull/33718 -->
 
    *Bhabani Sankar Das*
+
+ * Fixed handling of incoming DTLS 1.3 `KeyUpdate` messages with respect
+   to outstanding messages (such as `KeyUpdate`, `NewSessionTicket`,
+   or `CertificateRequest`), which resolves
+   [#32878, a 4.1.0 known issue](https://github.com/openssl/openssl/issues/32878).
+   <!-- https://github.com/openssl/openssl/pull/32934 -->
+
+   *Ryan Hooper*
+
+ * Fixed handling of a receiving an `ACK` of the first sent flight before receiving
+   the first flight in DTLS 1.3, which resolves
+   [#33242, a 4.1.0 known issue](https://github.com/openssl/openssl/issues/33242).
+   <!-- https://github.com/openssl/openssl/pull/33267 -->
+
+   *Ryan Hooper*
+
+ * Fixed printing of `INTEGER` attribute values in X.509 text output so they
+   are output as decimal numbers and not as sequences of bytes.
+   <!-- https://github.com/openssl/openssl/pull/33509 -->
+
+   *Kron Kastrati*
 
 ### Changes between 4.0 and 4.1.0 [23 Oct 2026]
 
@@ -24777,7 +24883,11 @@ ndif
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120665]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120665
+[CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
+[CVE-2026-120667]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120667
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
+[CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
