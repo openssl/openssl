@@ -739,6 +739,8 @@ int req_main(int argc, char **argv)
             }
             goto end;
         }
+        if (BIO_flush(out) <= 0)
+            goto end;
         BIO_free_all(out);
         out = NULL;
         BIO_puts(bio_err, "-----\n");
@@ -1043,6 +1045,8 @@ int req_main(int argc, char **argv)
             goto end;
         }
     }
+    if (BIO_flush(out) <= 0)
+        goto end;
     ret = 0;
 end:
     if (ret) {
