@@ -178,31 +178,6 @@ static int composite_key_get_max_size(const RFC10073_COMPOSITE_KEY *key)
     return (int)ml_dsa_sig + (classic_sig > 0 ? classic_sig : 0);
 }
 
-/**
- * @brief Compare EC group names, resolving NIST aliases (e.g. "P-256") to their canonical NID.
- * @param grp group name reported by the decoded classic key
- * @param ec_curve expected curve name for the composite variant
- * @returns 1 if both names resolve to the same known NID, 0 otherwise
- */
-static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_curve)
-{
-    int actual_nid = OBJ_txt2nid(grp);
-    int expected_nid = EC_curve_nist2nid(ec_curve);
-
-    if (expected_nid == NID_undef)
-        expected_nid = OBJ_txt2nid(ec_curve);
-    return actual_nid != NID_undef && actual_nid == expected_nid;
-}
-
-/* Forward declarations for helpers defined later in this file */
-static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
-    const char *propq, int include_priv,
-    unsigned char **out, size_t *out_len);
-static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
-    const char *propq,
-    const char *classic_alg, int classic_bits, const char *ec_curve,
-    int include_priv, const unsigned char *buf, size_t buf_len);
-
 RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const char *propq,
     int ml_dsa_evp_type)
 {
@@ -384,7 +359,7 @@ static void *rfc10073_composite_gen(void *genctx, int evp_type,
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GENERATE_KEY);
             goto err;
         }
-        key->classic_key = rfc10073_composite_decode_classic_key(
+        key->classic_key = ossl_rfc10073_composite_classic_decode(
             PROV_LIBCTX_OF(gctx->provctx), gctx->propq, classic_alg,
             classic_bits, ec_curve, 1,
             gctx->priv_seed + ML_DSA_SEED_BYTES,
@@ -422,9 +397,6 @@ static void *rfc10073_composite_gen(void *genctx, int evp_type,
             goto err;
         if (EVP_PKEY_keygen(ctx, &key->classic_key) <= 0)
             goto err;
-        /* composite draft requires ECPrivateKey without publicKey field */
-        EVP_PKEY_set_int_param(key->classic_key,
-            OSSL_PKEY_PARAM_EC_INCLUDE_PUBLIC, 0);
     } else if (strcmp(classic_alg, "ED25519") == 0
         || strcmp(classic_alg, "ED448") == 0) {
         ctx = EVP_PKEY_CTX_new_from_name(PROV_LIBCTX_OF(gctx->provctx),
@@ -500,7 +472,7 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 
         if (ml_dsa_seed == NULL || key->classic_key == NULL)
             return 0;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 1,
+        if (!ossl_rfc10073_composite_classic_encode(key->classic_key, key->propq, 1,
                 &classic_priv, &classic_priv_len))
             return 0;
         priv_len = ML_DSA_SEED_BYTES + classic_priv_len;
@@ -528,7 +500,7 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 
         if (ml_dsa_pub == NULL || key->classic_key == NULL)
             return 0;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 0,
+        if (!ossl_rfc10073_composite_classic_encode(key->classic_key, key->propq, 0,
                 &classic_pub, &classic_pub_len))
             return 0;
         pub_len = kp->pk_len + classic_pub_len;
@@ -602,193 +574,6 @@ static const OSSL_PARAM *rfc10073_composite_export_types(int selection)
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
         return NULL;
     return rfc10073_composite_export_params_list;
-}
-
-/**
- * @brief Require that buf is the unique canonical encoding of the classic key.
- *
- * The key is re-encoded with rfc10073_composite_encode_classic_key() and the
- * result must match buf byte for byte. This rejects trailing data, BER or
- * non-minimal lengths, and ECPrivateKey structures that carry a publicKey or
- * lack the NamedCurve parameters. EC public points must also start with 0x04,
- * so compressed and hybrid forms are rejected.
- * @param pkey the decoded classic key
- * @param propq property query for the re-encode, may be NULL
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param include_priv nonzero if buf is a private key encoding
- * @param buf the bytes that were decoded
- * @param buf_len the number of bytes at buf
- * @returns 1 if buf is canonical, 0 otherwise
- */
-static int rfc10073_composite_is_canonical_classic(const EVP_PKEY *pkey,
-    const char *propq,
-    const char *classic_alg,
-    int include_priv,
-    const unsigned char *buf,
-    size_t buf_len)
-{
-    unsigned char *enc = NULL;
-    size_t enc_len = 0;
-    int ok = 0;
-
-    if (!(strcmp(classic_alg, "EC") == 0 && !include_priv
-            && (buf_len == 0 || buf[0] != 0x04))
-        && rfc10073_composite_encode_classic_key(pkey, propq, include_priv,
-            &enc, &enc_len))
-        ok = enc_len == buf_len && CRYPTO_memcmp(enc, buf, buf_len) == 0;
-    if (include_priv)
-        OPENSSL_clear_free(enc, enc_len);
-    else
-        OPENSSL_free(enc);
-    if (!ok)
-        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
-    return ok;
-}
-
-/**
- * @brief Decode the traditional sub-key from its raw wire format.
- * Wire format as defined in RFC 10073:
- *
- *   RSA:      RSAPublicKey DER (pub)  / RSAPrivateKey DER (priv)   — PKCS#1
- *   EC:       Uncompressed X9.62 point 0x04||x||y (pub)
- *             / ECPrivateKey DER with NamedCurve (priv)            — RFC5915
- *
- * The decoded key must match the composite variant's RSA size or EC curve.
- * @param libctx library context for the decode
- * @param propq property query for the decode and import fetches, may be NULL
- * @param classic_alg classic algorithm: "RSA" or "EC"; other values fail
- * @param classic_bits expected RSA modulus size in bits; unused for EC
- * @param ec_curve expected EC group name; unused for RSA
- * @param include_priv nonzero to decode a private key, zero for a public key
- * @param buf the encoded sub-key
- * @param buf_len the number of bytes available at buf
- * @returns a newly allocated EVP_PKEY, or NULL on a decode failure or a
- * mismatch of RSA size or EC curve
- */
-static EVP_PKEY *rfc10073_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
-    const char *propq,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
-    int include_priv,
-    const unsigned char *buf,
-    size_t buf_len)
-{
-    EVP_PKEY *pkey = NULL;
-    const unsigned char *ptr;
-    size_t ptrlen;
-    OSSL_DECODER_CTX *dctx;
-    OSSL_PARAM params[4];
-    EVP_PKEY_CTX *pctx;
-
-    if (strcmp(classic_alg, "RSA") == 0) {
-        /*
-         * RSAPublicKey (pub) or RSAPrivateKey (priv) — PKCS#1 DER.
-         * The "type-specific" OSSL_DECODER structure handles both via
-         * d2i_RSAPublicKey / d2i_RSAPrivateKey.
-         */
-        ptr = buf;
-        ptrlen = buf_len;
-        dctx = OSSL_DECODER_CTX_new_for_pkey(
-            &pkey, "DER", "type-specific", "RSA",
-            include_priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
-                         : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
-            libctx, propq);
-        if (dctx == NULL)
-            return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
-            EVP_PKEY_free(pkey);
-            pkey = NULL;
-        }
-        OSSL_DECODER_CTX_free(dctx);
-    } else if (strcmp(classic_alg, "EC") == 0) {
-        if (include_priv) {
-            /*
-             * Try the standard decoder first. It derives the missing public
-             * key with the default library context, which fails when only
-             * libctx has providers loaded; then fall back to importing the
-             * scalar through libctx. The fallback parses strictly, and the
-             * canonical re-encode check below applies to both paths.
-             */
-            ptr = buf;
-            ptrlen = buf_len;
-            dctx = OSSL_DECODER_CTX_new_for_pkey(
-                &pkey, "DER", "type-specific", "EC",
-                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, propq);
-            if (dctx != NULL) {
-                if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen)
-                    || ptrlen != 0) {
-                    EVP_PKEY_free(pkey);
-                    pkey = NULL;
-                }
-                OSSL_DECODER_CTX_free(dctx);
-            }
-            if (pkey == NULL) {
-                ERR_clear_error();
-                pkey = ossl_rfc10073_composite_ec_priv_from_der(libctx, propq,
-                    ec_curve, buf, buf_len);
-            }
-            /* composite draft requires ECPrivateKey without publicKey field */
-            if (pkey != NULL)
-                EVP_PKEY_set_int_param(pkey,
-                    OSSL_PKEY_PARAM_EC_INCLUDE_PUBLIC, 0);
-        } else {
-            /*
-             * Uncompressed X9.62 public key point: 0x04 || x || y.
-             * No DER wrapper — import directly via EVP_PKEY_fromdata with
-             * the curve name and raw point bytes.
-             */
-            params[0] = OSSL_PARAM_construct_utf8_string(
-                OSSL_PKEY_PARAM_GROUP_NAME, (char *)ec_curve, 0);
-            params[1] = OSSL_PARAM_construct_octet_string(
-                OSSL_PKEY_PARAM_PUB_KEY, (void *)buf, buf_len);
-            params[2] = OSSL_PARAM_construct_end();
-
-            pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq);
-            if (pctx == NULL)
-                return NULL;
-            if (EVP_PKEY_fromdata_init(pctx) <= 0
-                || EVP_PKEY_fromdata(pctx, &pkey,
-                       OSSL_KEYMGMT_SELECT_PUBLIC_KEY
-                           | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS,
-                       params)
-                    <= 0)
-                pkey = NULL;
-            EVP_PKEY_CTX_free(pctx);
-        }
-    }
-
-    if (pkey == NULL)
-        return NULL;
-
-    /* Bind the decoded classic component's actual parameters to the composite variant */
-    if (strcmp(classic_alg, "RSA") == 0
-        && EVP_PKEY_get_bits(pkey) != classic_bits) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
-        EVP_PKEY_free(pkey);
-        return NULL;
-    }
-    if (strcmp(classic_alg, "EC") == 0) {
-        char grp[80];
-        size_t grplen = 0;
-
-        if (!EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME,
-                grp, sizeof(grp), &grplen)
-            || !rfc10073_composite_ec_curve_matches(grp, ec_curve)) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_CURVE);
-            EVP_PKEY_free(pkey);
-            return NULL;
-        }
-    }
-
-    /* Accept only the unique canonical encoding of the classic key */
-    if (!rfc10073_composite_is_canonical_classic(pkey, propq, classic_alg,
-            include_priv, buf, buf_len)) {
-        EVP_PKEY_free(pkey);
-        return NULL;
-    }
-
-    return pkey;
 }
 
 /**
@@ -902,91 +687,12 @@ static int rfc10073_composite_import_internal(void *keydata, int selection,
     }
 
     /* 3. Decode the classic portion from its raw wire format */
-    key->classic_key = rfc10073_composite_decode_classic_key(libctx, key->propq,
+    key->classic_key = ossl_rfc10073_composite_classic_decode(libctx, key->propq,
         classic_alg, classic_bits, ec_curve,
         include_priv,
         buf + ml_dsa_len,
         buf_len - ml_dsa_len);
     return key->classic_key != NULL;
-}
-
-/**
- * @brief Encode the traditional sub-key to its raw wire format per RFC 10073.
- *
- *   RSA:      RSAPublicKey DER (pub)  / RSAPrivateKey DER (priv)   — PKCS#1
- *   EC:       Uncompressed X9.62 point 0x04||x||y (pub)
- *             / ECPrivateKey DER (priv)                            — RFC5915
- *
- * On success, *out points to a newly-allocated buffer and *out_len holds its
- * length.  The caller must OPENSSL_free(*out) (or OPENSSL_clear_free for priv).
- * @param pkey the classic key
- * @param propq property query for the encoder fetch, may be NULL
- * @param include_priv nonzero to encode the private key, zero for the public key
- * @param out receives the newly allocated encoding; NULL on failure
- * @param out_len receives the length in bytes of *out; 0 on failure
- * @returns 1 on success, 0 on failure (unsupported key type, encoding or
- * allocation failure)
- */
-static int rfc10073_composite_encode_classic_key(const EVP_PKEY *pkey,
-    const char *propq,
-    int include_priv,
-    unsigned char **out,
-    size_t *out_len)
-{
-    int keytype = EVP_PKEY_get_base_id(pkey);
-    OSSL_ENCODER_CTX *ectx;
-    size_t len;
-
-    *out = NULL;
-    *out_len = 0;
-
-    if (keytype == EVP_PKEY_RSA) {
-        /*
-         * RSAPublicKey (pub) or RSAPrivateKey (priv) — PKCS#1 DER.
-         * OSSL_ENCODER "type-specific" uses i2d_RSAPublicKey / i2d_RSAPrivateKey.
-         */
-        ectx = OSSL_ENCODER_CTX_new_for_pkey(
-            pkey,
-            include_priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
-                         : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
-            "DER", "type-specific", propq);
-        if (ectx == NULL)
-            return 0;
-        if (!OSSL_ENCODER_to_data(ectx, out, out_len))
-            *out = NULL;
-        OSSL_ENCODER_CTX_free(ectx);
-    } else if (keytype == EVP_PKEY_EC) {
-        if (include_priv) {
-            ectx = OSSL_ENCODER_CTX_new_for_pkey(
-                pkey, OSSL_KEYMGMT_SELECT_ALL, "DER", "type-specific", propq);
-            if (ectx == NULL)
-                return 0;
-            if (!OSSL_ENCODER_to_data(ectx, out, out_len))
-                *out = NULL;
-            OSSL_ENCODER_CTX_free(ectx);
-        } else {
-            /*
-             * Uncompressed X9.62 point: 0x04 || x || y.
-             * OSSL_PKEY_PARAM_PUB_KEY returns the point in uncompressed form.
-             * (There is no "type-specific" EC public encoder.)
-             */
-            if (!EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
-                    NULL, 0, &len))
-                return 0;
-            *out = OPENSSL_malloc(len);
-            if (*out == NULL)
-                return 0;
-            if (!EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
-                    *out, len, out_len)) {
-                OPENSSL_free(*out);
-                *out = NULL;
-            }
-        }
-    } else {
-        return 0;
-    }
-
-    return *out != NULL;
 }
 
 /**
@@ -1032,7 +738,7 @@ static int rfc10073_composite_export(void *keydata, int selection,
         ml_dsa_bytes = ossl_ml_dsa_key_get_seed(key->ml_dsa_key);
         if (ml_dsa_bytes == NULL)
             goto done; /* seed required; key was not loaded from seed */
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 1,
+        if (!ossl_rfc10073_composite_classic_encode(key->classic_key, key->propq, 1,
                 &classic_priv, &classic_priv_len))
             goto done;
         priv_len = ML_DSA_SEED_BYTES + classic_priv_len;
@@ -1050,7 +756,7 @@ static int rfc10073_composite_export(void *keydata, int selection,
         ml_dsa_bytes = ossl_ml_dsa_key_get_pub(key->ml_dsa_key);
         if (ml_dsa_bytes == NULL)
             goto done;
-        if (!rfc10073_composite_encode_classic_key(key->classic_key, key->propq, 0,
+        if (!ossl_rfc10073_composite_classic_encode(key->classic_key, key->propq, 0,
                 &classic_pub, &classic_pub_len))
             goto done;
         pub_len = kp->pk_len + classic_pub_len;

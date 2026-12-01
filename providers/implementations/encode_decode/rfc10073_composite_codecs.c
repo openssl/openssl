@@ -438,7 +438,27 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
     return priv;
 }
 
-EVP_PKEY *ossl_rfc10073_composite_ec_priv_from_der(OSSL_LIB_CTX *libctx,
+/**
+ * @brief Import an EC private key from its canonical RFC 5915 encoding using
+ * the given library context and property query.
+ *
+ * Unlike the stock type-specific decoder, which derives a missing public key
+ * through the default library context, this imports the private scalar
+ * through libctx, so it works when only libctx has providers loaded. The
+ * encoding must be exactly the canonical form RFC 10073 requires:
+ * SEQUENCE { INTEGER 1, OCTET STRING privateKey, [0] { namedCurve OID } }, in
+ * strict DER with no publicKey field and no trailing data. The curve is taken
+ * from ec_curve, and the caller is responsible for checking that it matches
+ * the curve in the encoding (for example by re-encoding and comparing).
+ * @param libctx the library context
+ * @param propq the property query string, may be NULL
+ * @param ec_curve the curve name, for example "P-256"
+ * @param buf the DER-encoded ECPrivateKey
+ * @param buf_len the number of bytes at buf
+ * @returns a newly allocated key, or NULL if the encoding is not canonical or
+ * the import fails
+ */
+static EVP_PKEY *rfc10073_composite_ec_priv_from_der(OSSL_LIB_CTX *libctx,
     const char *propq, const char *ec_curve,
     const unsigned char *buf, size_t buf_len)
 {
@@ -657,7 +677,7 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
         }
         if (pkey == NULL) {
             ERR_clear_error();
-            pkey = ossl_rfc10073_composite_ec_priv_from_der(libctx, propq,
+            pkey = rfc10073_composite_ec_priv_from_der(libctx, propq,
                 ec_curve, buf, buf_len);
         }
     }
@@ -669,6 +689,27 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
         pkey = NULL;
     }
     return pkey;
+}
+
+EVP_PKEY *ossl_rfc10073_composite_classic_decode(OSSL_LIB_CTX *libctx,
+    const char *propq, const char *classic_alg, int classic_bits,
+    const char *ec_curve, int include_priv,
+    const unsigned char *buf, size_t buf_len)
+{
+    if (include_priv)
+        return rfc10073_composite_codecs_decode_classic_priv(libctx, propq,
+            classic_alg, classic_bits, ec_curve, buf, buf_len);
+    return rfc10073_composite_codecs_decode_classic_pub(libctx, propq,
+        classic_alg, classic_bits, ec_curve, buf, buf_len);
+}
+
+int ossl_rfc10073_composite_classic_encode(const EVP_PKEY *pkey,
+    const char *propq, int include_priv,
+    unsigned char **out, size_t *out_len)
+{
+    if (include_priv)
+        return rfc10073_composite_encode_classic_priv(pkey, propq, out, out_len);
+    return rfc10073_composite_encode_classic_pub(pkey, propq, out, out_len);
 }
 
 RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *pk,
