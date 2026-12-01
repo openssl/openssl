@@ -209,6 +209,7 @@ int smime_main(int argc, char **argv)
     OPTION_CHOICE o;
     int noCApath = 0, noCAfile = 0, noCAstore = 0;
     int flags = PKCS7_DETACHED, operation = 0, ret = 0, indef = 0;
+    int binary_files = 0;
     int informat = FORMAT_SMIME, outformat = FORMAT_SMIME, keyform = FORMAT_UNDEF;
     int vpmtouched = 0, rv = 0;
     const char *mime_eol = "\n";
@@ -491,14 +492,15 @@ int smime_main(int argc, char **argv)
     if (!(operation & SMIME_SIGNERS))
         flags &= ~PKCS7_DETACHED;
 
-    if (!(operation & SMIME_OP)) {
-        if (flags & PKCS7_BINARY)
+    if ((flags & PKCS7_BINARY) != 0) {
+        if (!(operation & SMIME_OP))
             outformat = FORMAT_BINARY;
-    }
-
-    if (!(operation & SMIME_IP)) {
-        if (flags & PKCS7_BINARY)
+        if (!(operation & SMIME_IP))
             informat = FORMAT_BINARY;
+        if ((operation & SMIME_SIGNERS) != 0 && (flags & PKCS7_DETACHED) != 0)
+            binary_files = 1;
+        if ((operation & SMIME_IP) != 0 && contfile == NULL)
+            binary_files = 1;
     }
 
     if (operation == SMIME_ENCRYPT) {
@@ -551,7 +553,8 @@ int smime_main(int argc, char **argv)
             goto end;
     }
 
-    in = bio_open_default(infile, 'r', informat);
+    in = bio_open_default(infile, 'r',
+        binary_files ? FORMAT_BINARY : informat);
     if (in == NULL)
         goto end;
 
@@ -587,7 +590,8 @@ int smime_main(int argc, char **argv)
         }
     }
 
-    out = bio_open_default(outfile, 'w', outformat);
+    out = bio_open_default(outfile, 'w',
+        binary_files ? FORMAT_BINARY : outformat);
     if (out == NULL)
         goto end;
 
