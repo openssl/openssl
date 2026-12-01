@@ -38,7 +38,20 @@ static int rsa_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         *pval = NULL;
         return 2;
     } else if (operation == ASN1_OP_D2I_POST) {
-        if (((RSA *)*pval)->version != RSA_ASN1_VERSION_MULTI) {
+        int version = ((RSA *)*pval)->version;
+
+        /*
+         * Only version 0 (two-prime) and version 1 (multi-prime) are defined
+         * for an RSAPrivateKey structure (RFC 8017 appendix A.1.2).  Reject
+         * any other value rather than silently accepting a malformed key.
+         */
+        if (version != RSA_ASN1_VERSION_DEFAULT
+            && version != RSA_ASN1_VERSION_MULTI) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_VERSION);
+            return 0;
+        }
+
+        if (version != RSA_ASN1_VERSION_MULTI) {
             /* not a multi-prime key, skip */
             return 1;
         }

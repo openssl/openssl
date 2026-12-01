@@ -753,6 +753,88 @@ err:
     return ret;
 }
 
+/*
+ * Regression test for #26467: an RSAPrivateKey with an invalid version
+ * (anything other than 0 or 1 per RFC 8017 appendix A.1.2) must be
+ * rejected rather than silently accepted.
+ */
+static int test_rsa_invalid_version(void)
+{
+    int ret = 0;
+    RSA *rsa = NULL;
+    unsigned char *der = NULL, *p, *der2 = NULL;
+    int derlen;
+    static const unsigned char n[] = {
+        0x00, 0xAA, 0x36, 0xAB, 0xCE, 0x88, 0xAC, 0xFD,
+        0xFF, 0x55, 0x52, 0x3C, 0x7F, 0xC4, 0x52, 0x3F
+    };
+    static const unsigned char e[] = { 0x11 };
+
+    if (!TEST_ptr(rsa = RSA_new()))
+        goto err;
+    if (!TEST_true(RSA_set0_key(rsa,
+            BN_bin2bn(n, sizeof(n), NULL),
+            BN_bin2bn(e, sizeof(e), NULL), NULL)))
+        goto err;
+
+    /* Serialize a well-formed (version 0) RSAPrivateKey. */
+    if (!TEST_int_ge((derlen = i2d_RSAPrivateKey(rsa, NULL)), 0))
+        goto err;
+    if (!TEST_ptr(der = OPENSSL_malloc(derlen)))
+        goto err;
+    p = der;
+    if (!TEST_int_eq(i2d_RSAPrivateKey(rsa, &p), derlen))
+        goto err;
+
+    /*
+     * The version is the first INTEGER inside the SEQUENCE and, for
+     * version 0, is encoded as the three bytes 02 01 00.  Corrupt the
+     * value byte to 17 (0x11) to produce an invalid version.
+     */
+    {
+        int i, found = 0;
+        for (i = 0; i + 2 < derlen; i++) {
+            if (der[i] == 0x02 && der[i + 1] == 0x01 && der[i + 2] == 0x00) {
+                der[i + 2] = 0x11; /* version = 17 */
+                found = 1;
+                break;
+            }
+        }
+        if (!TEST_true(found))
+            goto err;
+    }
+
+    /* Parsing the corrupted key must now fail. */
+    p = der;
+    if (!TEST_ptr_null(d2i_RSAPrivateKey(NULL, &p, derlen)))
+        goto err;
+
+    /* Sanity: restoring version to 0 parses successfully. */
+    der2 = OPENSSL_malloc(derlen);
+    if (!TEST_ptr(der2))
+        goto err;
+    memcpy(der2, der, derlen);
+    {
+        int i;
+        for (i = 0; i + 2 < derlen; i++) {
+            if (der2[i] == 0x02 && der2[i + 1] == 0x01 && der2[i + 2] == 0x11) {
+                der2[i + 2] = 0x00;
+                break;
+            }
+        }
+    }
+    p = der2;
+    if (!TEST_ptr(d2i_RSAPrivateKey(NULL, &p, derlen)))
+        goto err;
+
+    ret = 1;
+err:
+    OPENSSL_free(der);
+    OPENSSL_free(der2);
+    RSA_free(rsa);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_rsa_pkcs1, 3);
@@ -762,5 +844,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_rsa_security_bit, OSSL_NELEM(rsa_security_bits_cases));
     ADD_TEST(test_rsa_saos);
     ADD_TEST(test_EVP_rsa_legacy_key);
+    ADD_TEST(test_rsa_invalid_version);
     return 1;
 }
