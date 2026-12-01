@@ -362,10 +362,12 @@ end:
 
 /*
  * Return the already calculated final result.
+ * Returns 1 for success and 0 for failure, following the usual OpenSSL
+ * convention for internal functions (see issue #31711).
  */
 int ossl_siv128_finish(SIV128_CONTEXT *ctx)
 {
-    return ctx->final_ret;
+    return ctx->final_ret == 0;
 }
 
 /*
