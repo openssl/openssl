@@ -345,8 +345,17 @@ void ERR_set_debug(const char *file, int line, const char *func);
 #undef ossl_err__attr__
 #define ossl_err__attr__ __attribute__
 #endif
+/**
+ * @brief Set the library, reason and formatted data of the current error.
+ * @see ERR_set_error(3)
+ */
 void ERR_set_error(int lib, int reason, const char *fmt, ...)
     ossl_err__attr__((__format__(__printf__, 3, 4)));
+/**
+ * @brief Set the library, reason and formatted data of the current error,
+ * taking the format arguments as a va_list.
+ * @see ERR_vset_error(3)
+ */
 void ERR_vset_error(int lib, int reason, const char *fmt, va_list args)
     ossl_err__attr__((__format__(__printf__, 3, 0)));
 #undef ossl_err__attr__
