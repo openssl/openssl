@@ -1287,6 +1287,7 @@ RSA_R_INVALID_SALT_LENGTH:150:invalid salt length
 RSA_R_INVALID_STRENGTH:176:invalid strength
 RSA_R_INVALID_TRAILER:139:invalid trailer
 RSA_R_INVALID_X931_DIGEST:142:invalid x931 digest
+RSA_R_INVALID_VERSION:182:invalid version
 RSA_R_IQMP_NOT_INVERSE_OF_Q:126:iqmp not inverse of q
 RSA_R_KEY_PRIME_NUM_INVALID:165:key prime num invalid
 RSA_R_KEY_SIZE_TOO_SMALL:120:key size too small
