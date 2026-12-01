@@ -2597,7 +2597,8 @@ re_start:
         if (test == NULL) {
             BIO_puts(bio_err, "Unable to create BIO\n");
             BIO_free(sbio);
-            goto shut;
+            BIO_closesocket(sock);
+            goto end;
         }
         sbio = BIO_push(test, sbio);
     }
