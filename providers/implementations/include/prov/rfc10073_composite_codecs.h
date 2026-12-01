@@ -98,28 +98,52 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned
     const char *propq);
 
 /**
- * @brief Import an EC private key from its canonical RFC 5915 encoding using
- * the given library context and property query.
+ * @brief Decode the classical sub-key (RSA or EC) of a composite key from its
+ * raw RFC 10073 wire format. This is the one implementation used by both the
+ * keymgmt and the decoders.
  *
- * Unlike the stock type-specific decoder, which derives a missing public key
- * through the default library context, this imports the private scalar
- * through libctx, so it works when only libctx has providers loaded. The
- * encoding must be exactly the canonical form RFC 10073 requires:
- * SEQUENCE { INTEGER 1, OCTET STRING privateKey, [0] { namedCurve OID } }, in
- * strict DER with no publicKey field and no trailing data. The curve is taken
- * from ec_curve, and the caller is responsible for checking that it matches
- * the curve in the encoding (for example by re-encoding and comparing).
+ *   RSA:  RSAPublicKey DER (pub) / RSAPrivateKey DER (priv), PKCS#1
+ *   EC:   uncompressed X9.62 point 0x04||x||y (pub)
+ *         / ECPrivateKey DER with NamedCurve, without publicKey (priv), RFC 5915
+ *
+ * The encoding must be the unique canonical one: it is decoded using libctx
+ * and propq (also when the stock EC decoder would need the default library
+ * context), checked against the expected RSA size or EC curve, and then
+ * re-encoded and compared byte for byte with the input, which rejects trailing
+ * data, BER, compressed EC points and non-canonical ECPrivateKey structures.
  * @param libctx the library context
  * @param propq the property query string, may be NULL
- * @param ec_curve the curve name, for example "P-256"
- * @param buf the DER-encoded ECPrivateKey
+ * @param classic_alg the classical algorithm: "RSA" or "EC"
+ * @param classic_bits the expected key size in bits, checked for RSA only
+ * @param ec_curve the expected curve name, used for EC only
+ * @param include_priv nonzero to decode a private key, zero for a public key
+ * @param buf the encoded sub-key
  * @param buf_len the number of bytes at buf
- * @returns a newly allocated key, or NULL if the encoding is not canonical or
- * the import fails
+ * @returns a newly allocated key, or NULL on failure or unsupported classic_alg
  */
-__owur EVP_PKEY *ossl_rfc10073_composite_ec_priv_from_der(OSSL_LIB_CTX *libctx,
-    const char *propq, const char *ec_curve,
+__owur EVP_PKEY *ossl_rfc10073_composite_classic_decode(OSSL_LIB_CTX *libctx,
+    const char *propq, const char *classic_alg, int classic_bits,
+    const char *ec_curve, int include_priv,
     const unsigned char *buf, size_t buf_len);
+
+/**
+ * @brief Encode the classical sub-key (RSA or EC) of a composite key to its raw
+ * RFC 10073 wire format, the inverse of
+ * ossl_rfc10073_composite_classic_decode().
+ *
+ * An EC private key is encoded without its publicKey field, using a temporary
+ * copy of the key, so pkey is not modified.
+ * @param pkey the classical RSA or EC key
+ * @param propq the property query string for the encoder fetch, may be NULL
+ * @param include_priv nonzero to encode the private key, zero for the public key
+ * @param out receives a newly allocated buffer, NULL on failure; free with
+ * OPENSSL_free(), or OPENSSL_clear_free() for a private key
+ * @param out_len receives the length in bytes of *out
+ * @returns 1 on success, 0 on failure or unsupported key type
+ */
+__owur int ossl_rfc10073_composite_classic_encode(const EVP_PKEY *pkey,
+    const char *propq, int include_priv,
+    unsigned char **out, size_t *out_len);
 
 #endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 #endif /* defined(OPENSSL_RFC10073_COMPOSITE_CODECS_H) */
