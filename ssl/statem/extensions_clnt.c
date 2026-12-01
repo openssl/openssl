@@ -2991,6 +2991,14 @@ int tls_parse_stoc_ech(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             OSSL_ECH_SIGNAL_LEN);
         return 1;
     }
+    /*
+     * EncryptedExtensions: retry_configs are only valid if the server used
+     * the ClientHelloOuter, i.e. rejected ECH (RFC 9849, section 5)
+     */
+    if (s->ext.ech.success == 1) {
+        SSLfatal(s, SSL_AD_UNSUPPORTED_EXTENSION, SSL_R_UNSOLICITED_EXTENSION);
+        return 0;
+    }
     /* otherwise we expect retry-configs */
     if (!PACKET_get_length_prefixed_2(pkt, &rcfgs_pkt)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
