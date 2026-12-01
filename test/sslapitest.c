@@ -9948,8 +9948,9 @@ end:
 }
 
 /*
- * A ticket is still used only once. idx / 2 is the HelloRetryRequest of the
- * first ClientHello (AR_GROUP, AR_COOKIE or both), first TLS then DTLS.
+ * A ticket is still used only once. (idx / 2) % (AR_MODES - 1) + 1 is the
+ * HelloRetryRequest of the first ClientHello (AR_GROUP, AR_COOKIE or both),
+ * first TLS then DTLS.
  * Even idx: resumed after that HelloRetryRequest, then not again.
  * Odd idx: connection A gets the HelloRetryRequest, then connection B
  * resumes without one, then A sends its second ClientHello. The first
@@ -10016,21 +10017,25 @@ end:
     return testresult;
 }
 
-/* Marks the session that a resumption takes out of the session cache */
+/*
+ * Records the session that a resumption takes out of the session cache, and
+ * when that session is freed. The ex_data free callback runs for every
+ * SSL_SESSION that is freed; copies of the session have other addresses.
+ */
 static int ar_ex_index = -1;
-static int ar_session_marked, ar_session_freed;
+static SSL_SESSION *ar_removed_session;
+static int ar_session_freed;
 
 static void ar_session_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
     int idx, long argl, void *argp)
 {
-    if (ptr == &ar_session_freed)
+    if (parent != NULL && parent == ar_removed_session)
         ar_session_freed = 1;
 }
 
 static void ar_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
 {
-    ar_session_marked = SSL_SESSION_set_ex_data(sess, ar_ex_index,
-        &ar_session_freed);
+    ar_removed_session = sess;
 }
 
 /*
@@ -10057,13 +10062,14 @@ static int test_anti_replay_session_released(int idx)
     if (!anti_replay_setup(dtls, &sctx, &cctx, &sess))
         goto end;
 
-    ar_session_marked = ar_session_freed = 0;
+    ar_removed_session = NULL;
+    ar_session_freed = 0;
     SSL_CTX_sess_set_remove_cb(sctx, ar_remove_cb);
     if (!anti_replay_objects(sctx, cctx, sess, hrr, &hellos, &serverssl,
             &clientssl)
         || !anti_replay_finish(serverssl, clientssl, hrr, 0, &hellos)
         || !TEST_true(SSL_session_reused(serverssl))
-        || !TEST_true(ar_session_marked)
+        || !TEST_ptr(ar_removed_session)
         || !TEST_true(ar_session_freed))
         goto end;
 
@@ -10071,6 +10077,7 @@ static int test_anti_replay_session_released(int idx)
 end:
     if (sctx != NULL)
         SSL_CTX_sess_set_remove_cb(sctx, NULL);
+    ar_removed_session = NULL;
     SSL_SESSION_free(sess);
     SSL_free(serverssl);
     SSL_free(clientssl);
