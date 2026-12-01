@@ -6,5 +6,23 @@
 # in the file LICENSE in the source distribution or at
 # https://www.openssl.org/source/license.html
 
-use OpenSSL::Test::Simple;
-simple_test("test_evp_aead", "evp_aead_test");
+use strict;
+use warnings;
+
+use OpenSSL::Test qw(:DEFAULT srctop_file);
+use OpenSSL::Test::Utils;
+
+setup("test_evp_aead");
+
+my $no_fips = disabled('fips') || ($ENV{NO_FIPS} // 0);
+my @default_config = $no_fips ? () : srctop_file("test", "default-and-fips.cnf");
+
+plan tests => $no_fips ? 2 : 3;
+
+ok(run(test(["evp_aead_test"])), "running evp_aead_test");
+ok(run(test(["evp_aead_test", "default", @default_config])),
+   "empty EVP_Cipher calls with the default provider in a separate context");
+unless ($no_fips) {
+    ok(run(test(["evp_aead_test", "fips", srctop_file("test", "fips-and-base.cnf")])),
+       "empty EVP_Cipher calls with the FIPS provider");
+}

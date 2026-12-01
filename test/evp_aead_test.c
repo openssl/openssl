@@ -79,6 +79,8 @@ typedef struct {
 
 /* populated from aead_algs[] by setup_aead_list(); same indices */
 static AEAD_DATA aead_list[OSSL_NELEM(aead_algs)];
+static OSSL_LIB_CTX *testctx;
+static OSSL_PROVIDER *nullprov, *testprov;
 
 static void collect_aead_cipher_cb(EVP_CIPHER *ciph, void *arg)
 {
@@ -88,6 +90,7 @@ static void collect_aead_cipher_cb(EVP_CIPHER *ciph, void *arg)
     size_t *unknown = arg;
 
     if (ciph == NULL
+        || (testprov != NULL && EVP_CIPHER_get0_provider(ciph) != testprov)
         /*
          * Only collect AEAD ciphers for this test file.
          *
@@ -120,7 +123,7 @@ static void collect_aead_cipher_cb(EVP_CIPHER *ciph, void *arg)
         return;
 
     for (i = 0; i < OSSL_NELEM(aead_list); i++) {
-        if (OPENSSL_strcasecmp(aead_list[i].name, name) == 0) {
+        if (OPENSSL_strcasecmp(aead_algs[i], name) == 0) {
             aead_list[i].found = 1;
             return;
         }
@@ -137,20 +140,32 @@ static void collect_aead_cipher_cb(EVP_CIPHER *ciph, void *arg)
  * Populate aead_list from aead_algs[]. If anything fails here, we abort
  * since tests expect a correctly populated list rather than a partial one.
  */
-static int setup_aead_list(void)
+static int setup_aead_list(const char *propq)
 {
     AEAD_DATA *info = NULL;
-    size_t i;
+    size_t i, unknown = 0;
+    int fips = propq != NULL && strcmp(propq, "provider=fips") == 0;
+    int have_gcm = 0;
+
+    /* FIPS implements a subset of the default provider's cipher list. */
+    if (fips) {
+        EVP_CIPHER_do_all_provided(testctx, collect_aead_cipher_cb, &unknown);
+        if (!TEST_size_t_eq(unknown, 0))
+            return 0;
+    }
 
     for (i = 0; i < OSSL_NELEM(aead_algs); i++) {
         info = &aead_list[i];
+        info->name = aead_algs[i];
+        if (fips && !info->found)
+            continue;
 
-        if (!TEST_ptr(info->ciph = EVP_CIPHER_fetch(NULL, aead_algs[i], NULL))) {
+        if (!TEST_ptr(info->ciph = EVP_CIPHER_fetch(testctx, info->name, propq))) {
             TEST_info("setup_aead_list: %s failed to fetch", aead_algs[i]);
             return 0;
         }
-
-        info->name = aead_algs[i];
+        if (EVP_CIPHER_get_mode(info->ciph) == EVP_CIPH_GCM_MODE)
+            have_gcm = 1;
         /* defaults, resolved later by test_evp_aead_params() */
         info->keylen = EVP_MAX_KEY_LENGTH;
         info->ivlen = EVP_MAX_IV_LENGTH;
@@ -158,7 +173,7 @@ static int setup_aead_list(void)
         info->taglen = EVPTEST_TAG_LEN_MAX;
     }
 
-    return 1;
+    return TEST_true(have_gcm);
 }
 
 static void cleanup_aead_list(void)
@@ -494,6 +509,7 @@ static int test_evp_oneshot_aead_aad(int idx)
     unsigned char pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
 
     int i = 0, len = 0, finlen = 0, testresult = 0;
+    int aadlen = 0, offset = info->mode == EVP_CIPH_OCB_MODE ? 1 : 0;
 
     for (i = 0; i < info->keylen; i++)
         key[i] = (unsigned char)(0xA0 + i);
@@ -507,7 +523,7 @@ static int test_evp_oneshot_aead_aad(int idx)
         || (info->mode == EVP_CIPH_CCM_MODE
             && !TEST_true(EVP_EncryptUpdate(ctx_stream, NULL, &len, NULL,
                 sizeof(msg))))
-        || !TEST_true(EVP_EncryptUpdate(ctx_stream, NULL, &len, aad,
+        || !TEST_true(EVP_EncryptUpdate(ctx_stream, NULL, &aadlen, aad,
             sizeof(aad)))
         || !TEST_true(EVP_EncryptUpdate(ctx_stream, ct_stream, &len, msg,
             sizeof(msg)))
@@ -532,7 +548,10 @@ static int test_evp_oneshot_aead_aad(int idx)
         || (info->mode == EVP_CIPH_CCM_MODE
             && !TEST_true(EVP_EncryptUpdate(ctx_oneshot, NULL, &len, NULL,
                 sizeof(msg))))
-        || !TEST_int_ge(EVP_Cipher(ctx_oneshot, NULL, aad, sizeof(aad)), 0)
+        /* OCB buffers the first byte and reports only completed AAD blocks. */
+        || (offset != 0 && !TEST_int_eq(EVP_Cipher(ctx_oneshot, NULL, aad, offset), 0))
+        || !TEST_int_eq(EVP_Cipher(ctx_oneshot, NULL, aad + offset, sizeof(aad) - offset),
+            aadlen)
         || !TEST_int_ge(EVP_Cipher(ctx_oneshot, ct_oneshot, msg, sizeof(msg)),
             0)
         || !TEST_int_ge(EVP_Cipher(ctx_oneshot, ct_oneshot + sizeof(msg),
@@ -560,7 +579,7 @@ static int test_evp_oneshot_aead_aad(int idx)
         || (info->mode == EVP_CIPH_CCM_MODE
             && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL,
                 sizeof(msg))))
-        || !TEST_int_ge(EVP_Cipher(ctx_dec, NULL, aad, sizeof(aad)), 0)
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, NULL, aad, sizeof(aad)), aadlen)
         || !TEST_int_ge(EVP_Cipher(ctx_dec, pt, ct_stream, sizeof(msg)), 0)
         || !TEST_int_ge(EVP_Cipher(ctx_dec, pt + sizeof(msg), NULL, 0), 0)
         || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
@@ -574,6 +593,219 @@ err:
     EVP_CIPHER_CTX_free(ctx_oneshot);
     EVP_CIPHER_CTX_free(ctx_dec);
     return testresult;
+}
+
+enum empty_call {
+    NO_EMPTY_CALL,
+    EMPTY_AAD,
+    EMPTY_PAYLOAD
+};
+
+static int update_split_aad(EVP_CIPHER_CTX *ctx, const uint8_t *aad, int aadlen,
+    enum empty_call empty)
+{
+    uint8_t scratch[EVP_MAX_BLOCK_LENGTH];
+    int len;
+
+    return TEST_true(EVP_CipherUpdate(ctx, NULL, &len, aad, 1))
+        && (empty == NO_EMPTY_CALL
+            || TEST_int_eq(EVP_Cipher(ctx, empty == EMPTY_AAD ? NULL : scratch, aad, 0), 0))
+        && TEST_true(EVP_CipherUpdate(ctx, NULL, &len, aad + 1, aadlen - 1));
+}
+
+/* Change only the empty call between two nonempty AAD fragments. */
+static int test_aead_split_aad(const AEAD_DATA *info, int empty_message,
+    int test_empty_payload)
+{
+    static const uint8_t key[EVP_MAX_KEY_LENGTH] = { 1 };
+    static const uint8_t iv[EVP_MAX_IV_LENGTH] = { 2 };
+    static const uint8_t msg[] = "authenticated payload";
+    uint8_t aad[] = "two fragments of associated data";
+    uint8_t ciphertext[sizeof(msg)], out[sizeof(msg) + EVP_MAX_BLOCK_LENGTH];
+    uint8_t reference_tag[EVPTEST_TAG_LEN_MAX], tag[sizeof(reference_tag)];
+    EVP_CIPHER_CTX *ctx = NULL;
+    enum empty_call empty, last = test_empty_payload ? EMPTY_PAYLOAD : EMPTY_AAD;
+    int msglen = empty_message ? 0 : (int)sizeof(msg) - 1;
+    int wrong_aad, len, finlen, ret = 0;
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        return 0;
+
+    for (empty = NO_EMPTY_CALL; empty <= last; empty++) {
+        if (!TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+            || !update_split_aad(ctx, aad, sizeof(aad) - 1, empty)
+            || !TEST_true(EVP_EncryptUpdate(ctx, out, &len, msg, msglen))
+            || !TEST_int_eq(len, msglen)
+            || !TEST_true(EVP_EncryptFinal_ex(ctx, out + len, &finlen))
+            || !TEST_int_eq(finlen, 0)
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                                info->taglen, tag),
+                0))
+            goto end;
+        if (empty == NO_EMPTY_CALL) {
+            memcpy(ciphertext, out, msglen);
+            memcpy(reference_tag, tag, info->taglen);
+        } else if (!TEST_mem_eq(out, msglen, ciphertext, msglen)
+            || !TEST_mem_eq(tag, info->taglen, reference_tag, info->taglen)) {
+            goto end;
+        }
+    }
+
+    for (wrong_aad = 0; wrong_aad <= 1; wrong_aad++) {
+        if (wrong_aad)
+            aad[1] ^= 1;
+        if (!TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                info->taglen, reference_tag),
+                0)
+            || !update_split_aad(ctx, aad, sizeof(aad) - 1, last)
+            || !TEST_true(EVP_DecryptUpdate(ctx, out, &len, ciphertext, msglen))
+            || !TEST_int_eq(len, msglen)
+            || !TEST_int_eq(EVP_DecryptFinal_ex(ctx, out + len, &finlen), !wrong_aad))
+            goto end;
+        if (!wrong_aad
+            && (!TEST_int_eq(finlen, 0) || !TEST_mem_eq(out, msglen, msg, msglen)))
+            goto end;
+    }
+    ERR_clear_error();
+    ret = 1;
+end:
+    if (!ret)
+        TEST_info("%s: split AAD, %d payload bytes", info->name, msglen);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+/* Empty TLS plaintext still needs a tag, and GCM also needs an explicit IV. */
+static int test_aead_tls_empty_record(const EVP_CIPHER *cipher)
+{
+    static const uint8_t key[EVP_MAX_KEY_LENGTH] = { 1 };
+    static const uint8_t iv[EVP_GCM_TLS_FIXED_IV_LEN
+        + EVP_GCM_TLS_EXPLICIT_IV_LEN]
+        = { 2 };
+    static const struct {
+        int enc;
+        int empty;
+        int badtag;
+    } tests[] = {
+        { 1, 0, 0 }, /* Generate a valid empty-plaintext record first. */
+        { 0, 0, 0 }, /* Verify its tag. */
+        { 0, 0, 1 }, /* Reject a corrupted tag. */
+        { 1, 1, 0 }, /* Reject zero record bytes on encrypt. */
+        { 0, 1, 0 } /* Reject zero record bytes on decrypt. */
+    };
+    uint8_t record[EVP_GCM_TLS_EXPLICIT_IV_LEN + EVP_GCM_TLS_TAG_LEN] = { 0 };
+    uint8_t buf[sizeof(record)];
+    uint8_t aad[EVP_AEAD_TLS1_AAD_LEN] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 23, 3, 3, 0, 0
+    };
+    const OSSL_PARAM *params;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int gcm = EVP_CIPHER_get_mode(cipher) == EVP_CIPH_GCM_MODE;
+    int explicit_ivlen = gcm ? EVP_GCM_TLS_EXPLICIT_IV_LEN : 0;
+    int taglen = gcm ? EVP_GCM_TLS_TAG_LEN : EVP_CHACHAPOLY_TLS_TAG_LEN;
+    int recordlen = explicit_ivlen + taglen;
+    size_t i;
+    int ret = 0;
+
+    params = EVP_CIPHER_settable_ctx_params(cipher);
+    if (OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_AEAD_TLS1_AAD) == NULL
+        || OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_AEAD_TLS1_IV_FIXED) == NULL)
+        return 1;
+    if (!TEST_int_eq(EVP_CIPHER_get_iv_length(cipher), sizeof(iv)))
+        goto end;
+
+    for (i = 0; i < OSSL_NELEM(tests); i++) {
+        /* ChaCha20-Poly1305 returns the plaintext length on TLS decryption. */
+        int expected = gcm || tests[i].enc ? recordlen : 0;
+
+        if (tests[i].empty || tests[i].badtag)
+            expected = -1;
+        aad[sizeof(aad) - 1] = explicit_ivlen + (tests[i].enc ? 0 : taglen);
+        memcpy(buf, record, recordlen);
+        if (tests[i].badtag)
+            buf[recordlen - 1] ^= 1;
+
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_CipherInit_ex2(ctx, cipher, key, iv,
+                tests[i].enc, NULL))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IV_FIXED,
+                                gcm ? -1 : (int)sizeof(iv), (void *)iv),
+                0)
+            || !TEST_int_eq(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_TLS1_AAD,
+                                sizeof(aad), aad),
+                taglen)
+            || !TEST_int_eq(EVP_Cipher(ctx, buf, buf, tests[i].empty ? 0 : recordlen),
+                expected)) {
+            TEST_info("cipher=%s TLS case=%zu", EVP_CIPHER_get0_name(cipher), i);
+            goto end;
+        }
+        if (tests[i].enc && !tests[i].empty)
+            memcpy(record, buf, recordlen);
+        ERR_clear_error();
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = NULL;
+    }
+    ret = 1;
+end:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+/* OCB needs an IV in both directions, and GCM needs one on decryption. */
+static int test_aead_empty_input_state(const AEAD_DATA *info)
+{
+    static const uint8_t key[EVP_MAX_KEY_LENGTH] = { 1 };
+    static const uint8_t iv[EVP_MAX_IV_LENGTH] = { 2 };
+    uint8_t in = 0, out[EVP_MAX_BLOCK_LENGTH];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int enc, missing_iv;
+
+    for (enc = 0; enc <= 1; enc++) {
+        for (missing_iv = 0; missing_iv <= 1; missing_iv++) {
+            if (missing_iv && info->mode != EVP_CIPH_OCB_MODE
+                && (info->mode != EVP_CIPH_GCM_MODE || enc))
+                continue;
+            if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+                || !TEST_true(EVP_CipherInit_ex2(ctx, info->ciph,
+                    missing_iv ? key : NULL, missing_iv ? NULL : iv, enc, NULL))
+                || !TEST_int_eq(EVP_Cipher(ctx, out, &in, 0), -1)) {
+                TEST_info("%s: enc=%d, missing %s", info->name, enc,
+                    missing_iv ? "IV" : "key");
+                EVP_CIPHER_CTX_free(ctx);
+                return 0;
+            }
+            ERR_clear_error();
+            EVP_CIPHER_CTX_free(ctx);
+        }
+    }
+    return 1;
+}
+
+static int test_evp_aead_empty_cipher(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    int test_empty_payload;
+
+    if (info->ciph == NULL)
+        return TEST_skip("%s is not provided", info->name);
+    if (info->mode == EVP_CIPH_OCB_MODE)
+        return test_aead_empty_input_state(info);
+    if (info->mode != EVP_CIPH_GCM_MODE
+        && !EVP_CIPHER_is_a(info->ciph, "ChaCha20-Poly1305"))
+        return TEST_skip("%s: split payload test covers GCM and ChaCha20-Poly1305", info->name);
+
+    /* Older FIPS GCMs still pad the AAD when given an empty payload. */
+    test_empty_payload = info->mode != EVP_CIPH_GCM_MODE
+        || strcmp(OSSL_PROVIDER_get0_name(EVP_CIPHER_get0_provider(info->ciph)), "fips") != 0
+        || fips_provider_version_ge(testctx, 4, 2, 0);
+    if (!test_empty_payload)
+        TEST_info("%s: skipping the empty payload between AAD fragments with this FIPS module",
+            info->name);
+    return test_aead_split_aad(info, 1, test_empty_payload)
+        && test_aead_split_aad(info, 0, test_empty_payload)
+        && test_aead_tls_empty_record(info->ciph)
+        && test_aead_empty_input_state(info);
 }
 
 /*
@@ -603,6 +835,8 @@ static int test_evp_aead_late_aad(int idx)
     OSSL_PARAM params[2], *dec_params = NULL;
 
     int i = 0, len = 0, testresult = 0;
+    int check_empty_aad = info->mode == EVP_CIPH_GCM_MODE
+        || EVP_CIPHER_is_a(info->ciph, "ChaCha20-Poly1305");
 
     if (info->mode == EVP_CIPH_CCM_MODE /* fails at first AAD */
         || info->mode == EVP_CIPH_OCB_MODE) /* accepts late AAD */
@@ -693,6 +927,14 @@ static int test_evp_aead_late_aad(int idx)
         goto err;
     }
 
+    /* An empty AAD call after real payload still has to pass the ordering check. */
+    if (check_empty_aad
+        && (!TEST_true(EVP_EncryptInit_ex2(ctx_c_enc, info->ciph, key, iv, NULL))
+            || !TEST_int_ge(EVP_Cipher(ctx_c_enc, out, msg, sizeof(msg)), 0)
+            || !TEST_int_lt(EVP_Cipher(ctx_c_enc, NULL, aad, 0), 0)
+            || !TEST_err_r(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER)))
+        goto err;
+
     testresult = 1;
 err:
     EVP_CIPHER_CTX_free(ctx_tag);
@@ -756,7 +998,8 @@ static int test_evp_aead_finished_ctx(int idx)
     }
 
     /* the finished encrypt context must reject another Update */
-    if (!TEST_false(EVP_EncryptUpdate(ctx_enc, pt, &len, msg, sizeof(msg)))) {
+    if ((info->mode == EVP_CIPH_GCM_MODE && !TEST_int_lt(EVP_Cipher(ctx_enc, pt, msg, 0), 0))
+        || !TEST_false(EVP_EncryptUpdate(ctx_enc, pt, &len, msg, sizeof(msg)))) {
         TEST_info("%s: encrypt Update after Final", info->name);
         goto err;
     }
@@ -776,7 +1019,8 @@ static int test_evp_aead_finished_ctx(int idx)
     }
 
     /* the finished decrypt context must reject another Update */
-    if (!TEST_false(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)))) {
+    if ((info->mode == EVP_CIPH_GCM_MODE && !TEST_int_lt(EVP_Cipher(ctx_dec, pt, ct, 0), 0))
+        || !TEST_false(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)))) {
         TEST_info("%s: decrypt Update after Final", info->name);
         goto err;
     }
@@ -2341,17 +2585,38 @@ static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
 
 int setup_tests(void)
 {
+    const char *provider, *propq = NULL;
     size_t i = 0;
 
-    if (setup_aead_list() == 0)
+    if (!test_skip_common_options() || test_get_argument_count() > 2)
         return 0;
+    if ((provider = test_get_argument(0)) != NULL) {
+        if (strcmp(provider, "default") == 0)
+            propq = "provider=default";
+        else if (strcmp(provider, "fips") == 0)
+            propq = "provider=fips";
+        else
+            return 0;
+        if (!test_get_libctx(&testctx, &nullprov, test_get_argument(1),
+                &testprov, provider))
+            goto err;
+    }
+    if (!setup_aead_list(propq))
+        goto err;
 
     /* resolve aead_list before registering, tests run in arbitrary order */
     for (i = 0; i < OSSL_NELEM(aead_list); i++) {
-        if (test_evp_aead_params((int)i) == 0)
+        if (aead_list[i].ciph != NULL && test_evp_aead_params((int)i) == 0) {
             TEST_info("%s: unresolved, tests will fail", aead_list[i].name);
+            if (testprov != NULL)
+                goto err;
+        }
     }
 
+    if (testprov != NULL) {
+        ADD_ALL_TESTS(test_evp_aead_empty_cipher, OSSL_NELEM(aead_list));
+        return 1;
+    }
     ADD_TEST(test_evp_aead_provided);
     ADD_ALL_TESTS(test_evp_aead_params, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_zerolen, OSSL_NELEM(aead_list));
@@ -2370,6 +2635,7 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+    ADD_ALL_TESTS(test_evp_aead_empty_cipher, OSSL_NELEM(aead_list));
 #if !defined(OPENSSL_NO_MULTIBLOCK)
     ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
         OSSL_NELEM(multiblock_ciphers));
@@ -2377,9 +2643,17 @@ int setup_tests(void)
         OSSL_NELEM(multiblock_ciphers));
 #endif
     return 1;
+err:
+    cleanup_tests();
+    return 0;
 }
 
 void cleanup_tests(void)
 {
     cleanup_aead_list();
+    OSSL_PROVIDER_unload(testprov);
+    OSSL_PROVIDER_unload(nullprov);
+    OSSL_LIB_CTX_free(testctx);
 }
+
+OPT_TEST_DECLARE_USAGE("[default|fips [configfile]]")
