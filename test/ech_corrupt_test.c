@@ -1751,6 +1751,219 @@ end:
     return testresult;
 }
 
+/*
+ * For the retry_configs syntax tests, the server has two ECHConfigs for
+ * retry: bin_echconfig, with no extensions, and one with two extensions,
+ * made from it in setup_tests(). We edit those retry_configs in the received
+ * EncryptedExtensions, keeping all lengths.
+ */
+static OSSL_ECHSTORE *es_retry = NULL;
+
+#define RETRY_NONE 0 /* no edit, good */
+#define RETRY_TRAILING 1 /* a trailing octet in contents, bad */
+#define RETRY_DUP_EXT 2 /* the same extension type twice, bad */
+#define RETRY_AFTER_LIST 3 /* octets after the ECHConfigList, bad */
+#define RETRY_UNKNOWN_VERSION 4 /* as RETRY_TRAILING but version, good */
+#define RETRY_UNKNOWN_KEM 5 /* a KEM we don't know, good */
+#define RETRY_MANDATORY_EXT 6 /* a mandatory extension we don't know, good */
+
+static const struct {
+    int edit;
+    int good;
+} retry_tests[] = {
+    { RETRY_NONE, 1 },
+    { RETRY_TRAILING, 0 },
+    { RETRY_DUP_EXT, 0 },
+    { RETRY_AFTER_LIST, 0 },
+    { RETRY_UNKNOWN_VERSION, 1 },
+    { RETRY_UNKNOWN_KEM, 1 },
+    { RETRY_MANDATORY_EXT, 1 },
+};
+
+static int retry_edit = RETRY_NONE;
+
+/* make es_retry, as described above */
+static int make_es_retry(void)
+{
+    static const unsigned char exts[] = {
+        0x12, 0x34, 0x00, 0x00, 0x12, 0x35, 0x00, 0x00
+    };
+    unsigned char bin[sizeof(bin_echconfig) + sizeof(exts)];
+    unsigned char b64[2 * sizeof(bin)];
+    size_t keylen = strstr(pem_kp1, "-----BEGIN ECHCONFIG") - pem_kp1;
+    BIO *in = NULL;
+    int rv = 0;
+
+    /* bin_echconfig with the extensions added and lengths fixed up */
+    memcpy(bin, bin_echconfig, bin_echconfiglen);
+    memcpy(bin + bin_echconfiglen, exts, sizeof(exts));
+    bin[1] += sizeof(exts); /* ECHConfigList length */
+    bin[5] += sizeof(exts); /* ECHConfig length */
+    bin[bin_echconfiglen - 1] = sizeof(exts); /* extensions length */
+    if (!TEST_ptr(es_retry = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_write(in, pem_kp1, (int)strlen(pem_kp1)), 0)
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es_retry, in, OSSL_ECH_FOR_RETRY)))
+        goto end;
+    BIO_free_all(in);
+    if (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(EVP_EncodeBlock(b64, bin, sizeof(bin)), 0)
+        || !TEST_int_gt(BIO_write(in, pem_kp1, (int)keylen), 0)
+        || !TEST_int_gt(BIO_puts(in, "-----BEGIN ECHCONFIG-----\n"), 0)
+        || !TEST_int_gt(BIO_puts(in, (char *)b64), 0)
+        || !TEST_int_gt(BIO_puts(in, "\n-----END ECHCONFIG-----\n"), 0)
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es_retry, in, OSSL_ECH_FOR_RETRY)))
+        goto end;
+    rv = 1;
+end:
+    BIO_free_all(in);
+    return rv;
+}
+
+static void ee_retry_configs_edit(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    unsigned char *msg = (unsigned char *)buf, *ext, *cfg, *last = NULL;
+    unsigned char *name;
+    size_t extlen, lastlen = 0, listlen;
+    unsigned int u;
+    PACKET pkt, list, contents, exts;
+
+    if (write_p == 1 && content_type == SSL3_RT_ALERT && msglen == 2) {
+        ee_alert_sent = msg[1];
+        return;
+    }
+    if (write_p != 0 || content_type != SSL3_RT_HANDSHAKE
+        || (ext = ee_find_ext(msg, msglen, TLSEXT_TYPE_ech)) == NULL)
+        return;
+    extlen = (ext[2] << 8) | ext[3];
+    if (!PACKET_buf_init(&pkt, ext + 4, extlen)
+        || !PACKET_get_length_prefixed_2(&pkt, &list))
+        return;
+    while (PACKET_remaining(&list) > 0) {
+        cfg = (unsigned char *)PACKET_data(&list);
+        if (!PACKET_forward(&list, 2)
+            || !PACKET_get_length_prefixed_2(&list, &contents)
+            || !PACKET_forward(&contents, 1) /* config_id */
+            || !PACKET_get_net_2(&contents, &u) /* kem_id */
+            || !PACKET_get_length_prefixed_2(&contents, &pkt) /* public_key */
+            || !PACKET_get_length_prefixed_2(&contents, &pkt) /* suites */
+            || !PACKET_forward(&contents, 1) /* maximum_name_length */
+            || !PACKET_get_length_prefixed_1(&contents, &pkt) /* name */
+            || !PACKET_get_length_prefixed_2(&contents, &exts))
+            return;
+        name = (unsigned char *)PACKET_data(&pkt);
+        if (PACKET_remaining(&exts) == 0) {
+            /* the ECHConfig with no extensions */
+            if (retry_edit == RETRY_TRAILING
+                || retry_edit == RETRY_UNKNOWN_VERSION) {
+                /* shorten public_name, then 0 extensions and 1 octet left */
+                name[-1]--;
+                name[name[-1]] = 0x00;
+            }
+            if (retry_edit == RETRY_UNKNOWN_VERSION)
+                cfg[1]++;
+            if (retry_edit == RETRY_UNKNOWN_KEM) {
+                cfg[5] = 0x99;
+                cfg[6] = 0x99;
+            }
+        } else {
+            /* the ECHConfig with two extensions, give the 2nd a new type */
+            unsigned char *ext2 = (unsigned char *)PACKET_data(&exts) + 4;
+
+            if (retry_edit == RETRY_DUP_EXT) {
+                ext2[0] = ext2[-4];
+                ext2[1] = ext2[-3];
+            }
+            if (retry_edit == RETRY_MANDATORY_EXT) {
+                ext2[0] = 0xfa;
+                ext2[1] = 0x00;
+            }
+        }
+        last = cfg;
+        lastlen = PACKET_data(&list) - cfg;
+    }
+    if (retry_edit == RETRY_AFTER_LIST && last != NULL) {
+        /* the last ECHConfig is now after the list */
+        listlen = ((ext[4] << 8) | ext[5]) - lastlen;
+        ext[4] = (listlen >> 8) & 0xff;
+        ext[5] = listlen & 0xff;
+    }
+    ee_ext_edited++;
+}
+
+/*
+ * The client MUST check retry_configs in EncryptedExtensions syntactically
+ * and abort with a "decode_error" alert if they are not valid, both after
+ * ECH was rejected (RFC 9849, section 6.1.6) and after GREASE (section
+ * 6.2.1). ECHConfigs that are syntactically valid but that we can't use are
+ * not errors (section 4).
+ * The iterations go over retry_tests, first with a real ECH attempt that is
+ * rejected, then with GREASE, then with GREASE and a HelloRetryRequest.
+ */
+static int ech_retry_configs_syntax_test(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    int n = (int)OSSL_NELEM(retry_tests), grease = idx >= n, hrr = idx >= 2 * n;
+    int good = retry_tests[idx % n].good, testresult = 0, clientstatus;
+    char *cinner = NULL, *couter = NULL;
+
+    retry_edit = retry_tests[idx % n].edit;
+    ee_ext_edited = 0;
+    ee_alert_sent = -1;
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es_retry))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
+            NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(client, "foo.example.com")))
+        goto end;
+    if (hrr && !TEST_true(SSL_set1_groups_list(server, "P-384")))
+        goto end;
+    if (grease) {
+        if (!TEST_true(SSL_set_options(client, SSL_OP_ECH_GREASE)))
+            goto end;
+    } else {
+        /* a real ECHConfig the server doesn't have */
+        if (!TEST_true(SSL_set1_ech_config_list(client,
+                (unsigned char *)ec_kp2, ec_kp2len)))
+            goto end;
+    }
+    SSL_set_msg_callback(client, ee_retry_configs_edit);
+    if (good && grease) {
+        if (!TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE))
+            || !TEST_int_eq(ee_alert_sent, -1))
+            goto end;
+    } else {
+        int exp_alert = good ? SSL_AD_ECH_REQUIRED : SSL_AD_DECODE_ERROR;
+
+        if (!TEST_false(create_ssl_connection(server, client, SSL_ERROR_SSL))
+            || !TEST_int_eq(ee_alert_sent, exp_alert))
+            goto end;
+    }
+    if (!TEST_int_eq(ee_ext_edited, 1))
+        goto end;
+    if (good && grease) {
+        /* override cert verification */
+        SSL_set_verify_result(client, X509_V_OK);
+        clientstatus = SSL_ech_get1_status(client, &cinner, &couter);
+        if (!TEST_int_eq(clientstatus, SSL_ECH_STATUS_GREASE_ECH))
+            goto end;
+    }
+    testresult = 1;
+end:
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 typedef enum OPTION_choice {
     OPT_ERR = -1,
     OPT_EOF = 0,
@@ -2008,6 +2221,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ch_corrupt, OSSL_NELEM(test_inners));
     ADD_ALL_TESTS(test_sh_corrupt, OSSL_NELEM(test_shs));
     ADD_ALL_TESTS(ech_ee_after_accept_test, 2);
+    if (!make_es_retry())
+        goto err;
+    ADD_ALL_TESTS(ech_retry_configs_syntax_test, 3 * OSSL_NELEM(retry_tests));
     ADD_ALL_TESTS(test_ech_corrupt, OSSL_NELEM(test_echs));
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     ADD_ALL_TESTS(ech_retry_config_test, 2);
@@ -2034,4 +2250,5 @@ void cleanup_tests(void)
     OPENSSL_free(privkey);
     OPENSSL_free(hpke_info);
     OSSL_ECHSTORE_free(es);
+    OSSL_ECHSTORE_free(es_retry);
 }

@@ -2968,6 +2968,83 @@ err:
     return EXT_RETURN_FAIL;
 }
 
+/*
+ * Check that |exts|, the extensions of an ECHConfigContents, frame and have
+ * no type twice (RFC 9849, section 4.2). |seen| is a bitmap of all 2^16
+ * types, which is clear on entry and is left clear on success.
+ */
+static int ech_config_exts_syntax_ok(const PACKET *exts, unsigned char *seen)
+{
+    PACKET walk = *exts, ext;
+    unsigned int type;
+
+    while (PACKET_remaining(&walk) > 0) {
+        if (!PACKET_get_net_2(&walk, &type)
+            || !PACKET_get_length_prefixed_2(&walk, &ext)
+            || (seen[type / 8] & (1 << (type % 8))) != 0)
+            return 0;
+        seen[type / 8] |= 1 << (type % 8);
+    }
+    walk = *exts;
+    while (PACKET_get_net_2(&walk, &type)
+        && PACKET_get_length_prefixed_2(&walk, &ext))
+        seen[type / 8] &= ~(1 << (type % 8));
+    return 1;
+}
+
+/*
+ * Check that |list|, the contents of an ECHConfigList, is syntactically
+ * valid (RFC 9849, section 4): it isn't empty and each ECHConfig in it
+ * frames. An ECHConfig of our version must also parse as an
+ * ECHConfigContents that ends with its extensions. Whether we could use an
+ * ECHConfig (KEM, suites, mandatory extensions) isn't checked here, as those
+ * we can't use are to be ignored, not refused.
+ * Returns 1 if the list is good, 0 if not and -1 on internal error.
+ */
+static int ech_retry_configs_syntax_ok(const PACKET *list)
+{
+    PACKET l = *list, contents, pub, suites, name, exts;
+    unsigned int version, u;
+    unsigned char *seen = NULL;
+    int rv = 0;
+
+    if (PACKET_remaining(&l) == 0)
+        return 0;
+    while (PACKET_remaining(&l) > 0) {
+        if (!PACKET_get_net_2(&l, &version)
+            || !PACKET_get_length_prefixed_2(&l, &contents))
+            goto end;
+        if (version != OSSL_ECH_RFC9849_VERSION)
+            continue;
+        if (!PACKET_get_1(&contents, &u) /* config_id */
+            || !PACKET_get_net_2(&contents, &u) /* kem_id */
+            || !PACKET_get_length_prefixed_2(&contents, &pub)
+            || PACKET_remaining(&pub) == 0
+            || !PACKET_get_length_prefixed_2(&contents, &suites)
+            || PACKET_remaining(&suites) < 4
+            || PACKET_remaining(&suites) % 4 != 0
+            || !PACKET_get_1(&contents, &u) /* maximum_name_length */
+            || !PACKET_get_length_prefixed_1(&contents, &name)
+            || PACKET_remaining(&name) == 0
+            || !PACKET_get_length_prefixed_2(&contents, &exts)
+            || PACKET_remaining(&contents) != 0)
+            goto end;
+        if (PACKET_remaining(&exts) == 0)
+            continue;
+        if (seen == NULL
+            && (seen = OPENSSL_zalloc((0xffff + 1) / 8)) == NULL) {
+            rv = -1;
+            goto end;
+        }
+        if (!ech_config_exts_syntax_ok(&exts, seen))
+            goto end;
+    }
+    rv = 1;
+end:
+    OPENSSL_free(seen);
+    return rv;
+}
+
 /* if the server thinks we GREASE'd then we may get an ECHConfigList */
 int tls_parse_stoc_ech(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     X509 *x, size_t chainidx)
@@ -3000,8 +3077,23 @@ int tls_parse_stoc_ech(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         return 0;
     }
     /* otherwise we expect retry-configs */
-    if (!PACKET_get_length_prefixed_2(pkt, &rcfgs_pkt)) {
+    if (!PACKET_get_length_prefixed_2(pkt, &rcfgs_pkt)
+        || PACKET_remaining(pkt) != 0) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
+        return 0;
+    }
+    /*
+     * which we check syntactically, after an ECH rejection and after GREASE
+     * alike (RFC 9849, sections 6.1.6 and 6.2.1)
+     */
+    switch (ech_retry_configs_syntax_ok(&rcfgs_pkt)) {
+    case 1:
+        break;
+    case 0:
+        SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_ECH_DECODE_ERROR);
+        return 0;
+    default:
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return 0;
     }
     rval = PACKET_data(&rcfgs_pkt);
