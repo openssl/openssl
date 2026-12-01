@@ -48,7 +48,7 @@ jobs:
   Fuzzing:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.event_name != 'schedule' || github.repository == 'openssl/openssl') &&
+      (github.event_name != 'schedule' || github.repository_owner == 'openssl') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest

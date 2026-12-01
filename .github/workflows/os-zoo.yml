@@ -50,7 +50,7 @@ jobs:
   alpine:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -93,7 +93,7 @@ jobs:
   linux:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -157,7 +157,7 @@ jobs:
   macos:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -188,7 +188,7 @@ jobs:
   windows:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -246,6 +246,7 @@ jobs:
   linux-arm64:
     needs: [validate-dispatch-inputs]
     if: >-
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-24.04-arm
@@ -268,6 +269,7 @@ jobs:
   linux-x86:
     needs: [validate-dispatch-inputs]
     if: >-
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest
@@ -315,7 +317,7 @@ jobs:
     needs: [validate-dispatch-inputs]
     if: >-
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr == '')) &&
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: linux-ppc64le
@@ -341,7 +343,7 @@ jobs:
     needs: [validate-dispatch-inputs]
     if: >-
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr == '')) &&
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: linux-s390x
@@ -367,7 +369,7 @@ jobs:
     needs: [validate-dispatch-inputs]
     if: >-
       (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.pr == '')) &&
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: linux-riscv64
@@ -392,7 +394,7 @@ jobs:
   freebsd-x86_64:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest

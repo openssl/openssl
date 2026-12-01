@@ -46,7 +46,7 @@ jobs:
   test:
     needs: [validate-dispatch-inputs]
     if: >-
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-22.04
@@ -100,7 +100,7 @@ jobs:
     needs: [validate-dispatch-inputs]
     if: >-
       inputs.pr == '' &&
-      (github.repository == 'openssl/openssl') &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     name: "openssh interop ${{ matrix.branch.openssl }}"
