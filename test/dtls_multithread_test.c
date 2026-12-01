@@ -1350,6 +1350,379 @@ err:
     return testresult;
 }
 
+#define NOTIFIER_DEADLINE_WATCHDOG_SEC 10
+
+struct notifier_deadline_args {
+    SSL *conn_a;
+    SSL *conn_b;
+    CRYPTO_THREAD *thread_a;
+    CRYPTO_THREAD *thread_b;
+    CRYPTO_MUTEX *mutex;
+    CRYPTO_CONDVAR *cv;
+    CRYPTO_THREAD_ID tid_a;
+    CRYPTO_THREAD_ID tid_b;
+    int have_tid_a;
+    int have_tid_b;
+    int b_parked;
+    int release_b;
+    int a_parked;
+    int release_a;
+    int a_phase;
+    int barrier_timeout;
+    int a1_returned_before_b_released;
+    int a2_entered_before_b_released;
+    int a2_descriptor_queries;
+    int a1_ret, a2_ret, b_ret;
+    size_t a1_count, a2_count, b_count;
+    uint64_t a2_revents, b_revents;
+};
+
+/* Caller holds ta->mutex. Returns 0 if the watchdog expired. */
+static int notifier_deadline_wait(struct notifier_deadline_args *ta,
+    int *predicate)
+{
+    OSSL_TIME deadline = ossl_time_add(ossl_time_now(),
+        ossl_seconds2time(NOTIFIER_DEADLINE_WATCHDOG_SEC));
+
+    while (!*predicate && ossl_time_compare(ossl_time_now(), deadline) < 0)
+        ossl_crypto_condvar_wait_timeout(ta->cv, ta->mutex, deadline);
+
+    return *predicate;
+}
+
+/*
+ * Runs after a polling thread has registered on the listener and is about to
+ * hand the listener's socket to the OS poll. Parks thread B there for the
+ * whole test, and thread A during its first poll, so that both registrations
+ * are held while the notifier is signalled.
+ */
+static long notifier_deadline_ctrl_cb(BIO *bio, int oper, const char *argp,
+    size_t len, int cmd, long argl, int ret, size_t *processed)
+{
+    struct notifier_deadline_args *ta = (void *)BIO_get_callback_arg(bio);
+    CRYPTO_THREAD_ID self = CRYPTO_THREAD_get_current_id();
+
+    if (ta == NULL || oper != (BIO_CB_CTRL | BIO_CB_RETURN)
+        || cmd != BIO_CTRL_GET_RPOLL_DESCRIPTOR || ret <= 0)
+        return ret;
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    if (ta->have_tid_b && CRYPTO_THREAD_compare_id(self, ta->tid_b)
+        && !ta->b_parked) {
+        ta->b_parked = 1;
+        ossl_crypto_condvar_broadcast(ta->cv);
+        if (!notifier_deadline_wait(ta, &ta->release_b))
+            ta->barrier_timeout = 1;
+    } else if (ta->have_tid_a && CRYPTO_THREAD_compare_id(self, ta->tid_a)) {
+        if (ta->a_phase == 1 && !ta->a_parked) {
+            ta->a_parked = 1;
+            ossl_crypto_condvar_broadcast(ta->cv);
+            if (!notifier_deadline_wait(ta, &ta->release_a))
+                ta->barrier_timeout = 1;
+        } else if (ta->a_phase == 2) {
+            /*
+             * Each translation of thread A's second poll queries the
+             * descriptor once. A second query means the poll woke on a
+             * notifier that had not been cleared.
+             */
+            if (!ta->release_b)
+                ta->a2_entered_before_b_released = 1;
+            ta->a2_descriptor_queries++;
+            ossl_crypto_condvar_broadcast(ta->cv);
+        }
+    }
+    ossl_crypto_mutex_unlock(ta->mutex);
+
+    return ret;
+}
+
+static unsigned int notifier_deadline_thread_b(void *arg)
+{
+    struct notifier_deadline_args *ta = arg;
+    SSL_POLL_ITEM item;
+    struct timeval timeout = { NOTIFIER_DEADLINE_WATCHDOG_SEC, 0 };
+    size_t count = 0;
+    int ret;
+
+    memset(&item, 0, sizeof(item));
+    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    item.desc.value.ssl = ta->conn_b;
+    item.events = SSL_POLL_EVENT_R;
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    ta->tid_b = CRYPTO_THREAD_get_current_id();
+    ta->have_tid_b = 1;
+    ossl_crypto_mutex_unlock(ta->mutex);
+
+    ret = SSL_poll(&item, 1, sizeof(item), &timeout,
+        SSL_POLL_FLAG_NO_HANDLE_EVENTS, &count);
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    ta->b_ret = ret;
+    ta->b_count = count;
+    ta->b_revents = item.revents;
+    ossl_crypto_mutex_unlock(ta->mutex);
+    return 0;
+}
+
+static unsigned int notifier_deadline_thread_a(void *arg)
+{
+    struct notifier_deadline_args *ta = arg;
+    SSL_POLL_ITEM item;
+    struct timeval short_timeout = { 0, 50000 };
+    struct timeval timeout = { NOTIFIER_DEADLINE_WATCHDOG_SEC, 0 };
+    size_t count = 0;
+    int ret;
+
+    memset(&item, 0, sizeof(item));
+    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    item.desc.value.ssl = ta->conn_a;
+    item.events = SSL_POLL_EVENT_R;
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    ta->tid_a = CRYPTO_THREAD_get_current_id();
+    ta->have_tid_a = 1;
+    ta->a_phase = 1;
+    ossl_crypto_mutex_unlock(ta->mutex);
+
+    /* Times out while the notifier is signalled and B holds a registration. */
+    ret = SSL_poll(&item, 1, sizeof(item), &short_timeout,
+        SSL_POLL_FLAG_NO_HANDLE_EVENTS, &count);
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    ta->a1_ret = ret;
+    ta->a1_count = count;
+    ta->a1_returned_before_b_released = !ta->release_b;
+    ta->a_phase = 2;
+    ossl_crypto_mutex_unlock(ta->mutex);
+
+    /* Event loop re-entry: no data for conn_a until B has been released. */
+    count = 0;
+    item.revents = 0;
+    ret = SSL_poll(&item, 1, sizeof(item), &timeout,
+        SSL_POLL_FLAG_NO_HANDLE_EVENTS, &count);
+
+    ossl_crypto_mutex_lock(ta->mutex);
+    ta->a2_ret = ret;
+    ta->a2_count = count;
+    ta->a2_revents = item.revents;
+    ossl_crypto_mutex_unlock(ta->mutex);
+    return 0;
+}
+
+/* Send msg on client and read it back from conn, which drives the demux. */
+static int notifier_deadline_exchange(SSL *client, SSL *conn, const char *msg)
+{
+    unsigned char buf[16];
+    size_t len = strlen(msg), n = 0;
+    OSSL_TIME deadline = ossl_time_add(ossl_time_now(),
+        ossl_seconds2time(NOTIFIER_DEADLINE_WATCHDOG_SEC));
+
+    if (!TEST_true(SSL_write_ex(client, msg, len, &n))
+        || !TEST_size_t_eq(n, len))
+        return 0;
+
+    while (ossl_time_compare(ossl_time_now(), deadline) < 0) {
+        if (SSL_read_ex(conn, buf, sizeof(buf), &n))
+            return TEST_size_t_eq(n, len);
+        OSSL_sleep(1);
+    }
+
+    TEST_error("timed out reading %s", msg);
+    return 0;
+}
+
+/*
+ * A poll whose own timeout has expired must still wait for the notifier cycle
+ * it observed when it released its registration. Otherwise it returns while
+ * the notifier is still signalled, and an immediate next SSL_poll() wakes on
+ * the stale signal and translates again before any real event.
+ *
+ * Thread B holds a listener registration throughout. Thread A polls with a
+ * short timeout, the notifier is signalled by unrelated traffic, and A's
+ * timeout expires before it releases its registration.
+ */
+static int test_dtls_poll_notifier_deadline(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL;
+    SSL *clients[NUM_CLIENTS] = { NULL };
+    SSL *server_conns[NUM_CLIENTS] = { NULL };
+    BIO_ADDR *server_addr = NULL;
+    BIO *rbio = NULL;
+    struct notifier_deadline_args ta = { 0 };
+    struct timeval timer_left;
+    size_t written;
+    int server_fd = -1;
+    int client_fds[NUM_CLIENTS] = { -1, -1, -1 };
+    int is_infinite = 0;
+    int i, ready, testresult = 0;
+#ifndef OPENSSL_NO_DTLS1_3
+    int version = DTLS1_3_VERSION;
+#else
+    int version = DTLS1_2_VERSION;
+#endif
+
+    if (!TEST_ptr(ta.mutex = ossl_crypto_mutex_new())
+        || !TEST_ptr(ta.cv = ossl_crypto_condvar_new()))
+        goto end;
+
+    /* Without tickets the idle connections have no timer to wake the poll. */
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(create_listener_ex(sctx, SSL_LISTENER_FLAG_NO_VALIDATE,
+            &listener, &server_addr, &server_fd))
+        || !TEST_true(SSL_set_blocking_mode(listener, 0)))
+        goto end;
+
+    for (i = 0; i < NUM_CLIENTS; i++) {
+        if (!TEST_true(create_client(cctx, server_addr, &clients[i],
+                &client_fds[i]))
+            || !TEST_true(do_handshake(clients[i], listener, &server_conns[i]))
+            || !TEST_true(SSL_set_blocking_mode(server_conns[i], 0))
+            || !TEST_true(SSL_is_init_finished(server_conns[i]))
+            || !TEST_true(SSL_get_event_timeout(server_conns[i], &timer_left,
+                &is_infinite))
+            || !TEST_true(is_infinite))
+            goto end;
+    }
+
+    ta.conn_a = server_conns[0];
+    ta.conn_b = server_conns[1];
+
+    /* Server connections poll through the listener's socket BIO. */
+    rbio = SSL_get_rbio(listener);
+    BIO_set_callback_arg(rbio, (char *)&ta);
+    BIO_set_callback_ex(rbio, notifier_deadline_ctrl_cb);
+
+    /* B registers first and is held there. */
+    if (!TEST_ptr(ta.thread_b = ossl_crypto_thread_native_start(
+                      notifier_deadline_thread_b, &ta, 1)))
+        goto end;
+
+    ossl_crypto_mutex_lock(ta.mutex);
+    ready = notifier_deadline_wait(&ta, &ta.b_parked);
+    ossl_crypto_mutex_unlock(ta.mutex);
+    if (!TEST_true(ready))
+        goto end;
+
+    /* A registers second, so the listener has two blocking waiters. */
+    if (!TEST_ptr(ta.thread_a = ossl_crypto_thread_native_start(
+                      notifier_deadline_thread_a, &ta, 1)))
+        goto end;
+
+    ossl_crypto_mutex_lock(ta.mutex);
+    ready = notifier_deadline_wait(&ta, &ta.a_parked);
+    ossl_crypto_mutex_unlock(ta.mutex);
+    if (!TEST_true(ready))
+        goto end;
+
+    /* Unrelated traffic drains the socket and signals the notifier. */
+    if (!TEST_true(notifier_deadline_exchange(clients[2], server_conns[2],
+            "ping")))
+        goto end;
+
+    /* Let A's 50ms poll timeout expire while A is held before the OS poll. */
+    OSSL_sleep(100);
+
+    ossl_crypto_mutex_lock(ta.mutex);
+    ta.release_a = 1;
+    ossl_crypto_condvar_broadcast(ta.cv);
+    ossl_crypto_mutex_unlock(ta.mutex);
+
+    /*
+     * Keep B held while A releases its registration. A must stay in its
+     * cleanup until B is released. Absence of an early return can only be
+     * observed by waiting.
+     */
+    OSSL_sleep(200);
+
+    ossl_crypto_mutex_lock(ta.mutex);
+    ta.release_b = 1;
+    ossl_crypto_condvar_broadcast(ta.cv);
+    ready = notifier_deadline_wait(&ta, &ta.a2_descriptor_queries);
+    ossl_crypto_mutex_unlock(ta.mutex);
+    if (!TEST_true(ready))
+        goto end;
+
+    /* Give a stale notifier time to wake A's second poll a second time. */
+    OSSL_sleep(50);
+
+    /* Wake A first so that B's wakeup datagram cannot reach A's poll. */
+    if (!TEST_true(SSL_write_ex(clients[0], "wakeA", 5, &written))
+        || !TEST_size_t_eq(written, 5))
+        goto end;
+
+    ossl_crypto_thread_native_join(ta.thread_a, NULL);
+    ossl_crypto_thread_native_clean(ta.thread_a);
+    ta.thread_a = NULL;
+
+    if (!TEST_true(SSL_write_ex(clients[1], "wakeB", 5, &written))
+        || !TEST_size_t_eq(written, 5))
+        goto end;
+
+    ossl_crypto_thread_native_join(ta.thread_b, NULL);
+    ossl_crypto_thread_native_clean(ta.thread_b);
+    ta.thread_b = NULL;
+
+    if (!TEST_false(ta.barrier_timeout)
+        || !TEST_int_eq(ta.a1_ret, 1)
+        || !TEST_size_t_eq(ta.a1_count, 0)
+        || !TEST_int_eq(ta.a2_ret, 1)
+        || !TEST_size_t_eq(ta.a2_count, 1)
+        || !TEST_uint64_t_eq(ta.a2_revents, SSL_POLL_EVENT_R)
+        || !TEST_int_eq(ta.b_ret, 1)
+        || !TEST_size_t_eq(ta.b_count, 1)
+        || !TEST_uint64_t_eq(ta.b_revents, SSL_POLL_EVENT_R))
+        goto end;
+
+    /* A must not leave its first poll while B still holds the notifier. */
+    if (!TEST_false(ta.a1_returned_before_b_released)
+        || !TEST_false(ta.a2_entered_before_b_released)
+        || !TEST_int_eq(ta.a2_descriptor_queries, 1))
+        goto end;
+
+    testresult = 1;
+end:
+    /* Release anything still parked so the threads can be joined. */
+    if (ta.mutex != NULL && ta.cv != NULL) {
+        ossl_crypto_mutex_lock(ta.mutex);
+        ta.release_a = 1;
+        ta.release_b = 1;
+        ossl_crypto_condvar_broadcast(ta.cv);
+        ossl_crypto_mutex_unlock(ta.mutex);
+    }
+    if (ta.thread_a != NULL) {
+        ossl_crypto_thread_native_join(ta.thread_a, NULL);
+        ossl_crypto_thread_native_clean(ta.thread_a);
+    }
+    if (ta.thread_b != NULL) {
+        ossl_crypto_thread_native_join(ta.thread_b, NULL);
+        ossl_crypto_thread_native_clean(ta.thread_b);
+    }
+    if (rbio != NULL) {
+        BIO_set_callback_ex(rbio, NULL);
+        BIO_set_callback_arg(rbio, NULL);
+    }
+    for (i = 0; i < NUM_CLIENTS; i++) {
+        SSL_free(clients[i]);
+        SSL_free(server_conns[i]);
+        if (client_fds[i] >= 0)
+            BIO_closesocket(client_fds[i]);
+    }
+    SSL_free(listener);
+    BIO_ADDR_free(server_addr);
+    if (server_fd >= 0)
+        BIO_closesocket(server_fd);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ossl_crypto_condvar_free(&ta.cv);
+    ossl_crypto_mutex_free(&ta.mutex);
+    return testresult;
+}
+
 /*
  * Main test: multiple threads polling on different DTLS connections
  */
@@ -1818,6 +2191,7 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_dtls_listener_clear_race);
     ADD_TEST(test_dtls_listener_clear_replace_race);
+    ADD_TEST(test_dtls_poll_notifier_deadline);
     ADD_TEST(test_dtls_blocking_accept);
     ADD_ALL_TESTS(test_dtls_blocking_read, 2);
     return 1;

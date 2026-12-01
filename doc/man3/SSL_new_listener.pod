@@ -334,15 +334,22 @@ that socket fails permanently, the failure applies to the listener and to every
 connection created by it, including those which have not themselves observed
 it. Their I/O functions fail and retain the original diagnostic: a BIO error is
 reported as B<SSL_ERROR_SSL> and a system error as B<SSL_ERROR_SYSCALL>.
-L<SSL_handle_events(3)> and L<DTLSv1_handle_timeout(3)> fail instead of
-retransmitting, L<SSL_get_event_timeout(3)> reports that no timeout is pending,
-and L<SSL_poll(3)> reports B<SSL_POLL_EVENT_EL> for the listener and
+For the connections created by the listener, L<SSL_handle_events(3)> and
+L<DTLSv1_handle_timeout(3)> fail instead of retransmitting. Called on the
+listener itself, L<SSL_handle_events(3)> still returns 1.
+L<SSL_get_event_timeout(3)> reports that no timeout is pending, and
+L<SSL_poll(3)> reports B<SSL_POLL_EVENT_EL> for the listener and
 B<SSL_POLL_EVENT_EC> for its connections.
 
 A receive error which concerns only one peer, such as an ICMP error answering
-a datagram sent to a peer which is no longer reachable, is not a failure of the
-shared socket. It is discarded, and the connections of other peers are
-unaffected.
+a datagram sent to a peer which is no longer reachable, is not treated as a
+permanent failure of the shared socket, and the listener and its connections
+are not marked as failed because of it. The operating system may nevertheless
+go on reporting such an error on the shared socket, in which case
+L<SSL_poll(3)> and blocking calls can wake repeatedly and a send on an
+unrelated connection can fail with the same error. For example, on Linux with
+B<IP_RECVERR> set on the socket, the error remains queued until it is read from
+the socket's error queue, which libssl does not do.
 
 An example DTLS server using the listener API in single threaded mode which only
 accepts one connection at a time. A typical implementation would utilize L<SSL_poll(3)>

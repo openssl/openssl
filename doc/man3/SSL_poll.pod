@@ -344,9 +344,7 @@ as the callback set by SSL_CTX_set_new_pending_conn_cb().
 
 A callback can run while an outer SSL_poll() call is still in progress. The
 inner call can then wait for state held by the outer call, which cannot be
-released until the callback returns, so the inner call can never return. An
-inner call with a finite I<timeout> returns when that timeout expires, but
-still must not be made.
+released until the callback returns, so the inner call can never return.
 
 =head1 THREAD CANCELLATION
 

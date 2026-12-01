@@ -3687,16 +3687,8 @@ int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation)
     return need_wait;
 }
 
-/*
- * All registrations owned by the caller must be released before this wait.
- *
- * The notifier is cleared by the last registration to be released, which may
- * belong to a caller further up this thread's stack. That release cannot
- * happen while this thread is waiting, so the wait gives up at the caller's
- * deadline.
- */
-void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation,
-    OSSL_TIME deadline)
+/* All registrations owned by the caller must be released before this wait. */
+void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation)
 {
     DTLS_LISTENER *dl;
 
@@ -3706,10 +3698,8 @@ void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation,
     dl = (DTLS_LISTENER *)s;
     if (dl->have_notifier) {
         ossl_crypto_mutex_lock(dl->mutex);
-        while (dl->signalled_notifier && dl->notify_generation == generation
-            && ossl_time_compare(ossl_time_now(), deadline) < 0)
-            ossl_crypto_condvar_wait_timeout(dl->notifier_cv, dl->mutex,
-                deadline);
+        while (dl->signalled_notifier && dl->notify_generation == generation)
+            ossl_crypto_condvar_wait(dl->notifier_cv, dl->mutex);
         ossl_crypto_mutex_unlock(dl->mutex);
     }
 }
@@ -3720,8 +3710,7 @@ void ossl_dtls_listener_leave_blocking_section(SSL *s)
     uint64_t generation;
 
     if (ossl_dtls_listener_deregister_blocking_section(s, &generation))
-        ossl_dtls_listener_wait_for_notifier_clear(s, generation,
-            ossl_time_infinite());
+        ossl_dtls_listener_wait_for_notifier_clear(s, generation);
 }
 
 /* Read shared failure state without changing a connection or its error queue. */

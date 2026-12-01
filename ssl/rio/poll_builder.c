@@ -137,8 +137,7 @@ int ossl_rio_poll_builder_add_fd(RIO_POLL_BUILDER *rpb, int fd,
 #endif
 }
 
-/* Returns 1 if no file descriptors have been added to the poll builder. */
-static int rio_poll_builder_is_empty(const RIO_POLL_BUILDER *rpb)
+int ossl_rio_poll_builder_is_empty(const RIO_POLL_BUILDER *rpb)
 {
 #if RIO_POLL_METHOD == RIO_POLL_METHOD_SELECT
     return rpb->hwm_fd < 0;
@@ -163,7 +162,7 @@ int ossl_rio_poll_builder_poll(RIO_POLL_BUILDER *rpb, OSSL_TIME deadline)
      * With no descriptors and no deadline nothing can wake the wait; that is
      * a caller error.
      */
-    if (rio_poll_builder_is_empty(rpb)) {
+    if (ossl_rio_poll_builder_is_empty(rpb)) {
         if (ossl_time_is_infinite(deadline))
             return 0;
 
