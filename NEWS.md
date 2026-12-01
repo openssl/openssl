@@ -23,6 +23,10 @@ OpenSSL Releases
 OpenSSL 3.5
 -----------
 
+### Major changes between OpenSSL 3.5.10 and OpenSSL 3.5.11 [under development]
+
+  * none
+
 ### Major changes between OpenSSL 3.5.9 and OpenSSL 3.5.10 [1 Dec 2026]
 
 OpenSSL 3.5.10 is a security patch release.  The most severe CVE fixed

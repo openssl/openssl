@@ -28,6 +28,10 @@ OpenSSL Releases
 OpenSSL 3.5
 -----------
 
+### Changes between 3.5.10 and 3.5.11 [xx XXX xxxx]
+
+ * none yet
+
 ### Changes between 3.5.9 and 3.5.10 [1 Dec 2026]
 
  * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
