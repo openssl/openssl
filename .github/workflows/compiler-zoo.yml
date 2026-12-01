@@ -52,7 +52,7 @@ jobs:
   gcc:
     needs: [validate-dispatch-inputs]
     if: &no_fork_schedule |
-      (github.event_name != 'schedule' || github.repository == 'openssl/openssl') &&
+      (github.event_name != 'schedule' || github.repository_owner == 'openssl') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
