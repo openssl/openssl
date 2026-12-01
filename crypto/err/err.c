@@ -455,13 +455,13 @@ static unsigned long get_error_values(ERR_GET_ACTION g,
      * here because this doesn't have constant-time issues.
      */
     while (es->bottom != es->top) {
-        if (es->err_flags[es->top] & ERR_FLAG_CLEAR) {
+        if (es->entries[es->top].err_flags & ERR_FLAG_CLEAR) {
             err_clear(es, es->top, 0);
             es->top = es->top > 0 ? es->top - 1 : ERR_NUM_ERRORS - 1;
             continue;
         }
         i = (es->bottom + 1) % ERR_NUM_ERRORS;
-        if (es->err_flags[i] & ERR_FLAG_CLEAR) {
+        if (es->entries[i].err_flags & ERR_FLAG_CLEAR) {
             es->bottom = i;
             err_clear(es, es->bottom, 0);
             continue;
@@ -479,32 +479,32 @@ static unsigned long get_error_values(ERR_GET_ACTION g,
     else
         i = (es->bottom + 1) % ERR_NUM_ERRORS;
 
-    ret = es->err_buffer[i];
+    ret = es->entries[i].err_buffer;
     if (g == EV_POP) {
         es->bottom = i;
-        es->err_buffer[i] = 0;
+        es->entries[i].err_buffer = 0;
     }
 
     if (file != NULL) {
-        *file = es->err_file[i];
+        *file = es->entries[i].err_file;
         if (*file == NULL)
             *file = "";
     }
     if (line != NULL)
-        *line = es->err_line[i];
+        *line = es->entries[i].err_line;
     if (func != NULL) {
-        *func = es->err_func[i];
+        *func = es->entries[i].err_func;
         if (*func == NULL)
             *func = "";
     }
     if (flags != NULL)
-        *flags = es->err_data_flags[i];
+        *flags = es->entries[i].err_data_flags;
     if (data == NULL) {
         if (g == EV_POP) {
             err_clear_data(es, i, 0);
         }
     } else {
-        *data = es->err_data[i];
+        *data = es->entries[i].err_data;
         if (*data == NULL) {
             *data = "";
             if (flags != NULL)
@@ -813,10 +813,10 @@ void ERR_add_error_vdata(int num, va_list args)
      * If err_data is allocated already, reuse the space.
      * Otherwise, allocate a small new buffer.
      */
-    if ((es->err_data_flags[i] & flags) == flags
-        && ossl_assert(es->err_data[i] != NULL)) {
-        str = es->err_data[i];
-        size = es->err_data_size[i];
+    if ((es->entries[i].err_data_flags & flags) == flags
+        && ossl_assert(es->entries[i].err_data != NULL)) {
+        str = es->entries[i].err_data;
+        size = es->entries[i].err_data_size;
 
         /*
          * To protect the string we just grabbed from tampering by other
@@ -825,8 +825,8 @@ void ERR_add_error_vdata(int num, va_list args)
          * data pointer and the flags.  We will set them again at the end
          * of this function.
          */
-        es->err_data[i] = NULL;
-        es->err_data_flags[i] = 0;
+        es->entries[i].err_data = NULL;
+        es->entries[i].err_data_flags = 0;
     } else if ((str = OPENSSL_malloc(size = 81)) == NULL) {
         return;
     } else {
@@ -873,5 +873,5 @@ void err_clear_last_constant_time(int clear)
      */
     clear = constant_time_select_int(constant_time_eq_int(clear, 0),
         0, ERR_FLAG_CLEAR);
-    es->err_flags[top] |= clear;
+    es->entries[top].err_flags |= clear;
 }

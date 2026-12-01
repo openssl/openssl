@@ -31,7 +31,7 @@ int ERR_HANDLE_set_mark(ERR_HANDLE **hdl)
 
     if (es->bottom == es->top)
         return 0;
-    es->err_marks[es->top]++;
+    es->entries[es->top].err_marks++;
     return 1;
 }
 
@@ -94,14 +94,14 @@ int ERR_HANDLE_pop_to_mark(ERR_HANDLE **hdl)
     }
 
     while (es->bottom != es->top
-        && es->err_marks[es->top] == 0) {
+        && es->entries[es->top].err_marks == 0) {
         err_clear(es, es->top, 0);
         es->top = es->top > 0 ? es->top - 1 : ERR_NUM_ERRORS - 1;
     }
 
     if (es->bottom == es->top)
         return 0;
-    es->err_marks[es->top]--;
+    es->entries[es->top].err_marks--;
     return 1;
 }
 
@@ -134,7 +134,7 @@ int ERR_HANDLE_count_to_mark(ERR_HANDLE **hdl)
 
     top = es->top;
     while (es->bottom != top
-        && es->err_marks[top] == 0) {
+        && es->entries[top].err_marks == 0) {
         ++count;
         top = top > 0 ? top - 1 : ERR_NUM_ERRORS - 1;
     }
@@ -171,13 +171,13 @@ int ERR_HANDLE_clear_last_mark(ERR_HANDLE **hdl)
 
     top = es->top;
     while (es->bottom != top
-        && es->err_marks[top] == 0) {
+        && es->entries[top].err_marks == 0) {
         top = top > 0 ? top - 1 : ERR_NUM_ERRORS - 1;
     }
 
     if (es->bottom == top)
         return 0;
-    es->err_marks[top]--;
+    es->entries[top].err_marks--;
     return 1;
 }
 

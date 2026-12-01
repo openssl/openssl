@@ -102,8 +102,8 @@ void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fm
         int printed_len = 0;
         char *rbuf = NULL;
 
-        buf = es->err_data[i];
-        buf_size = es->err_data_size[i];
+        buf = es->entries[i].err_data;
+        buf_size = es->entries[i].err_data_size;
 
         /*
          * To protect the string we just grabbed from tampering by other
@@ -112,8 +112,8 @@ void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fm
          * data pointer and the flags.  We will set them again at the end
          * of this function.
          */
-        es->err_data[i] = NULL;
-        es->err_data_flags[i] = 0;
+        es->entries[i].err_data = NULL;
+        es->entries[i].err_data_flags = 0;
 
         /*
          * Try to use the space we have first, and expand if needed

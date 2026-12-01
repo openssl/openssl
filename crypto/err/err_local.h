@@ -18,17 +18,21 @@
 #define ERR_FLAG_MARK 0x01
 #define ERR_FLAG_CLEAR 0x02
 
+struct err_entry_st {
+    int err_flags;
+    int err_marks;
+    int err_data_flags;
+    int err_line;
+    unsigned long err_buffer;
+    char *err_data;
+    size_t err_data_size;
+    char *err_file;
+    char *err_func;
+};
+
 struct err_state_st {
-    int err_flags[ERR_NUM_ERRORS];
-    int err_marks[ERR_NUM_ERRORS];
-    unsigned long err_buffer[ERR_NUM_ERRORS];
-    char *err_data[ERR_NUM_ERRORS];
-    size_t err_data_size[ERR_NUM_ERRORS];
-    int err_data_flags[ERR_NUM_ERRORS];
-    char *err_file[ERR_NUM_ERRORS];
-    int err_line[ERR_NUM_ERRORS];
-    char *err_func[ERR_NUM_ERRORS];
     int top, bottom;
+    struct err_entry_st entries[ERR_NUM_ERRORS];
 };
 
 static ossl_inline void err_get_slot(ERR_STATE *es)
@@ -40,27 +44,27 @@ static ossl_inline void err_get_slot(ERR_STATE *es)
 
 static ossl_inline void err_clear_data(ERR_STATE *es, size_t i, int deall)
 {
-    if (es->err_data_flags[i] & ERR_TXT_MALLOCED) {
+    if (es->entries[i].err_data_flags & ERR_TXT_MALLOCED) {
         if (deall) {
-            OPENSSL_free(es->err_data[i]);
-            es->err_data[i] = NULL;
-            es->err_data_size[i] = 0;
-            es->err_data_flags[i] = 0;
-        } else if (es->err_data[i] != NULL) {
-            es->err_data[i][0] = '\0';
-            es->err_data_flags[i] = ERR_TXT_MALLOCED;
+            OPENSSL_free(es->entries[i].err_data);
+            es->entries[i].err_data = NULL;
+            es->entries[i].err_data_size = 0;
+            es->entries[i].err_data_flags = 0;
+        } else if (es->entries[i].err_data != NULL) {
+            es->entries[i].err_data[0] = '\0';
+            es->entries[i].err_data_flags = ERR_TXT_MALLOCED;
         }
     } else {
-        es->err_data[i] = NULL;
-        es->err_data_size[i] = 0;
-        es->err_data_flags[i] = 0;
+        es->entries[i].err_data = NULL;
+        es->entries[i].err_data_size = 0;
+        es->entries[i].err_data_flags = 0;
     }
 }
 
 static ossl_inline void err_set_error(ERR_STATE *es, size_t i,
     int lib, int reason)
 {
-    es->err_buffer[i] = lib == ERR_LIB_SYS
+    es->entries[i].err_buffer = lib == ERR_LIB_SYS
         ? (unsigned int)(ERR_SYSTEM_FLAG | reason)
         : ERR_PACK(lib, 0, reason);
 }
@@ -74,15 +78,15 @@ static ossl_inline void err_set_debug(ERR_STATE *es, size_t i,
     size_t totallen = filelen + funclen;
     char *err_storage;
 
-    es->err_line[i] = line;
-    err_storage = (es->err_file[i] != NULL) ? es->err_file[i] : es->err_func[i];
+    es->entries[i].err_line = line;
+    err_storage = (es->entries[i].err_file != NULL) ? es->entries[i].err_file : es->entries[i].err_func;
 
     /*
      * We dup the file and fn strings because they may be provider owned. If the
      * provider gets unloaded, they may not be valid anymore.
      */
     OPENSSL_free(err_storage);
-    es->err_file[i] = es->err_func[i] = NULL;
+    es->entries[i].err_file = es->entries[i].err_func = NULL;
 
     if (totallen == 0) {
         return;
@@ -96,38 +100,38 @@ static ossl_inline void err_set_debug(ERR_STATE *es, size_t i,
         return;
 
     if (filelen != 0) {
-        es->err_file[i] = err_storage;
-        strcpy(es->err_file[i], file);
+        es->entries[i].err_file = err_storage;
+        strcpy(es->entries[i].err_file, file);
     }
 
     if (funclen != 0) {
-        es->err_func[i] = &err_storage[filelen];
-        strcpy(es->err_func[i], fn);
+        es->entries[i].err_func = &err_storage[filelen];
+        strcpy(es->entries[i].err_func, fn);
     }
 }
 
 static ossl_inline void err_set_data(ERR_STATE *es, size_t i,
     void *data, size_t datasz, int flags)
 {
-    if ((es->err_data_flags[i] & ERR_TXT_MALLOCED) != 0)
-        OPENSSL_free(es->err_data[i]);
-    es->err_data[i] = data;
-    es->err_data_size[i] = datasz;
-    es->err_data_flags[i] = flags;
+    if ((es->entries[i].err_data_flags & ERR_TXT_MALLOCED) != 0)
+        OPENSSL_free(es->entries[i].err_data);
+    es->entries[i].err_data = data;
+    es->entries[i].err_data_size = datasz;
+    es->entries[i].err_data_flags = flags;
 }
 
 static ossl_inline void err_clear(ERR_STATE *es, size_t i, int deall)
 {
-    char *err_storage = (es->err_file[i] != NULL) ? es->err_file[i] : es->err_func[i];
+    char *err_storage = (es->entries[i].err_file != NULL) ? es->entries[i].err_file : es->entries[i].err_func;
 
     err_clear_data(es, i, (deall));
-    es->err_marks[i] = 0;
-    es->err_flags[i] = 0;
-    es->err_buffer[i] = 0;
-    es->err_line[i] = -1;
+    es->entries[i].err_marks = 0;
+    es->entries[i].err_flags = 0;
+    es->entries[i].err_buffer = 0;
+    es->entries[i].err_line = -1;
     OPENSSL_free(err_storage);
-    es->err_file[i] = NULL;
-    es->err_func[i] = NULL;
+    es->entries[i].err_file = NULL;
+    es->entries[i].err_func = NULL;
 }
 
 ERR_STATE *ossl_err_get_state_int(int save_sys_error);
