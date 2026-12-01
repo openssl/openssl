@@ -40,6 +40,8 @@ by FIPS 140-3, since ML-KEM is FIPS approved.
 Similar to B<X25519MLKEM768> with a higher security strength, the shared secret
 is the concatenation of a 32 byte L<EVP_PKEY-ML-KEM(7)> shared secret followed
 by a 56 byte L<EVP_PKEY-X448(7)> shared secret.
+This algorithm is also available under its original name B<X448MLKEM1024>,
+which is now an alias.
 
 =item B<SecP256r1MLKEM512>
 
@@ -231,9 +233,9 @@ L<draft-preussmattsson-tls-mlkem1024-x448-01|https://datatracker.ietf.org/doc/ht
 
 The general notation used in this document says that outputs are
 combined/processed in order of the names.
-B<X25519MLKEM768> and B<X448MLKEM768> however use the reverse order since
-X25519 and X448 are not FIPS approved algorithms.
-Even though they are not FIPS approved the hybrid combination is still allowed
+B<X25519MLKEM768> however uses the reverse order since X25519 is not a FIPS
+approved algorithm.
+Even though X25519 is not FIPS approved the hybrid combination is still allowed
 since MLKEM is FIPS approved.
 
 =back
@@ -254,6 +256,10 @@ Support for B<curveSM2MLKEM768> was added in OpenSSL 4.0.
 
 Support for B<MLKEM512X25519> and B<SecP256r1MLKEM512> was added in OpenSSL
 4.2.
+
+In OpenSSL 4.2, the B<X448MLKEM1024> algorithm was renamed to B<MLKEM1024X448>
+to match its IANA registration.
+The original name remains available as an alias.
 
 =head1 COPYRIGHT
 
