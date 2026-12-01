@@ -249,7 +249,14 @@ int X509_PURPOSE_add(int id, int trust, int flags,
         }
     } else if (id != old_id) {
         /* on changing existing entry id, make sure to reset 'sorted' */
-        (void)sk_X509_PURPOSE_set(xptable, idx, ptmp);
+        /*
+         * X509_PURPOSE_get_by_sname() returns an index into the merged
+         * (standard table + dynamic stack) namespace, but sk_X509_PURPOSE_set()
+         * expects an index into the dynamic stack only. Convert to a stack index
+         * so we don't overwrite the wrong slot (which would store the same
+         * pointer in two slots and cause a double free on cleanup).
+         */
+        (void)sk_X509_PURPOSE_set(xptable, idx - X509_PURPOSE_COUNT, ptmp);
     }
     return 1;
 err:

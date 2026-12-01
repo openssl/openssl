@@ -406,6 +406,9 @@ err:
     return ret;
 }
 
+static int tests_X509_PURPOSE(void);
+static int tests_X509_PURPOSE_many(void);
+
 static int ck_purp(ossl_unused const X509_PURPOSE *purpose,
     ossl_unused const X509 *x, int ca)
 {
@@ -453,6 +456,57 @@ static int tests_X509_PURPOSE(void)
         && TEST_int_eq(*(p = &xp->purpose), id)
         && TEST_int_eq(X509_PURPOSE_set(p, X509_PURPOSE_DEFAULT_ANY), 1)
         && TEST_int_eq(X509_PURPOSE_get_id(xp), X509_PURPOSE_DEFAULT_ANY);
+}
+
+static int tests_X509_PURPOSE_many(void)
+{
+    int i, idx, new_id;
+    char name[64], sname[32];
+    X509_PURPOSE *xp;
+
+    /* Register more custom purposes than X509_PURPOSE_COUNT (10). */
+    for (i = 0; i < 12; i++) {
+        snprintf(name, sizeof(name), "many purpose %d", i);
+        snprintf(sname, sizeof(sname), "manyp%02d", i);
+        if (!TEST_int_eq(X509_PURPOSE_add(ARGS(1000 + i, sname)), 1))
+            return 0;
+    }
+
+    /* Re-add the first sname with a fresh, unused id. The merged index of
+     * "manyp00" is now X509_PURPOSE_COUNT (10), which as a raw stack index
+     * would land out of range / on the wrong slot. */
+    new_id = X509_PURPOSE_get_unused_id(NULL);
+    if (!TEST_int_eq(X509_PURPOSE_add(ARGS(new_id, "manyp00")), 1))
+        return 0;
+
+    /* The re-added entry must be reachable by its new id and still by sname,
+     * and both lookups must agree. */
+    idx = X509_PURPOSE_get_by_sname("manyp00");
+    if (!TEST_int_ne(idx, -1))
+        return 0;
+    if (!TEST_int_eq(X509_PURPOSE_get_by_id(new_id), idx))
+        return 0;
+
+    xp = X509_PURPOSE_get0(idx);
+    if (!TEST_ptr(xp))
+        return 0;
+    if (!TEST_int_eq(X509_PURPOSE_get_id(xp), new_id))
+        return 0;
+    if (!TEST_str_eq(X509_PURPOSE_get0_sname(xp), "manyp00"))
+        return 0;
+
+    /* Every other registered purpose must still be intact and distinct,
+     * i.e. no stack slot was clobbered by the re-add. */
+    for (i = 1; i < 12; i++) {
+        snprintf(sname, sizeof(sname), "manyp%02d", i);
+        idx = X509_PURPOSE_get_by_sname(sname);
+        if (!TEST_int_ne(idx, -1))
+            return 0;
+        if (!TEST_int_eq(X509_PURPOSE_get_by_id(1000 + i), idx))
+            return 0;
+    }
+
+    return 1;
 }
 
 /* 0000-01-01 00:00:00 UTC */
@@ -1556,6 +1610,7 @@ int setup_tests(void)
     ADD_TEST(test_lookup_lastpos_int_max);
     ADD_TEST(test_enc_save_failure);
     ADD_TEST(tests_X509_PURPOSE);
+    ADD_TEST(tests_X509_PURPOSE_many);
     ADD_TEST(tests_X509_check_time);
     ADD_TEST(tests_X509_check_crypto);
     ADD_TEST(tests_x509_check_dpn);
