@@ -2597,6 +2597,7 @@ re_start:
         if (test == NULL) {
             BIO_puts(bio_err, "Unable to create BIO\n");
             BIO_free(sbio);
+            sbio = NULL;
             goto shut;
         }
         sbio = BIO_push(test, sbio);
