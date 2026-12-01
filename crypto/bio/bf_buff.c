@@ -381,8 +381,18 @@ static long buffer_ctrl(BIO *b, int cmd, long num, void *ptr)
             return 0;
         if (ctx->obuf_len <= 0) {
             ret = BIO_ctrl(b->next_bio, cmd, num, ptr);
-            if (ret <= 0)
+            if (ret <= 0) {
                 BIO_copy_next_retry(b);
+            } else {
+                /*
+                 * Nothing was buffered, but a message sent from inside the
+                 * write may have left its peer behind.
+                 */
+#ifndef OPENSSL_NO_SOCK
+                BIO_ADDR_free(ctx->peer);
+                ctx->peer = NULL;
+#endif
+            }
             break;
         }
 
@@ -582,21 +592,26 @@ static int buffer_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
 #ifndef OPENSSL_NO_SOCK
     BIO_F_BUFFER_CTX *ctx;
     size_t i;
+    int had_peer;
 
     *msgs_processed = 0;
 
     if (b == NULL || b->next_bio == NULL)
         return 0;
 
+    /* A retry reported for an earlier call is not one for this call */
+    BIO_clear_retry_flags(b);
+
     ctx = (BIO_F_BUFFER_CTX *)b->ptr;
     if (ctx == NULL || msg == NULL || num_msg == 0)
         return 0;
 
+    had_peer = ctx->peer != NULL;
+
     /*
      * Record the peer address on the first write so the flush path knows
      * where to send the accumulated data. The address is cleared after each
-     * flush, and below when nothing is left buffered, so it can be set again
-     * for the next batch.
+     * successful flush, so it can be set again for the next batch.
      */
     if (ctx->peer == NULL) {
         if (msg->peer == NULL)
@@ -632,7 +647,6 @@ static int buffer_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         if (ctx->obuf_len > 0
             && (size_t)(ctx->obuf_size - (ctx->obuf_len + ctx->obuf_off))
                 < m->data_len) {
-            BIO_clear_retry_flags(b);
             ret = buffer_send_next(b, ctx, &(ctx->obuf[ctx->obuf_off]),
                 ctx->obuf_len, 0);
             if (ret <= 0)
@@ -662,13 +676,12 @@ static int buffer_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     }
 
     /*
-     * The peer is only needed while data is buffered, as anything sent from
-     * inside the write has gone to it by now. Without this a message sent
-     * directly, or one which was not taken, leaves the peer behind with nothing
-     * to flush, so the flush which would clear it returns early and the next
-     * message is sent to the previous peer.
+     * A peer which came from a message the BIO had already taken is kept until
+     * a flush, so that a call which was refused can be repeated as it was. One
+     * which this call set, for a message that was not taken, is not: nothing
+     * was accepted from it.
      */
-    if (ctx->obuf_len == 0) {
+    if (!had_peer && *msgs_processed == 0 && ctx->obuf_len == 0) {
         BIO_ADDR_free(ctx->peer);
         ctx->peer = NULL;
     }

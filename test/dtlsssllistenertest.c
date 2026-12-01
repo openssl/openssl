@@ -6983,6 +6983,7 @@ end:
  * State for the filter BIO below.
  */
 struct failing_send_data {
+    int pass_first; /* sends to let through before any are rejected */
     int fails_remaining; /* sends still to be rejected */
     int sends; /* sends attempted through the filter */
     int fatal_errno; /* if non-zero, rejected sends fail with this errno */
@@ -7021,7 +7022,9 @@ static int failing_send_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
 
     data->sends++;
 
-    if (data->fails_remaining > 0) {
+    if (data->pass_first > 0) {
+        data->pass_first--;
+    } else if (data->fails_remaining > 0) {
         data->fails_remaining--;
         *msgs_processed = 0;
         if (data->fatal_errno != 0) {
@@ -7704,9 +7707,13 @@ static int test_buffer_bio_sendmmsg_nonfatal(void)
         goto end;
 
     /*
-     * A message which is not taken leaves nothing buffered either, so the peer
-     * it named must not be kept for the next message.
+     * Flush, so that the peer of the message sent above is forgotten. A message
+     * which is then not taken must not leave the peer it named behind for the
+     * next message.
      */
+    if (!TEST_int_eq((int)BIO_flush(buffer), 1))
+        goto end;
+
     data.fails_remaining = 1;
     processed = 0;
     ERR_clear_error();
@@ -7726,10 +7733,69 @@ static int test_buffer_bio_sendmmsg_nonfatal(void)
         goto end;
 
     /*
+     * The peer of a message the BIO has taken is kept until a flush, so a call
+     * which was refused can be repeated as it was. Buffer a message with an
+     * explicit peer, then send one too big for the buffer to the same peer by
+     * passing none. The buffered data goes out and the send of the big message
+     * is rejected, which leaves the buffer empty.
+     */
+    if (!TEST_int_eq((int)BIO_flush(buffer), 1))
+        goto end;
+
+    msg.data_len = 8;
+    processed = 0;
+    if (!TEST_true(BIO_sendmmsg(buffer, &msg, sizeof(msg), 1, 0, &processed))
+        || !TEST_size_t_eq(processed, 1)
+        || !TEST_int_eq(data.sent_ok, 6))
+        goto end;
+
+    msg.peer = NULL;
+    msg.data_len = 5200;
+    data.pass_first = 1;
+    data.fails_remaining = 1;
+    processed = 0;
+    ERR_clear_error();
+    if (!TEST_false(BIO_sendmmsg(buffer, &msg, sizeof(msg), 1, 0, &processed))
+        || !TEST_size_t_eq(processed, 0)
+        || !TEST_true(BIO_err_is_non_fatal(ERR_peek_last_error()))
+        || !TEST_int_eq(data.sent_ok, 7))
+        goto end;
+    ERR_clear_error();
+
+    /* The same call is repeated and must still have the peer. */
+    processed = 0;
+    if (!TEST_true(BIO_sendmmsg(buffer, &msg, sizeof(msg), 1, 0, &processed))
+        || !TEST_size_t_eq(processed, 1)
+        || !TEST_int_eq(data.sent_ok, 8)
+        || !TEST_size_t_eq(data.sent_len, 5200)
+        || !TEST_mem_eq(data.sent_addr, sizeof(data.sent_addr),
+            addr, sizeof(addr)))
+        goto end;
+
+    /*
+     * A call which fails before it sends anything, here for want of a peer,
+     * must not report a retry left by an earlier call.
+     */
+    if (!TEST_int_eq((int)BIO_flush(buffer), 1))
+        goto end;
+
+    BIO_set_retry_write(buffer);
+    msg.peer = NULL;
+    msg.data_len = 100;
+    processed = 0;
+    ERR_clear_error();
+    if (!TEST_false(BIO_sendmmsg(buffer, &msg, sizeof(msg), 1, 0, &processed))
+        || !TEST_size_t_eq(processed, 0)
+        || !TEST_false(BIO_should_retry(buffer)))
+        goto end;
+    ERR_clear_error();
+
+    /*
      * The BIO underneath may still have the read retry flag from a read which
      * found nothing. A flush which fails for good must not copy it, or it is
      * reported as a retry.
      */
+    msg.peer = peer;
     msg.data_len = 100;
     processed = 0;
     if (!TEST_true(BIO_sendmmsg(buffer, &msg, sizeof(msg), 1, 0, &processed))

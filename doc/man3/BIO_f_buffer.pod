@@ -92,20 +92,21 @@ space left in the write buffer, the data already buffered is sent first, as a
 datagram of its own, and the message is then buffered or, if it is larger than
 the buffer, sent directly. If sending the buffered data fails, the message is
 not taken. If no message in the call was taken, BIO_sendmmsg() fails with
-B<msgs_processed> set to 0, and a transient failure is reported by
-BIO_R_NON_FATAL being left on the error queue and the retry flags being set on
-the buffering BIO, so that the same call can be repeated. If earlier messages in
-the call were taken, BIO_sendmmsg() instead returns success with
-B<msgs_processed> set to the number taken, and the rest are to be sent again. A
-failure of BIO_flush() which can be retried is reported by the retry flags
-alone.
+B<msgs_processed> set to 0, and a transient failure is reported by an error
+which BIO_err_is_non_fatal() accepts being left on the error queue and the
+retry flags being set on the buffering BIO, so that the same call can be
+repeated. If earlier messages in the call were taken, BIO_sendmmsg() instead
+returns success with B<msgs_processed> set to the number taken, and the rest
+are to be sent again. A failure of BIO_flush() which can be retried is reported
+by the retry flags alone.
 
 B<Peer address.> The destination address is taken from the peer field of the
 first message of the first call after a flush. It remains fixed for the entire
-flush cycle and is cleared automatically after each successful flush so that
-subsequent calls may supply a new peer address. It is also cleared when a call
-leaves nothing in the write buffer, as when a message too big for the buffer is
-sent directly or no message in the call was taken.
+flush cycle, including when a message too big for the buffer is sent directly,
+so that a call which was not accepted can be repeated with the same arguments.
+It is cleared automatically after each successful flush, even when nothing was
+buffered, so that subsequent calls may supply a new peer address. A peer
+supplied by a call which takes no message is not kept.
 
 B<Thread safety.> The general BIO_sendmmsg() documentation states that
 concurrent readers and writers on the same BIO are permitted. That guarantee

@@ -1232,12 +1232,10 @@ static int rlayer_dtls_block_for_write(void *cbarg)
     /*
      * The wait could not be performed, so the listener has failed and a retry
      * would never succeed. Report a permanent error, as statem_flush() does.
-     * Without this, a retry flag left on the write BIO by the buffering BIO,
-     * which sends a message too big for it from inside the write, would be
-     * reported as SSL_ERROR_WANT_WRITE.
+     * SSL_get_error() looks at error_state before the retry flags of the BIO,
+     * so they are left alone: the write BIO is shared by every connection of
+     * the listener.
      */
-    if (s->wbio != NULL)
-        BIO_clear_retry_flags(s->wbio);
     s->statem.error_state = ERROR_STATE_SYSCALL;
     return 0;
 }
