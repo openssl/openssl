@@ -1372,10 +1372,30 @@ struct notifier_deadline_args {
     int a1_returned_before_b_released;
     int a2_entered_before_b_released;
     int a2_descriptor_queries;
+    /* The listener, to read the state of its notifier */
+    DTLS_LISTENER *dl;
+    /* Notifier cycle while both polls are registered and the notifier is set */
+    uint64_t gen_parked;
+    /* Notifier cycle when A's first poll returned */
+    uint64_t a1_return_gen;
+    /* Notifier state at the first descriptor query of A's second poll */
+    int a2_recorded;
+    int a2_signalled;
+    uint64_t a2_gen;
     int a1_ret, a2_ret, b_ret;
     size_t a1_count, a2_count, b_count;
     uint64_t a2_revents, b_revents;
 };
+
+/* Read the notifier state of the listener. The caller must not hold dl->mutex. */
+static void notifier_deadline_state(DTLS_LISTENER *dl, int *signalled,
+    uint64_t *generation)
+{
+    ossl_crypto_mutex_lock(dl->mutex);
+    *signalled = dl->signalled_notifier;
+    *generation = dl->notify_generation;
+    ossl_crypto_mutex_unlock(dl->mutex);
+}
 
 /* Caller holds ta->mutex. Returns 0 if the watchdog expired. */
 static int notifier_deadline_wait(struct notifier_deadline_args *ta,
@@ -1421,12 +1441,20 @@ static long notifier_deadline_ctrl_cb(BIO *bio, int oper, const char *argp,
                 ta->barrier_timeout = 1;
         } else if (ta->a_phase == 2) {
             /*
-             * Each translation of thread A's second poll queries the
-             * descriptor once. A second query means the poll woke on a
-             * notifier that had not been cleared.
+             * The first translation of thread A's second poll must find the
+             * notifier clear. It is only cleared when the last registration
+             * is released, so one still signalled here is stale. Later
+             * translations are not counted on: B shares the socket and a
+             * datagram for A can reach B's poll first, which is a valid
+             * reason for A to translate again.
              */
             if (!ta->release_b)
                 ta->a2_entered_before_b_released = 1;
+            if (!ta->a2_recorded) {
+                notifier_deadline_state(ta->dl, &ta->a2_signalled,
+                    &ta->a2_gen);
+                ta->a2_recorded = 1;
+            }
             ta->a2_descriptor_queries++;
             ossl_crypto_condvar_broadcast(ta->cv);
         }
@@ -1472,7 +1500,8 @@ static unsigned int notifier_deadline_thread_a(void *arg)
     struct timeval short_timeout = { 0, 50000 };
     struct timeval timeout = { NOTIFIER_DEADLINE_WATCHDOG_SEC, 0 };
     size_t count = 0;
-    int ret;
+    uint64_t gen;
+    int ret, signalled;
 
     memset(&item, 0, sizeof(item));
     item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
@@ -1489,7 +1518,9 @@ static unsigned int notifier_deadline_thread_a(void *arg)
     ret = SSL_poll(&item, 1, sizeof(item), &short_timeout,
         SSL_POLL_FLAG_NO_HANDLE_EVENTS, &count);
 
+    notifier_deadline_state(ta->dl, &signalled, &gen);
     ossl_crypto_mutex_lock(ta->mutex);
+    ta->a1_return_gen = gen;
     ta->a1_ret = ret;
     ta->a1_count = count;
     ta->a1_returned_before_b_released = !ta->release_b;
@@ -1556,7 +1587,7 @@ static int test_dtls_poll_notifier_deadline(void)
     int server_fd = -1;
     int client_fds[NUM_CLIENTS] = { -1, -1, -1 };
     int is_infinite = 0;
-    int i, ready, testresult = 0;
+    int i, ready, signalled, testresult = 0;
 #ifndef OPENSSL_NO_DTLS1_3
     int version = DTLS1_3_VERSION;
 #else
@@ -1591,6 +1622,7 @@ static int test_dtls_poll_notifier_deadline(void)
 
     ta.conn_a = server_conns[0];
     ta.conn_b = server_conns[1];
+    ta.dl = (DTLS_LISTENER *)listener;
 
     /* Server connections poll through the listener's socket BIO. */
     rbio = SSL_get_rbio(listener);
@@ -1622,6 +1654,14 @@ static int test_dtls_poll_notifier_deadline(void)
     /* Unrelated traffic drains the socket and signals the notifier. */
     if (!TEST_true(notifier_deadline_exchange(clients[2], server_conns[2],
             "ping")))
+        goto end;
+
+    /*
+     * Both registrations are held, so the notifier is signalled and stays so
+     * until the last of them is released.
+     */
+    notifier_deadline_state(ta.dl, &signalled, &ta.gen_parked);
+    if (!TEST_int_eq(signalled, 1))
         goto end;
 
     /* Let A's 50ms poll timeout expire while A is held before the OS poll. */
@@ -1678,10 +1718,26 @@ static int test_dtls_poll_notifier_deadline(void)
         || !TEST_uint64_t_eq(ta.b_revents, SSL_POLL_EVENT_R))
         goto end;
 
-    /* A must not leave its first poll while B still holds the notifier. */
+    /*
+     * A must not leave its first poll while B still holds the notifier. The
+     * notifier cycle only advances when B releases it, so A having seen a later
+     * cycle than the one both were parked in shows that it waited for it,
+     * whatever the timing was.
+     */
     if (!TEST_false(ta.a1_returned_before_b_released)
         || !TEST_false(ta.a2_entered_before_b_released)
-        || !TEST_int_eq(ta.a2_descriptor_queries, 1))
+        || !TEST_uint64_t_gt(ta.a1_return_gen, ta.gen_parked))
+        goto end;
+
+    /*
+     * A's second poll must find the notifier clear, in the cycle after the one
+     * it waited for. A signalled notifier here is the stale one which would
+     * wake the poll before any event.
+     */
+    if (!TEST_true(ta.a2_recorded)
+        || !TEST_int_eq(ta.a2_signalled, 0)
+        || !TEST_uint64_t_ge(ta.a2_gen, ta.a1_return_gen)
+        || !TEST_int_ge(ta.a2_descriptor_queries, 1))
         goto end;
 
     testresult = 1;

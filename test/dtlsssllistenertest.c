@@ -8657,8 +8657,8 @@ static int test_dtls_listener_fatal_alert_retry_after_failure(void)
             DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
             &sctx, &cctx, cert, privkey))
         || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
-            SSL_LISTENER_FLAG_NO_VALIDATE, &listener, &clientssl,
-            &client_addr))
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
         || !TEST_true(drive_until_connection_queued(listener, clientssl))
         || !TEST_ptr(serverssl = SSL_accept_connection(listener,
                          SSL_ACCEPT_CONNECTION_NO_BLOCK))
