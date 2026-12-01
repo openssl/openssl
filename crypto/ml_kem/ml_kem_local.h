@@ -143,9 +143,12 @@ void ossl_ml_kem_basemul_acc_intt_avx512(uint16_t *out, const uint16_t *lhs,
 void ossl_ml_kem_basemul_acc_transpose_add_avx512(uint16_t *out,
     const uint16_t *lhs, const uint16_t *rhs, int rank);
 
+#ifdef ML_KEM_AVX512_TEST_COUNTERS
 /**
  * @brief Test hook: read how many times each AVX-512 dispatch wrapper in
- * ml_kem.c has been called.  The counters are not synchronised.
+ * ml_kem.c has been called.  The counters are not synchronised, so they exist
+ * only when ml_kem.c is built with ML_KEM_AVX512_TEST_COUNTERS defined, which
+ * only test/ml_kem_internal_test does.
  * @param ntt receives the forward NTT count, or NULL to skip
  * @param inverse_ntt receives the inverse NTT count, or NULL to skip
  * @param inverse_ntt_demontgomerize receives the count for the inverse NTT
@@ -164,7 +167,8 @@ void ossl_ml_kem_avx512_dispatch_counts(unsigned int *ntt,
     unsigned int *mult_add,
     unsigned int *acc,
     unsigned int *transpose_add);
-#endif
+#endif /* ML_KEM_AVX512_TEST_COUNTERS */
+#endif /* ML_KEM_AVX512_ELIGIBLE */
 
 #if defined(VX_COMPILER_SUPPORT_VEC128)
 /* s390x vectorised entry points (ml_kem_vec128.c) */

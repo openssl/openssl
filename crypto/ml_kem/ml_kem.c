@@ -456,8 +456,8 @@ static CRYPTO_ONCE ml_kem_ntt_once = CRYPTO_ONCE_STATIC_INIT;
  *      PPC, AVX2, and AArch64 paths the two pointers are the same
  *      fully-reduced function, because those inner products already produce
  *      fully-reduced outputs.  On AVX-512 they are separate wrappers around
- *      that same kernel, so each call can be counted.  On the s390x/vec128
- *      path the two are distinct:
+ *      that same kernel, which lets the internal test count the calls made
+ *      through each pointer.  On the s390x/vec128 path the two are distinct:
  *        - inner_product_montgomery_vec128 accumulates the dot-product using
  *          Montgomery arithmetic and intentionally leaves each coefficient
  *          scaled by R^-1 (= 169 mod q), deferring the final conversion to
@@ -543,6 +543,13 @@ static void scalar_inverse_ntt_armv8(scalar *s)
 #endif
 
 #if ML_KEM_AVX512_ELIGIBLE
+/*
+ * The dispatch counters exist only for test/ml_kem_internal_test, which builds
+ * its own copy of this file with ML_KEM_AVX512_TEST_COUNTERS defined.  They are
+ * plain unsynchronised integers, so they must never be compiled into libcrypto
+ * or the FIPS module, where concurrent callers would race on them.
+ */
+#ifdef ML_KEM_AVX512_TEST_COUNTERS
 static unsigned int ml_kem_avx512_ntt_calls;
 static unsigned int ml_kem_avx512_inverse_ntt_calls;
 static unsigned int ml_kem_avx512_inverse_ntt_demont_calls;
@@ -550,43 +557,47 @@ static unsigned int ml_kem_avx512_mult_calls;
 static unsigned int ml_kem_avx512_mult_add_calls;
 static unsigned int ml_kem_avx512_acc_calls;
 static unsigned int ml_kem_avx512_transpose_calls;
+#define ML_KEM_AVX512_COUNT(name) (ml_kem_avx512_##name##_calls++)
+#else
+#define ML_KEM_AVX512_COUNT(name) ((void)0)
+#endif
 
 static void scalar_ntt_avx512(scalar *s)
 {
-    ml_kem_avx512_ntt_calls++;
+    ML_KEM_AVX512_COUNT(ntt);
     ossl_ml_kem_scalar_ntt_avx512(s->c);
 }
 
 static void scalar_inverse_ntt_avx512(scalar *s)
 {
-    ml_kem_avx512_inverse_ntt_calls++;
+    ML_KEM_AVX512_COUNT(inverse_ntt);
     ossl_ml_kem_scalar_inverse_ntt_avx512(s->c);
 }
 
 static void scalar_inverse_ntt_demontgomerize_avx512(scalar *s)
 {
-    ml_kem_avx512_inverse_ntt_demont_calls++;
+    ML_KEM_AVX512_COUNT(inverse_ntt_demont);
     ossl_ml_kem_scalar_inverse_ntt_avx512(s->c);
 }
 
 static void scalar_mult_avx512(scalar *out, const scalar *lhs,
     const scalar *rhs)
 {
-    ml_kem_avx512_mult_calls++;
+    ML_KEM_AVX512_COUNT(mult);
     ossl_ml_kem_scalar_mult_avx512(out->c, lhs->c, rhs->c);
 }
 
 static void scalar_mult_add_avx512(scalar *out, const scalar *lhs,
     const scalar *rhs)
 {
-    ml_kem_avx512_mult_add_calls++;
+    ML_KEM_AVX512_COUNT(mult_add);
     ossl_ml_kem_scalar_mult_add_avx512(out->c, lhs->c, rhs->c);
 }
 
 static void inner_product_avx512(scalar *out, const scalar *lhs,
     const scalar *rhs, int rank)
 {
-    ml_kem_avx512_acc_calls++;
+    ML_KEM_AVX512_COUNT(acc);
     ossl_ml_kem_basemul_acc_avx512(out->c, lhs->c, rhs->c, rank);
 }
 
@@ -596,8 +607,8 @@ static void matrix_mult_intt_avx512(scalar *out, const scalar *m,
     int i;
 
     for (i = 0; i < rank; i++, out++, m += rank) {
-        ml_kem_avx512_acc_calls++;
-        ml_kem_avx512_inverse_ntt_calls++;
+        ML_KEM_AVX512_COUNT(acc);
+        ML_KEM_AVX512_COUNT(inverse_ntt);
         ossl_ml_kem_basemul_acc_intt_avx512(out->c, m->c, a->c, rank);
     }
 }
@@ -608,12 +619,13 @@ static void matrix_mult_transpose_add_avx512(scalar *out, const scalar *m,
     int i;
 
     for (i = 0; i < rank; i++) {
-        ml_kem_avx512_transpose_calls++;
+        ML_KEM_AVX512_COUNT(transpose);
         ossl_ml_kem_basemul_acc_transpose_add_avx512(out[i].c, m[i].c,
             a[0].c, rank);
     }
 }
 
+#ifdef ML_KEM_AVX512_TEST_COUNTERS
 void ossl_ml_kem_avx512_dispatch_counts(unsigned int *ntt,
     unsigned int *inverse_ntt,
     unsigned int *inverse_ntt_demontgomerize,
@@ -637,6 +649,7 @@ void ossl_ml_kem_avx512_dispatch_counts(unsigned int *ntt,
     if (transpose_add != NULL)
         *transpose_add = ml_kem_avx512_transpose_calls;
 }
+#endif /* ML_KEM_AVX512_TEST_COUNTERS */
 #endif
 
 /*
@@ -682,13 +695,11 @@ void ossl_ml_kem_avx512_dispatch_counts(unsigned int *ntt,
  *      base-multiplication kernel and then calls scalar_inverse_ntt.
  *      AVX-512 keeps that accumulated row in registers and runs the inverse
  *      NTT before storing it.  All three leave coefficients in [0, q).  The
- *      s390x/vec128
- *      implementation accumulates each row in
- *      inverse-Montgomery form, then
- *      explicitly calls demontgomerize_scalar_vec128 to convert to standard
- *      form, and finally calls ossl_ml_kem_scalar_inverse_ntt_vec128 directly
- *      (not the demontgomerize INTT variant, which is reserved for use after
- *      inner_product_montgomery_vec128).
+ *      s390x/vec128 implementation accumulates each row in inverse-Montgomery
+ *      form, then explicitly calls demontgomerize_scalar_vec128 to convert to
+ *      standard form, and finally calls ossl_ml_kem_scalar_inverse_ntt_vec128
+ *      directly (not the demontgomerize INTT variant, which is reserved for
+ *      use after inner_product_montgomery_vec128).
  */
 typedef void (*ml_kem_scalar_mult_add_fn)(scalar *out, const scalar *lhs, const scalar *rhs);
 typedef void (*ml_kem_inner_product_montgomery_fn)(scalar *out, const scalar *lhs, const scalar *rhs, int rank);

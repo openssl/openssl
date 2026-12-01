@@ -47,6 +47,9 @@ ENDIF
 DEFINE[../../libcrypto]=$MLKEMDEF
 DEFINE[../../providers/libdefault.a]=$MLKEMDEF
 DEFINE[../../providers/libfips.a]=$MLKEMDEF
+# ml_kem_internal_test compiles its own copy of ml_kem.c (see test/build.info),
+# which must select the same arch-specific code as the copy in libcrypto.
+DEFINE[../../test/ml_kem_internal_test]=$MLKEMDEF
 
 GENERATE[ml_kem_avx2.s]=asm/ml_kem_avx2.pl
 DEPEND[ml_kem_avx2.s]=../perlasm/x86_64-xlate.pl
