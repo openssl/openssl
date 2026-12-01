@@ -30,6 +30,10 @@ OpenSSL Releases
 OpenSSL 4.0
 -----------
 
+### Changes between 4.0.4 and 4.0.5 [xx XXX xxxx]
+
+ * none yet
+
 ### Changes between 4.0.3 and 4.0.4 [1 Dec 2026]
 
  * Fixed ECH server name verification bypass after `HelloRetryRequest`.
