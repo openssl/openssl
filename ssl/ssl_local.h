@@ -3319,16 +3319,12 @@ int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation)
 /**
  * @brief Wait for a recorded notification cycle to finish.
  *
- * All registrations owned by the caller must be released before this wait. The
- * last registration may belong to a caller further up this thread's stack, so
- * the wait gives up at the deadline.
+ * All registrations owned by the caller must be released before this wait.
  *
  * @param s the listener
  * @param generation the generation recorded when the caller deregistered
- * @param deadline when to stop waiting, or ossl_time_infinite() for no limit
  */
-void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation,
-    OSSL_TIME deadline);
+void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation);
 int ossl_dtls_block_until_ready(SSL *ssl, uint64_t events, OSSL_TIME deadline,
     int bound_by_event_timeout);
 int ossl_dtls_blocking(const SSL *s);

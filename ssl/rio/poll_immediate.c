@@ -32,8 +32,6 @@ typedef struct poll_wait_ctx_st {
 #endif
 #ifndef OPENSSL_NO_DTLS
     DTLS_POLL_WAIT_SLOT *dtls;
-    /* The caller's deadline: bounds the waits in postpoll_translation_cleanup */
-    OSSL_TIME deadline;
 #endif
 } POLL_WAIT_CTX;
 #endif
@@ -329,13 +327,11 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
 
         if (rbio == NULL && dl != NULL) {
             /*
-             * Listener-based DTLS connection. First, pump the listener's
-             * demux to ensure any pending datagrams on the socket are
-             * routed to their respective connection URXE queues.
-             */
-            ossl_dtls_tick(dl);
-
-            /*
+             * Listener-based DTLS connection. The listener's demux was pumped
+             * by poll_dtls_tick_listeners() before any registration was made,
+             * so any pending datagrams on the socket have already been routed
+             * to their respective connection URXE queues.
+             *
              * The tick may have queued data or discovered a shared transport
              * failure. Re-check requested events without ticking again so a
              * ready connection is reported before waiting on the socket.
@@ -453,14 +449,49 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
     return 1;
 }
 
+/*
+ * Pump the demux of every listener whose connections are polled for reads.
+ *
+ * This must complete before translation registers with any listener. A tick can
+ * run application callbacks, such as the pending connection callback, which may
+ * themselves call SSL_poll(). A nested poll cannot finish waiting for a
+ * notifier cycle while this poll still holds a registration it is unable to
+ * release.
+ */
+static void poll_dtls_tick_listeners(SSL_POLL_ITEM *items, size_t num_items,
+    size_t stride)
+{
+    SSL_POLL_ITEM *item;
+    SSL_CONNECTION *sc;
+    SSL *ssl;
+    size_t i;
+
+    for (i = 0; i < num_items; ++i) {
+        item = &ITEM_N(items, stride, i);
+
+        if (item->desc.type != BIO_POLL_DESCRIPTOR_TYPE_SSL
+            || (item->events & SSL_POLL_EVENT_R) == 0)
+            continue;
+
+        ssl = item->desc.value.ssl;
+        if (ssl == NULL || ssl->type != SSL_TYPE_SSL_CONNECTION
+            || !SSL_is_dtls(ssl) || SSL_get_rbio(ssl) != NULL
+            || poll_dtls_has_failed(ssl))
+            continue;
+
+        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+        if (sc != NULL && sc->d1 != NULL && sc->d1->listener != NULL)
+            ossl_dtls_tick((DTLS_LISTENER *)sc->d1->listener);
+    }
+}
+
 #endif /* OPENSSL_NO_DTLS */
 
 #if !defined(OPENSSL_NO_QUIC) || !defined(OPENSSL_NO_DTLS)
 static void postpoll_translation_cleanup(ossl_unused SSL_POLL_ITEM *items,
     ossl_unused size_t num_items,
     ossl_unused size_t stride,
-    POLL_WAIT_CTX *wctx,
-    ossl_unused const unsigned char *skipped)
+    POLL_WAIT_CTX *wctx)
 {
 #ifndef OPENSSL_NO_DTLS
     DTLS_POLL_WAIT_SLOT *slot, *next;
@@ -484,9 +515,6 @@ static void postpoll_translation_cleanup(ossl_unused SSL_POLL_ITEM *items,
 
 #ifndef OPENSSL_NO_QUIC
     for (i = 0; i < num_items; ++i) {
-        if (skipped[i])
-            continue;
-
         item = &ITEM_N(items, stride, i);
 
         switch (item->desc.type) {
@@ -526,7 +554,7 @@ static void postpoll_translation_cleanup(ossl_unused SSL_POLL_ITEM *items,
         next = slot->next;
         if (slot->need_wait)
             ossl_dtls_listener_wait_for_notifier_clear(slot->listener,
-                slot->generation, wctx->deadline);
+                slot->generation);
         OPENSSL_free(slot);
     }
     wctx->dtls = NULL;
@@ -541,8 +569,7 @@ static int poll_translate(SSL_POLL_ITEM *items,
     OSSL_TIME *p_earliest_wakeup_deadline,
     int *abort_blocking,
     int bound_by_event_timeout,
-    size_t *p_result_count,
-    unsigned char *skipped)
+    size_t *p_result_count)
 {
     int ok = 1;
     SSL_POLL_ITEM *item;
@@ -554,6 +581,11 @@ static int poll_translate(SSL_POLL_ITEM *items,
     int is_infinite = 0;
 #endif
     size_t i;
+
+#ifndef OPENSSL_NO_DTLS
+    /* No registration may be held while a tick runs application callbacks. */
+    poll_dtls_tick_listeners(items, num_items, stride);
+#endif
 
     for (i = 0; i < num_items; ++i) {
         item = &ITEM_N(items, stride, i);
@@ -574,8 +606,7 @@ static int poll_translate(SSL_POLL_ITEM *items,
 #ifndef OPENSSL_NO_DTLS
             /*
              * Failed shared transports contribute neither descriptors nor
-             * retransmission deadlines. Remember skipped items so an infinite
-             * wait with no eligible items can be rejected.
+             * retransmission deadlines.
              */
             if (poll_dtls_has_failed(ssl)) {
                 uint64_t error_event = IS_DTLS_LISTENER(ssl)
@@ -586,7 +617,6 @@ static int poll_translate(SSL_POLL_ITEM *items,
                     *abort_blocking = 1;
                     goto out;
                 }
-                skipped[i] = 1;
                 break;
             }
 #endif
@@ -696,7 +726,7 @@ out:
      * a partially translated triggering item is included in both phases.
      */
     if (!ok || *abort_blocking)
-        postpoll_translation_cleanup(items, i, stride, wctx, skipped);
+        postpoll_translation_cleanup(items, i, stride, wctx);
 
     *p_earliest_wakeup_deadline = earliest_wakeup_deadline;
     *p_result_count = result_count;
@@ -714,8 +744,6 @@ static int poll_block(SSL_POLL_ITEM *items,
     RIO_POLL_BUILDER rpb;
     POLL_WAIT_CTX wctx;
     OSSL_TIME earliest_wakeup_deadline;
-    unsigned char *skipped = NULL;
-    size_t i;
 
     /*
      * Blocking is somewhat involved and involves the following steps:
@@ -743,19 +771,14 @@ static int poll_block(SSL_POLL_ITEM *items,
 #endif
 #ifndef OPENSSL_NO_DTLS
     wctx.dtls = NULL;
-    wctx.deadline = user_deadline;
 #endif
     ossl_rio_poll_builder_init(&rpb);
-
-    skipped = OPENSSL_zalloc(num_items);
-    if (skipped == NULL)
-        goto out;
 
     if (!poll_translate(items, num_items, stride, &wctx, &rpb,
             &earliest_wakeup_deadline,
             &abort_blocking,
             bound_by_event_timeout,
-            p_result_count, skipped))
+            p_result_count))
         goto out;
 
     if (abort_blocking) {
@@ -771,24 +794,24 @@ static int poll_block(SSL_POLL_ITEM *items,
     earliest_wakeup_deadline = ossl_time_min(earliest_wakeup_deadline,
         user_deadline);
 
-    /* An infinite wait with every item skipped has no possible wakeup. */
-    if (ossl_time_is_infinite(earliest_wakeup_deadline)) {
-        for (i = 0; i < num_items && skipped[i]; i++)
-            continue;
-        if (i == num_items) {
-            ERR_raise_data(ERR_LIB_SSL, SSL_R_POLL_REQUEST_NOT_SUPPORTED,
-                "Infinite poll has no eligible items to wait on");
-            goto out;
-        }
+    /*
+     * An infinite wait with nothing to wait on has no possible wakeup. This
+     * covers items which contribute no descriptors, such as NULL items and
+     * failed objects with their error events masked.
+     */
+    if (ossl_time_is_infinite(earliest_wakeup_deadline)
+        && ossl_rio_poll_builder_is_empty(&rpb)) {
+        ERR_raise_data(ERR_LIB_SSL, SSL_R_POLL_REQUEST_NOT_SUPPORTED,
+            "Infinite poll has no eligible items to wait on");
+        postpoll_translation_cleanup(items, num_items, stride, &wctx);
+        goto out;
     }
 
     ok = ossl_rio_poll_builder_poll(&rpb, earliest_wakeup_deadline);
 
-    postpoll_translation_cleanup(items, num_items, stride, &wctx, skipped);
+    postpoll_translation_cleanup(items, num_items, stride, &wctx);
 
 out:
-    OPENSSL_free(skipped);
-
     ossl_rio_poll_builder_cleanup(&rpb);
 #ifndef OPENSSL_NO_QUIC
     ossl_quic_reactor_wait_ctx_cleanup(&wctx.quic);

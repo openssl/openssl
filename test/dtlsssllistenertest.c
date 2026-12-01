@@ -5946,8 +5946,7 @@ static int test_dtls_poll_notification_generation(void)
     if (!poll_signal_listener(listener))
         goto end;
 
-    ossl_dtls_listener_wait_for_notifier_clear(listener, generation,
-        ossl_time_infinite());
+    ossl_dtls_listener_wait_for_notifier_clear(listener, generation);
     if (!TEST_true(dl->signalled_notifier)
         || !TEST_size_t_eq(dl->cur_blocking_waiters, 1))
         goto end;
@@ -6645,15 +6644,18 @@ static int drive_until_connection_queued(SSL *listener, SSL *clientssl)
 struct nested_poll_cb_data {
     SSL *listener;
     SSL *conn;
+    size_t waiters;
     int entered;
     int returned;
 };
 
 /*
  * Poll the already-established connection from inside the pending connection
- * callback, while the outer SSL_poll() still holds its listener registration.
- * The notifier is signalled first, as another thread's demux would do while
- * the outer poll waits.
+ * callback. The outer SSL_poll() must not hold a listener registration yet,
+ * because a nested poll cannot finish waiting for a notifier cycle which the
+ * outer registration keeps open. If one is held, signal the notifier first, as
+ * another thread's demux would while the outer poll waits, so that a
+ * regression deadlocks the nested poll instead of passing unnoticed.
  */
 static int nested_poll_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg)
 {
@@ -6661,9 +6663,13 @@ static int nested_poll_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg)
     SSL_POLL_ITEM item = { 0 };
     struct timeval timeout = { 0, 10000 };
     size_t count = 0;
+    DTLS_LISTENER *dl = (DTLS_LISTENER *)data->listener;
 
     data->entered++;
-    if (!poll_signal_listener(data->listener))
+    ossl_crypto_mutex_lock(dl->mutex);
+    data->waiters = dl->cur_blocking_waiters;
+    ossl_crypto_mutex_unlock(dl->mutex);
+    if (data->waiters > 0 && !poll_signal_listener(data->listener))
         return 0;
     item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
     item.desc.value.ssl = data->conn;
@@ -6676,9 +6682,10 @@ static int nested_poll_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg)
 
 /*
  * A pending connection callback may itself call SSL_poll() on a connection of
- * the same listener. The outer poll holds a registration on the listener's
- * notifier, so the nested poll's cleanup must not wait for that registration
- * to be released.
+ * the same listener. The outer poll must have ticked the listener, and so run
+ * the callback, before it registered on the listener's notifier. Otherwise the
+ * nested poll's cleanup would wait for a registration which cannot be released
+ * until the nested poll returns.
  */
 static int test_dtls_poll_nested_in_pending_cb(void)
 {
@@ -6748,6 +6755,7 @@ static int test_dtls_poll_nested_in_pending_cb(void)
     ok = TEST_true(SSL_poll(items, 2, sizeof(items[0]), &timeout,
              SSL_POLL_FLAG_NO_HANDLE_EVENTS, &count))
         && TEST_int_eq(data.entered, 1)
+        && TEST_size_t_eq(data.waiters, 0)
         && TEST_int_eq(data.returned, 1);
 end:
     poll_watchdog_stop(&watchdog, thread);
@@ -7052,11 +7060,11 @@ static long poll_shared_listener_bio_cb(BIO *bio, int oper, const char *argp,
 /*
  * Poll a listener and a connection, two connections, or repeated listener
  * items. In modes 0 and 2 a datagram for S1 is demuxed by S0's translator
- * after the listener registers, naturally signalling the notifier. Mode 2
- * also polls S1, so finding its data aborts translation. Modes 1 and 3 use
- * the BIO callback to signal after registration. Run each with the notifier
- * enabled and with SINGLE_THREAD as a control. The watchdog never operates
- * on SSL objects: the natural trigger needs only one thread using DTLS.
+ * before the poll registers on the listener, so no registration is there to
+ * be signalled. Mode 2 also polls S1, so finding its data aborts translation.
+ * Modes 1 and 3 use the BIO callback to signal after registration. Run each
+ * with the notifier enabled and with SINGLE_THREAD as a control. The watchdog
+ * never operates on SSL objects: no trigger needs a second thread using DTLS.
  */
 static int test_dtls_poll_shared_listener(int idx)
 {
@@ -7133,8 +7141,13 @@ static int test_dtls_poll_shared_listener(int idx)
         || !TEST_false(dl->signalled_notifier))
         goto end;
 
-    /* The natural triggers must actually complete a notification cycle. */
-    if (!single_thread && !TEST_uint64_t_ne(dl->notify_generation, generation))
+    /*
+     * The callback must complete a notification cycle. The datagram for S1 is
+     * demuxed before the poll registers on the listener, so it must not.
+     */
+    if (!single_thread
+        && !TEST_int_eq(dl->notify_generation != generation,
+            mode == 1 || mode == 3))
         goto end;
     if (!single_thread && (mode == 1 || mode == 3)
         && !TEST_true(signal.signalled))
@@ -8202,6 +8215,22 @@ static int test_dtls_listener_permanent_recv_error(int idx)
         || !TEST_false(BIO_should_retry(SSL_get_rbio(listener))))
         goto end;
 
+    /*
+     * An alert cannot be sent on a failed shared transport. The retained
+     * failure must stay the newest diagnostic and agree with SSL_get_error(),
+     * not have SSL_R_PROTOCOL_IS_SHUTDOWN stacked on top of it.
+     */
+    ERR_clear_error();
+    ret = SSL_send_fatal_alert(serverssl[1], SSL_AD_INTERNAL_ERROR);
+    ssl_error = SSL_get_error(serverssl[1], ret);
+    saved_error = ERR_peek_last_error();
+
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(ssl_error, expected_ssl_error)
+        || !TEST_int_eq(ERR_GET_LIB(saved_error), expected_lib)
+        || !TEST_int_eq(ERR_GET_REASON(saved_error), expected_reason))
+        goto end;
+
     ERR_clear_error();
 
     if (poll_checks) {
@@ -8235,10 +8264,26 @@ static int test_dtls_listener_permanent_recv_error(int idx)
                 items[j].revents = 0;
             }
 
-            /* Poll the listener alone, the second connection alone, then all. */
-            for (j = 0; j < 3; j++) {
+            /*
+             * Poll the listener alone, the second connection alone, then all.
+             * Then each of those two with a NULL item before it. The NULL item
+             * is a no-op which can never wake the poll either.
+             */
+            for (j = 0; j < 5; j++) {
                 SSL_POLL_ITEM *first = j == 1 ? &items[2] : items;
-                size_t num_items = j == 2 ? 3 : 1;
+                size_t num_items = j == 2 ? 3 : j >= 3 ? 2
+                                                       : 1;
+
+                if (j >= 3) {
+                    items[0].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+                    items[0].desc.value.ssl = NULL;
+                    items[0].events = SSL_POLL_EVENT_R;
+                    items[1].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+                    items[1].desc.value.ssl = j == 3 ? listener : serverssl[1];
+                    items[1].events = j == 3
+                        ? SSL_POLL_EVENT_R | SSL_POLL_EVENT_IC
+                        : SSL_POLL_EVENT_R;
+                }
 
                 data.poll_queries = 0;
                 data.escaped = 0;
@@ -8555,6 +8600,145 @@ end:
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
     BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+struct fatal_alert_gate {
+    int block_send;
+};
+
+/* Reject sends as retryable until the gate is opened. */
+static int fatal_alert_gate_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
+    size_t num_msg, uint64_t flags, size_t *msgs_processed)
+{
+    struct fatal_alert_gate *gate = BIO_get_data(bio);
+    int ret;
+
+    BIO_clear_retry_flags(bio);
+    if (gate->block_send) {
+        *msgs_processed = 0;
+        BIO_set_retry_write(bio);
+        ERR_raise(ERR_LIB_BIO, BIO_R_NON_FATAL);
+        return 0;
+    }
+
+    ret = BIO_sendmmsg(BIO_next(bio), msg, stride, num_msg, flags,
+        msgs_processed);
+    BIO_copy_next_retry(bio);
+    return ret;
+}
+
+/*
+ * Retrying a fatal alert which could not be fully written must not succeed,
+ * leaving the listener's retained failure on the error queue, once the shared
+ * transport has failed. It must fail with the retained failure instead.
+ *
+ * The first SSL_send_fatal_alert() is held back by a send filter and reports
+ * SSL_ERROR_WANT_WRITE. The listener then retains a permanent receive failure
+ * and the send filter is opened before the alert is retried. Memory BIOs carry
+ * the traffic, so the failure and the held back send are both injected.
+ */
+static int test_dtls_listener_fatal_alert_retry_after_failure(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL, *accepted;
+    BIO_ADDR *client_addr = NULL;
+    BIO_METHOD *recv_method = NULL, *send_method = NULL;
+    BIO *recv_filter = NULL, *send_filter = NULL, *bio;
+    struct failing_recv_data recv_data = { 0 };
+    struct fatal_alert_gate gate = { 1 };
+    unsigned long error;
+    int ret, ssl_error, testresult = 0;
+
+    recv_data.system_error = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE, &listener, &clientssl,
+            &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* Hold back the connection's sends. */
+    if (!TEST_ptr(send_method = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_FILTER,
+                      "Gated datagram send filter"))
+        || !TEST_true(BIO_meth_set_ctrl(send_method, failing_send_ctrl))
+        || !TEST_true(BIO_meth_set_sendmmsg(send_method,
+            fatal_alert_gate_sendmmsg))
+        || !TEST_ptr(send_filter = BIO_new(send_method))
+        || !TEST_ptr(bio = SSL_get_wbio(serverssl))
+        || !TEST_true(BIO_up_ref(bio)))
+        goto end;
+
+    BIO_set_data(send_filter, &gate);
+    BIO_set_init(send_filter, 1);
+    BIO_push(send_filter, bio);
+    SSL_set0_wbio(serverssl, send_filter);
+    send_filter = NULL;
+
+    /* The alert is queued but cannot be written. */
+    ERR_clear_error();
+    ret = SSL_send_fatal_alert(serverssl, SSL_AD_INTERNAL_ERROR);
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    /* Have the listener retain a permanent receive failure. */
+    if (!TEST_ptr(recv_method = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_FILTER,
+                      "Failing datagram receive filter"))
+        || !TEST_true(BIO_meth_set_ctrl(recv_method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(recv_method, failing_recv_recvmmsg))
+        || !TEST_ptr(recv_filter = BIO_new(recv_method))
+        || !TEST_ptr(bio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(bio)))
+        goto end;
+
+    BIO_set_data(recv_filter, &recv_data);
+    BIO_set_init(recv_filter, 1);
+    BIO_push(recv_filter, bio);
+    SSL_set0_rbio(listener, recv_filter);
+    recv_filter = NULL;
+
+    /* An accept ticks the listener, which finds and retains the failure. */
+    ERR_clear_error();
+    accepted = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    if (!TEST_ptr_null(accepted)) {
+        SSL_free(accepted);
+        goto end;
+    }
+
+    /* The transport can send again, but the shared failure still applies. */
+    gate.block_send = 0;
+    ERR_clear_error();
+    ret = SSL_send_fatal_alert(serverssl, SSL_AD_INTERNAL_ERROR);
+    ssl_error = SSL_get_error(serverssl, ret);
+    error = ERR_peek_last_error();
+
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(ssl_error, SSL_ERROR_SYSCALL)
+        || !TEST_int_eq(ERR_GET_LIB(error), ERR_LIB_SYS)
+        || !TEST_int_eq(ERR_GET_REASON(error), EBADF))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(recv_filter);
+    BIO_free_all(send_filter);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(recv_method);
+    BIO_meth_free(send_method);
     ERR_clear_error();
     return testresult;
 }
@@ -10662,6 +10846,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls12_connection_with_hvr);
     ADD_TEST(test_dtls12_connection_without_hvr);
     ADD_ALL_TESTS(test_dtls_listener_permanent_recv_error, 2 * RECV_ERROR_NUM_SCENARIOS);
+    ADD_TEST(test_dtls_listener_fatal_alert_retry_after_failure);
     ADD_ALL_TESTS(test_dtls_listener_transient_recv_error, 2);
     ADD_ALL_TESTS(test_dtls_listener_failure_stops_timer, 2);
 #if (defined(__linux__) && defined(IP_RECVERR)) || defined(OPENSSL_SYS_WINDOWS)

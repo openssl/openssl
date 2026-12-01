@@ -3286,6 +3286,16 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert)
     }
 
     if (ssl_reset_error_state(sc) == 0) {
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+        /*
+         * A failure of the listener's shared transport has put its diagnostic
+         * on the error queue and set the error state to match. No alert can
+         * follow it, including the retry of one that could not be finished
+         * earlier, and nothing may be stacked on or cleared from the queue.
+         */
+        if (SSL_CONNECTION_IS_DTLS(sc) && ossl_dtls_conn_shared_error(sc) != 0)
+            return -1;
+#endif
         /*
          * The connection has already failed. Only a retry of an alert that
          * an earlier call to this function could not finish writing may
