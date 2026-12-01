@@ -7431,16 +7431,20 @@ void SSL_CTX_set_new_pending_conn_cb(SSL_CTX *c, SSL_new_pending_conn_cb_fn cb,
     c->new_pending_conn_arg = arg;
 }
 
+#ifndef OPENSSL_NO_QUIC
 int SSL_CTX_set_quic_cid_prefix(SSL_CTX *c,
     const unsigned char *prefix, size_t prefix_len)
 {
-    if (prefix_len > sizeof(c->quic_cid_prefix))
+    if (prefix_len > QUIC_INIT_DCID_LEN)
+        return 0;
+    if (prefix == NULL)
         return 0;
     if (prefix_len > 0)
         memcpy(c->quic_cid_prefix, prefix, prefix_len);
     c->quic_cid_prefix_len = prefix_len;
     return 1;
 }
+#endif
 
 #ifndef OPENSSL_NO_DEPRECATED_4_0
 int SSL_client_hello_isv2(SSL *s)

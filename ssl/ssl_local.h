@@ -1070,11 +1070,6 @@ struct ssl_ctx_st {
     SSL_new_pending_conn_cb_fn new_pending_conn_cb;
     void *new_pending_conn_arg;
 
-    /* Prefix stamped into every QUIC local CID for routing */
-    /* RFC 9000 s. 17.2: max Connection ID length is 20 bytes */
-    unsigned char quic_cid_prefix[20];
-    size_t quic_cid_prefix_len;
-
     /* TLS extensions. */
     struct {
         /* TLS extensions servername callback */
@@ -1282,6 +1277,10 @@ struct ssl_ctx_st {
 #ifndef OPENSSL_NO_QUIC
     uint64_t domain_flags;
     SSL_TOKEN_STORE *tokencache;
+    /* Prefix stamped into every QUIC local CID for routing */
+    /* RFC 9000 s. 17.2: max Connection ID length is 20 bytes */
+    unsigned char quic_cid_prefix[20];
+    size_t quic_cid_prefix_len;
 #endif
 
 #ifndef OPENSSL_NO_QLOG

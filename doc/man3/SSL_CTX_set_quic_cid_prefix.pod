@@ -44,6 +44,8 @@ nginx QUIC implementation.
 The prefix must be set before any QUIC connections are created on the
 context.
 
+The prefix must be short enought allow random remaining bytes.
+
 =head1 RETURN VALUES
 
 SSL_CTX_set_quic_cid_prefix() returns 1 on success or 0 on failure.
