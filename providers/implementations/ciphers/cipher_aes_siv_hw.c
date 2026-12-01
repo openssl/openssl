@@ -128,7 +128,7 @@ static int aes_siv_cipher(void *vctx, unsigned char *out,
             else
                 ossl_siv128_decrypt(sctx, NULL, out, 0);
         }
-        return ossl_siv128_finish(sctx) == 0;
+        return ossl_siv128_finish(sctx) == 1;
     }
 
     if (out == NULL) {
