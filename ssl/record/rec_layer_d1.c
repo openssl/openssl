@@ -166,8 +166,9 @@ static void dtls_unbuffer_record(SSL_CONNECTION *s)
     TLS_RECORD *rdata;
     pitem *item;
 
-    /* If we already have records to handle then do nothing */
-    if (s->rlayer.curr_rec < s->rlayer.num_recs)
+    /* Nothing buffered, or records still pending */
+    if (pqueue_peek(s->rlayer.d->buffered_app_data) == NULL
+        || s->rlayer.curr_rec < s->rlayer.num_recs)
         return;
 
     item = pqueue_pop(s->rlayer.d->buffered_app_data);
@@ -261,13 +262,11 @@ start:
      * We are not handshaking and have no data yet, so process data buffered
      * during the last handshake in advance, if any.
      */
-    if (pqueue_peek(sc->rlayer.d->buffered_app_data) != NULL
-        && SSL_is_init_finished(s))
+    if (SSL_is_init_finished(s))
         dtls_unbuffer_record(sc);
 
     /* Check for timeout */
-    if (!ossl_time_is_zero(sc->d1->next_timeout)
-        && dtls1_handle_timeout(sc) > 0) {
+    if (dtls1_is_timer_running(sc) && dtls1_handle_timeout(sc) > 0) {
         goto start;
     } else if (ossl_statem_in_error(sc)) {
         /* dtls1_handle_timeout() has failed with a fatal error */
@@ -327,7 +326,7 @@ start:
             }
 
             if (ret <= 0) {
-                if (!ossl_time_is_zero(sc->d1->next_timeout))
+                if (dtls1_is_timer_running(sc))
                     ret = dtls1_read_failed(sc, ret);
                 /*
                  * Anything other than a timeout is an error. SSLfatal() already

@@ -1081,22 +1081,33 @@ err:
     return ret;
 }
 
-/* Can this record be written without a WPACKET? */
-static int dtls_is_direct_write_capable(const OSSL_RECORD_LAYER *rl,
+int ossl_dtls_can_write_record_direct(OSSL_RECORD_LAYER *rl,
     const OSSL_RECORD_TEMPLATE *templ)
 {
-    return rl->version != DTLS1_3_VERSION
-        && rl->enc_ctx != NULL
-        && rl->compctx == NULL
-        && rl->msg_callback == NULL
-        && !rl->has_mac
-        && (rl->enc_flags & EVP_CIPH_FLAG_AEAD_CIPHER) != 0
-        && templ->buflen > 0
-        && templ->buflen <= SSL3_RT_MAX_PLAIN_LENGTH;
+    const TLS_BUFFER *wb = &rl->wbuf[0];
+    size_t align;
+
+    if (rl->version == DTLS1_3_VERSION
+        || rl->enc_ctx == NULL
+        || rl->compctx != NULL
+        || rl->msg_callback != NULL
+        || rl->has_mac
+        || (rl->enc_flags & EVP_CIPH_FLAG_AEAD_CIPHER) == 0
+        || templ->buflen == 0
+        || templ->buflen > SSL3_RT_MAX_PLAIN_LENGTH)
+        return 0;
+
+    /* Let the standard write allocate or grow the buffer */
+    if (rl->numwpipes != 1 || TLS_BUFFER_get_buf(wb) == NULL)
+        return 0;
+
+    align = tls_get_record_body_alignment_offset(rl, TLS_BUFFER_get_buf(wb));
+    return align + DTLS1_RT_HEADER_LENGTH + rl->eivlen + templ->buflen
+        + SSL3_RT_SEND_MAX_ENCRYPTED_OVERHEAD
+        <= TLS_BUFFER_get_len(wb);
 }
 
-/* Returns 1 on success, 0 if not suitable, or -1 on fatal error */
-int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
+int ossl_dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
     OSSL_RECORD_TEMPLATE *templ)
 {
     TLS_BUFFER *wb = &rl->wbuf[0];
@@ -1104,22 +1115,8 @@ int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
     unsigned char *recordstart, *lenbytes, *data, *p;
     size_t align, datalen;
 
-    if (!dtls_is_direct_write_capable(rl, templ))
-        return 0;
-
-    if ((rl->numwpipes != 1 || TLS_BUFFER_get_buf(wb) == NULL)
-        && !tls_setup_write_buffer(rl, 1, 0, 0)) {
-        /* RLAYERfatal() already called */
-        return -1;
-    }
-
-    /* Too small: the standard write resizes the buffer */
     align = tls_get_record_body_alignment_offset(rl, TLS_BUFFER_get_buf(wb));
     datalen = rl->eivlen + templ->buflen;
-    if (align + DTLS1_RT_HEADER_LENGTH + datalen
-            + SSL3_RT_SEND_MAX_ENCRYPTED_OVERHEAD
-        > TLS_BUFFER_get_len(wb))
-        return 0;
 
     wb->type = templ->type;
     TLS_BUFFER_set_offset(wb, align);
@@ -1133,7 +1130,7 @@ int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
     *(p++) = templ->type;
     s2n(templ->version, p);
     l2n8((rl->epoch << 48) | rl->sequence, p);
-    /* The length is set after encryption */
+    /* Length is filled in after encryption */
     lenbytes = p;
     data = lenbytes + 2;
 
@@ -1149,7 +1146,7 @@ int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
     if (rl->funcs->cipher(rl, &wr, 1, 1, NULL, 0) < 1) {
         if (rl->alert == SSL_AD_NO_ALERT)
             RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-        return -1;
+        return 0;
     }
 
     /* Encryption should never shrink the data */
@@ -1157,7 +1154,7 @@ int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
             && wr.length <= datalen + SSL3_RT_SEND_MAX_ENCRYPTED_OVERHEAD
             && wr.length <= 0xffff)) {
         RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-        return -1;
+        return 0;
     }
 
     s2n(wr.length, lenbytes);
@@ -1165,7 +1162,7 @@ int dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
 
     if (!dtls_increment_sequence_ctr(rl)) {
         /* RLAYERfatal() already called */
-        return -1;
+        return 0;
     }
 
     return 1;

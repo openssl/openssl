@@ -314,9 +314,8 @@ static int tls1_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
             }
 
             /*
-             * GCM has no length dependent padding, so the pad the cipher
-             * reports is the same for every record. Ask the cipher for it
-             * on the first record and only set the AAD after that.
+             * GCM pad is the same for every record: get it once, then
+             * only set the AAD.
              */
             if (rl->gcm_aad_pad > 0) {
                 OSSL_PARAM params[2];
