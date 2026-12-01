@@ -40,6 +40,14 @@
  *   - len == 16: partners live inside a register.  vpermw aligns each pair
  *     and one broadcast zeta per register drives the butterfly.
  *   - len <= 8: same in-register permute, with a per-lane zeta vector.
+ *
+ * Every kernel may be handed secret-dependent polynomials, and FIPS 203,
+ * Section 3.3 requires intermediate values to be destroyed once they are no
+ * longer needed.  A kernel that needs a working polynomial keeps it in one
+ * local array of eight registers, the only stack storage it is meant to use
+ * for coefficients.  Every kernel ends by calling ossl_avx512_cleanup(),
+ * which zeroes that array and clears the vector registers, including
+ * ZMM16-ZMM31 that VZEROUPPER leaves untouched.
  */
 
 #include "ml_kem_local.h"
@@ -67,6 +75,16 @@
 #define OPENSSL_TARGET_AVX512 OPENSSL_TARGET_REGION("avx512f,avx512bw")
 #define OPENSSL_UNTARGET_AVX512 OPENSSL_UNTARGET_REGION
 
+/*
+ * Helpers that take the working polynomial are always inlined, so that it
+ * stays in the frame of the kernel that wipes it.
+ */
+#if defined(_MSC_VER)
+#define ML_KEM_ALWAYS_INLINE __forceinline
+#else
+#define ML_KEM_ALWAYS_INLINE __attribute__((always_inline))
+#endif
+
 #include <immintrin.h>
 
 #if ML_KEM_DEGREE != 256
@@ -78,9 +96,23 @@
 #define ML_KEM_BARRETT_V 20159 /* ((1 << 26) + q/2) / q               */
 #define ML_KEM_INVERSE_DEGREE (ML_KEM_PRIME - 2 * 13)
 
+/*
+ * The wipe is shared with the VAES-512 code and comes from
+ * crypto/aes/asm/aes-vaes-x86_64.pl, which is built whenever this file is.
+ * It zeroes num_blocks 64-byte blocks at blocks, which may be NULL when
+ * num_blocks is 0, and then clears the vector registers.  Keep the cleanup
+ * out of line in assembly.  Its opacity to C and LTO optimizers is what
+ * prevents the cleanup call and stores from being eliminated as dead.  Do not
+ * replace it with a compiler-visible C function.
+ */
+void ossl_avx512_cleanup(void *blocks, size_t num_blocks);
+int ossl_avx512_cleanup_eligible(void);
+
 int ossl_ml_kem_ntt_avx512_capable(void)
 {
-    return (OPENSSL_ia32cap_P[2] & (1U << 16)) != 0 /* AVX512F  */
+    /* Without an assembler that could build the wipe, stay on AVX2. */
+    return ossl_avx512_cleanup_eligible()
+        && (OPENSSL_ia32cap_P[2] & (1U << 16)) != 0 /* AVX512F  */
         && (OPENSSL_ia32cap_P[2] & (1U << 30)) != 0; /* AVX512BW */
 }
 
@@ -402,7 +434,7 @@ void ossl_ml_kem_scalar_ntt_avx512(uint16_t *coeffs)
         _mm512_storeu_si512((void *)(coeffs + 32 * g),
             ml_kem_canonical(r[g]));
 
-    _mm256_zeroupper();
+    ossl_avx512_cleanup(r, 8);
 }
 
 /*
@@ -413,15 +445,9 @@ void ossl_ml_kem_scalar_ntt_avx512(uint16_t *coeffs)
  * every intermediate (and every multiplicand) inside |x| < 2^15.  The closing
  * multiply by INVERSE_DEGREE = (n/2)^-1 mod q then lands in (-q, q) and is
  * made canonical directly.  Callers may pass the eight registers straight
- * through from the fused accumulator, skipping the store and reload.
+ * through from the fused accumulator, skipping the store and reload; it is
+ * kept inline so that the accumulator can stay in zmm registers.
  */
-#if defined(_MSC_VER)
-#define ML_KEM_ALWAYS_INLINE __forceinline
-#else
-#define ML_KEM_ALWAYS_INLINE __attribute__((always_inline))
-#endif
-
-/* Kept inline so the fused accumulator can stay in zmm registers. */
 static ossl_inline ML_KEM_ALWAYS_INLINE void ml_kem_inverse_ntt_regs(__m512i r[8])
 {
     int g;
@@ -517,8 +543,9 @@ void ossl_ml_kem_scalar_inverse_ntt_avx512(uint16_t *coeffs)
     for (g = 0; g < 8; g++)
         _mm512_storeu_si512((void *)(coeffs + 32 * g), r[g]);
 
-    _mm256_zeroupper();
+    ossl_avx512_cleanup(r, 8);
 }
+
 /*
  * Base multiplication of one register's worth of coefficient pairs.  Pair
  * (l0, l1) times (r0, r1) in GF(q)[X]/(X^2 - r_i) is
@@ -569,7 +596,8 @@ void ossl_ml_kem_scalar_mult_avx512(uint16_t *out, const uint16_t *lhs,
         _mm512_storeu_si512((void *)(out + 32 * g), ml_kem_canonical(v));
     }
 
-    _mm256_zeroupper();
+    /* No working array here: each block goes from registers to out. */
+    ossl_avx512_cleanup(NULL, 0);
 }
 
 void ossl_ml_kem_scalar_mult_add_avx512(uint16_t *out, const uint16_t *lhs,
@@ -595,7 +623,8 @@ void ossl_ml_kem_scalar_mult_add_avx512(uint16_t *out, const uint16_t *lhs,
         _mm512_storeu_si512((void *)(out + 32 * g), ml_kem_canonical(v));
     }
 
-    _mm256_zeroupper();
+    /* No working array here: each block goes from registers to out. */
+    ossl_avx512_cleanup(NULL, 0);
 }
 
 /*
@@ -652,7 +681,7 @@ static ossl_inline __m512i ml_kem_pack_pairs(__m512i even, __m512i odd)
  * in key generation); NULL skips that add.  lhs_stride is 1 for a contiguous
  * vector and rank for one row of the transposed matrix.
  */
-static ossl_inline void ml_kem_basemul_acc_regs(__m512i v[8],
+static ossl_inline ML_KEM_ALWAYS_INLINE void ml_kem_basemul_acc_regs(__m512i v[8],
     const uint16_t *add_from, const uint16_t *lhs, const uint16_t *rhs,
     int rank, int lhs_stride)
 {
@@ -692,13 +721,13 @@ static ossl_inline void ml_kem_basemul_acc_regs(__m512i v[8],
     }
 }
 
-static void ml_kem_store_poly(uint16_t *out, const __m512i v[8])
+static ossl_inline ML_KEM_ALWAYS_INLINE void ml_kem_store_poly(uint16_t *out,
+    const __m512i v[8])
 {
     int b;
 
     for (b = 0; b < 8; b++)
         _mm512_storeu_si512((void *)(out + 32 * b), v[b]);
-    _mm256_zeroupper();
 }
 
 void ossl_ml_kem_basemul_acc_avx512(uint16_t *out, const uint16_t *lhs,
@@ -710,6 +739,7 @@ void ossl_ml_kem_basemul_acc_avx512(uint16_t *out, const uint16_t *lhs,
         ml_kem_avx512_init_tables);
     ml_kem_basemul_acc_regs(v, NULL, lhs, rhs, rank, 1);
     ml_kem_store_poly(out, v);
+    ossl_avx512_cleanup(v, 8);
 }
 
 void ossl_ml_kem_basemul_acc_transpose_add_avx512(uint16_t *out,
@@ -721,6 +751,7 @@ void ossl_ml_kem_basemul_acc_transpose_add_avx512(uint16_t *out,
         ml_kem_avx512_init_tables);
     ml_kem_basemul_acc_regs(v, out, lhs, rhs, rank, rank);
     ml_kem_store_poly(out, v);
+    ossl_avx512_cleanup(v, 8);
 }
 
 /* Accumulated row, then inverse NTT, with one store of the standard-form row. */
@@ -734,6 +765,7 @@ void ossl_ml_kem_basemul_acc_intt_avx512(uint16_t *out, const uint16_t *lhs,
     ml_kem_basemul_acc_regs(v, NULL, lhs, rhs, rank, 1);
     ml_kem_inverse_ntt_regs(v);
     ml_kem_store_poly(out, v);
+    ossl_avx512_cleanup(v, 8);
 }
 OPENSSL_UNTARGET_AVX512
 #endif /* ML_KEM_AVX512_ELIGIBLE */

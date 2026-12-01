@@ -68,8 +68,10 @@ void ossl_ml_kem_scalar_mult_add_generic(scalar *out, const scalar *lhs,
 
 #if ML_KEM_AVX512_ELIGIBLE
 /**
- * @brief Report whether the CPU supports the AVX-512 ML-KEM kernels.
- * @returns 1 if AVX512F and AVX512BW are both available, 0 otherwise
+ * @brief Report whether the AVX-512 ML-KEM kernels can be used.
+ * @returns 1 if AVX512F and AVX512BW are both available and the assembler
+ *          could build the routine that wipes the kernels' working state,
+ *          0 otherwise
  */
 int ossl_ml_kem_ntt_avx512_capable(void);
 
