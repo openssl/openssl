@@ -1577,11 +1577,12 @@ static int test_sh_corrupt(int testidx)
     connrv = create_ssl_connection(server, client, exp_err);
     if (!TEST_int_eq(connrv, ts->rv_expected))
         goto end;
+    /* after GREASE, retry_configs are not saved (RFC 9849, section 6.2.1) */
     if (connrv == 1 && (ts->borkage & OSSL_ECH_BORK_GREASE) != 0) {
         if (!TEST_true(SSL_ech_get1_retry_config(client, &retryconfig,
                 &retryconfiglen))
-            || !TEST_ptr(retryconfig)
-            || !TEST_int_ne((int)retryconfiglen, 0))
+            || !TEST_ptr_null(retryconfig)
+            || !TEST_size_t_eq(retryconfiglen, 0))
             goto end;
     }
     if (verbose) {
@@ -1908,6 +1909,8 @@ static int ech_retry_configs_syntax_test(int idx)
     int n = (int)OSSL_NELEM(retry_tests), grease = idx >= n, hrr = idx >= 2 * n;
     int good = retry_tests[idx % n].good, testresult = 0, clientstatus;
     char *cinner = NULL, *couter = NULL;
+    unsigned char *retryconfig = NULL;
+    size_t retryconfiglen = 0;
 
     retry_edit = retry_tests[idx % n].edit;
     ee_ext_edited = 0;
@@ -1950,13 +1953,19 @@ static int ech_retry_configs_syntax_test(int idx)
         /* override cert verification */
         SSL_set_verify_result(client, X509_V_OK);
         clientstatus = SSL_ech_get1_status(client, &cinner, &couter);
-        if (!TEST_int_eq(clientstatus, SSL_ECH_STATUS_GREASE_ECH))
+        /* the server sent some, but we didn't save them (section 6.2.1) */
+        if (!TEST_int_eq(clientstatus, SSL_ECH_STATUS_GREASE_ECH)
+            || !TEST_true(SSL_ech_get1_retry_config(client, &retryconfig,
+                &retryconfiglen))
+            || !TEST_ptr_null(retryconfig)
+            || !TEST_size_t_eq(retryconfiglen, 0))
             goto end;
     }
     testresult = 1;
 end:
     OPENSSL_free(cinner);
     OPENSSL_free(couter);
+    OPENSSL_free(retryconfig);
     SSL_free(server);
     SSL_free(client);
     SSL_CTX_free(sctx);

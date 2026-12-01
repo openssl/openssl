@@ -3096,6 +3096,14 @@ int tls_parse_stoc_ech(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return 0;
     }
+    /*
+     * After GREASE, we MUST NOT save the retry_configs (RFC 9849, section
+     * 6.2.1), we only note that the server sent some
+     */
+    if (s->ext.ech.grease == OSSL_ECH_IS_GREASE) {
+        s->ext.ech.grease_retry_seen = 1;
+        return 1;
+    }
     rval = PACKET_data(&rcfgs_pkt);
     rlen = (unsigned int)PACKET_remaining(&rcfgs_pkt);
     OPENSSL_free(s->ext.ech.returned);
