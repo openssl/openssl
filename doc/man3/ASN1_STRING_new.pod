@@ -103,8 +103,8 @@ ASN1_STRING_type_new(V_ASN1_OCTET_STRING).
 The type-specific free functions, such as ASN1_OCTET_STRING_free(),
 free I<a> like ASN1_STRING_free(). If I<a> is NULL nothing is done.
 
-ASN1_OCTET_STRING_dup() is equivalent to ASN1_STRING_dup() and is provided
-for type safety when working with B<ASN1_OCTET_STRING> values.
+ASN1_OCTET_STRING_dup() is a type-specific variant of ASN1_STRING_dup()
+for B<ASN1_OCTET_STRING> values.
 
 =head1 NOTES
 

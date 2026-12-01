@@ -122,14 +122,17 @@ used by B<ASN1_BIT_STRING> (contrary to what ASN1_STRING_set(),
 ASN1_STRING_set1_data(), and ASN1_STRING_set1_string() do),
 so it is not suitable for this type of string.
 
-ASN1_OCTET_STRING_cmp() is equivalent to ASN1_STRING_cmp() and is provided
-for type safety when working with B<ASN1_OCTET_STRING> values.
+ASN1_OCTET_STRING_cmp() is a type-specific variant of ASN1_STRING_cmp()
+for B<ASN1_OCTET_STRING> values.
 
-ASN1_OCTET_STRING_set() sets the content of I<str> to a copy of I<len>
-bytes from I<data>, like ASN1_STRING_set1_data(). If I<len> is -1, I<data>
-must point to a NUL-terminated C string and it is copied as if by
-ASN1_STRING_set1_string(). A I<len> value less than -1 is an error.
-No NUL byte is appended to the data copied into I<str>.
+ASN1_OCTET_STRING_set() is similar to ASN1_STRING_set1_data(), except
+that it appends a NUL byte when I<data> is not NULL. This byte is not
+included in the string length and must not be relied upon.
+If I<len> is -1, I<data> must point to a NUL-terminated C string and
+the length is determined by strlen(data).
+A I<len> value less than -1 is an error.
+For new code, use ASN1_STRING_set1_data() or ASN1_STRING_set1_string()
+instead.
 
 ASN1_STRING_type() returns the type of I<x>, using standard constants
 such as B<V_ASN1_OCTET_STRING>.
