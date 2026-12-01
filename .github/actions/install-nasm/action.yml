@@ -16,9 +16,9 @@ inputs:
 runs:
   using: composite
   steps:
-  # openssl/openssl uses its own mirror; the checksum is in .github/ci-deps.json
+  # openssl/* repos use the project mirror; the checksum is in .github/ci-deps.json
   - name: install nasm
-    if: github.repository == 'openssl/openssl'
+    if: github.repository_owner == 'openssl'
     shell: pwsh
     run: |
       $installer = "nasm-3.01-installer-${{ inputs.arch == 'x86' && 'x86' || 'x64' }}.exe"
@@ -29,7 +29,7 @@ runs:
       Start-Process -FilePath ".\$installer" -ArgumentList '/S' -Wait
       "C:\Program Files${{ inputs.arch == 'x86' && ' (x86)' || '' }}\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
   - name: install nasm (forks)
-    if: github.repository != 'openssl/openssl'
+    if: github.repository_owner != 'openssl'
     shell: pwsh
     run: |
       $installer = "nasm-3.01-installer-${{ inputs.arch == 'x86' && 'x86' || 'x64' }}.exe"

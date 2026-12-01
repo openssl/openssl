@@ -20,7 +20,7 @@ env:
 
 jobs:
   linux:
-    if: github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
     - name: install dependencies
@@ -63,7 +63,7 @@ jobs:
         fi
 
   linux-fedora:
-    if: github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     container: docker.io/library/fedora:44
     steps:
@@ -95,7 +95,7 @@ jobs:
         printf '%s\n' "$output" | grep -F "ninja: no work to do."
 
   windows:
-    if: github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     steps:
     - uses: actions/checkout@v6
@@ -134,7 +134,7 @@ jobs:
         ninja test
 
   macos:
-    if: github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch'
+    if: github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     steps:
     - uses: actions/checkout@v6

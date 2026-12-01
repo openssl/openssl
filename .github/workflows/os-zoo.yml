@@ -41,7 +41,7 @@ jobs:
   # Only a dispatch carries inputs, so this is skipped on the nightly cron.
   validate-dispatch-inputs:
     if: |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       (inputs.pr != '' || inputs.head_sha != '' || inputs.check_run_id != '')
     uses: ./.github/workflows/validate-dispatch-inputs.yml
     with:
@@ -52,7 +52,7 @@ jobs:
   alpine:
     needs: [validate-dispatch-inputs]
     if: &upstream_or_dispatch |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -304,7 +304,7 @@ jobs:
   linux-aarch64-graviton4:
     needs: [validate-dispatch-inputs]
     if: |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: graviton4-zoo
@@ -412,10 +412,10 @@ jobs:
   linux-ppc64le:
     runs-on: linux-ppc64le
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: &nightly_only |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       ( github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.pr == '') ) &&
       !cancelled() &&
@@ -438,7 +438,7 @@ jobs:
   linux-s390x:
     runs-on: linux-s390x
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: *nightly_only
     steps:
@@ -459,7 +459,7 @@ jobs:
   linux-riscv64:
     runs-on: linux-riscv64
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: *nightly_only
     steps:
@@ -481,11 +481,11 @@ jobs:
     runs-on: solaris-sparc
     needs: [validate-dispatch-inputs]
     # Self-hosted runner: a Linux VM that runs each step in a Solaris zone on
-    # sparc-solaris over ssh. Its label only exists in openssl/openssl, so keep
+    # sparc-solaris over ssh. Its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     # Step env: does not reach the zone; pass variables on the command line.
     if: |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       ( github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.pr == '') ) &&
       !cancelled() &&

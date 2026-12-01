@@ -41,7 +41,7 @@ permissions:
 jobs:
   validate-dispatch-inputs:
     if: |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       (inputs.pr != '' || inputs.head_sha != '' || inputs.check_run_id != '')
     uses: ./.github/workflows/validate-dispatch-inputs.yml
     with:
@@ -52,7 +52,7 @@ jobs:
   run-checker:
     needs: [validate-dispatch-inputs]
     if: &upstream_or_dispatch |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
