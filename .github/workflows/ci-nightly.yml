@@ -255,6 +255,13 @@ jobs:
     - name: build crypto-auditing
       working-directory: crypto-auditing
       run: cargo build --offline --verbose
+    # crau-agent drops CAP_DAC_OVERRIDE before libbpf opens the libraries
+    # to attach USDT probes, so the build tree must be reachable without
+    # it; the runner's home directory is not world-searchable by default
+    - name: make the build tree accessible to crau-agent
+      run: |
+        chmod o+x "$HOME"
+        namei -l "$GITHUB_WORKSPACE/libssl.so.4"
     # crau-agent loads BPF programs, so the test runs as root with the runner's Rust toolchain
     - name: test external crypto-auditing
       run: sudo -E env "PATH=$PATH" "HOME=$HOME" make test TESTS="test_external_crypto_auditing" V=1
