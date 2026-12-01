@@ -13,6 +13,7 @@
 #include <openssl/crypto.h>
 #include <openssl/lhash.h>
 #include <openssl/err.h>
+#include <openssl/rand.h>
 #include "crypto/ctype.h"
 #include "crypto/lhash.h"
 #include "lhash_local.h"
@@ -90,8 +91,20 @@ void OPENSSL_LH_free(OPENSSL_LHASH *lh)
 
     OPENSSL_LH_flush(lh);
     OPENSSL_free(lh->b);
-    OPENSSL_free(lh);
+    OPENSSL_clear_free(lh, sizeof(*lh));
 }
+
+#ifndef FIPS_MODULE
+int ossl_lh_set_keyed(OPENSSL_LHASH *lh, OSSL_LIB_CTX *libctx)
+{
+    if (lh == NULL || lh->num_items != 0)
+        return 0;
+    if (RAND_bytes_ex(libctx, lh->key, sizeof(lh->key), 0) <= 0)
+        return 0;
+    lh->keyed = 1;
+    return 1;
+}
+#endif
 
 void OPENSSL_LH_flush(OPENSSL_LHASH *lh)
 {
@@ -337,6 +350,11 @@ static OPENSSL_LH_NODE **getrn(OPENSSL_LHASH *lh,
         hash = lh->hashw(data, lh->hash);
     else
         hash = lh->hash(data);
+
+#ifndef FIPS_MODULE
+    if (lh->keyed)
+        hash = ossl_lh_siphash(lh->key, &hash, sizeof(hash));
+#endif
 
     *rhash = hash;
 
