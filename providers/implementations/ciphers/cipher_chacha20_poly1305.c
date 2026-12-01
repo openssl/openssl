@@ -140,7 +140,7 @@ static int chacha20_poly1305_get_ctx_params(void *vctx, OSSL_PARAM params[])
             return 0;
         }
         if (p.tag->data == NULL) {
-            sz = POLY1305_BLOCK_SIZE;
+            sz = ctx->tag_len == 0 ? POLY1305_BLOCK_SIZE : ctx->tag_len;
         } else {
             sz = p.tag->data_size;
             if (sz == 0 || sz > POLY1305_BLOCK_SIZE) {
