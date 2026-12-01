@@ -137,7 +137,7 @@ jobs:
         path: artifacts.tar.gz
 
   linux-arm64:
-    runs-on: ${{ github.repository == 'openssl/openssl' && 'linux-arm64' || 'ubuntu-24.04-arm' }}
+    runs-on: ${{ github.repository_owner == 'openssl' && 'linux-arm64' || 'ubuntu-24.04-arm' }}
     steps:
     - uses: actions/checkout@v6
       with:
@@ -164,9 +164,9 @@ jobs:
   linux-aarch64-graviton4:
     runs-on: graviton4
     timeout-minutes: 60
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a run there would wait forever).
-    if: github.repository == 'openssl/openssl'
+    if: github.repository_owner == 'openssl'
     steps:
     - uses: actions/checkout@v6
       with:
