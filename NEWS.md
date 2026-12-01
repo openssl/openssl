@@ -26,6 +26,10 @@ OpenSSL Releases
 OpenSSL 4.1
 -----------
 
+### Major changes between OpenSSL 4.1.1 and OpenSSL 4.1.2 [under development]
+
+  * none
+
 ### Major changes between OpenSSL 4.1.0 and OpenSSL 4.1.1 [1 Dec 2026]
 
 OpenSSL 4.1.1 is a security patch release.  The most severe CVE fixed
