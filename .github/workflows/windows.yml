@@ -57,7 +57,7 @@ jobs:
     - name: checkout fuzz/corpora submodule
       run: git submodule update --init --depth 1 fuzz/corpora
     - name: install nasm
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         $installer = "nasm-3.01-installer-${{ matrix.platform.arch == 'x86' && 'x86' || 'x64' }}.exe"
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/$installer" -OutFile $installer
@@ -67,14 +67,14 @@ jobs:
         Start-Process -FilePath ".\$installer" -ArgumentList '/S' -Wait
         "C:\Program Files${{ matrix.platform.arch == 'x86' && ' (x86)' || '' }}\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install nasm (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         $installer = "nasm-3.01-installer-${{ matrix.platform.arch == 'x86' && 'x86' || 'x64' }}.exe"
         Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/3.01/win${{ matrix.platform.arch == 'x86' && '32' || '64' }}/$installer" -OutFile $installer
         Start-Process -FilePath ".\$installer" -ArgumentList '/S' -Wait
         "C:\Program Files${{ matrix.platform.arch == 'x86' && ' (x86)' || '' }}\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install jom
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/jom-1.1.7.exe" -OutFile C:\jom\jom.exe
@@ -83,7 +83,7 @@ jobs:
         if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
         "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install jom (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://download.qt.io/official_releases/jom/jom_1_1_7.zip" -OutFile C:\jom\jom.zip
@@ -163,7 +163,7 @@ jobs:
     - name: prepare the build directory
       run: mkdir _build
     - name: install jom
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/jom-1.1.7.exe" -OutFile C:\jom\jom.exe
@@ -172,7 +172,7 @@ jobs:
         if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
         "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install jom (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://download.qt.io/official_releases/jom/jom_1_1_7.zip" -OutFile C:\jom\jom.zip
@@ -218,7 +218,7 @@ jobs:
     - name: checkout fuzz/corpora submodule
       run: git submodule update --init --depth 1 fuzz/corpora
     - name: install jom
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/jom-1.1.7.exe" -OutFile C:\jom\jom.exe
@@ -227,7 +227,7 @@ jobs:
         if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
         "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install jom (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://download.qt.io/official_releases/jom/jom_1_1_7.zip" -OutFile C:\jom\jom.zip
@@ -273,7 +273,7 @@ jobs:
     - name: prepare the build directory
       run: mkdir _build
     - name: install jom
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/jom-1.1.7.exe" -OutFile C:\jom\jom.exe
@@ -282,7 +282,7 @@ jobs:
         if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
         "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install jom (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         mkdir C:\jom
         Invoke-WebRequest -Uri "https://download.qt.io/official_releases/jom/jom_1_1_7.zip" -OutFile C:\jom\jom.zip
@@ -332,7 +332,7 @@ jobs:
       with:
         persist-credentials: false
     - name: install nasm
-      if: github.repository == 'openssl/openssl'
+      if: github.repository_owner == 'openssl'
       run: |
         $installer = "nasm-3.01-installer-x64.exe"
         Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/$installer" -OutFile $installer
@@ -342,7 +342,7 @@ jobs:
         Start-Process -FilePath ".\$installer" -ArgumentList '/S' -Wait
         "C:\Program Files\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
     - name: install nasm (forks)
-      if: github.repository != 'openssl/openssl'
+      if: github.repository_owner != 'openssl'
       run: |
         $installer = "nasm-3.01-installer-x64.exe"
         Invoke-WebRequest -Uri "https://www.nasm.us/pub/nasm/releasebuilds/3.01/win64/$installer" -OutFile $installer
