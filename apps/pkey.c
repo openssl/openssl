@@ -343,6 +343,9 @@ int pkey_main(int argc, char **argv)
             goto end;
     }
 
+    if (BIO_flush(out) <= 0)
+        goto end;
+
     ret = 0;
 
 end:
