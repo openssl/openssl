@@ -283,6 +283,26 @@ OSSL_ACKM_PROBE_INFO *ossl_ackm_get0_probe_request(OSSL_ACKM *ackm);
 
 int ossl_ackm_get_largest_unacked(OSSL_ACKM *ackm, int pkt_space, QUIC_PN *pn);
 
+/**
+ * @brief Gets the oldest unacknowledged packet in a PN space.
+ *
+ * The packet remains valid until the ACKM is next updated.
+ *
+ * @param ackm      the ACK manager
+ * @param pkt_space the PN space
+ * @returns the packet, or NULL if there is none
+ */
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_oldest_unacked(OSSL_ACKM *ackm,
+    int pkt_space);
+
+/**
+ * @brief Gets the next unacknowledged packet in the same PN space.
+ *
+ * @param pkt a packet from ossl_ackm_get0_oldest_unacked() or this function
+ * @returns the packet, or NULL if there is none
+ */
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_next_unacked(const OSSL_ACKM_TX_PKT *pkt);
+
 /*
  * Forces the ACKM to consider a packet with the given PN in the given PN space
  * as having been pseudo-lost. The main reason to use this is during a Retry, to

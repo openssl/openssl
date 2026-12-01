@@ -74,6 +74,8 @@ struct ossl_quic_tx_packetiser_st {
 
     /* Internal state - frame (re)generation flags. */
     unsigned int want_handshake_done : 1;
+    unsigned int handshake_done_sent : 1;
+    unsigned int handshake_done_acked : 1;
     unsigned int want_max_data : 1;
     unsigned int want_max_streams_bidi : 1;
     unsigned int want_max_streams_uni : 1;
@@ -1713,7 +1715,8 @@ static void on_regen_notify(uint64_t frame_type, uint64_t stream_id,
 
     switch (frame_type) {
     case OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE:
-        txp->want_handshake_done = 1;
+        if (!txp->handshake_done_acked)
+            txp->want_handshake_done = 1;
         break;
     case OSSL_QUIC_FRAME_TYPE_MAX_DATA:
         txp->want_max_data = 1;
@@ -1883,6 +1886,10 @@ static void on_confirm_notify(uint64_t frame_type, uint64_t stream_id,
         ossl_quic_stream_map_notify_reset_stream_acked(txp->args.qsm, s);
         ossl_quic_stream_map_update_state(txp->args.qsm, s);
     } break;
+    case OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE:
+        txp->handshake_done_acked = 1;
+        txp->want_handshake_done = 0;
+        break;
     default:
         assert(0);
         break;
@@ -2363,6 +2370,60 @@ static void txp_limit_probes(OSSL_QUIC_TX_PACKETISER *txp,
         probe_info->pto[QUIC_PN_SPACE_INITIAL] = 0;
         txp->crypto_probe_offset[QUIC_PN_SPACE_INITIAL] = 0;
     }
+}
+
+static int txp_has_active_stream(OSSL_QUIC_TX_PACKETISER *txp)
+{
+    QUIC_STREAM_ITER it;
+
+    for (;;) {
+        ossl_quic_stream_iter_init(&it, txp->args.qsm, 0);
+        if (it.stream == NULL)
+            return 0;
+
+        /*
+         * Another stream may have exhausted the connection's flow control
+         * credit. Refresh the stream state to remove inactive streams.
+         */
+        ossl_quic_stream_map_update_state(txp->args.qsm, it.stream);
+        if (it.stream->active)
+            return 1;
+    }
+}
+
+/*
+ * For a 1-RTT PTO probe, resend an unacknowledged HANDSHAKE_DONE, and requeue
+ * the STREAM data and FINs of unacknowledged packets, oldest first, until a
+ * stream becomes active. Data that does not fit in the probe stays queued.
+ */
+static void txp_requeue_1rtt_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
+    struct txp_pkt *pkt, uint32_t pn_space)
+{
+    OSSL_ACKM *ackm = txp->args.ackm;
+    OSSL_ACKM_PROBE_INFO *probe_info;
+    const OSSL_ACKM_TX_PKT *ackm_pkt;
+
+    if (pkt->h.enc_level != QUIC_ENC_LEVEL_1RTT)
+        return;
+
+    probe_info = ossl_ackm_get0_probe_request(ackm);
+    if (probe_info->pto[pn_space] == 0)
+        return;
+
+    if (txp->conn_close_scheduled)
+        return;
+
+    /*
+     * The client arms its 1-RTT PTO only after HANDSHAKE_DONE arrives (RFC 9002
+     * s. 6.2.1), so resend it even when a stream is active.
+     */
+    if (txp->handshake_done_sent && !txp->handshake_done_acked)
+        txp->want_handshake_done = 1;
+
+    for (ackm_pkt = ossl_ackm_get0_oldest_unacked(ackm, pn_space);
+        ackm_pkt != NULL && !txp_has_active_stream(txp);
+        ackm_pkt = ossl_ackm_get0_next_unacked(ackm_pkt))
+        ossl_quic_fifd_pkt_requeue_for_probe(&txp->fifd, ackm_pkt);
 }
 
 static int txp_generate_crypto_frames(OSSL_QUIC_TX_PACKETISER *txp,
@@ -2935,6 +2996,10 @@ static int txp_generate_for_el(OSSL_QUIC_TX_PACKETISER *txp,
      * We now serialize frames into the packet in descending order of priority.
      */
 
+    /* Requeue first, as it can set want_handshake_done. */
+    if (a.allow_stream_rel && txp->handshake_complete)
+        txp_requeue_1rtt_for_probe(txp, pkt, pn_space);
+
     /* HANDSHAKE_DONE (Regenerate) */
     if (a.allow_handshake_done && txp->want_handshake_done
         && tx_helper_get_space_left(h) >= MIN_FRAME_SIZE_HANDSHAKE_DONE) {
@@ -3360,8 +3425,10 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
     if (tpkt->ackm_pkt.is_ack_eliciting)
         txp->force_ack_eliciting &= ~(1UL << pn_space);
 
-    if (tpkt->had_handshake_done_frame)
+    if (tpkt->had_handshake_done_frame) {
         txp->want_handshake_done = 0;
+        txp->handshake_done_sent = 1;
+    }
 
     if (tpkt->had_max_data_frame) {
         txp->want_max_data = 0;

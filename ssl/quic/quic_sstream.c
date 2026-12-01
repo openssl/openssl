@@ -312,6 +312,8 @@ int ossl_quic_sstream_mark_acked_fin(QUIC_SSTREAM *qss)
         /* Cannot ack final size before we have a final size */
         return 0;
 
+    /* Cancel any pending retransmission of the FIN. */
+    qss->sent_final_size = 1;
     qss->acked_final_size = 1;
     return 1;
 }
