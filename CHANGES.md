@@ -257,7 +257,7 @@ OpenSSL 4.2
 OpenSSL 4.1
 -----------
 
-### Changes between 4.1.0 and 4.1.1 [xx XXX xxxx]
+### Changes between 4.1.0 and 4.1.1 [1 Dec 2026]
 
  * Fixed ECH server name verification bypass after `HelloRetryRequest`.
 
