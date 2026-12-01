@@ -1452,6 +1452,17 @@ int ossl_ackm_get_largest_unacked(OSSL_ACKM *ackm, int pkt_space, QUIC_PN *pn)
     return 0;
 }
 
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_oldest_unacked(OSSL_ACKM *ackm,
+    int pkt_space)
+{
+    return ossl_list_tx_history_head(&get_tx_history(ackm, pkt_space)->packets);
+}
+
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_next_unacked(const OSSL_ACKM_TX_PKT *pkt)
+{
+    return ossl_list_tx_history_next(pkt);
+}
+
 /* Number of ACK-eliciting packets RX'd before we always emit an ACK. */
 #define PKTS_BEFORE_ACK 2
 

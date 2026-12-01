@@ -103,9 +103,17 @@ static void on_acked(void *arg)
                 chunks[i].stream_id, pkt,
                 fifd->confirm_frame_arg);
 
-        if (sstream != NULL && ossl_quic_sstream_is_totally_acked(sstream))
+        /*
+         * An ACK can make the stream inactive while other bytes are still in
+         * flight.
+         */
+        if (sstream != NULL)
             fifd->sstream_updated(chunks[i].stream_id, fifd->sstream_updated_arg);
     }
+
+    if (pkt->had_handshake_done_frame)
+        fifd->confirm_frame(OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE,
+            UINT64_MAX, pkt, fifd->confirm_frame_arg);
 
     /* GCR */
     for (cfq_item = pkt->retx_head; cfq_item != NULL; cfq_item = cfq_item_next) {
@@ -355,5 +363,37 @@ void ossl_quic_fifd_pkt_discard_unreliable(QUIC_FIFD *fifd, QUIC_TXPIM_PKT *pkt)
         } else {
             cfq_item = cfq_item->pkt_next;
         }
+    }
+}
+
+void ossl_quic_fifd_pkt_requeue_for_probe(QUIC_FIFD *fifd,
+    const OSSL_ACKM_TX_PKT *ackm_pkt)
+{
+    QUIC_TXPIM_PKT *pkt = ackm_pkt->cb_arg;
+    const QUIC_TXPIM_CHUNK *chunks = ossl_quic_txpim_pkt_get_chunks(pkt);
+    size_t i, num_chunks = ossl_quic_txpim_pkt_get_num_chunks(pkt);
+    QUIC_SSTREAM *sstream;
+
+    if (pkt->had_handshake_done_frame)
+        fifd->regen_frame(OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE,
+            UINT64_MAX, pkt, fifd->regen_frame_arg);
+
+    for (i = 0; i < num_chunks; ++i) {
+        if (chunks[i].stream_id == UINT64_MAX)
+            continue;
+
+        sstream = fifd->get_sstream_by_id(chunks[i].stream_id,
+            ackm_pkt->pkt_space, fifd->get_sstream_by_id_arg);
+        if (sstream == NULL)
+            continue;
+
+        if (chunks[i].end >= chunks[i].start)
+            ossl_quic_sstream_mark_lost(sstream, chunks[i].start,
+                chunks[i].end);
+
+        if (chunks[i].has_fin)
+            ossl_quic_sstream_mark_lost_fin(sstream);
+
+        fifd->sstream_updated(chunks[i].stream_id, fifd->sstream_updated_arg);
     }
 }
