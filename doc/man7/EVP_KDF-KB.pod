@@ -60,6 +60,17 @@ Set to B<0> to disable use of the optional Fixed Input data 'zero separator'
 (see SP800-108) that is placed between the Label and Context.
 The default value of B<1> will be used if unspecified.
 
+=item "use-k0" (B<OSSL_KDF_PARAM_KBKDF_USE_K0>) <integer>
+
+Set to B<1> to enable the optional key-control mitigation for CMAC in counter
+mode described in NIST SP 800-108r1, section 4.1. The KDF computes K(0) as
+the CMAC of the fixed input data and appends K(0) to the fixed input data
+for each output block. The B<use-l> and B<use-separator> settings apply to
+both computations. The default is B<0>. Both parties must use the same
+setting to derive the same key. Derivation fails with another MAC or in
+feedback mode. The output may contain at most 2^I<r> - 1 CMAC blocks.
+When B<use-l> is enabled, the output length in bits must fit in 32 bits.
+
 =item "r" (B<OSSL_KDF_PARAM_KBKDF_R>) <integer>
 
 Set the fixed value 'r', indicating the length of the counter in bits.
@@ -192,9 +203,11 @@ This functionality was added in OpenSSL 3.0.
 
 Support for KMAC was added in OpenSSL 3.1.
 
+The B<use-k0> parameter was added in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
-Copyright 2019-2024 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2019-2026 The OpenSSL Project Authors. All Rights Reserved.
 Copyright 2019 Red Hat, Inc.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use

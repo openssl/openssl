@@ -76,6 +76,7 @@ typedef struct {
     unsigned char *iv;
     size_t iv_len;
     int use_l;
+    int use_k0;
     int is_kmac;
     int use_separator;
     OSSL_FIPS_IND_DECLARE
@@ -185,6 +186,7 @@ static void *kbkdf_dup(void *vctx)
         dest->mode = src->mode;
         dest->r = src->r;
         dest->use_l = src->use_l;
+        dest->use_k0 = src->use_k0;
         dest->use_separator = src->use_separator;
         dest->is_kmac = src->is_kmac;
         OSSL_FIPS_IND_COPY(dest, src)
@@ -214,56 +216,69 @@ static int fips_kbkdf_key_check_passed(KBKDF *ctx)
 }
 #endif
 
-/* SP800-108 section 5.1 or section 5.2 depending on mode. */
-static int derive(EVP_MAC_CTX *ctx_init, kbkdf_mode mode, unsigned char *iv,
-    size_t iv_len, unsigned char *label, size_t label_len,
-    unsigned char *context, size_t context_len,
-    unsigned char *k_i, size_t h, uint32_t l, int has_separator,
-    unsigned char *ko, size_t ko_len, int r)
+/* l is already big-endian; zero means the length field was omitted. */
+static int update_fixed_input(EVP_MAC_CTX *mac, const KBKDF *kdf, uint32_t l)
+{
+    const unsigned char zero = 0;
+
+    return EVP_MAC_update(mac, kdf->label, kdf->label_len)
+        && (!kdf->use_separator || EVP_MAC_update(mac, &zero, 1))
+        && EVP_MAC_update(mac, kdf->context, kdf->context_len)
+        && (l == 0 || EVP_MAC_update(mac, (const unsigned char *)&l, sizeof(l)));
+}
+
+/* SP 800-108r1 sections 4.1 and 4.2. */
+static int derive(const KBKDF *kdf, unsigned char *k_i, size_t h, uint32_t l,
+    unsigned char *ko, size_t ko_len)
 {
     int ret = 0;
     EVP_MAC_CTX *ctx = NULL;
-    size_t written = 0, to_write, k_i_len = iv_len;
-    const unsigned char zero = 0;
+    unsigned char *k0 = NULL;
+    size_t written = 0, to_write, k_i_len = kdf->iv_len;
+    size_t ctr_bytes = kdf->r / 8;
     uint32_t counter, i;
-    /*
-     * From SP800-108:
-     * The fixed input data is a concatenation of a Label,
-     * a separation indicator 0x00, the Context, and L.
-     * One or more of these fixed input data fields may be omitted.
-     *
-     * has_separator == 0 means that the separator is omitted.
-     * Passing a value of l == 0 means that L is omitted.
-     * The Context and L are omitted automatically if a NULL buffer is passed.
-     */
-    int has_l = (l != 0);
 
-    /* Setup K(0) for feedback mode. */
-    if (iv_len > 0)
-        memcpy(k_i, iv, iv_len);
+    if (kdf->use_k0) {
+        uint64_t max_blocks = ((uint64_t)1 << kdf->r) - 1;
+
+        /* A partial last block consumes a counter. L, if present, is 32 bits. */
+        if ((ko_len - 1) / h >= max_blocks
+            || (kdf->use_l && ko_len > UINT32_MAX / 8)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+            goto done;
+        }
+        /* The same CMAC of the fixed input is appended to every block. */
+        k0 = OPENSSL_malloc(h);
+        ctx = EVP_MAC_CTX_dup(kdf->ctx_init);
+        if (k0 == NULL || ctx == NULL || !update_fixed_input(ctx, kdf, l)
+            || !EVP_MAC_final(ctx, k0, NULL, h))
+            goto done;
+        EVP_MAC_CTX_free(ctx);
+        ctx = NULL;
+    } else if (kdf->mode == FEEDBACK && k_i_len > 0) {
+        memcpy(k_i, kdf->iv, k_i_len);
+    }
 
     for (counter = 1; written < ko_len; counter++) {
         i = be32(counter);
 
-        ctx = EVP_MAC_CTX_dup(ctx_init);
+        ctx = EVP_MAC_CTX_dup(kdf->ctx_init);
         if (ctx == NULL)
             goto done;
 
         /* Perform feedback, if appropriate. */
-        if (mode == FEEDBACK && !EVP_MAC_update(ctx, k_i, k_i_len))
+        if (kdf->mode == FEEDBACK && !EVP_MAC_update(ctx, k_i, k_i_len))
             goto done;
 
-        if (!EVP_MAC_update(ctx, 4 - (r / 8) + (unsigned char *)&i, r / 8)
-            || !EVP_MAC_update(ctx, label, label_len)
-            || (has_separator && !EVP_MAC_update(ctx, &zero, 1))
-            || !EVP_MAC_update(ctx, context, context_len)
-            || (has_l && !EVP_MAC_update(ctx, (unsigned char *)&l, 4))
+        if (!EVP_MAC_update(ctx, (const unsigned char *)&i + sizeof(i) - ctr_bytes, ctr_bytes)
+            || !update_fixed_input(ctx, kdf, l)
+            || (k0 != NULL && !EVP_MAC_update(ctx, k0, h))
             || !EVP_MAC_final(ctx, k_i, NULL, h))
             goto done;
 
-        to_write = ko_len - written;
-        memcpy(ko + written, k_i, ossl_min(to_write, h));
-        written += h;
+        to_write = ossl_min(ko_len - written, h);
+        memcpy(ko + written, k_i, to_write);
+        written += to_write;
 
         k_i_len = h;
         EVP_MAC_CTX_free(ctx);
@@ -273,6 +288,7 @@ static int derive(EVP_MAC_CTX *ctx_init, kbkdf_mode mode, unsigned char *iv,
     ret = 1;
 done:
     EVP_MAC_CTX_free(ctx);
+    OPENSSL_clear_free(k0, h);
     return ret;
 }
 
@@ -333,6 +349,17 @@ static int kbkdf_derive(void *vctx, unsigned char *key, size_t keylen,
         return 0;
     }
 
+    if (ctx->use_k0) {
+        if (ctx->mode != COUNTER) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_MODE);
+            goto done;
+        }
+        if (!EVP_MAC_is_a(EVP_MAC_CTX_get0_mac(ctx->ctx_init), OSSL_MAC_NAME_CMAC)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_MAC);
+            goto done;
+        }
+    }
+
     if (ctx->is_kmac) {
         ret = kmac_derive(ctx->ctx_init, key, keylen,
             ctx->context, ctx->context_len);
@@ -364,9 +391,7 @@ static int kbkdf_derive(void *vctx, unsigned char *key, size_t keylen,
     if (k_i == NULL)
         goto done;
 
-    ret = derive(ctx->ctx_init, ctx->mode, ctx->iv, ctx->iv_len, ctx->label,
-        ctx->label_len, ctx->context, ctx->context_len, k_i, h, l,
-        ctx->use_separator, key, keylen, ctx->r);
+    ret = derive(ctx, k_i, h, l, key, keylen);
 done:
     if (ret != 1)
         OPENSSL_cleanse(key, keylen);
@@ -447,6 +472,8 @@ static int kbkdf_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         return 0;
 
     if (p.use_l != NULL && !OSSL_PARAM_get_int(p.use_l, &ctx->use_l))
+        return 0;
+    if (p.use_k0 != NULL && !OSSL_PARAM_get_int(p.use_k0, &ctx->use_k0))
         return 0;
 
     if (p.r != NULL) {
