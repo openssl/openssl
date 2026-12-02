@@ -112,7 +112,7 @@
  */
 typedef void *pvoid;
 
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
 #define ATOMIC_LOAD_N(t, p, o) __atomic_load_n(p, o)
 #define ATOMIC_STORE_N(t, p, v, o) __atomic_store_n(p, v, o)
 #define ATOMIC_STORE(t, p, v, o) __atomic_store(p, v, o)
@@ -131,6 +131,24 @@ static pthread_mutex_t atomic_sim_lock = PTHREAD_MUTEX_INITIALIZER;
         pthread_mutex_unlock(&atomic_sim_lock);           \
         return ret;                                       \
     }
+#if defined(OSSL_USE_GCC_ATOMICS)
+/*
+ * Only the 64-bit operations take the lock, see OSSL_USE_GCC_ATOMICS_64.  A
+ * type which isn't named here doesn't compile.
+ */
+IMPL_fallback_atomic_load_n(uint64_t)
+
+#define atomic_load_n_uint32_t(p, o) __atomic_load_n(p, o)
+#define atomic_load_n_uint64_t(p, o) fallback_atomic_load_n_uint64_t(p)
+#define atomic_load_n_pvoid(p, o) __atomic_load_n(p, o)
+#define ATOMIC_LOAD_N(t, p, o) atomic_load_n_##t(p, o)
+
+#define atomic_store_n_uint32_t(p, v, o) __atomic_store_n(p, v, o)
+#define ATOMIC_STORE_N(t, p, v, o) atomic_store_n_##t(p, v, o)
+
+#define atomic_store_pvoid(p, v, o) __atomic_store(p, v, o)
+#define ATOMIC_STORE(t, p, v, o) atomic_store_##t(p, v, o)
+#else
 IMPL_fallback_atomic_load_n(uint32_t)
     IMPL_fallback_atomic_load_n(uint64_t)
         IMPL_fallback_atomic_load_n(pvoid)
@@ -162,6 +180,7 @@ IMPL_fallback_atomic_load_n(uint32_t)
                 IMPL_fallback_atomic_store(pvoid)
 
 #define ATOMIC_STORE(t, p, v, o) fallback_atomic_store_##t(p, v)
+#endif
 
     /*
      * The fallbacks that follow don't need any per type implementation, as
@@ -1086,7 +1105,7 @@ int CRYPTO_atomic_add(int *val, int amount, int *ret, CRYPTO_RWLOCK *lock)
 int CRYPTO_atomic_add64(uint64_t *val, uint64_t op, uint64_t *ret,
     CRYPTO_RWLOCK *lock)
 {
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
     if (__atomic_is_lock_free(sizeof(*val), val)) {
         *ret = __atomic_add_fetch(val, op, __ATOMIC_ACQ_REL);
         return 1;
@@ -1112,7 +1131,7 @@ int CRYPTO_atomic_add64(uint64_t *val, uint64_t op, uint64_t *ret,
 int CRYPTO_atomic_and(uint64_t *val, uint64_t op, uint64_t *ret,
     CRYPTO_RWLOCK *lock)
 {
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
     if (__atomic_is_lock_free(sizeof(*val), val)) {
         *ret = __atomic_and_fetch(val, op, __ATOMIC_ACQ_REL);
         return 1;
@@ -1138,7 +1157,7 @@ int CRYPTO_atomic_and(uint64_t *val, uint64_t op, uint64_t *ret,
 int CRYPTO_atomic_or(uint64_t *val, uint64_t op, uint64_t *ret,
     CRYPTO_RWLOCK *lock)
 {
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
     if (__atomic_is_lock_free(sizeof(*val), val)) {
         *ret = __atomic_or_fetch(val, op, __ATOMIC_ACQ_REL);
         return 1;
@@ -1163,7 +1182,7 @@ int CRYPTO_atomic_or(uint64_t *val, uint64_t op, uint64_t *ret,
 
 int CRYPTO_atomic_load(uint64_t *val, uint64_t *ret, CRYPTO_RWLOCK *lock)
 {
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
     if (__atomic_is_lock_free(sizeof(*val), val)) {
         __atomic_load(val, ret, __ATOMIC_ACQUIRE);
         return 1;
@@ -1186,7 +1205,7 @@ int CRYPTO_atomic_load(uint64_t *val, uint64_t *ret, CRYPTO_RWLOCK *lock)
 
 int CRYPTO_atomic_store(uint64_t *dst, uint64_t val, CRYPTO_RWLOCK *lock)
 {
-#if defined(OSSL_USE_GCC_ATOMICS)
+#if defined(OSSL_USE_GCC_ATOMICS_64)
     if (__atomic_is_lock_free(sizeof(*dst), dst)) {
         __atomic_store(dst, &val, __ATOMIC_RELEASE);
         return 1;
