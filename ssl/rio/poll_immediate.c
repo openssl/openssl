@@ -33,6 +33,11 @@ typedef struct poll_wait_ctx_st {
 #endif
 #ifndef OPENSSL_NO_DTLS
     DTLS_POLL_WAIT_SLOT *dtls;
+    /*
+     * The listener that this translation ticked last, or NULL. Not the same as
+     * having a slot: a listener item is given one without a tick.
+     */
+    SSL *dtls_ticked;
 #endif
 } POLL_WAIT_CTX;
 #endif
@@ -216,8 +221,8 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
     uint64_t events,
     int *abort_blocking)
 {
-    BIO *rbio;
-    BIO_POLL_DESCRIPTOR desc;
+    BIO *rbio, *wbio;
+    BIO_POLL_DESCRIPTOR desc, wdesc;
     DTLS_LISTENER *dl = (DTLS_LISTENER *)ssl;
     uint64_t revents = 0;
     int nfd;
@@ -285,6 +290,22 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
         }
     }
 
+    /*
+     * A pending connection that could not write to the network is driven
+     * again by the next tick, and nothing but the network taking a write
+     * says when that is worth it. Looked at after registering for
+     * notifications: a connection that starts to wait after this wakes the
+     * caller through the notifier. A write BIO that names no socket gives
+     * nothing to wait on: the connection is then driven by the next tick that
+     * something else brings about.
+     */
+    if (ossl_dtls_listener_wants_write(ssl)
+        && (wbio = SSL_get_wbio(ssl)) != NULL
+        && BIO_get_wpoll_descriptor(wbio, &wdesc)
+        && wdesc.type == BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD
+        && !ossl_rio_poll_builder_add_fd(rpb, wdesc.value.fd, /*r=*/0, /*w=*/1))
+        return 0;
+
     return 1;
 }
 
@@ -313,9 +334,14 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
             /*
              * Listener-based DTLS connection. First, pump the listener's
              * demux to ensure any pending datagrams on the socket are
-             * routed to their respective connection URXE queues.
+             * routed to their respective connection URXE queues. One tick
+             * does that for all the connections of the listener, so those that
+             * follow in the same call only look at their queues.
              */
-            ossl_dtls_tick(dl);
+            if (wctx->dtls_ticked != sc->d1->listener) {
+                wctx->dtls_ticked = sc->d1->listener;
+                ossl_dtls_tick(dl);
+            }
 
             /*
              * Now check the URXE buffer. If data has been demuxed into
@@ -679,6 +705,7 @@ static int poll_block(SSL_POLL_ITEM *items,
 #endif
 #ifndef OPENSSL_NO_DTLS
     wctx.dtls = NULL;
+    wctx.dtls_ticked = NULL;
 #endif
     ossl_rio_poll_builder_init(&rpb);
 
@@ -768,6 +795,15 @@ static int poll_readout(SSL_POLL_ITEM *items,
     uint64_t events;
 #endif
     uint64_t revents;
+#ifndef OPENSSL_NO_DTLS
+    /*
+     * The DTLS listener ticked last. A tick reads the network for all the
+     * connections of a listener, so each listener is ticked once, not once for
+     * every item that belongs to it. Items of several listeners that alternate
+     * still have each of them ticked again.
+     */
+    SSL *ticked = NULL;
+#endif
 
     for (i = 0; i < num_items; ++i) {
         item = &ITEM_N(items, stride, i);
@@ -800,16 +836,19 @@ static int poll_readout(SSL_POLL_ITEM *items,
 
 #ifndef OPENSSL_NO_DTLS
             case SSL_TYPE_DTLS_LISTENER:
-                if (!ossl_dtls_listener_poll_events(ssl, events, do_tick, &revents))
+                if (!ossl_dtls_listener_poll_events(ssl, events,
+                        do_tick && ticked != ssl, &revents))
                     /* above call raises ERR */
                     FAIL_ITEM(i);
+                ticked = ssl;
 
                 if (revents != 0)
                     ++result_count;
                 break;
             case SSL_TYPE_SSL_CONNECTION:
                 if (SSL_is_dtls(ssl)) {
-                    if (!ossl_dtls_conn_poll_events(ssl, events, do_tick, &revents))
+                    if (!ossl_dtls_conn_poll_events(ssl, events, do_tick,
+                            &ticked, &revents))
                         /* above call raises ERR */
                         FAIL_ITEM(i);
 

@@ -1198,6 +1198,25 @@ static int ossl_statem_dtls_server13_use_timer(SSL_CONNECTION *s)
 {
     OSSL_STATEM *st = &s->statem;
 
+    /*
+     * After a HelloRetryRequest that asks for a cookie the timer only limits
+     * how long the server waits for the answer, and sends nothing: see
+     * dtls1_retransmit_sent_messages(). A listener that validates addresses
+     * keeps the connection pending until the cookie comes back, and expires it
+     * if none does, so there is no need of the timer. One that does not has
+     * handed the connection to the application by then, and the cookie is asked
+     * for by SSL_OP_COOKIE_EXCHANGE alone: nothing else limits that wait.
+     */
+    if (tls_hrr_cookie_awaited(s)) {
+#ifndef OPENSSL_NO_DTLS
+        const DTLS_LISTENER *dl = (const DTLS_LISTENER *)s->d1->listener;
+
+        if (dl != NULL && dl->require_hrr_cookie)
+            return 0;
+#endif
+        return 1;
+    }
+
     switch (st->hand_state) {
     default:
         break;

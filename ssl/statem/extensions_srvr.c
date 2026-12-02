@@ -2448,6 +2448,7 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
         goto err;
     }
 
+    s->ext.hrr_cookie_sent = 1;
     ret = EXT_RETURN_SENT;
 
 err:

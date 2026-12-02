@@ -418,14 +418,15 @@ void dtls1_free(SSL *ssl)
 
 #ifndef OPENSSL_NO_DTLS
     /*
-     * If this connection was created by a listener, unregister it from the
-     * listener's established_conns lookup table to prevent use-after-free.
-     * The listener routes incoming packets to connections via this table,
-     * so we must remove ourselves before freeing.
+     * If this connection was created by a listener, unlink it from the
+     * listener's established_conns lookup table, which routes incoming
+     * datagrams to it through the link this connection owns, before the
+     * memory goes away. A NULL listener means the registration is to be
+     * kept: ossl_ssl_connection_reset() clears it while it replaces d1, and
+     * dtls_listener_connection_free() clears it after unlinking itself.
      */
     if (s->d1 != NULL && s->d1->listener != NULL)
-        ossl_dtls_listener_unregister_established_conn(s->d1->listener,
-            &s->d1->peer_addr);
+        ossl_dtls_listener_unregister_conn(s->d1->listener, ssl);
 #endif
 
     if (s->d1 != NULL)
@@ -439,8 +440,15 @@ void dtls1_free(SSL *ssl)
             s->listener_rx = NULL;
         ossl_dtls_rx_free(rx);
 
-        if (s->d1->listener != NULL)
+        /*
+         * Only a connection the application accepted holds a reference on
+         * its listener. One the listener still owns gets here with the
+         * pointer set if its method is replaced, see SSL_set_ssl_method().
+         */
+        if (s->d1->listener != NULL && s->listener_ref_held) {
+            s->listener_ref_held = 0;
             SSL_free(s->d1->listener);
+        }
     }
 #endif
 
@@ -494,9 +502,10 @@ int dtls1_clear(SSL *ssl)
         /*
          * Restore peer address, DTLS_RX, listener, and created_at for
          * listener-created connections. These are set via
-         * SSL_set1_initial_peer_addr(), ossl_dtls_rx_new(), and
-         * dtls_listener_create_conn_ssl() before the handshake starts,
-         * and must be preserved across SSL_clear().
+         * SSL_set1_initial_peer_addr(), ossl_dtls_rx_new(),
+         * dtls_listener_create_conn_ssl() and where the listener registers
+         * the connection, before the handshake starts, and must be preserved
+         * across SSL_clear().
          */
         s->d1->peer_addr = peer_addr;
 #endif
@@ -1445,44 +1454,137 @@ void DTLS_set_timer_cb(SSL *ssl, DTLS_timer_cb cb)
 
 #if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
 /*
+ * The listener's run queue holds the pending connections its next tick
+ * drives. A connection is queued when it is created, whenever a datagram is
+ * routed to it, and after a drive that left it with work: input it did not
+ * consume, or a handshake not waiting for input. A pending connection waiting
+ * for its peer is not queued and costs a tick nothing, so a tick is
+ * proportional to the connections with something to do rather than to the
+ * pending table. The queue is driven in the order queued, first come first
+ * served.
+ *
+ * Protected by dl->mutex.
+ */
+DEFINE_QUEUE_OF(listener_run, DTLS_LISTENER_CONN);
+
+/*
+ * The queue links a connection through the block it was given when it was
+ * registered in pending_conns (sc->listener_conn), so a connection that was
+ * never registered has nothing to be queued by, and is not. Neither is one
+ * that is being driven: its link is its driver's, which looks at what has
+ * come in meanwhile when it is done, and queues the connection then.
+ */
+static ossl_inline void
+dtls_listener_queue_run(DTLS_LISTENER *dl, SSL_CONNECTION *sc)
+{
+    DTLS_LISTENER_CONN *lc = sc->listener_conn;
+
+    if (lc == NULL || sc->listener_being_driven
+        || ossl_queue_listener_run_hashed(lc))
+        return;
+    lc->run_gen = dl->run_gen;
+    ossl_queue_listener_run_add_tail(&dl->run_queue, &dl->run_last, lc);
+}
+
+/* A no-op for a connection that is not queued, or is being driven. */
+static ossl_inline void
+dtls_listener_dequeue_run(DTLS_LISTENER *dl, SSL_CONNECTION *sc)
+{
+    DTLS_LISTENER_CONN *lc = sc->listener_conn;
+
+    if (lc != NULL && !sc->listener_being_driven
+        && ossl_queue_listener_run_hashed(lc))
+        ossl_queue_listener_run_del_keep_tail(&dl->run_queue, &dl->run_last,
+            lc);
+}
+
+/*
+ * Set whether a pending connection waits to write to the network, for
+ * ossl_dtls_listener_wants_write(). Returns 1 if it has just begun to.
+ */
+static ossl_inline int
+dtls_listener_set_want_write(DTLS_LISTENER *dl, DTLS_LISTENER_CONN *lc,
+    unsigned int want_write)
+{
+    if (lc->want_write == want_write)
+        return 0;
+    lc->want_write = want_write;
+    if (!want_write) {
+        dl->num_want_write--;
+        return 0;
+    }
+    dl->num_want_write++;
+    return 1;
+}
+
+/*
+ * Take a connection that stops being pending off the run queue, and out of the
+ * count of those that wait to write. A no-op for one that is in neither.
+ */
+static ossl_inline void
+dtls_listener_unqueue(DTLS_LISTENER *dl, SSL_CONNECTION *sc)
+{
+    dtls_listener_dequeue_run(dl, sc);
+    if (sc->listener_conn != NULL)
+        (void)dtls_listener_set_want_write(dl, sc->listener_conn, 0);
+}
+
+/*
+ * Has a connection the listener owns been cut off from it? Replacing the
+ * connection's DTLS state can do that behind the listener's back: a reset
+ * that fails to reallocate the state (ossl_ssl_connection_reset()), or a
+ * change of method that tears it down through dtls1_free(), unregisters the
+ * connection and frees its input queue. It is then in neither lookup table
+ * and can receive nothing, so all that is left for the listener to do is free
+ * it; nothing else will.
+ */
+static ossl_inline int dtls_listener_conn_detached(const SSL_CONNECTION *sc)
+{
+    return sc->d1 == NULL || sc->listener_rx == NULL;
+}
+
+/*
+ * dtls_listener_connection_unlink - take a connection owned by the listener
+ * out of its lookup tables and off its run queue, with the listener mutex held.
+ */
+static void dtls_listener_connection_unlink(DTLS_LISTENER *dl, SSL *ssl)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+
+    /* Whatever is left of the connection, it must not stay queued. */
+    if (sc != NULL)
+        dtls_listener_unqueue(dl, sc);
+    ossl_dgram_conn_lookup_unregister(ssl);
+
+    if (sc != NULL && sc->d1 != NULL) {
+        /*
+         * Clear the listener pointer so that dtls1_free() leaves the listener
+         * alone: the connection is unlinked already, and unlinking it again
+         * would take the listener mutex, which the caller may hold. The
+         * connection does not own the listener and holds no reference on it.
+         */
+        sc->d1->listener = NULL;
+    }
+}
+
+/*
  * dtls_listener_connection_free - free an SSL connection owned by the listener.
  *
  * This function is used to free SSL connections that are in the listener's
  * pending_conns or incoming_connections queues. These connections are owned
  * by the listener, NOT by the application.
  *
- * Connections in pending_conns and incoming_connections do NOT hold a reference
- * to the listener, even though sc->d1->listener points to it. This is intentional:
- * if these connections held a reference to the listener, the listener's reference
- * count would never reach zero, and ossl_dtls_listener_free() would never be
- * called to clean up the pending/incoming connections - creating a circular
- * dependency.
- *
- * Only when a connection is returned to the application via SSL_accept_connection()
- * does it take a reference on the listener. At that point, ownership transfers
- * to the application, and the normal SSL_free() path is used.
- *
- * The assert on ssl->references == 1 ensures that nobody else has taken a
- * reference to this connection while it was in the listener's queues. If
- * this assert fires, something has gone wrong with ownership tracking.
+ * |dl| is the listener that owns the connection. The caller passes it because
+ * the connection cannot be relied on to name it: sc->d1->listener is gone once
+ * the connection has been cut off from the listener, see
+ * dtls_listener_conn_detached().
  */
-static void dtls_listener_connection_free(SSL *ssl)
+static void dtls_listener_connection_free(DTLS_LISTENER *dl, SSL *ssl)
 {
-    SSL_CONNECTION *sc;
-
     if (ssl == NULL)
         return;
 
-    sc = SSL_CONNECTION_FROM_SSL(ssl);
-
-    if (sc != NULL && sc->d1 != NULL) {
-        /*
-         * Clear listener reference to prevent dtls1_free() from calling
-         * SSL_free() on the listener. The connection does not own the listener
-         * and SSL_free must not free the listener
-         */
-        sc->d1->listener = NULL;
-    }
+    dtls_listener_connection_unlink(dl, ssl);
     SSL_free(ssl);
 }
 
@@ -1495,8 +1597,7 @@ static void dtls_listener_connection_free(SSL *ssl)
  *
  * Returns: new SSL object on success, NULL on failure
  */
-static SSL *dtls_listener_create_conn_ssl(DTLS_LISTENER *dl,
-    const BIO_ADDR *peer)
+static SSL *dtls_listener_create_conn_ssl(DTLS_LISTENER *dl, const BIO_ADDR *p)
 {
     SSL *ssl = NULL;
     SSL_CONNECTION *sc = NULL;
@@ -1539,13 +1640,6 @@ static SSL *dtls_listener_create_conn_ssl(DTLS_LISTENER *dl,
     sc->d1->listener = &dl->ssl;
 
     /*
-     * Record when this connection was created. This is used to detect and
-     * clean up stale pending connections that haven't completed their
-     * handshake within the timeout period.
-     */
-    sc->d1->created_at = dtls_listener_get_time_direct(dl);
-
-    /*
      * For writes, use the shared network wbio. The peer address is NOT set
      * on the BIO itself (which would affect all connections sharing this BIO).
      * Instead, the peer address will be passed to the record layer during
@@ -1566,25 +1660,15 @@ static SSL *dtls_listener_create_conn_ssl(DTLS_LISTENER *dl,
     SSL_set0_wbio(ssl, wbio);
     wbio = NULL; /* ownership transferred */
 
-    /*
-     * Store the peer address in the SSL connection. This will be passed to
-     * the record layer when it is created during SSL_do_handshake().
-     */
-    if (!SSL_set1_initial_peer_addr(ssl, peer))
+    if (!SSL_set1_initial_peer_addr(ssl, p))
         goto err;
-
-    /*
-     * Enable cookie exchange if required by listener flags.
-     * This tells the state machine to perform HVR (DTLS 1.2) or
-     * HRR with cookie (DTLS 1.3) validation.
-     */
     if (dl->require_hvr_cookie || dl->require_hrr_cookie)
         SSL_set_options(ssl, SSL_OP_COOKIE_EXCHANGE);
 
     return ssl;
 
 err:
-    dtls_listener_connection_free(ssl);
+    dtls_listener_connection_free(dl, ssl);
     return NULL;
 }
 
@@ -1598,13 +1682,215 @@ err:
  *
  * The caller must hold dl->mutex.
  */
-static void dtls_listener_signal_notifier(DTLS_LISTENER *dl)
+static ossl_inline void dtls_listener_signal_notifier(DTLS_LISTENER *dl)
 {
     if (dl->have_notifier && dl->cur_blocking_waiters > 0
-        && !dl->signalled_notifier) {
+        && !tsan_load(&dl->signalled_notifier)) {
         ossl_rio_notifier_signal(&dl->notifier);
-        dl->signalled_notifier = 1;
+        tsan_store(&dl->signalled_notifier, 1);
     }
+}
+
+/*
+ * The connection registered for the peer whose hashed address is |key|: an
+ * established one first, else a pending one, in which case |*pen| is set
+ * to 1. NULL if there is none. The caller holds dl->mutex.
+ */
+static ossl_inline SSL *
+dtls_listener_find_conn(DTLS_LISTENER *dl, const DGRAM_CONN_KEY *key, int *pen)
+{
+    SSL *ssl = NULL;
+
+    *pen = 0;
+    if (dl->established_conns != NULL)
+        ssl = ossl_dgram_conn_lookup_find_key(dl->established_conns, key);
+    if (ssl == NULL) {
+        ssl = ossl_dgram_conn_lookup_find_key(dl->pending_conns, key);
+        *pen = 1;
+    }
+    return ssl;
+}
+
+/*
+ * Has the listener as many connections of its own as it may have, counting
+ * both the pending table and the accept queue? The lookup's item count is
+ * O(1). The caller holds dl->mutex.
+ */
+static ossl_inline int dtls_listener_pending_full(DTLS_LISTENER *dl)
+{
+    size_t num = ossl_dgram_conn_lookup_num_items(dl->pending_conns);
+    size_t pen = sk_SSL_num(dl->incoming_connections);
+
+    return num + pen >= dl->max_pending_conns;
+}
+
+/*
+ * The lookup |*l| points to, loaded on the read side of the listener's RCU
+ * lock. It takes the address of the shared pointer, which is what has to be
+ * loaded atomically: a pointer passed by value was already read.
+ */
+static ossl_inline DGRAM_CONN_LOOKUP *
+dtls_conn_rcu_acquire(DGRAM_CONN_LOOKUP **l)
+{
+    return (DGRAM_CONN_LOOKUP *)ossl_rcu_load_fast(l, OSSL_RCU_ACQUIRE);
+}
+
+/*
+ * The established connection registered for the peer whose hashed address is
+ * |key|, searched for without the listener mutex on the read side of
+ * dl->route_rcu, which the caller has entered. It is good, and so is its
+ * input queue, until the caller leaves. NULL says nothing about the peer: see
+ * dtls_listener_route_rcu().
+ */
+static ossl_inline SSL_CONNECTION *
+dtls_listener_find_rcu(DTLS_LISTENER *dl, const DGRAM_CONN_KEY *key)
+{
+    DGRAM_CONN_LOOKUP *est;
+    SSL *cn;
+    SSL_CONNECTION *sc;
+
+    est = dtls_conn_rcu_acquire(&dl->established_conns);
+    if (est == NULL
+        || (cn = ossl_dgram_conn_lookup_find_key_rcu(est, key)) == NULL
+        || (sc = SSL_CONNECTION_FROM_SSL_ONLY(cn)) == NULL
+        || sc->listener_rx == NULL)
+        return NULL;
+    return sc;
+}
+
+/*
+ * Has a thread that queued datagrams for established connections without the
+ * mutex to take it to wake the threads blocked on the listener, as the locked
+ * path does? A thread about to block counts itself in under the mutex and only
+ * then looks at its input queue, under that queue's lock. The caller held that
+ * lock to queue the datagram: a thread that did not see the datagram has been
+ * counted by the time the count is read here.
+ *
+ * Not if the notifier is signalled already, which spares every datagram
+ * routed that way the mutex while the threads are on their way out of the
+ * wait. The flag is cleared only when the last of them has counted itself
+ * out, under the mutex, and each looks at its input queue again after that.
+ * So a thread that did not see the datagram is still counted in when the flag
+ * reads as set here, and is woken by the signal that set it.
+ */
+static ossl_inline int dtls_listener_must_wake(DTLS_LISTENER *dl)
+{
+    return dl->have_notifier
+        && tsan_load(&dl->have_blocking_waiters)
+        && !tsan_load(&dl->signalled_notifier);
+}
+
+/*
+ * dtls_listener_route_rcu - route a datagram to an established connection
+ * without the listener mutex.
+ *
+ * Nearly every datagram a busy listener receives is for a connection that
+ * has completed its handshake, and routing one needs nothing the mutex
+ * protects but the search for the connection.
+ *
+ * Returns 1 if the datagram was queued. Returns 0 if it was not, which says
+ * nothing about the peer: the table may have been growing, or the
+ * connection being registered. The caller then routes the datagram with the
+ * mutex held, as if this had not been tried.
+ */
+static int dtls_listener_route_rcu(DTLS_LISTENER *dl, DGRAM_URXE *urxe,
+    const DGRAM_CONN_KEY *key)
+{
+    SSL_CONNECTION *sc;
+    unsigned int token;
+
+    if (!dl->route_rcu_ok)
+        return 0;
+    ossl_rcu_read_lock_fast(&dl->route_rcu, &token);
+    sc = dtls_listener_find_rcu(dl, key);
+    if (sc != NULL)
+        ossl_dtls_rx_inject_urxe(sc->listener_rx, urxe);
+    ossl_rcu_read_unlock_fast(&dl->route_rcu, token);
+
+    if (sc != NULL && dtls_listener_must_wake(dl)) {
+        ossl_crypto_mutex_lock(dl->mutex);
+        dtls_listener_signal_notifier(dl);
+        ossl_crypto_mutex_unlock(dl->mutex);
+    }
+
+    return sc != NULL;
+}
+
+/*
+ * dtls_listener_route_batch - callback for the datagrams of a network read.
+ *
+ * Routes the ones for connections that exist, and declines the ones for new
+ * peers that a full listener refuses, with one pass through the read side of
+ * dl->route_rcu and one hold of the mutex for all of them, rather than one of
+ * each per datagram. What is left is for new peers the listener has room for,
+ * which dtls_listener_packet_handler() creates connections for one by one.
+ *
+ * The datagrams of a peer are queued in the order received. The first pass
+ * may miss a connection that is just being established and find it for a
+ * later datagram of the same peer, so that one is left to the second pass as
+ * well if an earlier one was.
+ */
+static void dtls_listener_route_batch(DGRAM_DEMUX_BATCH *batch, void *arg)
+{
+    DTLS_LISTENER *dl = arg;
+    DGRAM_CONN_KEY keys[DEMUX_MAX_MSGS_PER_CALL];
+    DGRAM_URXE *left[DEMUX_MAX_MSGS_PER_CALL];
+    DGRAM_URXE *e, *next;
+    SSL *conn_ssl;
+    SSL_CONNECTION *sc;
+    unsigned int token = 0;
+    int i, n = 0, pending, routed = 0;
+
+    if (dl->route_rcu_ok)
+        ossl_rcu_read_lock_fast(&dl->route_rcu, &token);
+    for (e = ossl_dgram_demux_batch_first(batch);
+        e != NULL && n < (int)OSSL_NELEM(left); e = next) {
+        next = ossl_list_urxe_next(e);
+        if (!ossl_dgram_conn_lookup_hash(dl->pending_conns, &e->peer, &keys[n]))
+            continue;
+        if (dl->route_rcu_ok
+            && (sc = dtls_listener_find_rcu(dl, &keys[n])) != NULL) {
+            for (i = 0; i < n && keys[i].hash != keys[n].hash; i++)
+                continue;
+            if (i == n) {
+                ossl_dgram_demux_batch_take(batch, e);
+                ossl_dtls_rx_inject_urxe(sc->listener_rx, e);
+                routed = 1;
+                continue;
+            }
+        }
+        left[n++] = e;
+    }
+    if (dl->route_rcu_ok)
+        ossl_rcu_read_unlock_fast(&dl->route_rcu, token);
+
+    if (n == 0 && !(routed && dtls_listener_must_wake(dl)))
+        return;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+    for (i = 0; i < n; i++) {
+        conn_ssl = dtls_listener_find_conn(dl, &keys[i], &pending);
+        if (conn_ssl == NULL) {
+            if (dtls_listener_pending_full(dl))
+                ossl_dgram_demux_batch_decline(batch, left[i]);
+            continue;
+        }
+        sc = SSL_CONNECTION_FROM_SSL_ONLY(conn_ssl);
+        if (sc == NULL || sc->listener_rx == NULL)
+            continue;
+        ossl_dgram_demux_batch_take(batch, left[i]);
+        ossl_dtls_rx_inject_urxe(sc->listener_rx, left[i]);
+        routed = 1;
+        /* As in dtls_listener_packet_handler() */
+        if (pending) {
+            dtls_listener_queue_run(dl, sc);
+            if (!sc->listener_being_driven)
+                dl->pending_input = 1;
+        }
+    }
+    if (routed)
+        dtls_listener_signal_notifier(dl);
+    ossl_crypto_mutex_unlock(dl->mutex);
 }
 
 /*
@@ -1614,54 +1900,110 @@ static void dtls_listener_signal_notifier(DTLS_LISTENER *dl)
  * the URXE to the appropriate connection based on peer address, creating a
  * new pending connection if necessary.
  *
- * The URXE ownership is transferred to the connection's DTLS_RX queue.
- * If routing fails, the URXE is released back to the demux.
+ * The URXE ownership is transferred to the connection's DTLS_RX queue and 1
+ * is returned. If routing fails, 0 is returned and the demux takes the URXE
+ * back.
+ *
+ * |batch| holds the datagrams the demux received together with this one and
+ * has this thread route after it. They are given back to the demux before the
+ * application's new_pending_conn_cb is called.
  */
-static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
+static int dtls_listener_packet_handler(DGRAM_URXE *urxe,
+    DGRAM_DEMUX_BATCH *batch, void *arg)
 {
     DTLS_LISTENER *dl = arg;
-    SSL *conn_ssl = NULL;
+    SSL *conn_ssl = NULL, *fresh, *discard = NULL;
     SSL_CONNECTION *sc = NULL;
+    DGRAM_CONN_KEY key;
     int pending = 0;
+
+    /*
+     * The tables have one hashing key, so the peer address is hashed once, and
+     * before the mutex is taken: hashing reads nothing but the datagram, which
+     * is this thread's, and the key, which the listener draws when it is
+     * created and keeps for as long as it lives.
+     */
+    if (!ossl_dgram_conn_lookup_hash(dl->pending_conns, &urxe->peer, &key))
+        return 0;
+
+    /* An established connection needs no more than this */
+    if (dtls_listener_route_rcu(dl, urxe, &key))
+        return 1;
 
     ossl_crypto_mutex_lock(dl->mutex);
 
-    /* Check established connections first */
-    if (dl->established_conns != NULL)
-        conn_ssl = ossl_dgram_conn_lookup_find(dl->established_conns, urxe);
-
-    /* Check pending connections */
-    if (conn_ssl == NULL) {
-        conn_ssl = ossl_dgram_conn_lookup_find(dl->pending_conns, urxe);
-        pending = 1;
-    }
+    /* Again, and now with the mutex, under which the search cannot miss */
+    conn_ssl = dtls_listener_find_conn(dl, &key, &pending);
 
     /* Create new pending connection if needed */
     if (conn_ssl == NULL) {
-        /*
-         * Reject before allocating anything if the pending connection limit
-         * is reached. The LHASH item count is O(1) and the check does not
-         * need a conn_ssl.
-         */
-        if (ossl_dgram_conn_lookup_num_items(dl->pending_conns)
-                + (size_t)sk_SSL_num(dl->incoming_connections)
-            >= dl->max_pending_conns)
+        /* Reject before allocating anything if the limit is reached. */
+        if (dtls_listener_pending_full(dl))
             goto release;
 
-        conn_ssl = dtls_listener_create_conn_ssl(dl, &urxe->peer);
-        if (conn_ssl == NULL)
+        /*
+         * Create the connection without the mutex. SSL_new() and the rest of
+         * it are by far the slowest part of routing a datagram, and every
+         * other thread that routes one, to an established connection as
+         * much as to a pending one, would wait for it. What it reads of the
+         * listener does not change while the listener is in use: the
+         * context, the demux, the network write BIO, the cookie flags and
+         * the time callback. The block that links the connection into the
+         * tables is allocated with it, so that registering it below
+         * allocates nothing.
+         */
+        ossl_crypto_mutex_unlock(dl->mutex);
+        fresh = dtls_listener_create_conn_ssl(dl, &urxe->peer);
+        if (fresh != NULL && !ossl_dgram_conn_lookup_prepare(fresh)) {
+            dtls_listener_connection_free(dl, fresh);
+            fresh = NULL;
+        }
+        if (fresh == NULL)
+            return 0;
+        ossl_crypto_mutex_lock(dl->mutex);
+
+        /*
+         * Meanwhile another thread may have created a connection for this
+         * peer, from another of its datagrams, or filled the listener: look
+         * again. A connection found now takes the datagram, and |fresh|,
+         * which was never registered, is freed once the mutex is released.
+         */
+        conn_ssl = dtls_listener_find_conn(dl, &key, &pending);
+        if (conn_ssl != NULL) {
+            discard = fresh;
+            goto route;
+        }
+        if (dtls_listener_pending_full(dl)) {
+            discard = fresh;
             goto release;
+        }
+        conn_ssl = fresh;
 
         /*
          * Register the connection in pending_conns before running the
-         * application callback. This is to avoid a race condition where
-         * another thread grabs the lock and tries to register a connection
-         * for this address.
+         * application callback, so that another thread which takes the
+         * mutex while the callback runs finds it rather than creating a
+         * second connection for this address.
          */
-        if (!ossl_dgram_conn_lookup_register(dl->pending_conns, urxe, conn_ssl)) {
-            dtls_listener_connection_free(conn_ssl);
+        if (!ossl_dgram_conn_lookup_register_key(dl->pending_conns, &key,
+                &urxe->peer, conn_ssl)) {
+            discard = conn_ssl;
             goto release;
         }
+
+        /*
+         * Record when this connection became pending, for the tick to expire
+         * it if its handshake does not complete within the pending timeout.
+         * Stamped here, with the mutex held, and not where the connection
+         * was created without it: the tick walks the pending connections in
+         * the order they were registered and stops at the first one that is
+         * not due, so the stamps have to be in that order as well. Two
+         * threads creating connections at once could otherwise register
+         * them the other way round from how they stamped them.
+         */
+        sc = SSL_CONNECTION_FROM_SSL_ONLY(conn_ssl);
+        if (sc != NULL && sc->d1 != NULL)
+            sc->d1->created_at = dtls_listener_get_time_direct(dl);
 
         /*
          * Give the application a chance to decorate or veto the new
@@ -1676,8 +2018,7 @@ static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
 
             sc = SSL_CONNECTION_FROM_SSL_ONLY(conn_ssl);
             if (sc == NULL || sc->d1 == NULL) {
-                ossl_dgram_conn_lookup_unregister(dl->pending_conns, &urxe->peer);
-                dtls_listener_connection_free(conn_ssl);
+                dtls_listener_connection_free(dl, conn_ssl);
                 goto release;
             }
 
@@ -1686,23 +2027,41 @@ static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
              * the callback. This keeps the tick loop away from this connection.
              */
             sc->listener_being_driven = 1;
+
             ossl_crypto_mutex_unlock(dl->mutex);
+
+            /*
+             * The callback is the application's and may take its time. The
+             * datagrams the demux has this thread route after this one,
+             * which no other thread can get at, must not wait for it: they
+             * are for other new peers, or for connections that exist by
+             * now. Give them back to the demux, for whichever thread pumps
+             * it next, and wake the threads blocked on the listener so
+             * that one does. The demux takes its own lock for this, so
+             * the listener's is dropped first.
+             */
+            if (ossl_dgram_demux_yield_batch(dl->demux, batch) > 0) {
+                ossl_crypto_mutex_lock(dl->mutex);
+                dtls_listener_signal_notifier(dl);
+                ossl_crypto_mutex_unlock(dl->mutex);
+            }
+
             keep = dl->ssl.ctx->new_pending_conn_cb(dl->ssl.ctx, conn_ssl,
                 dl->ssl.ctx->new_pending_conn_arg);
             ossl_crypto_mutex_lock(dl->mutex);
 
-            if (!keep) {
+            if (!keep || dtls_listener_conn_detached(sc)) {
                 /*
-                 * The pending callback doesn't want this connection, so
-                 * unregister and free it. While the mutex was dropped a
-                 * concurrent handler may have found this same connection and
-                 * injected datagrams into its RX queue; freeing releases them
-                 * back to the demux via ossl_dtls_rx_free(), so nothing leaks.
+                 * The pending callback doesn't want this connection, or cut
+                 * it off from the listener, so free it, which also unlinks it
+                 * from pending_conns. While the mutex was dropped a concurrent
+                 * handler may have found this same connection and injected
+                 * datagrams into its RX queue; freeing releases them back to
+                 * the demux via ossl_dtls_rx_free(), so nothing leaks.
                  * being_driven kept the tick away, so the connection still
                  * holds only its single reference and the free is safe.
                  */
-                ossl_dgram_conn_lookup_unregister(dl->pending_conns, &urxe->peer);
-                dtls_listener_connection_free(conn_ssl);
+                dtls_listener_connection_free(dl, conn_ssl);
                 goto release;
             }
 
@@ -1710,6 +2069,7 @@ static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
         }
     }
 
+route:
     sc = SSL_CONNECTION_FROM_SSL_ONLY(conn_ssl);
     if (sc == NULL || sc->listener_rx == NULL)
         goto release;
@@ -1717,9 +2077,13 @@ static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
     /* Inject packet into connection's URXE queue */
     ossl_dtls_rx_inject_urxe(sc->listener_rx, urxe);
 
+    /* The next tick drives a pending connection that has input. */
+    if (pending)
+        dtls_listener_queue_run(dl, sc);
+
     /*
      * A connection being driven is rechecked by its driver in phase 3 of
-     * dtls_listener_drive_pass(). Anything else needs another pass.
+     * a drive pass, dtls_listener_settle(). Anything else needs another pass.
      */
     if (pending && !sc->listener_being_driven)
         dl->pending_input = 1;
@@ -1728,11 +2092,14 @@ static void dtls_listener_packet_handler(DGRAM_URXE *urxe, void *arg)
     dtls_listener_signal_notifier(dl);
 
     ossl_crypto_mutex_unlock(dl->mutex);
-    return;
+    /* Never registered, so nothing of the listener's points at it. */
+    dtls_listener_connection_free(dl, discard);
+    return 1;
 
 release:
     ossl_crypto_mutex_unlock(dl->mutex);
-    ossl_dgram_demux_release_urxe(dl->demux, urxe);
+    dtls_listener_connection_free(dl, discard);
+    return 0;
 }
 
 /*
@@ -2043,8 +2410,9 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
     ssl_init_done = 1;
 
     dl->mutex = ossl_crypto_mutex_new();
+    dl->route_sync = ossl_crypto_mutex_new();
 #ifdef OPENSSL_THREADS
-    if (dl->mutex == NULL) {
+    if (dl->mutex == NULL || dl->route_sync == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         goto err;
     }
@@ -2060,7 +2428,8 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
     ossl_dgram_demux_set_max_free_urxe(dl->demux, DEMUX_MAX_FREE_URXE);
 
     /* Set up the packet handler callback for routing datagrams to connections */
-    ossl_dgram_demux_set_default_handler(dl->demux, dtls_listener_packet_handler, dl);
+    ossl_dgram_demux_set_route_handler(dl->demux, dtls_listener_packet_handler, dl);
+    ossl_dgram_demux_set_batch_handler(dl->demux, dtls_listener_route_batch);
 
     dl->incoming_connections = sk_SSL_new_null();
     if (dl->incoming_connections == NULL) {
@@ -2068,17 +2437,45 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
         goto err;
     }
 
-    dl->pending_conns = ossl_dgram_conn_lookup_new_addr();
+    /*
+     * The key of both connection tables, against hash flooding: unpredictable
+     * to a peer, drawn from the listener's library context, once.
+     */
+    if (RAND_priv_bytes_ex(ctx->libctx, dl->conn_hash_key,
+            sizeof(dl->conn_hash_key), 0)
+        <= 0) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_RAND_LIB);
+        goto err;
+    }
+
+    /* Sized for the default pending limit; a raised limit grows it. */
+    dl->pending_conns = ossl_dgram_conn_lookup_new_addr(dl->conn_hash_key,
+        DTLS_LISTENER_DEFAULT_MAX_PENDING_CONNS);
     if (dl->pending_conns == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         goto err;
     }
 
-    dl->established_conns = ossl_dgram_conn_lookup_new_addr();
+    /*
+     * With the same hashing key, so that a datagram's peer address is hashed
+     * once. Unbounded, it starts small and grows with the connections.
+     */
+    dl->established_conns = ossl_dgram_conn_lookup_new_addr(dl->conn_hash_key, 0);
     if (dl->established_conns == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         goto err;
     }
+    /*
+     * Established connections are searched without the mutex as well. A
+     * listener that cannot have that only routes with the mutex held: in a
+     * build that has no OSSL_RCU_LOCK_FAST, ossl_rcu_lock_init_fast()
+     * returns 0 and none of the lock's other functions is called.
+     */
+    dl->route_rcu_ok = ossl_rcu_lock_init_fast(&dl->route_rcu)
+        && ossl_dgram_conn_lookup_set_rcu(dl->established_conns,
+            &dl->route_rcu, dl->route_sync);
+    ossl_queue_init(&dl->run_queue);
+    dl->run_last = NULL;
 
     dl->net_rbio = NULL;
     dl->net_wbio = NULL;
@@ -2112,8 +2509,9 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
     }
 
     dl->have_notifier = 0;
-    dl->signalled_notifier = 0;
+    tsan_store(&dl->signalled_notifier, 0);
     dl->cur_blocking_waiters = 0;
+    tsan_store(&dl->have_blocking_waiters, 0);
 
     if ((flags & SSL_LISTENER_FLAG_SINGLE_THREAD) == 0) {
         if (!ossl_rio_notifier_init(&dl->notifier))
@@ -2151,16 +2549,20 @@ err:
 /*
  * Callback to free SSL objects in pending_conns hash table.
  * The pending_conns hash table owns the SSL objects it contains,
- * so we must free them before freeing the hash table itself.
+ * so we must free them before freeing the hash table itself. The free
+ * unlinks the connection being iterated, which the iteration allows.
  */
 static void dtls_free_pending_ssl_cb(SSL *ssl, const BIO_ADDR *peer, void *arg)
 {
-    dtls_listener_connection_free(ssl);
+    DTLS_LISTENER *dl = arg;
+
+    dtls_listener_connection_free(dl, ssl);
 }
 
 void ossl_dtls_listener_free(SSL *s)
 {
     DTLS_LISTENER *dl;
+    DTLS_LISTENER_CONN *lc, *next;
 
     if (!IS_DTLS_LISTENER(s))
         return;
@@ -2172,7 +2574,11 @@ void ossl_dtls_listener_free(SSL *s)
         while (sk_SSL_num(dl->incoming_connections) > 0) {
             SSL *conn = sk_SSL_pop(dl->incoming_connections);
 
-            dtls_listener_connection_free(conn);
+            /*
+             * Connections queued for SSL_accept_connection() are registered
+             * in established_conns; the free unlinks them.
+             */
+            dtls_listener_connection_free(dl, conn);
         }
         sk_SSL_free(dl->incoming_connections);
         dl->incoming_connections = NULL;
@@ -2182,7 +2588,8 @@ void ossl_dtls_listener_free(SSL *s)
      * Free all pending connections in the hash table.
      */
     if (dl->pending_conns != NULL) {
-        ossl_dgram_conn_lookup_foreach(dl->pending_conns, dtls_free_pending_ssl_cb, NULL);
+        ossl_dgram_conn_lookup_foreach(dl->pending_conns, dtls_free_pending_ssl_cb,
+            dl);
         ossl_dgram_conn_lookup_free(dl->pending_conns);
         dl->pending_conns = NULL;
     }
@@ -2192,7 +2599,18 @@ void ossl_dtls_listener_free(SSL *s)
         ossl_dgram_conn_lookup_free(dl->established_conns);
         dl->established_conns = NULL;
     }
+    /* The lock holds nothing to free */
+    dl->route_rcu_ok = 0;
 
+    /*
+     * The pending connections took themselves off the run queue. What is
+     * left on it was cut off from the listener, which still owns it and has
+     * not ticked since: see ossl_dtls_listener_unregister_conn().
+     */
+    OSSL_QUEUE_FOREACH_DELSAFE (lc, next, listener_run, &dl->run_queue)
+        dtls_listener_connection_free(dl, SSL_CONNECTION_GET_SSL(lc->sc));
+
+    ossl_crypto_mutex_free(&dl->route_sync);
     ossl_crypto_mutex_free(&dl->mutex);
 
     /* Free the demux after all connections that reference it are freed */
@@ -2326,116 +2744,234 @@ static int dtls_listener_conn_needs_retry(SSL *ssl)
 }
 
 /*
- * Context for drive_pending iteration.
+ * The most pending connections a drive pass expires, and the most it collects
+ * to drive, before it lets go of the listener mutex: every other thread that
+ * routes a datagram to a pending connection or accepts one waits for it. A
+ * pass with more to do takes the mutex again.
+ */
+#define DTLS_LISTENER_MAX_PER_HOLD 32
+
+/* What a drive left a connection as: DTLS_LISTENER_CONN.driven. */
+enum {
+    DTLS_DRIVEN_PENDING, /* Still waiting, for its peer or for the network */
+    DTLS_DRIVEN_READY, /* To be moved to the established connections */
+    DTLS_DRIVEN_FAILED /* To be removed */
+};
+
+/*
+ * Context for a drive pass. The lists are linked through the connections'
+ * run queue links, which are free for that: neither a connection that is
+ * being driven nor one unlinked from the listener is on the run queue. So
+ * collecting a connection allocates nothing and cannot fail.
  */
 typedef struct {
     DTLS_LISTENER *dl;
-    int ready_count; /* Connections ready to move to established */
-    int error_count; /* Connections with fatal errors */
-    STACK_OF(SSL) *to_drive; /* Connections to drive (collected in phase 1) */
-    STACK_OF(SSL) *ready_conns; /* Connections to move */
-    STACK_OF(SSL) *failed_conns; /* Connections to remove */
+    OSSL_TIME now; /* The listener's clock, for expiring pending connections */
+    uint64_t gen; /* The pass drives what was queued with a lower run_gen */
+    int num_expired; /* Expired under this hold of the mutex */
+    int more; /* Work of this pass is left for another hold */
+    OSSL_QUEUE to_drive; /* Collected in phase 1, in the order queued */
+    DTLS_LISTENER_CONN *to_drive_last;
+    OSSL_QUEUE to_free; /* Unlinked, to be freed without the mutex */
 } DRIVE_PENDING_CTX;
 
 /*
- * Callback for collecting pending connections to drive.
- * Called with dl->mutex held. Marks connections as being_driven and up-refs them.
- * Also checks for timed-out connections and marks them as failed.
+ * Unlink a connection from the listener, to be freed when the mutex is
+ * released. No other thread can find it from here on, see
+ * dtls_listener_connection_unlink(). Called with dl->mutex held, for a
+ * connection that is not being driven.
  */
-static void collect_pending_cb(SSL *ssl, const BIO_ADDR *peer, void *arg)
+static void drive_ctx_remove(DRIVE_PENDING_CTX *ctx, DTLS_LISTENER_CONN *lc)
+{
+    dtls_listener_connection_unlink(ctx->dl, SSL_CONNECTION_GET_SSL(lc->sc));
+    ossl_queue_listener_run_add(&ctx->to_free, lc);
+}
+
+/* Free the connections drive_ctx_remove() took. Without dl->mutex. */
+static void drive_ctx_free_removed(DRIVE_PENDING_CTX *ctx)
+{
+    DTLS_LISTENER_CONN *lc, *next;
+
+    OSSL_QUEUE_FOREACH_DELSAFE (lc, next, listener_run, &ctx->to_free) {
+        /* |lc| goes with the connection */
+        ossl_queue_listener_run_del(lc);
+        SSL_free(SSL_CONNECTION_GET_SSL(lc->sc));
+    }
+}
+
+/*
+ * Collect a connection to drive: take it off the run queue, mark it
+ * being_driven and up-reference it, so that it stays valid after the mutex is
+ * released. Returns 0, with nothing changed, if it cannot be referenced.
+ * Called with dl->mutex held.
+ */
+static int drive_ctx_collect(DRIVE_PENDING_CTX *ctx, DTLS_LISTENER_CONN *lc)
+{
+    SSL_CONNECTION *sc = lc->sc;
+
+    if (!SSL_up_ref(SSL_CONNECTION_GET_SSL(sc)))
+        return 0;
+    dtls_listener_dequeue_run(ctx->dl, sc);
+    sc->listener_being_driven = 1;
+    ossl_queue_listener_run_add_tail(&ctx->to_drive, &ctx->to_drive_last, lc);
+    return 1;
+}
+
+/*
+ * Expire a pending connection whose handshake has not completed within
+ * dl->pending_timeout. Called with dl->mutex held, in registration order:
+ * every pending connection has the same timeout, so the first one that is
+ * not due ends the walk, whatever the number of connections behind it.
+ */
+static int expire_pending_cb(SSL *ssl, const BIO_ADDR *peer, void *arg)
 {
     DRIVE_PENDING_CTX *ctx = arg;
-    DTLS_LISTENER *dl = ctx->dl;
-    SSL_CONNECTION *sc;
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+    OSSL_TIME age;
 
-    sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
     if (sc == NULL)
-        return;
+        return 1;
 
     /*
-     * Skip if already being driven by another thread.
+     * Being driven by another thread: its driver's phase 3 is about to look
+     * at it, and the next tick retries it. Check this before touching sc->d1,
+     * even to test it for NULL, as the driver may be replacing it
+     * (SSL_clear() frees and reallocates it) without holding dl->mutex.
      */
     if (sc->listener_being_driven)
-        return;
+        return 1;
 
-    if (sc->listener_rx == NULL || sc->d1 == NULL)
-        return;
+    if (sc->d1 == NULL)
+        return 1;
 
     /*
-     * Check if this pending connection has exceeded the timeout.
-     * Stale connections that haven't completed their handshake are removed
-     * to prevent resource exhaustion from incomplete handshakes.
+     * Stamped ahead of the clock: created_at comes from the listener's
+     * clock, the wall clock unless overridden (see ossl_time_now()), and that
+     * has stepped back since. Left alone, this connection would not be due
+     * until the clock has made up the whole step, and neither would any
+     * connection behind it, as the walk ends at the first one that is not
+     * due: the table would fill up to max_pending_conns with stale
+     * connections and the listener admit nobody new for as long as that
+     * takes. So age it from here instead, which delays its expiry by one
+     * pending timeout at most, and go on: the connections behind it either
+     * need the same or were created after the step, with a stamp that can be
+     * trusted. Nothing else reads or writes the stamp of a connection that
+     * is not being driven, and dl->mutex is held.
      */
-    if (!ossl_time_is_infinite(dl->pending_timeout)) {
-        OSSL_TIME now = dtls_listener_get_time_direct(dl);
-        OSSL_TIME age = ossl_time_subtract(now, sc->d1->created_at);
+    if (ossl_time_compare(sc->d1->created_at, ctx->now) > 0) {
+        sc->d1->created_at = ctx->now;
+        return 1;
+    }
 
-        if (ossl_time_compare(age, dl->pending_timeout) > 0) {
-            /*
-             * Connection has timed out - mark for removal
-             *
-             * Set being_driven so that a concurrent ossl_dtls_tick() running
-             * phase 1 hits the being_driven check above and skips this
-             * connection, instead of collecting it and freeing it a second
-             * time (double-free).
-             *
-             * No up-ref is needed: phase 1 runs under dl->mutex, so collection
-             * is serialized, and being_driven keeps any other tick away until
-             * our phase 3 frees this connection. The single pending-queue
-             * reference is released by dtls_listener_connection_free() in the
-             * failed_conns loop.
-             *
-             * We intentionally do not handle a failed push specially: if the
-             * push fails (allocation failure) the connection stays registered
-             * in pending_conns and is simply retried on the next tick.
-             */
-            if (ctx->failed_conns != NULL && sk_SSL_push(ctx->failed_conns, ssl) > 0) {
-                sc->listener_being_driven = 1;
-                ctx->error_count++;
-            }
+    /*
+     * Not due, so nothing behind it is either, and the walk ends here: the
+     * connections are walked in the order they were registered, which is the
+     * order they were stamped in, as both are done under dl->mutex, and a
+     * stamp the clock has stepped back behind was replaced above.
+     */
+    age = ossl_time_subtract(ctx->now, sc->d1->created_at);
+    if (ossl_time_compare(age, ctx->dl->pending_timeout) <= 0)
+        return 0;
+
+    /* Timed out. The rest of those that have are for the next hold. */
+    if (ctx->num_expired == DTLS_LISTENER_MAX_PER_HOLD) {
+        ctx->more = 1;
+        return 0;
+    }
+    ctx->num_expired++;
+
+    /*
+     * Nobody is driving it, so it holds its single pending-queue reference
+     * and can be unlinked at once.
+     */
+    drive_ctx_remove(ctx, sc->listener_conn);
+    return 1;
+}
+
+/*
+ * Collect up to DTLS_LISTENER_MAX_PER_HOLD connections to drive, of those that
+ * were on the run queue when the pass began. Called with dl->mutex held. The
+ * driver requeues a connection in phase 3 if it is left with work. A queued
+ * connection that has nothing to do after all leaves the run queue.
+ *
+ * Sets ctx->more if any are left. A pass comes to an end, as it drives no
+ * connection twice: what is queued again is for the next one.
+ */
+static void collect_runnable(DTLS_LISTENER *dl, DRIVE_PENDING_CTX *ctx)
+{
+    DTLS_LISTENER_CONN *lc, *next;
+    int n = 0;
+
+    OSSL_QUEUE_FOREACH_DELSAFE (lc, next, listener_run, &dl->run_queue) {
+        SSL_CONNECTION *sc = lc->sc;
+
+        /* Queued since the pass began, as is everything behind it */
+        if (lc->run_gen >= ctx->gen)
+            break;
+
+        /*
+         * Cut off from the listener by a call that is still using it, and
+         * replacing the state looked at below: left alone until that call
+         * hands it back, see ossl_dtls_listener_release_orphan(). It stays on
+         * the queue, so it does not count.
+         */
+        if (sc->listener_orphan_of != NULL)
+            continue;
+
+        if (n == DTLS_LISTENER_MAX_PER_HOLD) {
+            ctx->more = 1;
             return;
         }
+
+        /*
+         * Cut off from the listener while nobody was driving it, and left
+         * on the run queue to be freed: ossl_dtls_listener_unregister_conn().
+         */
+        if (dtls_listener_conn_detached(sc)) {
+            drive_ctx_remove(ctx, lc);
+            n++;
+            continue;
+        }
+
+        if (sc->listener_idle) {
+            int empty;
+
+            ossl_crypto_mutex_lock(sc->listener_rx->mutex);
+            empty = ossl_list_urxe_is_empty(&sc->listener_rx->urxe_pending);
+            ossl_crypto_mutex_unlock(sc->listener_rx->mutex);
+            /*
+             * Waiting for its peer: nothing to drive until input comes. Few
+             * get here, as phase 3 does not queue an idle connection without
+             * input. One whose timer has run out is driven all the same, to
+             * send its last flight again. No timer runs while a cookie is
+             * asked for, which is what a pending connection normally does.
+             */
+            if (empty && !dtls1_is_timer_expired(sc)) {
+                dtls_listener_dequeue_run(dl, sc);
+                n++;
+                continue;
+            }
+        }
+
+        if (drive_ctx_collect(ctx, lc))
+            n++;
     }
-
-    if (sc->listener_idle && !dtls1_is_timer_expired(sc)) {
-        int empty;
-
-        ossl_crypto_mutex_lock(sc->listener_rx->mutex);
-        empty = ossl_list_urxe_is_empty(&sc->listener_rx->urxe_pending);
-        ossl_crypto_mutex_unlock(sc->listener_rx->mutex);
-        if (empty)
-            return;
-    }
-
-    /*
-     * Up-ref and add to list first, then mark as being driven.
-     * The up-ref ensures the connection stays valid while we drive it
-     * without holding the mutex.
-     */
-    if (!SSL_up_ref(ssl))
-        return;
-
-    if (sk_SSL_push(ctx->to_drive, ssl) <= 0) {
-        SSL_free(ssl); /* Release the ref we just took */
-        return;
-    }
-
-    sc->listener_being_driven = 1;
 }
 
 /*
  * Drive a single connection's handshake.
  * Called WITHOUT holding dl->mutex so demux_pump can be called safely.
+ *
+ * Returns what that left the connection as, one of DTLS_DRIVEN_*.
  */
-static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
-    DRIVE_PENDING_CTX *ctx)
+static int drive_single_connection(SSL *ssl, DTLS_LISTENER *dl)
 {
     SSL_CONNECTION *sc;
     int ret, ssl_err;
 
     sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
     if (sc == NULL)
-        return;
+        return DTLS_DRIVEN_PENDING;
 
     /*
      * Drive the state machine with SSL_accept().
@@ -2458,7 +2994,15 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     ret = SSL_accept(ssl);
     sc->listener_force_nonblocking = 0;
     ssl_err = SSL_get_error(ssl, ret);
-    sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ;
+    /*
+     * Idle is waiting for the peer. That includes a stateless exchange which
+     * has just sent its HelloRetryRequest: SSL_accept() then stops with
+     * success rather than wanting to read, but the connection has nothing to
+     * do until another ClientHello comes.
+     */
+    sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ
+        || (ssl_err == SSL_ERROR_NONE && dtls_listener_conn_needs_retry(ssl));
+    sc->listener_want_write = 0;
 
     /*
      * Always clear the stateless flag after SSL_accept() completes.
@@ -2466,31 +3010,234 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     if (dl->require_hrr_cookie || dl->require_hvr_cookie)
         sc->s3.flags &= ~TLS1_FLAGS_STATELESS;
 
+    /*
+     * The drive cut the connection off from the listener, so it is neither
+     * ready nor pending, whatever is returned: phase 3 frees it.
+     */
+    if (dtls_listener_conn_detached(sc))
+        return DTLS_DRIVEN_PENDING;
+
     /* Check if connection is ready to move to established */
-    if (dtls_listener_conn_ready(ssl, dl)) {
-        if (ctx->ready_conns != NULL && sk_SSL_push(ctx->ready_conns, ssl) > 0)
-            ctx->ready_count++;
-        return;
+    if (dtls_listener_conn_ready(ssl, dl))
+        return DTLS_DRIVEN_READY;
+
+    /*
+     * Still pending, and the network did not take what it wrote. If that is
+     * for now, the connection goes back on the run queue. What it waits for
+     * brings no datagram, so a thread blocked on the listener has to wait for
+     * it too: phase 3 passes this on, see ossl_dtls_listener_wants_write().
+     *
+     * A flush that failed for good leaves the connection writing as well, but
+     * without a retry flag on the buffering BIO, so the error tells the two
+     * apart. The peer cannot be sent to, and the socket may be writable all
+     * the same: waiting to repeat the send would keep the listener busy until
+     * the connection expires. It is dropped instead. If the peer repeats its
+     * ClientHello, that starts a new one.
+     */
+    if (sc->rwstate == SSL_WRITING) {
+        if (ssl_err != SSL_ERROR_WANT_WRITE)
+            return DTLS_DRIVEN_FAILED;
+        sc->listener_want_write = 1;
     }
 
     /* Check if connection needs retry (HRR/HVR sent) */
     if (dtls_listener_conn_needs_retry(ssl))
-        return;
+        return DTLS_DRIVEN_PENDING;
 
     if (ssl_err == SSL_ERROR_WANT_READ || ssl_err == SSL_ERROR_WANT_WRITE) {
         /* Handshake in progress, needs more data - keep pending */
-        return;
+        return DTLS_DRIVEN_PENDING;
     }
 
     /* Fatal error on this connection - mark for removal */
     if (ssl_err == SSL_ERROR_SYSCALL || ssl_err == SSL_ERROR_SSL) {
-        if (ctx->failed_conns != NULL && sk_SSL_push(ctx->failed_conns, ssl) > 0)
-            ctx->error_count++;
+        /* Not pending for much longer: nobody waits for it */
+        sc->listener_want_write = 0;
+        return DTLS_DRIVEN_FAILED;
     }
+    return DTLS_DRIVEN_PENDING;
 }
 
 /*
- * dtls_listener_drive_pass - drive handshakes for all pending connections.
+ * Move a connection that a drive found ready from pending_conns to
+ * established_conns and the accept queue. Returns 0 if it cannot be, and is
+ * to be dropped. Called with dl->mutex held.
+ */
+static int dtls_listener_promote(DTLS_LISTENER *dl, SSL_CONNECTION *sc)
+{
+    SSL *ssl = SSL_CONNECTION_GET_SSL(sc);
+
+    /* Remove from pending and from the listener's queues */
+    ossl_dgram_conn_lookup_unregister(ssl);
+    dtls_listener_unqueue(dl, sc);
+
+    /*
+     * Add to established connections (inline, as the mutex is held). That is
+     * refused, and the connection dropped, if its peer address is one an
+     * established connection already has: it is registered under the address
+     * it has now, which the application may have changed since its ClientHello
+     * came in.
+     */
+    return dl->established_conns != NULL
+        && ossl_dgram_conn_lookup_register_addr(dl->established_conns,
+            &sc->d1->peer_addr, ssl)
+        && sk_SSL_push(dl->incoming_connections, ssl) > 0;
+}
+
+/*
+ * Phase 3 of a drive pass for one connection: put it where its drive left it.
+ * Called with dl->mutex held, and with |lc| off the pass's list. Returns 1 if
+ * the connection was moved to the accept queue.
+ */
+static int dtls_listener_settle(DTLS_LISTENER *dl, DRIVE_PENDING_CTX *ctx,
+    DTLS_LISTENER_CONN *lc)
+{
+    SSL_CONNECTION *sc = lc->sc;
+    SSL *ssl = SSL_CONNECTION_GET_SSL(sc);
+    int driven = lc->driven, input = 0;
+
+    sc->listener_being_driven = 0;
+    /* The reference from phase 1, not the last, as the mutex is held */
+    SSL_free(ssl);
+
+    /*
+     * If its drive cut it off from the listener, the listener has it in no
+     * table to find it by again, so it is freed here.
+     */
+    if (dtls_listener_conn_detached(sc)) {
+        drive_ctx_remove(ctx, lc);
+        return 0;
+    }
+
+    /*
+     * Whether it waits to write to the network, for the threads that block on
+     * the listener. Those blocked already wait for input alone, so they are
+     * woken to look again when a connection starts to wait, and not on every
+     * drive that leaves it waiting: they would wake each other for as long as
+     * it does.
+     */
+    if (dtls_listener_set_want_write(dl, lc, sc->listener_want_write))
+        dtls_listener_signal_notifier(dl);
+
+    /* One without a peer address to register it by stays pending */
+    if (driven == DTLS_DRIVEN_READY
+        && BIO_ADDR_family(&sc->d1->peer_addr) == AF_UNSPEC)
+        driven = DTLS_DRIVEN_PENDING;
+    if (driven == DTLS_DRIVEN_READY) {
+        if (dtls_listener_promote(dl, sc))
+            return 1;
+        driven = DTLS_DRIVEN_FAILED;
+    }
+    if (driven == DTLS_DRIVEN_FAILED) {
+        drive_ctx_remove(ctx, lc);
+        return 0;
+    }
+
+    /*
+     * Queue it for the next pass if it is left with work: input it did not
+     * consume, or a handshake not waiting for input. Otherwise it waits for
+     * its peer off the run queue.
+     */
+    if (sc->listener_idle) {
+        ossl_crypto_mutex_lock(sc->listener_rx->mutex);
+        input = !ossl_list_urxe_is_empty(&sc->listener_rx->urxe_pending);
+        ossl_crypto_mutex_unlock(sc->listener_rx->mutex);
+        if (input)
+            dl->pending_input = 1;
+    }
+    if (input || !sc->listener_idle)
+        dtls_listener_queue_run(dl, sc);
+    return 0;
+}
+
+/*
+ * The part of a drive pass that takes the mutex once in each of phase 1 and
+ * phase 3: at most DTLS_LISTENER_MAX_PER_HOLD connections are expired, and as
+ * many driven. |first| is set for the first part of a pass. Returns 1 if a
+ * connection was moved to incoming_connections, and sets ctx->more if the
+ * pass is to go on.
+ */
+static int dtls_listener_drive_some(DTLS_LISTENER *dl, DRIVE_PENDING_CTX *ctx,
+    int first, int last_pass, int *again)
+{
+    DTLS_LISTENER_CONN *lc, *next;
+    int result = 0;
+
+    ctx->num_expired = 0;
+    ctx->more = 0;
+    ossl_queue_init(&ctx->to_drive);
+    ctx->to_drive_last = NULL;
+    ossl_queue_init(&ctx->to_free);
+
+    /*
+     * Phase 1: Expire stale pending connections, oldest first, and collect
+     * the connections to drive, from the run queue rather than from the whole
+     * pending table. Hold the mutex meanwhile, mark the collected connections
+     * as being_driven, and up-ref them so they stay valid after the mutex is
+     * released.
+     */
+    ossl_crypto_mutex_lock(dl->mutex);
+    if (first) {
+        dl->pending_input = 0;
+        ctx->gen = ++dl->run_gen;
+    }
+    if (!ossl_time_is_infinite(dl->pending_timeout)) {
+        ctx->now = dtls_listener_get_time_direct(dl);
+        ossl_dgram_conn_lookup_foreach_until(dl->pending_conns,
+            expire_pending_cb, ctx);
+    }
+    collect_runnable(dl, ctx);
+
+    /*
+     * With nothing to drive, phase 3 would find nothing to update, and it is
+     * the same hold of the mutex that ends the pass.
+     */
+    if (!ossl_queue_empty(&ctx->to_drive)) {
+        ossl_crypto_mutex_unlock(dl->mutex);
+
+        /*
+         * Phase 2: Drive connections WITHOUT holding mutex.
+         * This allows SSL_accept() to call demux_pump() which may invoke
+         * packet_handler(), which needs to acquire the mutex.
+         */
+        OSSL_QUEUE_FOREACH (lc, listener_run, &ctx->to_drive)
+            lc->driven = drive_single_connection(SSL_CONNECTION_GET_SSL(lc->sc),
+                dl);
+
+        /* Phase 3: Re-acquire mutex and update data structures */
+        ossl_crypto_mutex_lock(dl->mutex);
+        OSSL_QUEUE_FOREACH_DELSAFE (lc, next, listener_run, &ctx->to_drive) {
+            ossl_queue_listener_run_del(lc);
+            if (dtls_listener_settle(dl, ctx, lc))
+                result = 1;
+        }
+
+        /*
+         * A connection became acceptable. Any thread blocked waiting for one
+         * is polling the network socket, which will not necessarily become
+         * readable again on its behalf, so wake it explicitly.
+         */
+        if (result)
+            dtls_listener_signal_notifier(dl);
+    }
+
+    if (!ctx->more) {
+        *again = dl->pending_input;
+        /* Out of passes: make sure a blocked waiter ticks again. */
+        if (*again && last_pass)
+            dtls_listener_signal_notifier(dl);
+    }
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    drive_ctx_free_removed(ctx);
+    return result;
+}
+
+/*
+ * dtls_listener_drive_pass - drive handshakes for the pending connections on
+ * the run queue, and expire the pending connections that are due. A
+ * connection that waits for its peer is not on the run queue, and is not
+ * driven.
  *
  * Uses a three-phase approach to minimize lock contention:
  *   Phase 1: LOCK - collect connections to drive, mark as being_driven, up-ref
@@ -2500,144 +3247,30 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
  * This approach allows SSL_accept() to call demux_pump() without deadlock,
  * since the mutex is not held during phase 2.
  *
+ * The phases are repeated for up to DTLS_LISTENER_MAX_PER_HOLD connections at
+ * a time, until none is left that was queued when the pass began, so that
+ * the time the mutex is held does not grow with their number.
+ *
  * *again is set if a pending connection may have input left undriven.
  *
  * Returns:
  *   1   At least one connection was moved to incoming_connections
  *   0   No connections completed (all still pending or failed)
- *  -1   Fatal error
  */
 static int dtls_listener_drive_pass(DTLS_LISTENER *dl, int last_pass,
     int *again)
 {
     DRIVE_PENDING_CTX ctx;
-    SSL *ssl;
-    SSL_CONNECTION *sc;
-    int i, result = 0;
+    int first = 1, result = 0;
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.dl = dl;
-    ctx.to_drive = sk_SSL_new_null();
-    ctx.ready_conns = sk_SSL_new_null();
-    ctx.failed_conns = sk_SSL_new_null();
 
-    if (ctx.to_drive == NULL || ctx.ready_conns == NULL
-        || ctx.failed_conns == NULL) {
-        sk_SSL_free(ctx.to_drive);
-        sk_SSL_free(ctx.ready_conns);
-        sk_SSL_free(ctx.failed_conns);
-        return -1;
-    }
-
-    /*
-     * Phase 1: Collect connections to drive.
-     * Hold mutex while iterating pending_conns, mark connections as being_driven,
-     * and up-ref them so they stay valid after we release the mutex.
-     */
-    ossl_crypto_mutex_lock(dl->mutex);
-    dl->pending_input = 0;
-    ossl_dgram_conn_lookup_foreach(dl->pending_conns, collect_pending_cb, &ctx);
-    ossl_crypto_mutex_unlock(dl->mutex);
-
-    /*
-     * Phase 2: Drive connections WITHOUT holding mutex.
-     * This allows SSL_accept() to call demux_pump() which may invoke
-     * packet_handler(), which needs to acquire the mutex.
-     */
-    for (i = 0; i < sk_SSL_num(ctx.to_drive); i++) {
-        ssl = sk_SSL_value(ctx.to_drive, i);
-        drive_single_connection(ssl, dl, &ctx);
-    }
-
-    /*
-     * Phase 3: Update data structures.
-     * Re-acquire mutex to move ready connections to established,
-     * remove failed connections, clear being_driven flags, and release refs.
-     */
-    ossl_crypto_mutex_lock(dl->mutex);
-
-    /*
-     * Since we have the mutex, clear the driven flag and release the
-     * up-ref for each connection.
-     */
-    for (i = 0; i < sk_SSL_num(ctx.to_drive); i++) {
-        ssl = sk_SSL_value(ctx.to_drive, i);
-        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
-
-        if (sc != NULL) {
-            sc->listener_being_driven = 0;
-            if (sc->listener_idle && sc->listener_rx != NULL) {
-                ossl_crypto_mutex_lock(sc->listener_rx->mutex);
-                if (!ossl_list_urxe_is_empty(&sc->listener_rx->urxe_pending))
-                    dl->pending_input = 1;
-                ossl_crypto_mutex_unlock(sc->listener_rx->mutex);
-            }
-        }
-
-        SSL_free(ssl); /* Release reference from phase 1 */
-    }
-
-    /* Move ready connections to established and incoming queue */
-    for (i = 0; i < sk_SSL_num(ctx.ready_conns); i++) {
-        ssl = sk_SSL_value(ctx.ready_conns, i);
-        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
-
-        if (sc == NULL || sc->d1 == NULL)
-            continue;
-
-        /* Get peer address from the connection */
-        if (BIO_ADDR_family(&sc->d1->peer_addr) != AF_UNSPEC) {
-
-            /* Remove from pending */
-            ossl_dgram_conn_lookup_unregister(dl->pending_conns, &sc->d1->peer_addr);
-
-            /* Add to established connections (inline, we already hold mutex) */
-            if (dl->established_conns == NULL || !ossl_dgram_conn_lookup_register_addr(dl->established_conns, &sc->d1->peer_addr, ssl)) {
-                dtls_listener_connection_free(ssl);
-                continue;
-            }
-
-            /* Add to incoming queue */
-            if (sk_SSL_push(dl->incoming_connections, ssl) > 0) {
-                result = 1;
-            } else {
-                /* Failed to add to queue, unregister and free */
-                ossl_dgram_conn_lookup_unregister(dl->established_conns,
-                    &sc->d1->peer_addr);
-                dtls_listener_connection_free(ssl);
-            }
-        }
-    }
-
-    /*
-     * A connection became acceptable. Any thread blocked waiting for one is
-     * polling the network socket, which will not necessarily become readable
-     * again on its behalf, so wake it explicitly.
-     */
-    if (result)
-        dtls_listener_signal_notifier(dl);
-
-    /* Remove failed connections (after releasing refs so ref count is 1) */
-    for (i = 0; i < sk_SSL_num(ctx.failed_conns); i++) {
-        ssl = sk_SSL_value(ctx.failed_conns, i);
-        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
-
-        if (sc != NULL && sc->d1 != NULL)
-            ossl_dgram_conn_lookup_unregister(dl->pending_conns, &sc->d1->peer_addr);
-
-        dtls_listener_connection_free(ssl);
-    }
-
-    *again = dl->pending_input;
-    /* Out of passes: make sure a blocked waiter ticks again. */
-    if (*again && last_pass)
-        dtls_listener_signal_notifier(dl);
-
-    ossl_crypto_mutex_unlock(dl->mutex);
-
-    sk_SSL_free(ctx.to_drive);
-    sk_SSL_free(ctx.ready_conns);
-    sk_SSL_free(ctx.failed_conns);
+    do {
+        if (dtls_listener_drive_some(dl, &ctx, first, last_pass, again))
+            result = 1;
+        first = 0;
+    } while (ctx.more);
 
     return result;
 }
@@ -2649,14 +3282,11 @@ static int dtls_listener_drive_pass(DTLS_LISTENER *dl, int last_pass,
  */
 static int dtls_listener_drive_pending(DTLS_LISTENER *dl)
 {
-    int pass, ret, again = 0, result = 0;
+    int pass, again = 0, result = 0;
 
     for (pass = 0; pass < DTLS_LISTENER_MAX_DRIVE_PASSES; pass++) {
-        ret = dtls_listener_drive_pass(dl,
-            pass == DTLS_LISTENER_MAX_DRIVE_PASSES - 1, &again);
-        if (ret < 0)
-            return -1;
-        if (ret > 0)
+        if (dtls_listener_drive_pass(dl,
+                pass == DTLS_LISTENER_MAX_DRIVE_PASSES - 1, &again))
             result = 1;
         if (!again)
             break;
@@ -2708,11 +3338,59 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
 }
 
 /*
- * Does a pending connection have input which the last tick left undriven?
- * A waiter must then tick again rather than sleep. Not on a fatal listener:
- * its ticks fail before driving, so pending_input may never be cleared.
+ * Does a pending connection have input which the last tick left undriven, or
+ * the demux datagrams which no thread is routing? A waiter must then tick
+ * again rather than sleep. Not on a fatal listener: its ticks fail before
+ * driving, so pending_input may never be cleared. Nor on one without a
+ * network BIO to read, whose ticks neither drive nor route (ossl_dtls_tick()):
+ * the waiter would tick for as long as the BIO is missing.
+ *
+ * The demux has such datagrams while a route handler that gave its batch back
+ * is in the application's new_pending_conn_cb. The handler signals the
+ * notifier, which reaches the threads registered as waiters by then. A thread
+ * which registers later finds the datagrams here instead: they are given back
+ * before the handler looks for waiters, and a waiter looks here only once it
+ * is registered, so one of the two sees the other. This reads the demux
+ * itself rather than a flag such as pending_input, which a tick that pumped
+ * before the datagrams were given back would clear without routing them.
  */
 int ossl_dtls_listener_has_pending_input(SSL *s)
+{
+    DTLS_LISTENER *dl;
+    int ret, no_tick;
+
+    if (!IS_DTLS_LISTENER(s))
+        return 0;
+
+    dl = (DTLS_LISTENER *)s;
+    ossl_crypto_mutex_lock(dl->mutex);
+    no_tick = dl->fatal || dl->net_rbio == NULL;
+    ret = dl->pending_input && !no_tick;
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    /*
+     * The demux's count of pending datagrams as it is at this moment, read
+     * without the lock of its pending list and without dl->mutex: another
+     * thread pumping the demux can change it at once.
+     */
+    if (!ret && !no_tick)
+        ret = ossl_dgram_demux_has_pending(dl->demux);
+    return ret;
+}
+
+/*
+ * Did the last drive of a pending connection leave it waiting to write to
+ * the network? It is on the run queue then, and the tick that follows the
+ * network taking a write again drives it. A thread about to block on the
+ * listener therefore waits for that as well as for input: nothing else
+ * would wake it for this connection, whose peer is waiting for the flight.
+ * Not on a listener whose ticks do not drive, as for the pending input above.
+ *
+ * A connection that is being driven counts by what its last drive left it
+ * waiting for, until its driver says otherwise: no thread is woken when this
+ * drive leaves it waiting again, so one that passed it over would sleep on.
+ */
+int ossl_dtls_listener_wants_write(SSL *s)
 {
     DTLS_LISTENER *dl;
     int ret;
@@ -2722,7 +3400,7 @@ int ossl_dtls_listener_has_pending_input(SSL *s)
 
     dl = (DTLS_LISTENER *)s;
     ossl_crypto_mutex_lock(dl->mutex);
-    ret = dl->pending_input && !dl->fatal;
+    ret = !dl->fatal && dl->net_rbio != NULL && dl->num_want_write != 0;
     ossl_crypto_mutex_unlock(dl->mutex);
     return ret;
 }
@@ -2837,13 +3515,14 @@ end:
             /*
              * Ownership did not transfer to the application. A connection taken
              * from incoming_connections is still registered in established_conns;
+             * unlink it under the listener mutex, which is not held here.
              */
-            if (sc != NULL && sc->d1 != NULL)
-                ossl_dtls_listener_unregister_established_conn(ssl, &sc->d1->peer_addr);
-            dtls_listener_connection_free(conn);
+            ossl_dtls_listener_unregister_conn(ssl, conn);
+            dtls_listener_connection_free(dl, conn);
             ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
             return NULL;
         }
+        sc->listener_ref_held = 1;
     }
     return conn;
 }
@@ -3041,28 +3720,85 @@ SSL *ossl_dtls_listener_find_established_conn(DTLS_LISTENER *dl,
 }
 
 /*
- * ossl_dtls_listener_unregister_established_conn - unregister an established
- * connection from the listener.
- *
- * Called when a DTLS connection created by this listener is being freed.
+ * Wait for the threads that are routing a datagram without the mutex, on
+ * the read side of dl->route_rcu. What was taken out of their reach before
+ * the call, none of them uses after it. Called with the mutex held or
+ * without it, where route_rcu_ok is set.
  */
-void ossl_dtls_listener_unregister_established_conn(SSL *s, const BIO_ADDR *peer_addr)
+static void dtls_listener_route_synchronize(DTLS_LISTENER *dl)
+{
+    ossl_crypto_mutex_lock(dl->route_sync);
+    ossl_synchronize_rcu_fast(&dl->route_rcu);
+    ossl_crypto_mutex_unlock(dl->route_sync);
+}
+
+/*
+ * ossl_dtls_listener_unregister_conn - unlink a connection created by this
+ * listener from whichever of its lookup tables it is registered in.
+ */
+void ossl_dtls_listener_unregister_conn(SSL *s, SSL *conn)
 {
     DTLS_LISTENER *dl;
+    SSL_CONNECTION *sc;
+    int orphan = 0, owed = 0;
 
-    if (!IS_DTLS_LISTENER(s))
-        return;
-
-    if (peer_addr == NULL || BIO_ADDR_family(peer_addr) == AF_UNSPEC)
+    if (!IS_DTLS_LISTENER(s) || conn == NULL)
         return;
 
     dl = (DTLS_LISTENER *)s;
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(conn);
 
     ossl_crypto_mutex_lock(dl->mutex);
+    if (sc != NULL) {
+        dtls_listener_unqueue(dl, sc);
+        /* Pending, not being driven, and not being freed as it is. */
+        orphan = sc->listener_conn != NULL
+            && dl->pending_conns != NULL
+            && sc->listener_conn->lookup_link.lookup == dl->pending_conns
+            && !sc->listener_being_driven
+            && !sc->listener_freeing;
+    }
+    (void)ossl_dgram_conn_lookup_unregister_nowait(conn, &owed);
+    /* Owed for established_conns only, where there are no orphans */
+    if (sc != NULL && !owed) {
+        sc->listener_rx = NULL;
+        if (orphan) {
+            sc->listener_orphan_of = s;
+            dtls_listener_queue_run(dl, sc);
+        }
+    }
+    ossl_crypto_mutex_unlock(dl->mutex);
 
-    if (dl->established_conns != NULL)
-        ossl_dgram_conn_lookup_unregister(dl->established_conns, peer_addr);
+    if (owed) {
+        dtls_listener_route_synchronize(dl);
+        if (sc != NULL)
+            sc->listener_rx = NULL;
+    }
+}
 
+/*
+ * ossl_dtls_listener_release_orphan - hand a pending connection that
+ * ossl_dtls_listener_unregister_conn() cut off from its listener back to
+ * the listener, whose next tick frees it.
+ *
+ * Called by whatever replaced the connection's DTLS state, as the last thing
+ * it does with the connection: once the mutex is released here, a tick on
+ * another thread may free it. For any other connection this does nothing,
+ * and touches no listener: one that is not such an orphan may have released
+ * its listener by now. The mark is read without the mutex for that. It was
+ * set by the caller's own thread, in the call that this one ends.
+ */
+void ossl_dtls_listener_release_orphan(SSL *conn)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(conn);
+    DTLS_LISTENER *dl;
+
+    if (sc == NULL || sc->listener_orphan_of == NULL)
+        return;
+
+    dl = (DTLS_LISTENER *)sc->listener_orphan_of;
+    ossl_crypto_mutex_lock(dl->mutex);
+    sc->listener_orphan_of = NULL;
     ossl_crypto_mutex_unlock(dl->mutex);
 }
 
@@ -3072,14 +3808,29 @@ void ossl_dtls_listener_unregister_established_conn(SSL *s, const BIO_ADDR *peer
  */
 void ossl_dtls_listener_clear_established_conns(DTLS_LISTENER *dl)
 {
+    DGRAM_CONN_LOOKUP *fresh;
+
     if (dl == NULL)
         return;
 
     ossl_crypto_mutex_lock(dl->mutex);
 
-    if (dl->established_conns != NULL)
-        ossl_dgram_conn_lookup_free(dl->established_conns);
-    dl->established_conns = ossl_dgram_conn_lookup_new_addr();
+    if (dl->established_conns != NULL) {
+        DGRAM_CONN_LOOKUP *old = dl->established_conns;
+
+        /* Taken from the readers without the mutex before it is freed */
+        ossl_rcu_store_fast(&dl->established_conns, (DGRAM_CONN_LOOKUP *)NULL);
+        if (dl->route_rcu_ok)
+            dtls_listener_route_synchronize(dl);
+        ossl_dgram_conn_lookup_free(old);
+    }
+    /* The listener's key: keys hashed for pending_conns still serve it */
+    fresh = ossl_dgram_conn_lookup_new_addr(dl->conn_hash_key, 0);
+    /* Cannot fail for a new lookup; without it, it is searched locked only */
+    if (fresh != NULL && dl->route_rcu_ok)
+        (void)ossl_dgram_conn_lookup_set_rcu(fresh, &dl->route_rcu,
+            dl->route_sync);
+    ossl_rcu_store_fast(&dl->established_conns, fresh);
 
     ossl_crypto_mutex_unlock(dl->mutex);
 }
@@ -3542,6 +4293,7 @@ void ossl_dtls_listener_enter_blocking_section(SSL *s)
     if (dl->have_notifier) {
         ossl_crypto_mutex_lock(dl->mutex);
         dl->cur_blocking_waiters++;
+        tsan_store(&dl->have_blocking_waiters, 1);
         ossl_crypto_mutex_unlock(dl->mutex);
     }
 }
@@ -3560,12 +4312,13 @@ int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation)
         ossl_crypto_mutex_lock(dl->mutex);
 
         assert(dl->cur_blocking_waiters > 0);
-        --dl->cur_blocking_waiters;
+        if (--dl->cur_blocking_waiters == 0)
+            tsan_store(&dl->have_blocking_waiters, 0);
 
-        if (dl->signalled_notifier) {
+        if (tsan_load(&dl->signalled_notifier)) {
             if (dl->cur_blocking_waiters == 0) {
                 ossl_rio_notifier_unsignal(&dl->notifier);
-                dl->signalled_notifier = 0;
+                tsan_store(&dl->signalled_notifier, 0);
                 ++dl->notify_generation;
 
                 /*
@@ -3594,7 +4347,8 @@ void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation)
     dl = (DTLS_LISTENER *)s;
     if (dl->have_notifier) {
         ossl_crypto_mutex_lock(dl->mutex);
-        while (dl->signalled_notifier && dl->notify_generation == generation)
+        while (tsan_load(&dl->signalled_notifier)
+            && dl->notify_generation == generation)
             ossl_crypto_condvar_wait(dl->notifier_cv, dl->mutex);
         ossl_crypto_mutex_unlock(dl->mutex);
     }
@@ -3639,7 +4393,7 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
 }
 
 int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents)
+    SSL **ticked, uint64_t *revents)
 {
     SSL_CONNECTION *sc;
     uint64_t result = 0;
@@ -3653,11 +4407,12 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
     /*
      * For DTLS connections that came from a listener, data arrives via
      * URXEs injected by the listener's demux. When do_tick is set and
-     * we have a listener reference, pump the demux to get new data.
+     * we have a listener reference, pump the demux to get new data, unless
+     * the caller has just done so for another connection of the listener.
      */
-    if (do_tick && sc->d1->listener != NULL) {
-        DTLS_LISTENER *dl = (DTLS_LISTENER *)sc->d1->listener;
-        ossl_dtls_tick(dl);
+    if (do_tick && sc->d1->listener != NULL && *ticked != sc->d1->listener) {
+        *ticked = sc->d1->listener;
+        ossl_dtls_tick((DTLS_LISTENER *)sc->d1->listener);
     }
 
     /*

@@ -623,6 +623,141 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DTLS1_3
+/*
+ * A HelloRetryRequest that asks for a cookie is not repeated on a timer, as
+ * the client's address is not validated, but for a client that repeats its
+ * ClientHello. The handshake completes after it was lost.
+ */
+static int test_cookie_exchange_hrr_lost(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    struct timeval left;
+    unsigned char buf[2048];
+    int i, lost, answers, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_cb);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    DTLS_set_timer_cb(clientssl, timer_cb);
+
+    if (!TEST_int_le(SSL_connect(clientssl), 0))
+        goto end;
+    for (lost = 0; lost < 3; lost++) {
+        if (lost > 0) {
+            for (i = 0; i < 100; i++) {
+                if (!TEST_true(DTLSv1_get_timeout(clientssl, &left)))
+                    goto end;
+                if (left.tv_sec == 0 && left.tv_usec == 0)
+                    break;
+                OSSL_sleep(10);
+            }
+            if (!TEST_int_gt(DTLSv1_handle_timeout(clientssl), 0))
+                goto end;
+        }
+        if (!TEST_int_le(SSL_accept(serverssl), 0)
+            || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ)
+            /* It does not wait for ever, see the next test */
+            || !TEST_true(DTLSv1_get_timeout(serverssl, &left)))
+            goto end;
+        for (answers = 0;
+            BIO_read(SSL_get_rbio(clientssl), buf, sizeof(buf)) > 0; answers++)
+            ;
+        if (!TEST_int_eq(answers, 1))
+            goto end;
+    }
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/* Less than 15 ms counts as expired: see dtls1_get_timeout() */
+static unsigned int short_timer_cb(SSL *s, unsigned int timer_us)
+{
+    return timer_us == 0 ? 200000 : 20000;
+}
+
+/*
+ * A server that asked for a cookie does not wait for it for ever: one forged
+ * ClientHello would keep a server that serves one client at a time from ever
+ * serving another. Its timer sends nothing, as the address is not validated,
+ * and fails the handshake once it has expired often enough.
+ */
+static int test_cookie_exchange_hrr_deadline(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    struct timeval left;
+    unsigned char buf[2048];
+    int i, ret = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_cb);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    DTLS_set_timer_cb(serverssl, short_timer_cb);
+
+    if (!TEST_int_le(SSL_connect(clientssl), 0)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_int_gt(BIO_read(SSL_get_rbio(clientssl), buf, sizeof(buf)),
+            0))
+        goto end;
+
+    for (i = 0; ret >= 0 && i < 1000; i++) {
+        if (!TEST_true(DTLSv1_get_timeout(serverssl, &left)))
+            goto end;
+        OSSL_sleep(10);
+        ret = DTLSv1_handle_timeout(serverssl);
+    }
+    if (!TEST_int_lt(ret, 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_READ_TIMEOUT_EXPIRED)
+        || !TEST_int_le(BIO_read(SSL_get_rbio(clientssl), buf, sizeof(buf)), 0))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_3 */
+
 /* An external PSK that the server can look up only after the cookie exchange */
 static SSL_SESSION *deferred_psk = NULL;
 /* The server's copy of it */
@@ -1129,6 +1264,99 @@ end:
     X509_free(x509);
 #endif
     SSL_SESSION_free(sess);
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * A servername callback that clears SSL_OP_COOKIE_EXCHANGE does not keep the
+ * HelloRetryRequest for a deferred PSK from asking for a cookie. No timer
+ * repeats it then either, but a client that repeats its ClientHello is
+ * answered, and the server does not wait for ever.
+ */
+static int test_deferred_psk_hrr_timer(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    struct timeval left;
+    unsigned char buf[2048];
+    int i, round, answers, ret = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_cb);
+    SSL_CTX_set_tlsext_servername_callback(sctx,
+        state_clear_cookie_exchange_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+    SSL_CTX_set_psk_use_session_callback(cctx, deferred_use_session_cb);
+
+    if (!TEST_true(SSL_CTX_set_ciphersuites(cctx, "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost"))
+        || !TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                         SHA256_DIGEST_LENGTH))
+        || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+            DTLS1_3_VERSION))
+        || !TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+        goto end;
+    deferred_srv_psk = deferred_psk;
+    deferred_psk_known = 1;
+    DTLS_set_timer_cb(clientssl, timer_cb);
+    DTLS_set_timer_cb(serverssl, short_timer_cb);
+
+    /* The ClientHello, and then a repetition of it, get one answer each */
+    if (!TEST_int_le(SSL_connect(clientssl), 0))
+        goto end;
+    for (round = 0; round < 2; round++) {
+        if (round > 0) {
+            for (i = 0; i < 100; i++) {
+                if (!TEST_true(DTLSv1_get_timeout(clientssl, &left)))
+                    goto end;
+                if (left.tv_sec == 0 && left.tv_usec == 0)
+                    break;
+                OSSL_sleep(10);
+            }
+            if (!TEST_int_gt(DTLSv1_handle_timeout(clientssl), 0))
+                goto end;
+        }
+        if (!TEST_int_le(SSL_accept(serverssl), 0)
+            || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ))
+            goto end;
+        for (answers = 0;
+            BIO_read(SSL_get_rbio(clientssl), buf, sizeof(buf)) > 0; answers++)
+            ;
+        if (!TEST_int_eq(answers, 1))
+            goto end;
+    }
+
+    for (i = 0; ret >= 0 && i < 1000; i++) {
+        OSSL_sleep(10);
+        ret = DTLSv1_handle_timeout(serverssl);
+    }
+    if (!TEST_int_lt(ret, 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_READ_TIMEOUT_EXPIRED)
+        || !TEST_int_le(BIO_read(SSL_get_rbio(clientssl), buf, sizeof(buf)), 0))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+end:
     SSL_SESSION_free(deferred_psk);
     deferred_psk = NULL;
     SSL_SESSION_free(deferred_srv_psk);
@@ -6034,6 +6262,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
     ADD_ALL_TESTS(test_deferred_psk_ssl_clear, 2);
     ADD_ALL_TESTS(test_deferred_psk_first_hello_state, 8);
+    ADD_TEST(test_deferred_psk_hrr_timer);
+    ADD_TEST(test_cookie_exchange_hrr_lost);
+    ADD_TEST(test_cookie_exchange_hrr_deadline);
     ADD_ALL_TESTS(test_cookie_exchange_raw_first_hello, 7);
 #endif
     ADD_TEST(test_dtls_duplicate_records);

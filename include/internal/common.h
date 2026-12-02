@@ -66,6 +66,12 @@
     } while (0)
 #endif /* defined(__GNUC__) || defined(__clang__) */
 
+/**
+ * @def OSSL_CPU_CACHE_LINE
+ * @brief The assumed size of a CPU cache line, in bytes.
+ */
+#define OSSL_CPU_CACHE_LINE 64
+
 #if defined(__GNUC__) || defined(__clang__)
 #define ALIGN16 __attribute((aligned(16)))
 #define ALIGN32 __attribute((aligned(32)))
