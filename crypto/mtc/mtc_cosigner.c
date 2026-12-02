@@ -10,13 +10,15 @@
 /*-
  * A Merkle Tree Certificate cosigner a relying party trusts (sections 5.3
  * and 7.3 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/),
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/),
  * and the certificates that represent them.  See include/crypto/mtc_cosigner.h.
  *
- * A cosigner certificate carries the cosigner ID as the RELATIVE-OID subject
- * attribute of section 5.1 (experimental OID 1.3.6.1.4.1.44363.47.3) and the
- * cosigner's public key, and no id-pe-mtcCertificationAuthority-SHA256
- * extension: that extension marks a CA certificate (section 5.5).
+ * A cosigner certificate carries the cosigner ID as the RELATIVE-OID value of
+ * an id-rdna-trustAnchorID subject attribute (section 4.1 of
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/), or of
+ * the attribute's experimental OID, and the cosigner's public key, and no
+ * id-pe-mtcCertificationAuthority-SHA256 extension: that extension marks a CA
+ * certificate (section 5.5).
  */
 
 #include <string.h>

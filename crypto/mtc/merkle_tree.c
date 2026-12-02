@@ -10,7 +10,7 @@
 /*-
  * Merkle tree implementation with subtree support, implementing the
  * Merkle-tree subtree operations from section 4 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/,
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/,
  * built on the RFC 9162 Merkle tree.
  *
  * This is largely a port of BoringSSL's C++ implementation
@@ -152,7 +152,7 @@ void ossl_mtc_find_subtrees(OSSL_MTC_SUBTREE interval, OSSL_MTC_SUBTREE out[2])
      * split is the height at which the paths to start and to the last leaf
      * (end - 1) diverge; the two subtrees lie on either side of that point.
      * See section 4.5 of
-     * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+     * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
      * for the derivation of this procedure.
      */
     last = end - 1;

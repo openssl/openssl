@@ -10,7 +10,7 @@
 /*-
  * The identity core of a trusted Merkle Tree Certification Authority, built
  * from configured fields (section 7.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  * See include/crypto/mtc_ca.h.
  */
 

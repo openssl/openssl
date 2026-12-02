@@ -61,7 +61,7 @@ OSSL_MTC_COSIGNER_cmp
 These functions configure a relying party's view of a trusted Merkle Tree
 Certificate (MTC) certification authority (CA), as described in sections 5 and
 7.1 of the Merkle Tree Certificates draft
-(L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>),
+(L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>),
 and of a trusted cosigner other than a CA's own (sections 5.3 and 7.3).
 B<OSSL_MTC_CA> is an opaque object holding one such CA's configuration;
 B<OSSL_MTC_COSIGNER> is an opaque object holding one cosigner's identifier and
@@ -84,20 +84,21 @@ inputs.
 
 OSSL_MTC_CA_parse_certificates() reads PEM certificates from the B<BIO> I<in>,
 each representing a CA as described in section 5.5 of the draft, and appends a
-configured B<OSSL_MTC_CA> for each to I<out_cas>. It uses the experimental
-encoding: the CA identifier is a subject attribute (1.3.6.1.4.1.44363.47.3)
-whose value is a relative object identifier, and the cosigner signature
-algorithm and serial-number bounds are taken from the
-id-pe-mtcCertificationAuthority-SHA256 extension (1.3.6.1.4.1.44363.47.4),
-which must be marked critical and whose identifier also fixes the hash
-algorithm to SHA-256. Both serial-number bounds must be at least 2^48 and the
-lower no greater than the upper. The cosigner public key is the certificate's
-subject public key. Only these static parameters come from the certificate;
-trusted subtrees and additional cosigners are configured separately. I<libctx>
-and I<propq> are used to decode the certificates and to fetch the SHA-256
-implementation, and either may be NULL to select the defaults. The call is
-all-or-nothing: on any failure no CAs are added to I<out_cas>. The caller owns
-the CAs added to I<out_cas> and must free each with OSSL_MTC_CA_free().
+configured B<OSSL_MTC_CA> for each to I<out_cas>. The CA identifier is the
+relative object identifier value of an id-rdna-trustAnchorID subject attribute,
+and the cosigner signature algorithm and serial-number bounds are taken from
+the id-pe-mtcCertificationAuthority-SHA256 extension. Each is recognised by its
+assigned OID, or for compatibility with early implementations by its
+experimental OID. The extension must be marked critical, and its identifier
+fixes the hash algorithm to SHA-256. Both serial-number bounds must be at least
+2^48 and the lower no greater than the upper. The cosigner public key is the
+certificate's subject public key. Only these static parameters come from the
+certificate; trusted subtrees and additional cosigners are configured
+separately. I<libctx> and I<propq> are used to decode the certificates and to
+fetch the SHA-256 implementation, and either may be NULL to select the
+defaults. The call is all-or-nothing: on any failure no CAs are added to
+I<out_cas>. The caller owns the CAs added to I<out_cas> and must free each with
+OSSL_MTC_CA_free().
 
 OSSL_MTC_CA_free() frees I<ca>. If I<ca> is NULL, nothing is done.
 
@@ -324,7 +325,7 @@ L<X509_STORE_trust_mtc_cosigner(3)>,
 L<OSSL_PROOF_PARAMS_set_mtc_cosigner_quorum(3)>
 
 The Merkle Tree Certificates draft:
-L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>
+L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>
 
 =head1 HISTORY
 

@@ -440,7 +440,7 @@ void ssl_cert_set_cert_cb(CERT *c, int (*cb)(SSL *ssl, void *arg), void *arg)
 /*
  * The id-alg-mtcProof signatureAlgorithm, 1.3.6.1.4.1.44363.47.0, of a Merkle
  * Tree Certificate (section 6.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  */
 static const uint8_t mtc_proof_alg_oid[] = {
     0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x00

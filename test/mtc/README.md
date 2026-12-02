@@ -2,11 +2,11 @@ MTC test certificates
 =====================
 
 Merkle Tree Certificate (MTC) test certificates used by `test/mtc_cert_test.c`
-and `test/mtc_verify_test.c`.  They target
-draft-ietf-plants-merkle-tree-certs-06 and use the early experimentation OIDs
-(for example `1.3.6.1.4.1.44363.47.0` for id-alg-mtcProof), not the
-not-yet-assigned standard OIDs.  In an MTC certificate the signatureValue
-carries the MTCProof; there is no signature over the TBSCertificate.
+and `test/mtc_verify_test.c`.  They follow
+draft-ietf-plants-merkle-tree-certs-09, except that they use the early
+experimentation OIDs of draft-ietf-plants-merkle-tree-certs-06 in place of the
+assigned OIDs.  In an MTC certificate the signatureValue carries the MTCProof;
+there is no signature over the TBSCertificate.
 
 Well-formed (generated)
 -----------------------

@@ -10,7 +10,7 @@
 /*-
  * Exercise the public OSSL_PROOF verification API against the same Merkle Tree
  * Certificates as mtc_verify_test (section 7.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/),
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/),
  * using only public headers.  The CA parameters mirror that fixture: CA ID
  * 32473.1, log 1, a 10-entry tree, and an
  * ML-DSA-44 CA cosigner keyed from the seed 00..1f.

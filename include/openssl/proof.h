@@ -19,7 +19,7 @@ extern "C" {
 /*-
  * Verify a proof against configured trust. The only proof form
  * supported at present is a Merkle Tree Certificate, per section 7.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  */
 
 /**

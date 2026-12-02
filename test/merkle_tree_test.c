@@ -644,7 +644,7 @@ static int check_proof_parts(const uint8_t *proof, size_t proof_len,
 
 /*
  * The specific worked examples from section 4 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  * The subtree [4, 8) is full and
  * [8, 13) is partial (Figures 3-5); both are checked for validity and
  * containment, then the inclusion proof of Figure 6 and the consistency
@@ -831,7 +831,7 @@ static int test_find_subtrees(void)
 
 /*
  * The accumulated test vectors of Appendix C.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/:
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/:
  * over a tree whose leaf i is the single byte i, every output of each
  * section 4 algorithm for tree sizes up to 130, empty subtrees included, is
  * formatted as a text line and fed to one SHA-256.
@@ -1021,7 +1021,7 @@ err:
 /*
  * The large subtree test vectors of Appendix C.2.1 (validity) and C.2.4
  * (covering) of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/,
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/,
  * for trees bounded by 2^48 - 1, 2^63 - 1 and 2^64 - 1.
  */
 static const struct {
