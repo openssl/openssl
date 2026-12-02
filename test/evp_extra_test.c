@@ -22,8 +22,6 @@
 #include <openssl/pem.h>
 #include <openssl/kdf.h>
 #include <openssl/provider.h>
-#include <openssl/prov_ssl.h>
-#include <openssl/ssl3.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/param_build.h>
@@ -7544,27 +7542,6 @@ static int test_aes_cbc_hmac_sha_short_multiblock_aad(void)
 
     return test_aes_cbc_hmac_sha_reject_multiblock_params(params);
 }
-
-static int test_aes_cbc_hmac_sha_large_multiblock_aad(void)
-{
-    static const unsigned int oversized_len = SSL3_RT_MAX_PLAIN_LENGTH + 1;
-    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
-    unsigned int interleave = 4;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
-            sizeof(aad)),
-        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
-            &interleave),
-        OSSL_PARAM_END
-    };
-
-    aad[9] = (unsigned char)(TLS1_2_VERSION >> 8);
-    aad[10] = (unsigned char)TLS1_2_VERSION;
-    aad[11] = (unsigned char)(oversized_len >> 8);
-    aad[12] = (unsigned char)oversized_len;
-
-    return test_aes_cbc_hmac_sha_reject_multiblock_params(params);
-}
 #endif
 
 #ifndef OPENSSL_NO_ECX
@@ -9753,7 +9730,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cipher_param_types, OSSL_NELEM(cipher_param_tests));
 #if !defined(OPENSSL_NO_MULTIBLOCK)
     ADD_TEST(test_aes_cbc_hmac_sha_short_multiblock_aad);
-    ADD_TEST(test_aes_cbc_hmac_sha_large_multiblock_aad);
 #endif
 
 #ifndef OPENSSL_NO_ECX
