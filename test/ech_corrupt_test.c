@@ -1612,6 +1612,145 @@ end:
     return testresult;
 }
 
+/*
+ * We can't corrupt the encrypted EncryptedExtensions on the wire but, as
+ * with corrupt_server_finished() below, a client message callback gets the
+ * received message itself, after it was added to the transcript and before
+ * it is processed. So we can edit EncryptedExtensions in place there,
+ * without breaking the rest of the handshake.
+ */
+#define TEST_EE_EXT_TYPE 0xffab /* custom ext we turn into an ECH one */
+
+static int ee_ext_edited = 0; /* number of edits done */
+static int ee_alert_sent = -1; /* alert the client sent */
+
+/*
+ * Return a pointer to the type of the first extension of type |type| in the
+ * EncryptedExtensions message |msg| (with header) or NULL if there's none
+ */
+static unsigned char *ee_find_ext(unsigned char *msg, size_t msglen,
+    unsigned int type)
+{
+    PACKET pkt, exts, ext;
+    unsigned int thistype;
+
+    if (msglen < SSL3_HM_HEADER_LENGTH
+        || msg[0] != SSL3_MT_ENCRYPTED_EXTENSIONS
+        || !PACKET_buf_init(&pkt, msg + SSL3_HM_HEADER_LENGTH,
+            msglen - SSL3_HM_HEADER_LENGTH)
+        || !PACKET_as_length_prefixed_2(&pkt, &exts))
+        return NULL;
+    while (PACKET_get_net_2(&exts, &thistype)
+        && PACKET_get_length_prefixed_2(&exts, &ext)) {
+        if (thistype == type)
+            return (unsigned char *)PACKET_data(&ext) - 4;
+    }
+    return NULL;
+}
+
+/* change the type of our custom extension in EncryptedExtensions to ECH */
+static void ee_ext_to_ech(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    unsigned char *msg = (unsigned char *)buf, *ext;
+
+    if (write_p == 1 && content_type == SSL3_RT_ALERT && msglen == 2) {
+        ee_alert_sent = msg[1];
+        return;
+    }
+    if (write_p != 0 || content_type != SSL3_RT_HANDSHAKE
+        || (ext = ee_find_ext(msg, msglen, TEST_EE_EXT_TYPE)) == NULL)
+        return;
+    ext[0] = (TLSEXT_TYPE_ech >> 8) & 0xff;
+    ext[1] = TLSEXT_TYPE_ech & 0xff;
+    ee_ext_edited++;
+}
+
+/*
+ * Our custom extension: empty in the ClientHello, a good ECHConfigList,
+ * i.e. what would be good retry_configs, in EncryptedExtensions
+ */
+static int ee_ext_add_cb(SSL *s, unsigned int ext_type, unsigned int context,
+    const unsigned char **out, size_t *outlen, X509 *x,
+    size_t chainidx, int *al, void *add_arg)
+{
+    if (context == SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS) {
+        *out = bin_echconfig;
+        *outlen = bin_echconfiglen;
+    } else {
+        *out = NULL;
+        *outlen = 0;
+    }
+    return 1;
+}
+
+/*
+ * After the server accepted ECH, the client gets an "encrypted_client_hello"
+ * extension in EncryptedExtensions. That's only valid when the server used
+ * the ClientHelloOuter, so the client MUST abort with an
+ * "unsupported_extension" alert (RFC 9849, section 5). idx 1 adds a
+ * HelloRetryRequest.
+ */
+static int ech_ee_after_accept_test(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    unsigned int context = SSL_EXT_CLIENT_HELLO
+        | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS;
+    unsigned char *retryconfig = NULL;
+    size_t retryconfiglen = 0;
+    char *sinner = NULL, *souter = NULL;
+    int testresult = 0;
+
+    ee_ext_edited = 0;
+    ee_alert_sent = -1;
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    if (!TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EE_EXT_TYPE, context,
+            ee_ext_add_cb, NULL, NULL,
+            NULL, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_EE_EXT_TYPE, context,
+            ee_ext_add_cb, NULL, NULL,
+            NULL, NULL)))
+        goto end;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
+            NULL)))
+        goto end;
+    if (idx == 1 && !TEST_true(SSL_set1_groups_list(server, "P-384")))
+        goto end;
+    if (!TEST_true(SSL_set1_ech_config_list(client, (unsigned char *)echconfig,
+            echconfiglen))
+        || !TEST_true(SSL_set_tlsext_host_name(client, "foo.example.com")))
+        goto end;
+    SSL_set_msg_callback(client, ee_ext_to_ech);
+    if (!TEST_false(create_ssl_connection(server, client, SSL_ERROR_SSL))
+        || !TEST_int_eq(ee_ext_edited, 1)
+        || !TEST_int_eq(SSL_ech_get1_status(server, &sinner, &souter),
+            SSL_ECH_STATUS_SUCCESS)
+        || !TEST_int_eq(ee_alert_sent, SSL_AD_UNSUPPORTED_EXTENSION))
+        goto end;
+    /* and we must not have kept the retry_configs */
+    if (!TEST_true(SSL_ech_get1_retry_config(client, &retryconfig,
+            &retryconfiglen))
+        || !TEST_ptr_null(retryconfig)
+        || !TEST_size_t_eq(retryconfiglen, 0))
+        goto end;
+    testresult = 1;
+end:
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    OPENSSL_free(retryconfig);
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 typedef enum OPTION_choice {
     OPT_ERR = -1,
     OPT_EOF = 0,
@@ -1868,6 +2007,7 @@ int setup_tests(void)
         goto err;
     ADD_ALL_TESTS(test_ch_corrupt, OSSL_NELEM(test_inners));
     ADD_ALL_TESTS(test_sh_corrupt, OSSL_NELEM(test_shs));
+    ADD_ALL_TESTS(ech_ee_after_accept_test, 2);
     ADD_ALL_TESTS(test_ech_corrupt, OSSL_NELEM(test_echs));
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     ADD_ALL_TESTS(ech_retry_config_test, 2);
