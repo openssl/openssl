@@ -182,11 +182,8 @@ Discussion of Relevant Issues
 Currently a client connection is a QCSO
 (`QUIC_CONNECTION`) which contains a `QUIC_CHANNEL`. The `QUIC_CONNECTION`
 provides API Personality Layer (APL) implementation and wraps the APL-agnostic
-`QUIC_CHANNEL`. We currently have two APLs, the libssl API (“the” APL) and
-`QUIC_TSERVER` for internal testing use. `QUIC_XSO` is the APL object
-representing a QUIC stream and wraps our APL-agnostic channel-owned
-`QUIC_STREAM` object. There is no specific object in the `QUIC_TSERVER` APL for
-a stream as they are referenced in that API by stream ID only.
+`QUIC_CHANNEL`. `QUIC_XSO` is the APL object representing a QUIC stream
+and wraps the APL-agnostic, channel-owned `QUIC_STREAM` object.
 
 `QUIC_CHANNEL` corresponds exactly to a QUIC connection. In a similar manner,
 `QUIC_STREAM` corresponds exactly to a QUIC stream. In server operation,

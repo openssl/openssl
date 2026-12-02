@@ -8,7 +8,8 @@
  */
 
 #include <openssl/ssl.h>
-#include <internal/quic_tserver.h>
+#include "internal/quic_wire_pkt.h"
+#include "internal/time.h"
 
 /* Type to represent the Fault Injector */
 typedef struct qtest_fault QTEST_FAULT;
@@ -29,7 +30,7 @@ typedef struct qtest_fault_encrypted_extensions {
     size_t extensionslen;
 } QTEST_ENCRYPTED_EXTENSIONS;
 
-/* Flags for use with qtest_create_quic_objects() */
+/* Flags for use with qtest_create_quic_objects_ex() */
 
 /* Indicates whether we are using blocking mode or not */
 #define QTEST_FLAG_BLOCK (1 << 0)
@@ -41,18 +42,9 @@ typedef struct qtest_fault_encrypted_extensions {
 #define QTEST_FLAG_PACKET_SPLIT (1 << 3)
 /* Turn on client side tracing */
 #define QTEST_FLAG_CLIENT_TRACE (1 << 4)
-/*
- * Given an SSL_CTX for the client and filenames for the server certificate and
- * keyfile, create a server and client instances as well as a fault injector
- * instance. |flags| is the logical or of flags defined above, or 0 if none.
- */
-int qtest_create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
-    SSL_CTX *serverctx, char *certfile, char *keyfile,
-    int flags, QUIC_TSERVER **qtserv, SSL **cssl,
-    QTEST_FAULT **fault, BIO **tracebio);
 
 /**
- * @brief As qtest_create_quic_objects() but the server is a QUIC listener.
+ * @brief Create a QUIC client and listener, optionally with a fault injector.
  * @param libctx library context
  * @param clientctx client SSL_CTX
  * @param serverctx server SSL_CTX, or NULL to create one
@@ -78,8 +70,6 @@ void qtest_start_stopwatch(void);
 /* Returns the duration from the start in millis */
 uint64_t qtest_get_stopwatch_time(void);
 
-QTEST_FAULT *qtest_create_injector(QUIC_TSERVER *ts);
-
 BIO_METHOD *qtest_get_bio_method(void);
 
 /*
@@ -89,12 +79,6 @@ void qtest_fault_free(QTEST_FAULT *fault);
 
 /* Returns 1 if the quictestlib supports blocking tests */
 int qtest_supports_blocking(void);
-
-/*
- * Run the TLS handshake to create a QUIC connection between the client and
- * server.
- */
-int qtest_create_quic_connection(QUIC_TSERVER *qtserv, SSL *clientssl);
 
 /**
  * @brief Run the handshake between the client and a listener.
@@ -108,26 +92,13 @@ int qtest_create_quic_connection(QUIC_TSERVER *qtserv, SSL *clientssl);
 int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
     SSL **sconn);
 
-/*
- * Check if both client and server have no data to read and are waiting on a
- * timeout. If so, wait until the timeout has expired.
- */
-int qtest_wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv);
-
 /**
- * @brief As qtest_wait_for_timeout() but the server is a QUIC listener.
+ * @brief Wait for the next event timeout if neither endpoint has data to read.
  * @param s client
  * @param listener listener
  * @returns 1 on success, 0 on failure
  */
 int qtest_wait_for_timeout_ssl(SSL *s, SSL *listener);
-
-/*
- * Same as qtest_create_quic_connection but will stop (successfully) if the
- * clientssl indicates SSL_ERROR_WANT_XXX as specified by |wanterr|
- */
-int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
-    int wanterr);
 
 /**
  * @brief As qtest_create_quic_connection_ssl() but stops successfully if the
@@ -141,44 +112,21 @@ int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
 int qtest_create_quic_connection_ssl_ex(SSL *listener, SSL *clientssl,
     SSL **sconn, int wanterr);
 
-/*
- * Shutdown the client SSL object gracefully
- */
-int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl);
-
 /**
- * @brief As qtest_shutdown() but the server is a QUIC listener.
+ * @brief Shut down the client connection gracefully.
  * @param listener listener
  * @param clientssl client
  * @returns 1 on success, 0 on failure
  */
 int qtest_shutdown_ssl(SSL *listener, SSL *clientssl);
 
-/*
- * Confirm that the server has received the given transport error code.
- */
-int qtest_check_server_transport_err(QUIC_TSERVER *qtserv, uint64_t code);
-
 /**
- * @brief As qtest_check_server_transport_err() but for a server connection
- * accepted from a listener.
+ * @brief Check that the server received the expected transport error.
  * @param sconn server connection
  * @param code expected transport error code
  * @returns 1 on success, 0 on failure
  */
 int qtest_check_server_transport_err_ssl(SSL *sconn, uint64_t code);
-
-/*
- * Confirm the server has received a protocol error. Equivalent to calling
- * qtest_check_server_transport_err with a code of QUIC_ERR_PROTOCOL_VIOLATION
- */
-int qtest_check_server_protocol_err(QUIC_TSERVER *qtserv);
-
-/*
- * Confirm the server has received a frame encoding error. Equivalent to calling
- * qtest_check_server_transport_err with a code of QUIC_ERR_FRAME_ENCODING_ERROR
- */
-int qtest_check_server_frame_encoding_err(QUIC_TSERVER *qtserv);
 
 /*
  * Enable tests to listen for pre-encryption QUIC packets being sent

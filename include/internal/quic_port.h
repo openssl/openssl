@@ -28,13 +28,7 @@
  * QUIC_PORT.
  *
  * A QUIC port is responsible for managing a set of channels which all use the
- * same UDP socket, and (in future) for automatically creating new channels when
- * incoming connections are received.
- *
- * In order to retain compatibility with QUIC_TSERVER, it also supports a point
- * of legacy compatibility where a caller can create an incoming (server role)
- * channel and that channel will be automatically be bound to the next incoming
- * connection. In the future this will go away once QUIC_TSERVER is removed.
+ * same UDP socket and creating new channels for incoming connections.
  *
  * All QUIC_PORT instances are created by a QUIC_ENGINE.
  */
@@ -82,12 +76,14 @@ void ossl_quic_port_free(QUIC_PORT *port);
 /* Create an outgoing channel using this port. */
 QUIC_CHANNEL *ossl_quic_port_create_outgoing(QUIC_PORT *port, SSL *tls);
 
-/*
- * Create an incoming channel using this port.
- *
- * TODO(QUIC FUTURE): temporary TSERVER use only - will be removed.
+/**
+ * @brief Create a server channel for an incoming connection.
+ * @param port port accepting the connection
+ * @param qrx receiver to take ownership of, or NULL to create one
+ * @returns the new channel, or NULL on failure
  */
-QUIC_CHANNEL *ossl_quic_port_create_incoming(QUIC_PORT *port, SSL *tls);
+QUIC_CHANNEL *ossl_quic_port_create_server_channel(QUIC_PORT *port,
+    OSSL_QRX *qrx);
 
 /*
  * Pop an incoming channel from the incoming channel queue. Returns NULL if

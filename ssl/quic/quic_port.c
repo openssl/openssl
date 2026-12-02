@@ -586,7 +586,7 @@ err:
 }
 
 static QUIC_CHANNEL *port_make_channel(QUIC_PORT *port, SSL *tls, OSSL_QRX *qrx,
-    int is_server, int is_tserver)
+    int is_server)
 {
     QUIC_CHANNEL_ARGS args = { 0 };
     QUIC_CHANNEL *ch;
@@ -600,7 +600,6 @@ static QUIC_CHANNEL *port_make_channel(QUIC_PORT *port, SSL *tls, OSSL_QRX *qrx,
     args.lcidm = port->lcidm;
     args.srtm = port->srtm;
     args.qrx = qrx;
-    args.is_tserver_ch = is_tserver;
 
     args.max_idle_timeout = port->max_idle_timeout;
     args.max_udp_payload_size = port->max_udp_payload_size;
@@ -686,25 +685,13 @@ err:
 
 QUIC_CHANNEL *ossl_quic_port_create_outgoing(QUIC_PORT *port, SSL *tls)
 {
-    return port_make_channel(port, tls, NULL, /* is_server= */ 0,
-        /* is_tserver= */ 0);
+    return port_make_channel(port, tls, NULL, /* is_server= */ 0);
 }
 
-QUIC_CHANNEL *ossl_quic_port_create_incoming(QUIC_PORT *port, SSL *tls)
+QUIC_CHANNEL *ossl_quic_port_create_server_channel(QUIC_PORT *port,
+    OSSL_QRX *qrx)
 {
-    QUIC_CHANNEL *ch;
-
-    assert(port->tserver_ch == NULL);
-
-    /*
-     * pass -1 for qrx to indicate port will create qrx
-     * later in port_default_packet_handler() when calling port_bind_channel().
-     */
-    ch = port_make_channel(port, tls, NULL, /* is_server= */ 1,
-        /* is_tserver_ch */ 1);
-    port->tserver_ch = ch;
-    port->allow_incoming = 1;
-    return ch;
+    return port_make_channel(port, NULL, qrx, /* is_server= */ 1);
 }
 
 QUIC_CHANNEL *ossl_quic_port_pop_incoming(QUIC_PORT *port)
@@ -881,25 +868,7 @@ static void port_bind_channel(QUIC_PORT *port, const BIO_ADDR *peer,
 {
     QUIC_CHANNEL *ch;
 
-    /*
-     * If we're running with a simulated tserver, it will already have
-     * a dummy channel created, use that instead
-     */
-    if (port->tserver_ch != NULL) {
-        ch = port->tserver_ch;
-        port->tserver_ch = NULL;
-        if (peer != NULL && BIO_ADDR_family(peer) != AF_UNSPEC)
-            ossl_quic_channel_set_peer_addr(ch, peer);
-
-        ossl_quic_channel_bind_qrx(ch, qrx);
-        ossl_qrx_set_msg_callback(ch->qrx, ch->msg_callback,
-            ch->msg_callback_ssl);
-        ossl_qrx_set_msg_callback_arg(ch->qrx, ch->msg_callback_arg);
-    } else {
-        ch = port_make_channel(port, NULL, qrx, /* is_server= */ 1,
-            /* is_tserver */ 0);
-    }
-
+    ch = ossl_quic_port_create_server_channel(port, qrx);
     if (ch == NULL)
         return;
 
