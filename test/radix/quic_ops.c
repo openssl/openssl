@@ -1997,6 +1997,11 @@ err:
         OP_PUSH_U64(0),    \
         OP_FUNC(hf_new_ssl))
 
+#define OP_NEW_SSL_C_TA(name) \
+    (OP_PUSH_PZ(#name),       \
+        OP_PUSH_U64(4),       \
+        OP_FUNC(hf_new_ssl))
+
 #define OP_NEW_SSL_L(name) \
     (OP_PUSH_PZ(#name),    \
         OP_PUSH_U64(1),    \
