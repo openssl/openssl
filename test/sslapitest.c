@@ -10673,6 +10673,67 @@ end:
 }
 
 /*
+ * Test that a client which has already sent close_notify does not schedule
+ * a reply to a KeyUpdate (update requested) from the server: no records may
+ * be sent after close_notify (RFC 8446 section 6.1).
+ */
+static int test_key_update_after_close_notify(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    char buf[20];
+    static char *mess = "A test message";
+    size_t pending;
+
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    testresult = TEST_skip("No usable TLSv1.3");
+    goto end;
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* The client sends close_notify */
+    if (!TEST_int_eq(SSL_shutdown(clientssl), 0))
+        goto end;
+    pending = BIO_ctrl_pending(SSL_get_rbio(serverssl));
+
+    /* The server requests a KeyUpdate and sends some data */
+    if (!TEST_true(SSL_key_update(serverssl, SSL_KEY_UPDATE_REQUESTED))
+        || !TEST_int_eq(SSL_write(serverssl, mess, (int)strlen(mess)),
+            (int)strlen(mess)))
+        goto end;
+
+    /*
+     * The client can still read, but must neither schedule a reply KeyUpdate
+     * nor send anything more
+     */
+    if (!TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)), (int)strlen(mess))
+        || !TEST_int_eq(SSL_get_key_update_type(clientssl),
+            SSL_KEY_UPDATE_NONE)
+        || !TEST_size_t_eq(BIO_ctrl_pending(SSL_get_rbio(serverssl)),
+            pending))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
  * Test we can handle a KeyUpdate (update requested) message while
  * write data is pending in peer.
  * Test 0: Client sends KeyUpdate while Server is writing
@@ -20579,6 +20640,7 @@ int setup_tests(void)
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_key_update_local_in_read, 2);
 #endif
+    ADD_TEST(test_key_update_after_close_notify);
     ADD_ALL_TESTS(test_ssl_clear, 8);
     ADD_ALL_TESTS(test_max_fragment_len_ext, OSSL_NELEM(max_fragment_len_test));
 #if !defined(OPENSSL_NO_SRP) && !defined(OPENSSL_NO_TLS1_2)
