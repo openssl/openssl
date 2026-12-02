@@ -158,6 +158,13 @@ void ossl_cipher_generic_reset_ctx(PROV_CIPHER_CTX *ctx)
 int ossl_cipher_generic_dupctx_tlsmac(PROV_CIPHER_CTX *dst,
     const PROV_CIPHER_CTX *src)
 {
+#if !defined(__s390__) && !defined(__s390x__)
+    if (src->tlsmac == src->tlsmac_buf) {
+        dst->tlsmac = dst->tlsmac_buf;
+        dst->alloced = 0;
+        return 1;
+    }
+#endif
     if (src->tlsmac != NULL && src->alloced) {
         dst->tlsmac = OPENSSL_memdup(src->tlsmac, src->tlsmacsize);
         if (dst->tlsmac == NULL) {
@@ -316,8 +323,13 @@ int ossl_cipher_generic_block_update(void *vctx, unsigned char *out,
         if (ctx->alloced) {
             OPENSSL_free(ctx->tlsmac);
             ctx->alloced = 0;
+#if defined(__s390__) || defined(__s390x__)
             ctx->tlsmac = NULL;
+#endif
         }
+#if !defined(__s390__) && !defined(__s390x__)
+        ctx->tlsmac = ctx->enc ? NULL : ctx->tlsmac_buf;
+#endif
 
         /* This only fails if padding is publicly invalid */
         *outl = inl;
