@@ -2015,6 +2015,49 @@ end:
 }
 
 /*
+ * TLS record compression is no longer supported: even with
+ * SSL_OP_NO_COMPRESSION cleared and security level 1 on both sides, a
+ * TLSv1.2 handshake must complete without compression.
+ */
+static int test_no_record_compression(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    /* Compression used to need security level 1 as well as the option */
+    SSL_CTX_set_security_level(sctx, 1);
+    SSL_CTX_set_security_level(cctx, 1);
+    SSL_CTX_clear_options(sctx, SSL_OP_NO_COMPRESSION);
+    SSL_CTX_clear_options(cctx, SSL_OP_NO_COMPRESSION);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    if (!TEST_ptr_null(SSL_get_current_compression(serverssl))
+        || !TEST_ptr_null(SSL_get_current_compression(clientssl))
+        || !TEST_ptr_null(SSL_get_current_expansion(serverssl))
+        || !TEST_ptr_null(SSL_get_current_expansion(clientssl))
+        || !TEST_uint_eq(SSL_SESSION_get_compress_id(SSL_get_session(clientssl)),
+            0))
+        goto end;
+#endif
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * Very focused test to exercise a single case in the server-side state
  * machine, when the ChangeCipherState message needs to actually change
  * from one cipher to a different cipher (i.e., not changing from null
@@ -20489,6 +20532,7 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(test_client_hello_cb);
     ADD_TEST(test_no_ems);
+    ADD_TEST(test_no_record_compression);
     ADD_TEST(test_ccs_change_cipher);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
