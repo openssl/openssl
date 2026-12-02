@@ -12,6 +12,7 @@
 #include "internal/common.h"
 #include "internal/constant_time.h"
 #include "internal/secret_check.h"
+#include "internal/threads_common.h"
 
 /* Number of leading bits of the field that must not all be zero */
 #define MAGNITUDE_BITS 72
@@ -150,6 +151,23 @@ int ossl_secret_bn_check(const BIGNUM *secret, size_t width_bits)
     return ret;
 }
 
+#if !defined(OSSL_ATOMICS_LOCKLESS)
+/* Without lock-free atomics there is no switch and the check is never applied */
+int ossl_secret_check_enabled(void)
+{
+    return 0;
+}
+
+int CRYPTO_secret_check_enable(void)
+{
+    return 1;
+}
+
+int CRYPTO_secret_check_disable(void)
+{
+    return 1;
+}
+#else
 #if defined(OPENSSL_NO_SECRET_CHECK)
 static int secret_check_enabled = 0;
 #else
@@ -174,3 +192,4 @@ int CRYPTO_secret_check_disable(void)
 {
     return CRYPTO_atomic_store_int(&secret_check_enabled, 0, NULL);
 }
+#endif /* !defined(OSSL_ATOMICS_LOCKLESS) */

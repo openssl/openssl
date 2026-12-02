@@ -80,7 +80,8 @@ int ossl_secret_bn_check(const BIGNUM *secret, size_t width_bits);
  * CRYPTO_secret_check_disable() change it. The check functions
  * themselves are unconditional; this switch is consulted by the code
  * that decides whether to call them. When the value cannot be read it
- * is reported as enabled.
+ * is reported as enabled. On platforms without lock-free atomics there
+ * is no switch and the value is always 0.
  *
  * @returns 1 if the check is enabled, 0 if it is disabled
  */

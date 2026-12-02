@@ -11,6 +11,7 @@
 #include <openssl/crypto.h>
 #include "internal/nelem.h"
 #include "internal/secret_check.h"
+#include "internal/threads_common.h"
 #include "testutil.h"
 
 /*
@@ -255,6 +256,12 @@ err:
 
 static int test_switch(void)
 {
+#if !defined(OSSL_ATOMICS_LOCKLESS)
+    /* The check is not available, so the switch stays off */
+    return TEST_int_eq(ossl_secret_check_enabled(), 0)
+        && TEST_true(CRYPTO_secret_check_enable())
+        && TEST_int_eq(ossl_secret_check_enabled(), 0);
+#else
 #if defined(OPENSSL_NO_SECRET_CHECK)
     const int initial = 0;
 #else
@@ -277,6 +284,7 @@ err:
     else
         CRYPTO_secret_check_disable();
     return ret;
+#endif /* !defined(OSSL_ATOMICS_LOCKLESS) */
 }
 
 int setup_tests(void)
