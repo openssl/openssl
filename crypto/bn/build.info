@@ -142,6 +142,7 @@ INCLUDE[sparcv9-mont.o]=..
 GENERATE[vis3-mont.S]=asm/vis3-mont.pl
 INCLUDE[vis3-mont.o]=..
 GENERATE[sparct4-mont.S]=asm/sparct4-mont.pl
+DEPEND[sparct4-mont.S]=../perlasm/sparcv9_modes.pl
 INCLUDE[sparct4-mont.o]=..
 GENERATE[sparcv9-gf2m.S]=asm/sparcv9-gf2m.pl
 INCLUDE[sparcv9-gf2m.o]=..
@@ -184,17 +185,25 @@ GENERATE[parisc-mont.s]=asm/parisc-mont.pl
 
 # ppc - AIX, Linux, MacOS X...
 GENERATE[bn-ppc.s]=asm/ppc.pl
+DEPEND[bn-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[ppc-mont.s]=asm/ppc-mont.pl
+DEPEND[ppc-mont.s]=../perlasm/ppc-xlate.pl
 GENERATE[ppc64-mont.s]=asm/ppc64-mont.pl
+DEPEND[ppc64-mont.s]=../perlasm/ppc-xlate.pl
 GENERATE[ppc64-mont-fixed.s]=asm/ppc64-mont-fixed.pl
+DEPEND[ppc64-mont-fixed.s]=../perlasm/ppc-xlate.pl
 
 GENERATE[alpha-mont.S]=asm/alpha-mont.pl
 
 GENERATE[armv4-mont.S]=asm/armv4-mont.pl
+DEPEND[armv4-mont.S]=../perlasm/arm-xlate.pl
 INCLUDE[armv4-mont.o]=..
 GENERATE[armv4-gf2m.S]=asm/armv4-gf2m.pl
+DEPEND[armv4-gf2m.S]=../perlasm/arm-xlate.pl
 INCLUDE[armv4-gf2m.o]=..
 GENERATE[armv8-mont.S]=asm/armv8-mont.pl
+DEPEND[armv8-mont.S]=../perlasm/arm-xlate.pl
 INCLUDE[armv8-mont.o]=..
 GENERATE[riscv64-mont.S]=asm/riscv64-mont.pl
+DEPEND[riscv64-mont.S]=../perlasm/riscv.pm
 INCLUDE[riscv64-mont.o]=..
