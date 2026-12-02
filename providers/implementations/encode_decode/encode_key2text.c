@@ -769,8 +769,6 @@ MAKE_TEXT_ENCODER(lms, lms);
 #endif
 
 #if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
-MAKE_TEXT_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite);
-MAKE_TEXT_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite);
-MAKE_TEXT_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite);
-MAKE_TEXT_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite);
+/* The rows of every composite variant are generated from rfc10073_composite.asn1 */
+#include "providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc"
 #endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */

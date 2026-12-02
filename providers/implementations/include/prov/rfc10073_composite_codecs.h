@@ -54,22 +54,14 @@ __owur int ossl_rfc10073_composite_key_to_text(BIO *out, const RFC10073_COMPOSIT
  * @param pk the raw concatenated public key bytes (the BIT STRING content of
  * a SubjectPublicKeyInfo)
  * @param pk_len the number of bytes at pk
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
- * the ML-DSA variant
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected classical key size in bits, checked for
- * RSA only
- * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
+ * @param variant the composite variant of the key
  * @param provctx the provider context, used for the library context
  * @param propq the property query string, may be NULL
  * @returns a newly allocated key, or NULL on failure
  */
 __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *pk,
     int pk_len,
-    int ml_dsa_evp_type,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     PROV_CTX *provctx,
     const char *propq);
 
@@ -78,22 +70,14 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned
  * (mldsaSeed[32] || tradSK).
  * @param priv the raw concatenated private key bytes
  * @param priv_len the number of bytes at priv
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
- * the ML-DSA variant
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected classical key size in bits, checked for
- * RSA only
- * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
+ * @param variant the composite variant of the key
  * @param provctx the provider context, used for the library context
  * @param propq the property query string, may be NULL
  * @returns a newly allocated key, or NULL on failure
  */
 __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned char *priv,
     int priv_len,
-    int ml_dsa_evp_type,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     PROV_CTX *provctx,
     const char *propq);
 
@@ -113,18 +97,15 @@ __owur RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned
  * data, BER, compressed EC points and non-canonical ECPrivateKey structures.
  * @param libctx the library context
  * @param propq the property query string, may be NULL
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected key size in bits, checked for RSA only
- * @param ec_curve the expected curve name, used for EC only
+ * @param variant the composite variant, giving the expected RSA size or EC curve
  * @param include_priv nonzero to decode a private key, zero for a public key
  * @param buf the encoded sub-key
  * @param buf_len the number of bytes at buf
- * @returns a newly allocated key, or NULL on failure or unsupported classic_alg
+ * @returns a newly allocated key, or NULL on failure
  */
 __owur EVP_PKEY *ossl_rfc10073_composite_classic_decode(OSSL_LIB_CTX *libctx,
-    const char *propq, const char *classic_alg, int classic_bits,
-    const char *ec_curve, int include_priv,
-    const unsigned char *buf, size_t buf_len);
+    const char *propq, const RFC10073_COMPOSITE_VARIANT *variant,
+    int include_priv, const unsigned char *buf, size_t buf_len);
 
 /**
  * @brief Encode the classical sub-key (RSA or EC) of a composite key to its raw

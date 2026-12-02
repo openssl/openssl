@@ -1,0 +1,79 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+/*
+ * Per-variant keymgmt functions and dispatch tables, one set for each
+ * variant declared in providers/common/der/rfc10073_composite.asn1.
+ *
+ * Included at the end of rfc10073_composite_kmgmt.c. The new, new_ex and
+ * gen_init callbacks receive no information about the variant, so each
+ * variant gets its own three; they only look the variant up in the table and
+ * call the shared function. Everything else in the dispatch table is shared.
+ */
+
+/* clang-format off */
+{-
+    $OUT = '';
+    foreach my $v (rfc10073_composite_variants::variants($config{sourcedir})) {
+        my ($id, $name) = ($v->{id}, $v->{name});
+        $OUT .= <<"EOF";
+static const RFC10073_COMPOSITE_VARIANT *rfc10073_composite_${id}_variant(void)
+{
+    return ossl_rfc10073_composite_variant_by_name("$name");
+}
+
+static void *rfc10073_composite_${id}_new_key(void *provctx)
+{
+    return ossl_prov_rfc10073_composite_new(provctx, NULL,
+        rfc10073_composite_${id}_variant());
+}
+
+static void *rfc10073_composite_${id}_new_key_ex(void *provctx,
+    const OSSL_PARAM params[])
+{
+    return rfc10073_composite_new_key_ex_for(provctx, params,
+        rfc10073_composite_${id}_variant());
+}
+
+static void *rfc10073_composite_${id}_gen_init(void *provctx, int selection,
+    const OSSL_PARAM params[])
+{
+    return rfc10073_composite_gen_init_for(provctx, selection, params,
+        rfc10073_composite_${id}_variant());
+}
+
+const OSSL_DISPATCH ossl_${id}_keymgmt_functions[] = {
+    { OSSL_FUNC_KEYMGMT_NEW, (void (*)(void))rfc10073_composite_${id}_new_key },
+    { OSSL_FUNC_KEYMGMT_NEW_EX, (void (*)(void))rfc10073_composite_${id}_new_key_ex },
+    { OSSL_FUNC_KEYMGMT_FREE, (void (*)(void))rfc10073_composite_free_key },
+    { OSSL_FUNC_KEYMGMT_HAS, (void (*)(void))rfc10073_composite_has },
+    { OSSL_FUNC_KEYMGMT_MATCH, (void (*)(void))rfc10073_composite_match },
+    { OSSL_FUNC_KEYMGMT_IMPORT, (void (*)(void))rfc10073_composite_import },
+    { OSSL_FUNC_KEYMGMT_IMPORT_TYPES, (void (*)(void))rfc10073_composite_import_types },
+    { OSSL_FUNC_KEYMGMT_EXPORT, (void (*)(void))rfc10073_composite_export },
+    { OSSL_FUNC_KEYMGMT_EXPORT_TYPES, (void (*)(void))rfc10073_composite_export_types },
+    { OSSL_FUNC_KEYMGMT_LOAD, (void (*)(void))rfc10073_composite_load },
+    { OSSL_FUNC_KEYMGMT_GET_PARAMS, (void (*)(void))rfc10073_composite_get_params },
+    { OSSL_FUNC_KEYMGMT_GETTABLE_PARAMS, (void (*)(void))rfc10073_composite_gettable_params },
+    { OSSL_FUNC_KEYMGMT_VALIDATE, (void (*)(void))rfc10073_composite_validate },
+    { OSSL_FUNC_KEYMGMT_GEN_INIT, (void (*)(void))rfc10073_composite_${id}_gen_init },
+    { OSSL_FUNC_KEYMGMT_GEN, (void (*)(void))rfc10073_composite_gen },
+    { OSSL_FUNC_KEYMGMT_GEN_CLEANUP, (void (*)(void))rfc10073_composite_gen_cleanup },
+    { OSSL_FUNC_KEYMGMT_GEN_SET_PARAMS, (void (*)(void))rfc10073_composite_gen_set_params },
+    { OSSL_FUNC_KEYMGMT_GEN_SETTABLE_PARAMS, (void (*)(void))rfc10073_composite_gen_settable_params },
+    { OSSL_FUNC_KEYMGMT_DUP, (void (*)(void))rfc10073_composite_dup_key },
+    OSSL_DISPATCH_END
+};
+
+EOF
+    }
+-}
+/* clang-format on */

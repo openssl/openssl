@@ -1806,41 +1806,9 @@ static int rfc10073_composite_pki_priv_to_der(const void *vkey, unsigned char **
 #define prepare_rfc10073_composite_params NULL
 #define rfc10073_composite_check_key_type NULL
 
-/* evp_type and pem_type defines for composite variants */
-#define mldsa44_rsa2048_pss_sha256_evp_type NID_ML_DSA_44_RSA2048_PSS_SHA256
-#define mldsa44_rsa2048_pss_sha256_pem_type LN_ML_DSA_44_RSA2048_PSS_SHA256
-#define mldsa87_rsa4096_pss_sha512_evp_type NID_ML_DSA_87_RSA4096_PSS_SHA512
-#define mldsa87_rsa4096_pss_sha512_pem_type LN_ML_DSA_87_RSA4096_PSS_SHA512
-#define mldsa44_ecdsa_p256_sha256_evp_type NID_ML_DSA_44_ECDSA_P256_SHA256
-#define mldsa44_ecdsa_p256_sha256_pem_type LN_ML_DSA_44_ECDSA_P256_SHA256
-#define mldsa87_ecdsa_p384_sha512_evp_type NID_ML_DSA_87_ECDSA_P384_SHA512
-#define mldsa87_ecdsa_p384_sha512_pem_type LN_ML_DSA_87_ECDSA_P384_SHA512
-
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, EncryptedPrivateKeyInfo, der);
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, EncryptedPrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, PrivateKeyInfo, der);
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, PrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, SubjectPublicKeyInfo, der);
-MAKE_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite, SubjectPublicKeyInfo, pem);
-
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, EncryptedPrivateKeyInfo, der);
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, EncryptedPrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, PrivateKeyInfo, der);
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, PrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, SubjectPublicKeyInfo, der);
-MAKE_ENCODER(mldsa44_ecdsa_p256_sha256, rfc10073_composite, SubjectPublicKeyInfo, pem);
-
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, EncryptedPrivateKeyInfo, der);
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, EncryptedPrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, PrivateKeyInfo, der);
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, PrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, SubjectPublicKeyInfo, der);
-MAKE_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite, SubjectPublicKeyInfo, pem);
-
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, EncryptedPrivateKeyInfo, der);
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, EncryptedPrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, PrivateKeyInfo, der);
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, PrivateKeyInfo, pem);
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, SubjectPublicKeyInfo, der);
-MAKE_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite, SubjectPublicKeyInfo, pem);
+/*
+ * The evp_type and pem_type defines and the encoder rows of every composite
+ * variant are generated from the variants listed in rfc10073_composite.asn1.
+ */
+#include "providers/implementations/encode_decode/rfc10073_composite_encoders.inc"
 #endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */

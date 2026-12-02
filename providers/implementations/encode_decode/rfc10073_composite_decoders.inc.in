@@ -1,0 +1,40 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+/*
+ * The per-variant #defines that the DO_SubjectPublicKeyInfo and
+ * DO_PrivateKeyInfo decoder macros expect, one set for each variant declared
+ * in providers/common/der/rfc10073_composite.asn1.
+ *
+ * Included in decode_der2key.c. The d2i callbacks are the same functions for
+ * every variant: they find the variant from the decoder's key type.
+ */
+
+/* clang-format off */
+{-
+    $OUT = '';
+    foreach my $v (rfc10073_composite_variants::variants($config{sourcedir})) {
+        my ($id, $nid) = ($v->{id}, $v->{nid});
+        $OUT .= <<"EOF";
+#define ${id}_evp_type $nid
+#define ${id}_d2i_private_key NULL
+#define ${id}_d2i_public_key NULL
+#define ${id}_d2i_key_params NULL
+#define ${id}_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define ${id}_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define ${id}_check NULL
+#define ${id}_adjust NULL
+#define ${id}_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+EOF
+    }
+-}
+/* clang-format on */
