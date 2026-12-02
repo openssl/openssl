@@ -7500,50 +7500,6 @@ end:
     return ret;
 }
 
-#if !defined(OPENSSL_NO_MULTIBLOCK)
-static int test_aes_cbc_hmac_sha_reject_multiblock_params(const OSSL_PARAM *params)
-{
-    static const unsigned char key[16] = { 0 };
-    static const unsigned char iv[16] = { 0 };
-    EVP_CIPHER *cipher = NULL;
-    EVP_CIPHER_CTX *ctx = NULL;
-    int ret = 0;
-
-    cipher = EVP_CIPHER_fetch(testctx, "AES-128-CBC-HMAC-SHA256",
-        "provider=default");
-    if (cipher == NULL) {
-        ERR_clear_error();
-        return TEST_skip("AES-CBC-HMAC-SHA multiblock cipher is not available");
-    }
-    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
-        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
-        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params)))
-        goto end;
-
-    ERR_clear_error();
-    ret = 1;
-end:
-    EVP_CIPHER_CTX_free(ctx);
-    EVP_CIPHER_free(cipher);
-    return ret;
-}
-
-static int test_aes_cbc_hmac_sha_short_multiblock_aad(void)
-{
-    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
-    unsigned int interleave = 4;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
-            sizeof(aad)),
-        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
-            &interleave),
-        OSSL_PARAM_END
-    };
-
-    return test_aes_cbc_hmac_sha_reject_multiblock_params(params);
-}
-#endif
-
 #ifndef OPENSSL_NO_ECX
 static int ecxnids[] = {
     NID_X25519,
@@ -9728,9 +9684,6 @@ int setup_tests(void)
         ADD_ALL_TESTS(test_keylen_change, OSSL_NELEM(keylen_change_ciphers) - 1);
     ADD_ALL_TESTS(test_cipher_param_decoding, 2);
     ADD_ALL_TESTS(test_cipher_param_types, OSSL_NELEM(cipher_param_tests));
-#if !defined(OPENSSL_NO_MULTIBLOCK)
-    ADD_TEST(test_aes_cbc_hmac_sha_short_multiblock_aad);
-#endif
 
 #ifndef OPENSSL_NO_ECX
     ADD_ALL_TESTS(test_ecx_short_keys, OSSL_NELEM(ecxnids));

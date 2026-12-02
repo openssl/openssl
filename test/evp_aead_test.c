@@ -2297,6 +2297,22 @@ end:
     return ret;
 }
 
+/* the multiblock AAD is one byte shorter than a TLS AAD, so it must be rejected */
+static int test_aes_cbc_hmac_sha_short_multiblock_aad(int idx)
+{
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    return multiblock_params_rejected(idx, params);
+}
+
 /*
  * The record length in the multiblock AAD is one byte over the TLS
  * plaintext limit, so the provider must reject it.
@@ -2355,6 +2371,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
 #if !defined(OPENSSL_NO_MULTIBLOCK)
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
     ADD_ALL_TESTS(test_aes_cbc_hmac_sha_large_multiblock_aad,
         OSSL_NELEM(multiblock_ciphers));
 #endif
