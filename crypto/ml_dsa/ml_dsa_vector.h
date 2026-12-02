@@ -174,12 +174,14 @@ vector_copy(VECTOR *dst, const VECTOR *src)
 static ossl_inline ossl_unused int
 vector_equal(const VECTOR *a, const VECTOR *b)
 {
-    size_t i;
+    size_t i, num_poly = a->num_poly;
+    const POLY *a_poly = a->poly;
+    const POLY *b_poly = b->poly;
 
-    if (a->num_poly != b->num_poly)
+    if (num_poly != b->num_poly)
         return 0;
-    for (i = 0; i < a->num_poly; ++i) {
-        if (!poly_equal(a->poly + i, b->poly + i))
+    for (i = 0; i < num_poly; ++i) {
+        if (!poly_equal(a_poly + i, b_poly + i))
             return 0;
     }
     return 1;
@@ -189,60 +191,72 @@ vector_equal(const VECTOR *a, const VECTOR *b)
 static ossl_inline ossl_unused void
 vector_add(const VECTOR *lhs, const VECTOR *rhs, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = lhs->num_poly;
+    const POLY *lhs_poly = lhs->poly;
+    const POLY *rhs_poly = rhs->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < lhs->num_poly; i++)
-        poly_add(lhs->poly + i, rhs->poly + i, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_add(lhs_poly + i, rhs_poly + i, out_poly + i);
 }
 
 /* @brief subtract 2 vectors */
 static ossl_inline ossl_unused void
 vector_sub(const VECTOR *lhs, const VECTOR *rhs, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = lhs->num_poly;
+    const POLY *lhs_poly = lhs->poly;
+    const POLY *rhs_poly = rhs->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < lhs->num_poly; i++)
-        poly_sub(lhs->poly + i, rhs->poly + i, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_sub(lhs_poly + i, rhs_poly + i, out_poly + i);
 }
 
 /* @brief convert a vector in place into NTT form */
 static ossl_inline ossl_unused void
 vector_ntt(VECTOR *va)
 {
-    size_t i;
+    size_t i, num_poly = va->num_poly;
+    POLY *poly = va->poly;
 
-    for (i = 0; i < va->num_poly; i++)
-        ossl_ml_dsa_poly_ntt(va->poly + i);
+    for (i = 0; i < num_poly; i++)
+        ossl_ml_dsa_poly_ntt(poly + i);
 }
 
 /* @brief convert a vector in place into inverse NTT form */
 static ossl_inline ossl_unused void
 vector_ntt_inverse(VECTOR *va)
 {
-    size_t i;
+    size_t i, num_poly = va->num_poly;
+    POLY *poly = va->poly;
 
-    for (i = 0; i < va->num_poly; i++)
-        ossl_ml_dsa_poly_ntt_inverse(va->poly + i);
+    for (i = 0; i < num_poly; i++)
+        ossl_ml_dsa_poly_ntt_inverse(poly + i);
 }
 
 /* @brief multiply a vector by a SCALAR polynomial */
 static ossl_inline ossl_unused void
 vector_mult_scalar(const VECTOR *lhs, const POLY *rhs, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = lhs->num_poly;
+    const POLY *lhs_poly = lhs->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < lhs->num_poly; i++)
-        ossl_ml_dsa_poly_ntt_mult(lhs->poly + i, rhs, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        ossl_ml_dsa_poly_ntt_mult(lhs_poly + i, rhs, out_poly + i);
 }
 
 /* Scale back previously rounded value */
 static ossl_inline ossl_unused void
 vector_scale_power2_round_ntt(const VECTOR *in, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = in->num_poly;
+    POLY *in_poly = in->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < in->num_poly; i++)
-        poly_scale_power2_round(in->poly + i, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_scale_power2_round(in_poly + i, out_poly + i);
     vector_ntt(out);
 }
 
@@ -254,49 +268,58 @@ vector_scale_power2_round_ntt(const VECTOR *in, VECTOR *out)
 static ossl_inline ossl_unused void
 vector_power2_round(const VECTOR *t, VECTOR *t1, VECTOR *t0)
 {
-    size_t i;
+    size_t i, num_poly = t->num_poly;
+    const POLY *t_poly = t->poly;
+    POLY *t1_poly = t1->poly;
+    POLY *t0_poly = t0->poly;
 
-    for (i = 0; i < t->num_poly; i++)
-        poly_power2_round(t->poly + i, t1->poly + i, t0->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_power2_round(t_poly + i, t1_poly + i, t0_poly + i);
 }
 
 static ossl_inline ossl_unused void
 vector_high_bits(const VECTOR *in, uint32_t gamma2, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = out->num_poly;
+    const POLY *in_poly = in->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < out->num_poly; i++)
-        poly_high_bits(in->poly + i, gamma2, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_high_bits(in_poly + i, gamma2, out_poly + i);
 }
 
 static ossl_inline ossl_unused void
 vector_low_bits(const VECTOR *in, uint32_t gamma2, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = out->num_poly;
+    const POLY *in_poly = in->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < out->num_poly; i++)
-        poly_low_bits(in->poly + i, gamma2, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_low_bits(in_poly + i, gamma2, out_poly + i);
 }
 
 static ossl_inline ossl_unused uint32_t
 vector_max(const VECTOR *v)
 {
-    size_t i;
+    size_t i, num_poly = v->num_poly;
+    const POLY *poly = v->poly;
     uint32_t mx = 0;
 
-    for (i = 0; i < v->num_poly; i++)
-        poly_max(v->poly + i, &mx);
+    for (i = 0; i < num_poly; i++)
+        poly_max(poly + i, &mx);
     return mx;
 }
 
 static ossl_inline ossl_unused uint32_t
 vector_max_signed(const VECTOR *v)
 {
-    size_t i;
+    size_t i, num_poly = v->num_poly;
+    const POLY *poly = v->poly;
     uint32_t mx = 0;
 
-    for (i = 0; i < v->num_poly; i++)
-        poly_max_signed(v->poly + i, &mx);
+    for (i = 0; i < num_poly; i++)
+        poly_max_signed(poly + i, &mx);
     return mx;
 }
 
@@ -304,11 +327,12 @@ static ossl_inline ossl_unused size_t
 vector_count_ones(const VECTOR *v)
 {
     int j;
-    size_t i, count = 0;
+    size_t i, num_poly = v->num_poly, count = 0;
+    const POLY *poly = v->poly;
 
-    for (i = 0; i < v->num_poly; i++)
+    for (i = 0; i < num_poly; i++)
         for (j = 0; j < ML_DSA_NUM_POLY_COEFFICIENTS; j++)
-            count += v->poly[i].coeff[j];
+            count += poly[i].coeff[j];
     return count;
 }
 
@@ -316,20 +340,27 @@ static ossl_inline ossl_unused void
 vector_make_hint(const VECTOR *ct0, const VECTOR *cs2, const VECTOR *w,
     uint32_t gamma2, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = out->num_poly;
+    const POLY *ct0_poly = ct0->poly;
+    const POLY *cs2_poly = cs2->poly;
+    const POLY *w_poly = w->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < out->num_poly; i++)
-        poly_make_hint(ct0->poly + i, cs2->poly + i, w->poly + i, gamma2,
-            out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_make_hint(ct0_poly + i, cs2_poly + i, w_poly + i, gamma2,
+            out_poly + i);
 }
 
 static ossl_inline ossl_unused void
 vector_use_hint(const VECTOR *h, const VECTOR *r, uint32_t gamma2, VECTOR *out)
 {
-    size_t i;
+    size_t i, num_poly = out->num_poly;
+    const POLY *h_poly = h->poly;
+    const POLY *r_poly = r->poly;
+    POLY *out_poly = out->poly;
 
-    for (i = 0; i < out->num_poly; i++)
-        poly_use_hint(h->poly + i, r->poly + i, gamma2, out->poly + i);
+    for (i = 0; i < num_poly; i++)
+        poly_use_hint(h_poly + i, r_poly + i, gamma2, out_poly + i);
 }
 
 #endif /* !defined(OSSL_LIBCRYPTO_ML_DSA_ML_DSA_VECTOR_H) */
