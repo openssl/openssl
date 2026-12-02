@@ -9,7 +9,7 @@ ossl_rcu_write_unlock, ossl_synchronize_rcu,
 ossl_rcu_cb_item_new, ossl_rcu_cb_item_free,
 ossl_rcu_call, ossl_rcu_deref,
 ossl_rcu_assign_ptr, ossl_rcu_uptr_deref,
-ossl_rcu_assign_uptr
+ossl_rcu_assign_uptr, ossl_rcu_load, OSSL_RCU_CONSUME, OSSL_RCU_ACQUIRE
 - perform read-copy-update locking
 
 =head1 SYNOPSIS
@@ -26,6 +26,9 @@ ossl_rcu_assign_uptr
                     rcu_cb_fn cb, void *data);
  void *ossl_rcu_deref(void **p);
  void ossl_rcu_uptr_deref(void **p);
+ #define OSSL_RCU_CONSUME 1
+ #define OSSL_RCU_ACQUIRE 2
+ void *ossl_rcu_load(void **p, int order);
  void ossl_rcu_assign_ptr(void **p, void **v);
  void ossl_rcu_assign_uptr(void **p, void **v);
  void ossl_rcu_lock_free(CRYPTO_RCU_LOCK *lock);
@@ -57,6 +60,18 @@ instead on the ossl_rcu_assign_ptr() macro.
 ossl_rcu_uptr_deref() returns the value stored at the
 location pointed to by p. This function should typically not be used, rely
 instead on the ossl_rcu_deref() macro.
+
+=item *
+
+ossl_rcu_load() returns the value stored at the location pointed to by p,
+like ossl_rcu_uptr_deref(), with the memory order I<order>. With
+B<OSSL_RCU_CONSUME> it does what ossl_rcu_deref() does, which can be a
+plain load: the caller sees what was written, before the value was stored with
+ossl_rcu_assign_ptr(), to the object that the value points to, and nothing else
+is ordered. With B<OSSL_RCU_ACQUIRE> the caller sees everything that the
+thread which stored the value wrote before the store. A reader needs the
+latter when it relies on anything that it does not read through the pointer
+that the call returned.
 
 =item *
 
@@ -147,8 +162,8 @@ ossl_rcu_lock_new() returns a pointer to a newly created RCU lock structure.
 ossl_rcu_cb_item_new() returns a pointer to a newly created callback item,
 or NULL on allocation failure.
 
-ossl_rcu_deref() and ossl_rcu_uptr_deref() return the value pointed
-to by the passed in value v.
+ossl_rcu_deref(), ossl_rcu_uptr_deref() and ossl_rcu_load() return
+the value pointed to by the passed in value p.
 
 All other functions return no value.
 

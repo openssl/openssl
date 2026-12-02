@@ -67,9 +67,10 @@ void ossl_dtls_rx_free(DTLS_RX *rx)
  *
  * On overflow the oldest queued datagram is evicted: a flight can span
  * several datagrams, so keeping the newest biases the queue toward the
- * flight the peer just sent. The evicted URXE is released only after
- * rx->mutex is dropped, as release takes demux->mutex, which must not
- * nest under rx->mutex.
+ * flight the peer just sent. The evicted URXE is released after rx->mutex
+ * is dropped. Releasing takes no demux lock, so nothing would nest under
+ * rx->mutex: this only keeps the release, which may free the URXE, out of
+ * the critical section.
  */
 void ossl_dtls_rx_inject_urxe(DTLS_RX *rx, DGRAM_URXE *e)
 {

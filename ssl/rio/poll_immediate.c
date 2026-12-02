@@ -215,8 +215,8 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
     uint64_t events,
     int *abort_blocking)
 {
-    BIO *rbio;
-    BIO_POLL_DESCRIPTOR desc;
+    BIO *rbio, *wbio;
+    BIO_POLL_DESCRIPTOR desc, wdesc;
     DTLS_LISTENER *dl = (DTLS_LISTENER *)ssl;
     uint64_t revents = 0;
     int nfd;
@@ -283,6 +283,21 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
             }
         }
     }
+
+    /*
+     * A pending connection that could not write to the network is driven
+     * again by the next tick, and nothing but the network taking a write
+     * says when that is worth it. Looked at once we are registered for
+     * notifications: a connection that starts to wait after this wakes us
+     * through the notifier. A write BIO that names no socket leaves the
+     * connection to the tick that something else brings about, as before.
+     */
+    if (ossl_dtls_listener_wants_write(ssl)
+        && (wbio = SSL_get_wbio(ssl)) != NULL
+        && BIO_get_wpoll_descriptor(wbio, &wdesc)
+        && wdesc.type == BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD
+        && !ossl_rio_poll_builder_add_fd(rpb, wdesc.value.fd, /*r=*/0, /*w=*/1))
+        return 0;
 
     return 1;
 }
@@ -560,6 +575,18 @@ static int poll_translate(SSL_POLL_ITEM *items,
 
                 if (*abort_blocking)
                     goto out;
+
+                /*
+                 * Bound the wait by the earliest retransmission timer of the
+                 * listener's pending connections. Only a tick of the listener
+                 * retransmits for them, and a flight that was lost brings no
+                 * datagram to wake us for one. As for a connection below, not
+                 * if the caller cannot service the timer.
+                 */
+                if (bound_by_event_timeout)
+                    earliest_wakeup_deadline
+                        = ossl_time_min(earliest_wakeup_deadline,
+                            ossl_dtls_listener_get_timer_deadline(ssl));
 
                 break;
             case SSL_TYPE_SSL_CONNECTION:

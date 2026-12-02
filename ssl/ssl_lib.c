@@ -706,16 +706,28 @@ int ossl_ssl_connection_reset(SSL *s)
         if (!s->method->ssl_init(s)) {
 #if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
             if (is_dtls_listener_conn) {
-                DTLS_LISTENER *dl = (DTLS_LISTENER *)saved_listener;
-
-                /* The detached connection cannot unregister itself on free. */
-                ossl_dtls_listener_unregister_established_conn(saved_listener,
-                    &saved_peer_addr);
-                ossl_crypto_mutex_lock(dl->mutex);
-                sc->listener_rx = NULL;
-                ossl_crypto_mutex_unlock(dl->mutex);
+                /*
+                 * The detached connection cannot unregister itself on free.
+                 * Unregistering also clears sc->listener_rx, once no thread
+                 * of the listener uses it, so the queue can be freed after
+                 * it.
+                 */
+                ossl_dtls_listener_unregister_conn(saved_listener, s);
                 ossl_dtls_rx_free(saved_rx);
-                SSL_free(saved_listener);
+                /*
+                 * A pending connection, reset by the listener's own drive,
+                 * holds no reference on the listener to release.
+                 */
+                if (sc->listener_ref_held) {
+                    sc->listener_ref_held = 0;
+                    SSL_free(saved_listener);
+                }
+                /*
+                 * A pending connection is the listener's to free from here
+                 * on, on whichever thread ticks it next: nothing below may
+                 * use the connection.
+                 */
+                ossl_dtls_listener_release_orphan(s);
             }
 #endif
             return 0;
@@ -1689,8 +1701,20 @@ void ossl_ssl_connection_free(SSL *ssl)
 
     OSSL_STACK_OF_X509_free(s->verified_chain);
 
+#ifndef OPENSSL_NO_DTLS
+    /* This deinit is the last: a DTLS listener is not to free us after it. */
+    s->listener_freeing = 1;
+#endif
     if (ssl->method != NULL)
         ssl->method->ssl_deinit(ssl);
+
+#ifndef OPENSSL_NO_DTLS
+    /*
+     * What linked the connection into a DTLS listener's lookup tables and run
+     * queue. The deinit above, or the listener before it, has unlinked it.
+     */
+    OPENSSL_free(s->listener_conn);
+#endif
 
     ASYNC_WAIT_CTX_free(s->waitctx);
 
@@ -2218,7 +2242,7 @@ STACK_OF(X509) *SSL_get_peer_cert_chain(const SSL *s)
  */
 int ossl_ssl_copy_session_id(SSL *t, const SSL *f)
 {
-    int i;
+    int i, ret = 0;
     /* TODO(QUIC FUTURE): Not allowed for QUIC currently. */
     SSL_CONNECTION *tsc = SSL_CONNECTION_FROM_SSL_ONLY(t);
     const SSL_CONNECTION *fsc = SSL_CONNECTION_FROM_CONST_SSL_ONLY(f);
@@ -2247,19 +2271,28 @@ int ossl_ssl_copy_session_id(SSL *t, const SSL *f)
         t->method->ssl_deinit(t);
         t->method = f->method;
         if (t->method->ssl_init(t) == 0)
-            return 0;
+            goto end;
     }
 
     if (!CRYPTO_UP_REF(&fsc->cert->references, &i))
-        return 0;
+        goto end;
 
     ssl_cert_free(tsc->cert);
     tsc->cert = fsc->cert;
-    if (!SSL_set_session_id_context(t, fsc->sid_ctx, (int)fsc->sid_ctx_length)) {
-        return 0;
-    }
+    if (!SSL_set_session_id_context(t, fsc->sid_ctx, (int)fsc->sid_ctx_length))
+        goto end;
 
-    return 1;
+    ret = 1;
+end:
+#ifndef OPENSSL_NO_DTLS
+    /*
+     * Replacing the method of a DTLS listener's pending connection cut it
+     * off from the listener, which frees it once it is handed back. Nothing
+     * below may use |t|.
+     */
+    ossl_dtls_listener_release_orphan(t);
+#endif
+    return ret;
 }
 
 #ifndef OPENSSL_NO_DEPRECATED_4_2
@@ -5557,6 +5590,15 @@ int SSL_set_ssl_method(SSL *s, const SSL_METHOD *meth)
             sc->handshake_func = meth->ssl_connect;
         else if (hf == sm->ssl_accept)
             sc->handshake_func = meth->ssl_accept;
+
+#ifndef OPENSSL_NO_DTLS
+        /*
+         * Replacing the method of a DTLS listener's pending connection cut
+         * it off from the listener, which frees it once it is handed back.
+         * Nothing below may use |s|.
+         */
+        ossl_dtls_listener_release_orphan(s);
+#endif
     }
     return ret;
 }
