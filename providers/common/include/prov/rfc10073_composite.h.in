@@ -85,34 +85,6 @@ typedef struct rfc10073_composite_key_st {
 } RFC10073_COMPOSITE_KEY;
 
 /**
- * @struct prov_rfc10073_composite_ctx_st
- * @brief Signature context for an RFC 10073 composite algorithm.
- */
-typedef struct prov_rfc10073_composite_ctx_st {
-    OSSL_LIB_CTX *libctx; /**< Library context used for algorithm fetches */
-    char *propq; /**< Property query used for algorithm fetches, NULL if unset */
-    const RFC10073_COMPOSITE_VARIANT *variant; /**< The variant being signed or verified */
-    uint8_t context_string[255]; /**< Caller-supplied context string (ML_DSA_MAX_CONTEXT_STRING_LEN) */
-    size_t context_string_len; /**< Length in bytes of context_string */
-    /**
-     * Optional fixed entropy for the ML-DSA randomizer (test use only).
-     * When test_entropy_len != 0 the 32-byte value is used instead of
-     * RAND_priv_bytes_ex, enabling deterministic signing for test vectors.
-     * Mirrors OSSL_SIGNATURE_PARAM_TEST_ENTROPY in ml_dsa_sig.c.
-     */
-    uint8_t test_entropy[ML_DSA_ENTROPY_LEN];
-    size_t test_entropy_len; /**< Length in bytes of test_entropy, 0 if unset */
-
-    RFC10073_COMPOSITE_KEY *key; /**< The key in use */
-
-    int operation; /**< EVP_PKEY_OP_SIGN or EVP_PKEY_OP_VERIFY; selects which ctx params apply */
-    int have_prehash; /**< 1 if the caller supplies PH(M) directly via OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH */
-    EVP_MD_CTX *prehash_ctx; /**< Streaming digest for PH(M), created on the first msg_update() */
-    unsigned char *sig; /**< Signature to check, set via "signature" for verify_message_final() */
-    size_t siglen; /**< Length in bytes of sig */
-} PROV_RFC10073_COMPOSITE_CTX;
-
-/**
  * @brief Allocate an empty composite key of the given variant.
  * The classical component is not set; the caller fills it in.
  * @param ctx the provider context, used for the library context
