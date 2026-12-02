@@ -44,7 +44,7 @@ nginx QUIC implementation.
 The prefix must be set before any QUIC connections are created on the
 context.
 
-The prefix must be short enought allow random remaining bytes.
+The prefix must be short enough allow random remaining bytes.
 
 =head1 RETURN VALUES
 
