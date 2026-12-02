@@ -711,14 +711,14 @@ struct tai_chain_arg {
 
 static int tai_keys_cb(BIO *in, void *arg)
 {
-    return SSL_parse_private_keys(in, (STACK_OF(EVP_PKEY) *)arg);
+    return SSL_parse_pem_private_keys(in, (STACK_OF(EVP_PKEY) *)arg);
 }
 
 static int tai_chains_cb(BIO *in, void *arg)
 {
     struct tai_chain_arg *a = arg;
 
-    return SSL_parse_certificates_with_properties(in, a->keys, a->creds);
+    return SSL_parse_pem_credentials(in, a->keys, a->creds);
 }
 
 /*
