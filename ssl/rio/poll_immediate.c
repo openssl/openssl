@@ -561,6 +561,18 @@ static int poll_translate(SSL_POLL_ITEM *items,
                 if (*abort_blocking)
                     goto out;
 
+                /*
+                 * Bound the wait by the earliest retransmission timer of the
+                 * listener's pending connections. Only a tick of the listener
+                 * retransmits for them, and a flight that was lost brings no
+                 * datagram to wake us for one. As for a connection below, not
+                 * if the caller cannot service the timer.
+                 */
+                if (bound_by_event_timeout)
+                    earliest_wakeup_deadline
+                        = ossl_time_min(earliest_wakeup_deadline,
+                            ossl_dtls_listener_get_timer_deadline(ssl));
+
                 break;
             case SSL_TYPE_SSL_CONNECTION:
                 if (SSL_is_dtls(ssl)) {
