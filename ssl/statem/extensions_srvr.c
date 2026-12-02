@@ -1293,7 +1293,7 @@ int tls_parse_ctos_supported_groups(SSL_CONNECTION *s, PACKET *pkt,
 
 /*
  * Parse the peer's trust_anchors extension (section 5 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).  From
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).  From
  * the ClientHello it is a RequestedTrustAnchorList of the trust anchor IDs the
  * relying party supports, each a nonempty u8-length-prefixed string of at most
  * 255 bytes.  The list MAY be empty.  It is saved for certificate selection,
@@ -1375,7 +1375,7 @@ static int collect_available_trust_anchors(SSL_CONNECTION *s,
  * The AvailableTrustAnchorList: the trust anchors of the certification paths
  * we have, sent when the client asked for trust anchors at all, so that a
  * client whose request went unmatched can pick one and retry (section 5.6 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).  The
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).  The
  * list may not be empty, so the extension is omitted when nothing qualifies.
  */
 static EXT_RETURN construct_stoc_available_trust_anchors(SSL_CONNECTION *s,
@@ -1429,7 +1429,7 @@ EXT_RETURN tls_construct_stoc_trust_anchors(SSL_CONNECTION *s, WPACKET *pkt,
      * we accept; in the Certificate message it acknowledges that the
      * certificate we served matched what the client asked for, which is an
      * empty extension in the first CertificateEntry only.  See
-     * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+     * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
      */
     if (context == SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS)
         return construct_stoc_available_trust_anchors(s, pkt);

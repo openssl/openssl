@@ -587,7 +587,7 @@ int X509_STORE_CTX_get_by_subject(const X509_STORE_CTX *ctx,
  * The ID is appended to the store's trust_anchor_ids in the wire format of the
  * TLS trust_anchors extension, unless already present.  IDs longer than the
  * extension permits (section 4 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-06/) are
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/) are
  * not recorded.  Called with the store lock held.
  *
  * @param store the store, write-locked

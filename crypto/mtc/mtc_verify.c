@@ -189,7 +189,7 @@ err:
  * @brief Report whether id is a trust anchor ID in binary form: the contents of
  *        a RELATIVE-OID of 1 to 255 bytes, each component minimally encoded in
  *        base 128 (section 4 of
- *        https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).
+ *        https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).
  */
 static int mtc_reloid_is_valid(const uint8_t *id, size_t id_len)
 {

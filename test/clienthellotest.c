@@ -155,7 +155,7 @@ end:
 
 /*
  * Test that the client sends the trust_anchors extension (section 5 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/)
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/)
  * carrying the identifiers of the configured Merkle Tree Certificate CAs, and
  * only when such CAs are configured.  |with_ca| selects the two cases.
  */

@@ -45,7 +45,7 @@
  * @brief Encode an ASCII dotted-decimal string as RELATIVE-OID content octets.
  *
  * The result is the binary TrustAnchorID form (section 4 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).
  *
  * @param text the dotted-decimal string (e.g. "32473.1")
  * @param len the length of text in bytes

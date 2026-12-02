@@ -179,7 +179,7 @@ extern "C" {
  * Trust Anchor Identifiers.  Not yet an IANA-assigned codepoint; this is the
  * provisional value used by the draft and by other implementations.  See
  * section 5 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
  */
 #define TLSEXT_TYPE_trust_anchors 0xca34
 #define TLSEXT_TRUST_ANCHOR_ID_MAX_LEN 32
