@@ -18,11 +18,19 @@ LANG
 LC_ALL
 
 # Platform / OS
+CommonProgramFiles
 LIBPATH
 MSYS2_ARG_CONV_EXCL
 NUMBER_OF_PROCESSORS
+ProgramFiles
 TEMP
 TMP
+
+# Third-party build and developer tools
+CMAKE_GENERATOR
+DESTDIR
+PRE_COMMIT_FROM_REF
+PRE_COMMIT_TO_REF
 
 # Reproducible-builds standard (not OpenSSL-specific)
 SOURCE_DATE_EPOCH

@@ -37,6 +37,7 @@ EVP_TEST_EXTENDED            Run extended EVP tests
 EXE_SHELL                    Shell used to execute test binaries
 FILEPREFIX                   Prefix for test-generated temporary files
 FIPSKEY                      FIPS module integrity key used during testing
+KEY_UPDATE                   Request a key update in the QUIC interop client
 LHASH_WORKERS                Number of worker threads for LHASH tests
 NO_ADDR_VALIDATE             Skip address validation in tests
 NO_FIPS                      Skip FIPS-related tests
@@ -44,8 +45,10 @@ NO_LEGACY                    Skip legacy-provider tests
 OPENSSL_TEST_GETCOUNTS       Enable test allocation counting
 OPENSSL_TEST_RAND_ORDER      Randomise test execution order
 OPENSSL_TEST_RAND_SEED       Seed for randomised test ordering
+OPENSSL_TEST_TIMEOUT         Override the per-test watchdog timeout
 OSSL_RUN_CI_TESTS            Enable CI-only tests (set in GitHub Actions)
 OSSL_TEST_PROVIDER_NO_CACHE  Disable operation caching in the test provider
+OSSL_VALGRIND_CT             Run constant-time validation tests under Valgrind
 REPORT_FAILURES              Report detailed test failures
 REPORT_FAILURES_PROGRESS     Show progress during failure reporting
 RETAIN_SEED                  Preserve random seed across test runs
@@ -82,6 +85,7 @@ ADD_DEPENDS_DEBUG            Debug mode for dependency generation
 ASM                          Assembly source override for ASM generators
 AUTHOR_TESTING               Enable author-level testing
 CN2                          Alternative CN for test certificates
+DOC_COMMENTS_RANGE           Git range checked by util/check-doc-comments.pl
 MYKEY                        Key name used in test recipes
 OPENSSL_MKINSTALLVARS_DEBUG  Debug mode for util/mkinstallvars.pl
 PREV_RELEASE_DATE            Previous release date (util/mkrelease.pl)
@@ -90,6 +94,18 @@ RELEASE                      Current release version string
 RELEASE_DATE                 Current release date string
 RELEASE_TEXT                 Current release description
 SHLIB_VERSION_NUMBER         Shared library version number
+
+# --- Ninja build helper (util/ninja-build.pl) ---
+ERROR_REBUILD        Extra util/mkerr.pl arguments for the errors target
+EXE_EXT              Executable file extension passed to the test harness
+NINJA                Ninja command to run
+NINJA_BLDDIR         Build directory passed to helper shell scripts
+NINJA_CMD            Ninja command passed to helper shell scripts
+NINJA_CONFIG_SRCDIR  Configured source directory passed to helper scripts
+NINJA_PERL           Perl interpreter passed to helper shell scripts
+NINJA_SRCDIR         Source directory passed to helper shell scripts
+PERL                 Perl interpreter passed to the test harness
+TARFILE              Output path of the source tarball
 
 # --- RPKI test tooling ---
 RPKI_DOWNLOAD_URL  Download URL for RPKI test data
