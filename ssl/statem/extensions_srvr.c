@@ -2165,6 +2165,12 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
         return EXT_RETURN_FAIL;
     }
 
+    /*
+     * The callback may have called SSL_set_SSL_CTX(), which can free the
+     * context we started with. Use the current one from here on.
+     */
+    sctx = SSL_CONNECTION_GET_CTX(s);
+
     if (!WPACKET_allocate_bytes(pkt, appcookielen, &appcookie2)
         || !ossl_assert(appcookie1 == appcookie2)
         || !WPACKET_close(pkt)
