@@ -79,15 +79,16 @@ interoperable X25519 ECDH.
 =item B<"legacy-ed25519-compat">
 
 Applies low-bit (torsion) clearing and clears bit 255, but does not force
-bit 254. Provided for specialized workflows that require an unclamped
-position-254 bit (for example, scalar inversion) while still clearing the
-torsion subgroup.
+bit 254. Provided for protocols that need bit 254 of the scalar left as
+given (for example, to compute P = a^-1 * Q from Q = a * P, where forcing
+bit 254 gets in the way of finding a usable inverse of the scalar) while
+still clearing the torsion subgroup.
 
 =item B<"raw-unclamped">
 
 Uses the raw private key bytes verbatim (other than clearing bit 255, which
-the X25519 ladder ignores). Non-standard; provided to allow Ed25519-style
-(unclamped) keypairs to be used directly with X25519 operations.
+the X25519 ladder ignores). Non-standard; provided for protocols that
+perform arithmetic on X25519 scalars and need them used exactly as given.
 
 =back
 
@@ -114,6 +115,10 @@ secret. The parameter cannot be set on a public-only X25519 key.
 =back
 
 In the OpenSSL FIPS provider, only B<"rfc7748"> is accepted.
+
+The nondefault modes exist for scalar arithmetic, not for sharing one
+private key between signing (Ed25519) and key exchange (X25519); as with
+any key, an X25519 key should be used for a single purpose.
 
 =back
 
