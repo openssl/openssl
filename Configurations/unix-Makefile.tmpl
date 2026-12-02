@@ -512,6 +512,8 @@ CPPFLAGS_Q={- $cppflags1 =~ s|([\\"])|\\$1|g;
 
 PERLASM_SCHEME= {- $target{perlasm_scheme} -}
 
+M4FLAGS= {- $target{m4flags} // '' -}
+
 # For x86 assembler: Set PROCESSOR to 386 if you want to support
 # the 80386.
 PROCESSOR= {- $config{processor} -}
@@ -1588,7 +1590,7 @@ EOF
               $generator = 'CC="$(CC)" $(PERL)'.$gen_incs.' '.$gen0.$gen_args
                   .' "$(PERLASM_SCHEME)"'.$incs.' '.$cppflags.$defs.' $(PROCESSOR)';
           } elsif ($gen0 =~ /\.m4$/) {
-              $generator = 'm4'.$gen_incs.' '.$gen0.$gen_args.' >'
+              $generator = 'm4 $(M4FLAGS)'.$gen_incs.' '.$gen0.$gen_args.' >'
           } elsif ($gen0 =~ /\.S$/) {
               $generator = undef;
           } else {
