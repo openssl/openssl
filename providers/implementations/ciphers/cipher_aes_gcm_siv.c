@@ -49,7 +49,7 @@ static void ossl_aes_gcm_siv_freectx(void *vctx)
     if (ctx == NULL)
         return;
 
-    OPENSSL_clear_free(ctx->aad, ctx->aad_len);
+    OPENSSL_clear_free(ctx->aad, ctx->aad_alloc);
     ctx->hw->clean_ctx(ctx);
     OPENSSL_clear_free(ctx, sizeof(*ctx));
 }
@@ -70,11 +70,17 @@ static void *ossl_aes_gcm_siv_dupctx(void *vctx)
         return NULL;
     /* NULL-out these things we create later */
     ret->aad = NULL;
+    ret->aad_alloc = 0;
     ret->ecb_ctx = NULL;
 
-    if (in->aad != NULL) {
-        if ((ret->aad = OPENSSL_memdup(in->aad, UP16(ret->aad_len))) == NULL)
+    if (in->aad != NULL && in->aad_len > 0) {
+        size_t alloc_len = UP16(in->aad_len);
+
+        if ((ret->aad = OPENSSL_memdup(in->aad, alloc_len)) == NULL)
             goto err;
+        ret->aad_alloc = alloc_len;
+    } else {
+        ret->aad_len = 0;
     }
 
     if (!in->hw->dup_ctx(ret, in))
@@ -83,7 +89,7 @@ static void *ossl_aes_gcm_siv_dupctx(void *vctx)
     return ret;
 err:
     if (ret != NULL) {
-        OPENSSL_clear_free(ret->aad, ret->aad_len);
+        OPENSSL_clear_free(ret->aad, ret->aad_alloc);
         OPENSSL_free(ret);
     }
     return NULL;
@@ -105,8 +111,8 @@ static int ossl_aes_gcm_siv_init(void *vctx, const unsigned char *key, size_t ke
      * processing. Preserve pending AAD during parameter adjustments.
      */
     if (key != NULL || iv != NULL || ctx->used_enc || ctx->used_dec) {
-        OPENSSL_clear_free(ctx->aad, ctx->aad_len);
-        ctx->aad = NULL;
+        if (ctx->aad != NULL && ctx->aad_len > 0)
+            OPENSSL_cleanse(ctx->aad, ctx->aad_len);
         ctx->aad_len = 0;
     }
 
