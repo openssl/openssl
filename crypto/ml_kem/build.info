@@ -8,7 +8,7 @@ IF[{- !$disabled{asm} -}]
   $MLKEMASM_aarch64=mlkem-armv8.S
   $MLKEMDEF_aarch64=MLKEM_NTT_ARMV8_ASM
 
-  IF[$target{asm_arch} eq "x86_64"]
+  IF[{- ($target{asm_arch} // '') eq 'x86_64' -}]
     $MLKEMX86=ml_kem_avx512.c
   ENDIF
 
