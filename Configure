@@ -3681,6 +3681,7 @@ sub print_table_entry
         "poly1035_asm_src",
         "thread_scheme",
         "perlasm_scheme",
+        "m4flags",
         "dso_scheme",
         "shared_target",
         "shared_cflag",
