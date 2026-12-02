@@ -478,7 +478,7 @@ static int append_parsed_credential(STACK_OF(CRYPTO_BUFFER) *certs,
     return 1;
 }
 
-int SSL_parse_certificates_with_properties(BIO *in, STACK_OF(EVP_PKEY) *keys,
+int SSL_parse_pem_credentials(BIO *in, STACK_OF(EVP_PKEY) *keys,
     STACK_OF(SSL_CREDENTIAL) *out_credentials)
 {
     STACK_OF(CRYPTO_BUFFER) *certs = NULL;
@@ -565,7 +565,7 @@ err:
     return ret;
 }
 
-int SSL_parse_private_keys(BIO *in, STACK_OF(EVP_PKEY) *out_keys)
+int SSL_parse_pem_private_keys(BIO *in, STACK_OF(EVP_PKEY) *out_keys)
 {
     int start, ret = 0, block = 0, r;
 
