@@ -1037,6 +1037,26 @@ static EVP_PKEY *load_example_hmac_key(void)
     return pkey;
 }
 
+static int test_pkey_todata_alloc_failure(void)
+{
+    EVP_PKEY *pkey = load_example_hmac_key();
+    OSSL_PARAM *params = NULL;
+    int ret;
+
+    if (pkey == NULL)
+        return -1;
+
+    MFAIL_start();
+    ret = EVP_PKEY_todata(pkey, EVP_PKEY_PRIVATE_KEY, &params);
+    MFAIL_end();
+
+    if (!TEST_int_eq(ret, params != NULL))
+        ret = -1;
+    OSSL_PARAM_free(params);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 static int test_EVP_set_config_properties(void)
 {
     char *fetched_properties = NULL;
@@ -9623,6 +9643,7 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_EVP_set_default_properties);
+    ADD_MFAIL_TEST(test_pkey_todata_alloc_failure);
     ADD_ALL_TESTS(test_EVP_DigestSignInit, 30);
     ADD_TEST(test_EVP_DigestVerifyInit);
 #ifndef OPENSSL_NO_EC
