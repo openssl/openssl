@@ -2967,9 +2967,9 @@ __owur int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred);
 /**
  * @brief Parse PEM certificates carrying certificate property lists into
  * credentials.
- * @see SSL_parse_certificates_with_properties(3)
+ * @see SSL_parse_pem_credentials(3)
  */
-__owur int SSL_parse_certificates_with_properties(BIO *in,
+__owur int SSL_parse_pem_credentials(BIO *in,
     STACK_OF(EVP_PKEY) *keys, STACK_OF(SSL_CREDENTIAL) *out_credentials);
 
 /**
@@ -2978,16 +2978,16 @@ __owur int SSL_parse_certificates_with_properties(BIO *in,
  * Suitable as a STACK_OF(SSL_CREDENTIAL) comparison function: install it with
  * sk_SSL_CREDENTIAL_set_cmp_func() and call sk_SSL_CREDENTIAL_sort() to order
  * credentials smallest first.
- * @see SSL_CREDENTIAL_size_cmp(3), SSL_parse_certificates_with_properties(3)
+ * @see SSL_CREDENTIAL_size_cmp(3), SSL_parse_pem_credentials(3)
  */
 int SSL_CREDENTIAL_size_cmp(const SSL_CREDENTIAL *const *a,
     const SSL_CREDENTIAL *const *b);
 
 /**
  * @brief Parse PEM private keys into a stack.
- * @see SSL_parse_private_keys(3), SSL_parse_certificates_with_properties(3)
+ * @see SSL_parse_pem_private_keys(3), SSL_parse_pem_credentials(3)
  */
-__owur int SSL_parse_private_keys(BIO *in, STACK_OF(EVP_PKEY) *out_keys);
+__owur int SSL_parse_pem_private_keys(BIO *in, STACK_OF(EVP_PKEY) *out_keys);
 
 /**
  * @brief Set the trust anchors a client requests, overriding the default of

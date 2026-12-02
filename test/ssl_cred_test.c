@@ -346,7 +346,7 @@ static int test_parse_bundled_key(void)
         || !TEST_ptr(out = sk_SSL_CREDENTIAL_new_null()))
         goto err;
 
-    if (!TEST_true(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_true(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 1))
         goto err;
     cred = sk_SSL_CREDENTIAL_value(out, 0);
@@ -383,7 +383,7 @@ static int test_parse_separate_key(void)
         || !TEST_true(sk_EVP_PKEY_push(keys, key) > 0))
         goto err;
 
-    if (!TEST_true(SSL_parse_certificates_with_properties(pem, keys,
+    if (!TEST_true(SSL_parse_pem_credentials(pem, keys,
             out = sk_SSL_CREDENTIAL_new_null()))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 1))
         goto err;
@@ -419,7 +419,7 @@ static int test_parse_no_trust_anchor(void)
         || !TEST_ptr(out = sk_SSL_CREDENTIAL_new_null()))
         goto err;
 
-    if (!TEST_true(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_true(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 1))
         goto err;
     cred = sk_SSL_CREDENTIAL_value(out, 0);
@@ -453,7 +453,7 @@ static int test_parse_no_key(void)
         goto err;
 
     /* No key in the input and no key bag: unresolved, so the parse fails. */
-    if (!TEST_false(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_false(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 0)
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
             SSL_R_NO_MATCHING_PRIVATE_KEY))
@@ -466,7 +466,7 @@ static int test_parse_no_key(void)
     if (!TEST_ptr(other = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
         || !build_pem(cpl_tai, sizeof(cpl_tai), x, other, &pem))
         goto err;
-    if (!TEST_false(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_false(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 0)
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
             SSL_R_NO_MATCHING_PRIVATE_KEY))
@@ -518,7 +518,7 @@ static int test_parse_keys_anywhere(void)
             NULL)))
         goto err;
 
-    if (!TEST_true(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_true(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 2)
         || !TEST_int_eq(EVP_PKEY_eq(sk_SSL_CREDENTIAL_value(out, 0)->pkey, k1),
             1)
@@ -556,7 +556,7 @@ static int test_parse_encrypted_key(void)
         || !TEST_ptr(out = sk_SSL_CREDENTIAL_new_null()))
         goto err;
 
-    if (!TEST_false(SSL_parse_certificates_with_properties(pem, NULL, out))
+    if (!TEST_false(SSL_parse_pem_credentials(pem, NULL, out))
         || !TEST_int_eq(sk_SSL_CREDENTIAL_num(out), 0)
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
             SSL_R_UNEXPECTED_PEM_BLOCK))
@@ -631,7 +631,7 @@ err:
  * A bag of PEM private keys parses into a stack, skipping other blocks; an
  * encrypted key fails it.
  */
-static int test_parse_private_keys(void)
+static int test_parse_pem_private_keys(void)
 {
     X509 *x = NULL;
     EVP_PKEY *k1 = NULL, *k2 = NULL;
@@ -655,7 +655,7 @@ static int test_parse_private_keys(void)
             NULL))
         || !TEST_ptr(keys = sk_EVP_PKEY_new_null()))
         goto err;
-    if (!TEST_true(SSL_parse_private_keys(good, keys))
+    if (!TEST_true(SSL_parse_pem_private_keys(good, keys))
         || !TEST_int_eq(sk_EVP_PKEY_num(keys), 2))
         goto err;
 
@@ -665,7 +665,7 @@ static int test_parse_private_keys(void)
         || !TEST_true(PEM_write_bio_PrivateKey(mixed, k1, NULL, NULL, 0, NULL,
             NULL)))
         goto err;
-    if (!TEST_true(SSL_parse_private_keys(mixed, keys))
+    if (!TEST_true(SSL_parse_pem_private_keys(mixed, keys))
         || !TEST_int_eq(sk_EVP_PKEY_num(keys), 3))
         goto err;
 
@@ -676,7 +676,7 @@ static int test_parse_private_keys(void)
         || !TEST_true(PEM_write_bio_PrivateKey(bad, k2, EVP_aes_128_cbc(),
             (const unsigned char *)"password", 8, NULL, NULL)))
         goto err;
-    if (!TEST_false(SSL_parse_private_keys(bad, keys))
+    if (!TEST_false(SSL_parse_pem_private_keys(bad, keys))
         || !TEST_int_eq(sk_EVP_PKEY_num(keys), 3)
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
             SSL_R_UNEXPECTED_PEM_BLOCK))
@@ -1248,7 +1248,7 @@ int setup_tests(void)
     ADD_TEST(test_parse_keys_anywhere);
     ADD_TEST(test_parse_encrypted_key);
     ADD_TEST(test_compare_size);
-    ADD_TEST(test_parse_private_keys);
+    ADD_TEST(test_parse_pem_private_keys);
     ADD_TEST(test_available_trust_anchors);
     ADD_ALL_TESTS(test_credential_cert_sigalgs, OSSL_NELEM(cert_sigalgs_tests));
     ADD_TEST(test_available_trust_anchors_unasked);
