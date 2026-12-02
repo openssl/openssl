@@ -244,15 +244,28 @@ cleanup:
     return status;
 }
 
-static volatile int try_start_release;
+/*
+ * Release flag for the try_start worker, read by the worker thread and
+ * written by the main thread.  This must use CRYPTO_atomic_load/store_int()
+ * rather than a plain (or volatile) int: volatile does not synchronize,
+ * and ThreadSanitizer reports the unsynchronized accesses as a data race.
+ */
+static int try_start_release;
+static CRYPTO_RWLOCK *try_start_lock;
 
 static uint32_t test_thread_try_start_fn(void *data)
 {
     uint32_t *ldata = (uint32_t *)data;
+    int release = 0;
 
     *ldata = *ldata + 1;
-    while (!try_start_release)
-        OSSL_sleep(1);
+    while (!release) {
+        if (!CRYPTO_atomic_load_int(&try_start_release, &release,
+                try_start_lock))
+            return 1;
+        if (!release)
+            OSSL_sleep(1);
+    }
     return 0;
 }
 
@@ -271,8 +284,14 @@ static int test_thread_internal_try_start(void)
     if (!TEST_int_eq(OSSL_set_max_threads(libctx, 1), 1))
         goto cleanup;
 
+    try_start_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(try_start_lock))
+        goto cleanup;
+
     /* occupy the only pool slot with a worker that blocks until released */
-    try_start_release = 0;
+    if (!TEST_true(CRYPTO_atomic_store_int(&try_start_release, 0,
+            try_start_lock)))
+        goto cleanup;
     t0 = ossl_crypto_thread_try_start(libctx, test_thread_try_start_fn,
         &local);
     if (!TEST_ptr(t0))
@@ -285,7 +304,9 @@ static int test_thread_internal_try_start(void)
         goto cleanup;
 
     /* release the worker and join it: a slot becomes available again */
-    try_start_release = 1;
+    if (!TEST_true(CRYPTO_atomic_store_int(&try_start_release, 1,
+            try_start_lock)))
+        goto cleanup;
     if (!TEST_int_eq(ossl_crypto_thread_join(t0, NULL), 1))
         goto cleanup;
     if (!TEST_int_eq(ossl_crypto_thread_clean(t0), 1))
@@ -307,7 +328,8 @@ static int test_thread_internal_try_start(void)
 
     status = 1;
 cleanup:
-    try_start_release = 1;
+    /* best effort: unblock a worker that may still be waiting */
+    (void)CRYPTO_atomic_store_int(&try_start_release, 1, try_start_lock);
     if (t0 != NULL) {
         ossl_crypto_thread_join(t0, NULL);
         ossl_crypto_thread_clean(t0);
@@ -316,6 +338,8 @@ cleanup:
         ossl_crypto_thread_join(t1, NULL);
         ossl_crypto_thread_clean(t1);
     }
+    CRYPTO_THREAD_lock_free(try_start_lock);
+    try_start_lock = NULL;
     if (libctx != NULL) {
         OSSL_set_max_threads(libctx, 0);
         OSSL_LIB_CTX_free(libctx);
