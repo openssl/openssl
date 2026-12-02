@@ -1,5 +1,5 @@
 /*
- * Copyright 2018-2023 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2018-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -9,6 +9,7 @@
 
 #include "../testutil.h"
 #include <ctype.h>
+#include <stdlib.h>
 #include <openssl/provider.h>
 #include <openssl/core_names.h>
 #include <string.h>
@@ -168,81 +169,155 @@ int fips_provider_version_ge(OSSL_LIB_CTX *libctx, int major, int minor, int pat
                 || (prov.minor == minor && prov.patch >= patch)));
 }
 
+static void skip_version_space(const char **expression)
+{
+    while (isspace(**expression))
+        (*expression)++;
+}
+
+static int parse_version_comparison(OSSL_LIB_CTX *libctx,
+    const char **expression)
+{
+    const char *p = *expression;
+    char *end, op = '=';
+    long version[3];
+    int or_equal = 0, i, cmp, ret;
+    FIPS_VERSION prov;
+
+    /* Retain the shorthand in which a bare version means equality. */
+    if (!isdigit(*p)) {
+        op = *p;
+        if (op != '!' && op != '=' && op != '<' && op != '>')
+            return -1;
+        p++;
+        if ((op == '<' || op == '>') && *p == '=') {
+            or_equal = 1;
+            p++;
+        }
+    }
+    skip_version_space(&p);
+    for (i = 0; i < 3; i++) {
+        if (i != 0) {
+            if (*p != '.')
+                return -1;
+            p++;
+        }
+        if (!isdigit(*p))
+            return -1;
+        version[i] = strtol(p, &end, 10);
+        p = end;
+    }
+    *expression = p;
+
+    if ((ret = fips_provider_version(libctx, &prov)) <= 0)
+        return ret == 0 ? 1 : -1;
+    if (prov.major != version[0])
+        cmp = prov.major > version[0] ? 1 : -1;
+    else if (prov.minor != version[1])
+        cmp = prov.minor > version[1] ? 1 : -1;
+    else
+        cmp = (prov.patch > version[2]) - (prov.patch < version[2]);
+
+    switch (op) {
+    case '=':
+        return cmp == 0;
+    case '!':
+        return cmp != 0;
+    case '<':
+        return or_equal ? cmp <= 0 : cmp < 0;
+    case '>':
+        return or_equal ? cmp >= 0 : cmp > 0;
+    }
+    return -1;
+}
+
+static int parse_version_expression(OSSL_LIB_CTX *libctx,
+    const char **expression);
+
+static int parse_version_primary(OSSL_LIB_CTX *libctx,
+    const char **expression)
+{
+    int ret, negate = 0;
+
+    skip_version_space(expression);
+    while (strncmp(*expression, "NOT", 3) == 0) {
+        *expression += 3;
+        if (isalpha(**expression))
+            return -1;
+        negate = !negate;
+        skip_version_space(expression);
+    }
+    if (**expression == '(') {
+        (*expression)++;
+        ret = parse_version_expression(libctx, expression);
+        if (ret < 0 || **expression != ')')
+            return -1;
+        (*expression)++;
+    } else {
+        ret = parse_version_comparison(libctx, expression);
+    }
+    if (ret < 0)
+        return -1;
+    skip_version_space(expression);
+    return negate ? !ret : ret;
+}
+
+static int parse_version_term(OSSL_LIB_CTX *libctx,
+    const char **expression)
+{
+    int ret = parse_version_primary(libctx, expression);
+    int rhs;
+
+    if (ret < 0)
+        return -1;
+    for (;;) {
+        if (strncmp(*expression, "AND", 3) == 0) {
+            *expression += 3;
+            if (isalpha(**expression))
+                return -1;
+        } else if (**expression != '(' && **expression != '!'
+            && **expression != '=' && **expression != '<'
+            && **expression != '>' && !isdigit(**expression)
+            && strncmp(*expression, "NOT", 3) != 0) {
+            return ret;
+        }
+        /* Adjacent primaries imply AND at the same precedence. */
+        rhs = parse_version_primary(libctx, expression);
+        if (rhs < 0)
+            return -1;
+        ret &= rhs;
+    }
+}
+
+static int parse_version_expression(OSSL_LIB_CTX *libctx,
+    const char **expression)
+{
+    int ret = parse_version_term(libctx, expression);
+    int rhs;
+
+    if (ret < 0)
+        return -1;
+    while (strncmp(*expression, "OR", 2) == 0) {
+        *expression += 2;
+        if (isalpha(**expression))
+            return -1;
+        rhs = parse_version_term(libctx, expression);
+        if (rhs < 0)
+            return -1;
+        ret |= rhs;
+    }
+    return ret;
+}
+
 int fips_provider_version_match(OSSL_LIB_CTX *libctx, const char *versions)
 {
-    const char *p;
-    int major, minor, patch, n, r = 0;
-    enum {
-        MODE_EQ,
-        MODE_NE,
-        MODE_LE,
-        MODE_LT,
-        MODE_GT,
-        MODE_GE
-    } mode;
+    int ret = parse_version_expression(libctx, &versions);
 
-    while (*versions != '\0') {
-        for (; isspace((unsigned char)(*versions)); versions++)
-            continue;
-        if (*versions == '\0')
-            break;
-        for (p = versions; *versions != '\0' && !isspace((unsigned char)(*versions)); versions++)
-            continue;
-        if (*p == '!') {
-            mode = MODE_NE;
-            p++;
-        } else if (*p == '=') {
-            mode = MODE_EQ;
-            p++;
-        } else if (*p == '<' && p[1] == '=') {
-            mode = MODE_LE;
-            p += 2;
-        } else if (*p == '>' && p[1] == '=') {
-            mode = MODE_GE;
-            p += 2;
-        } else if (*p == '<') {
-            mode = MODE_LT;
-            p++;
-        } else if (*p == '>') {
-            mode = MODE_GT;
-            p++;
-        } else if (isdigit((unsigned char)*p)) {
-            mode = MODE_EQ;
-        } else {
-            TEST_info("Error matching FIPS version: mode %s\n", p);
-            return -1;
-        }
-        if (sscanf(p, " %d.%d.%d%n", &major, &minor, &patch, &n) != 3) {
-            TEST_info("Error matching FIPS version: version %s\n", p);
-            return -1;
-        }
-        versions = p + n;
-        switch (mode) {
-        case MODE_EQ:
-            r = fips_provider_version_eq(libctx, major, minor, patch);
-            break;
-        case MODE_NE:
-            r = fips_provider_version_ne(libctx, major, minor, patch);
-            break;
-        case MODE_LE:
-            r = fips_provider_version_le(libctx, major, minor, patch);
-            break;
-        case MODE_LT:
-            r = fips_provider_version_lt(libctx, major, minor, patch);
-            break;
-        case MODE_GT:
-            r = fips_provider_version_gt(libctx, major, minor, patch);
-            break;
-        case MODE_GE:
-            r = fips_provider_version_ge(libctx, major, minor, patch);
-            break;
-        }
-        if (r < 0) {
-            TEST_info("Error matching FIPS version: internal error\n");
-            return -1;
-        }
-        if (r == 0)
-            return 0;
+    if (ret < 0 || *versions != '\0') {
+        TEST_info("Error matching FIPS version near: %s", versions);
+        return -1;
     }
-    return 1;
+    if (!OSSL_PROVIDER_available(libctx, "fips"))
+        return 1;
+    return ret;
 }
