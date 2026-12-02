@@ -254,6 +254,13 @@ OpenSSL 4.2
 
    *Daiki Ueno and Clemens Lang*
 
+ * Added an advanced X25519 key parameter, `x25519-scalar-mode`, to control
+   private scalar preprocessing. The default remains RFC 7748 clamping; the
+   additional `legacy-ed25519-compat` and `raw-unclamped` modes are available
+   in the default provider for specialized interoperability workflows.
+
+   *John Claus*
+
 OpenSSL 4.1
 -----------
 
