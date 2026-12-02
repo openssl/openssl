@@ -1,0 +1,62 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+/*
+ * Per-variant signature newctx functions and dispatch tables, one set for
+ * each variant declared in providers/common/der/rfc10073_composite.asn1.
+ *
+ * Included at the end of rfc10073_composite_sig.c. newctx receives no
+ * information about the variant, so each variant gets its own, which looks the
+ * variant up in the table and creates the context for it. Everything else in
+ * the dispatch table is shared.
+ */
+
+/* clang-format off */
+{-
+    $OUT = '';
+    foreach my $v (rfc10073_composite_variants::variants($config{sourcedir})) {
+        my ($id, $name) = ($v->{id}, $v->{name});
+        $OUT .= <<"EOF";
+static void *rfc10073_composite_${id}_newctx(void *provctx, const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        ossl_rfc10073_composite_variant_by_name("$name"));
+}
+
+const OSSL_DISPATCH ossl_${id}_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_${id}_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
+
+EOF
+    }
+-}
+/* clang-format on */

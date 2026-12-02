@@ -94,6 +94,9 @@ DEPEND[]=include/openssl/asn1.h \
          providers/implementations/encode_decode/decode_spki2typespki.inc \
          providers/implementations/encode_decode/encode_key2any.inc \
          providers/implementations/encode_decode/encode_key2ms.inc \
+         providers/implementations/encode_decode/rfc10073_composite_decoders.inc \
+         providers/implementations/encode_decode/rfc10073_composite_encoders.inc \
+         providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc \
          providers/implementations/kdfs/argon2.inc \
          providers/implementations/kdfs/hkdf.inc \
          providers/implementations/kdfs/hmacdrbg_kdf.inc \
@@ -124,6 +127,7 @@ DEPEND[]=include/openssl/asn1.h \
          providers/implementations/keymgmt/lms_kmgmt.inc \
          providers/implementations/keymgmt/mac_legacy_kmgmt.inc \
          providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc \
+         providers/implementations/keymgmt/rfc10073_composite_kmgmt_variants.inc \
          providers/implementations/keymgmt/ml_dsa_kmgmt.inc \
          providers/implementations/keymgmt/ml_kem_kmgmt.inc \
          providers/implementations/keymgmt/mlx_kmgmt.inc \
@@ -136,6 +140,7 @@ DEPEND[]=include/openssl/asn1.h \
          providers/implementations/signature/mac_legacy_sig.inc \
          providers/implementations/signature/ml_dsa_sig.inc \
          providers/implementations/signature/rfc10073_composite_sig.inc \
+         providers/implementations/signature/rfc10073_composite_sig_variants.inc \
          providers/implementations/signature/rsa_sig.inc \
          providers/implementations/signature/slh_dsa_sig.inc \
          providers/implementations/signature/sm2_sig.inc \
@@ -365,6 +370,17 @@ GENERATE[providers/implementations/encode_decode/encode_key2any.inc]=\
     providers/implementations/encode_decode/encode_key2any.inc.in
 GENERATE[providers/implementations/encode_decode/encode_key2ms.inc]=\
     providers/implementations/encode_decode/encode_key2ms.inc.in
+GENERATE[providers/implementations/encode_decode/rfc10073_composite_decoders.inc]=\
+    providers/implementations/encode_decode/rfc10073_composite_decoders.inc.in
+GENERATE[providers/implementations/encode_decode/rfc10073_composite_encoders.inc]=\
+    providers/implementations/encode_decode/rfc10073_composite_encoders.inc.in
+GENERATE[providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc]=\
+    providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc.in
+DEPEND[providers/implementations/encode_decode/rfc10073_composite_decoders.inc \
+       providers/implementations/encode_decode/rfc10073_composite_encoders.inc \
+       providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc]=\
+    providers/common/der/rfc10073_composite_variants.pm \
+    providers/common/der/rfc10073_composite.asn1
 GENERATE[providers/implementations/kdfs/argon2.inc]=\
     providers/implementations/kdfs/argon2.inc.in
 GENERATE[providers/implementations/kdfs/hkdf.inc]=\
@@ -425,6 +441,11 @@ GENERATE[providers/implementations/keymgmt/mac_legacy_kmgmt.inc]=\
     providers/implementations/keymgmt/mac_legacy_kmgmt.inc.in
 GENERATE[providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc]=\
     providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc.in
+GENERATE[providers/implementations/keymgmt/rfc10073_composite_kmgmt_variants.inc]=\
+    providers/implementations/keymgmt/rfc10073_composite_kmgmt_variants.inc.in
+DEPEND[providers/implementations/keymgmt/rfc10073_composite_kmgmt_variants.inc]=\
+    providers/common/der/rfc10073_composite_variants.pm \
+    providers/common/der/rfc10073_composite.asn1
 GENERATE[providers/implementations/keymgmt/ml_dsa_kmgmt.inc]=\
     providers/implementations/keymgmt/ml_dsa_kmgmt.inc.in
 GENERATE[providers/implementations/keymgmt/ml_kem_kmgmt.inc]=\
@@ -449,6 +470,11 @@ GENERATE[providers/implementations/signature/ml_dsa_sig.inc]=\
     providers/implementations/signature/ml_dsa_sig.inc.in
 GENERATE[providers/implementations/signature/rfc10073_composite_sig.inc]=\
     providers/implementations/signature/rfc10073_composite_sig.inc.in
+GENERATE[providers/implementations/signature/rfc10073_composite_sig_variants.inc]=\
+    providers/implementations/signature/rfc10073_composite_sig_variants.inc.in
+DEPEND[providers/implementations/signature/rfc10073_composite_sig_variants.inc]=\
+    providers/common/der/rfc10073_composite_variants.pm \
+    providers/common/der/rfc10073_composite.asn1
 GENERATE[providers/implementations/signature/rsa_sig.inc]=\
     providers/implementations/signature/rsa_sig.inc.in
 GENERATE[providers/implementations/signature/slh_dsa_sig.inc]=\

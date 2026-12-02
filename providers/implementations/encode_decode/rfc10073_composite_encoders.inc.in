@@ -1,0 +1,38 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+/*
+ * The per-variant encoder #defines and MAKE_ENCODER rows, one set for each
+ * variant declared in providers/common/der/rfc10073_composite.asn1.
+ *
+ * Included in encode_key2any.c after the rfc10073_composite_* callbacks.
+ */
+
+/* clang-format off */
+{-
+    $OUT = '';
+    foreach my $v (rfc10073_composite_variants::variants($config{sourcedir})) {
+        my ($id, $nid, $ln) = ($v->{id}, $v->{nid}, $v->{ln});
+        $OUT .= <<"EOF";
+#define ${id}_evp_type $nid
+#define ${id}_pem_type $ln
+
+MAKE_ENCODER($id, rfc10073_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER($id, rfc10073_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER($id, rfc10073_composite, PrivateKeyInfo, der);
+MAKE_ENCODER($id, rfc10073_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER($id, rfc10073_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER($id, rfc10073_composite, SubjectPublicKeyInfo, pem);
+
+EOF
+    }
+-}
+/* clang-format on */

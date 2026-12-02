@@ -28,10 +28,59 @@
 /* clang-format on */
 
 /**
+ * @brief Type of the traditional (non-ML-DSA) component of a composite variant.
+ */
+typedef enum {
+    RFC10073_COMPOSITE_CLASSIC_RSA_PSS, /**< RSASSA-PSS */
+    RFC10073_COMPOSITE_CLASSIC_ECDSA /**< ECDSA */
+} RFC10073_COMPOSITE_CLASSIC_TYPE;
+
+/**
+ * @struct rfc10073_composite_variant_st
+ * @brief Everything that distinguishes one RFC 10073 composite variant.
+ *
+ * The keymgmt, signature and codec code look a variant up in the table in
+ * rfc10073_composite_codecs.c with ossl_rfc10073_composite_variant_by_name()
+ * or ossl_rfc10073_composite_variant_by_nid() and read what they need from it,
+ * so a new variant is described in one place.
+ */
+typedef struct rfc10073_composite_variant_st {
+    const char *name; /**< Algorithm name, matched case-insensitively */
+    int nid; /**< NID of the algorithm */
+    const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
+    size_t oid_sz; /**< Length in bytes of oid */
+    const char *label; /**< ASCII label for M' and the ML-DSA context per RFC 10073 section 6 */
+    int ml_dsa_evp_type; /**< EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87 */
+    RFC10073_COMPOSITE_CLASSIC_TYPE classic_type; /**< Traditional component type */
+    int classic_bits; /**< RSA modulus size in bits; 0 for EC */
+    const char *ec_curve; /**< EC group name; NULL for RSA */
+    const char *prehash_alg; /**< Hash for the composite PH(M) */
+    size_t prehash_len; /**< Output length in bytes of prehash_alg */
+    const char *classic_hash; /**< Hash for the traditional component signature (may differ
+                               * from prehash_alg per RFC 10073 section 6) */
+    int pss_salt_len; /**< RSA-PSS only, 0 otherwise; MGF1 uses classic_hash */
+} RFC10073_COMPOSITE_VARIANT;
+
+/**
+ * @brief Look up a composite variant by algorithm name.
+ * @param name the algorithm name, compared case-insensitively; may be NULL
+ * @returns the table entry, or NULL if name is NULL or unknown
+ */
+const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_name(const char *name);
+
+/**
+ * @brief Look up a composite variant by NID.
+ * @param nid the NID of the algorithm
+ * @returns the table entry, or NULL if no variant has this NID
+ */
+const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_nid(int nid);
+
+/**
  * @struct rfc10073_composite_key_st
  * @brief An RFC 10073 composite key: an ML-DSA key paired with a classical key.
  */
 typedef struct rfc10073_composite_key_st {
+    const RFC10073_COMPOSITE_VARIANT *variant; /**< The variant this key belongs to */
     ML_DSA_KEY *ml_dsa_key; /**< The ML-DSA component */
     EVP_PKEY *classic_key; /**< The RSA or EC component */
     char *propq; /**< Property query for the classical component's fetches, NULL if unset */
@@ -44,9 +93,7 @@ typedef struct rfc10073_composite_key_st {
 typedef struct prov_rfc10073_composite_ctx_st {
     OSSL_LIB_CTX *libctx; /**< Library context used for algorithm fetches */
     char *propq; /**< Property query used for algorithm fetches, NULL if unset */
-    const char *alg; /**< Name of the composite algorithm */
-    const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
-    size_t oid_sz; /**< Length in bytes of oid */
+    const RFC10073_COMPOSITE_VARIANT *variant; /**< The variant being signed or verified */
     uint8_t context_string[255]; /**< Caller-supplied context string (ML_DSA_MAX_CONTEXT_STRING_LEN) */
     size_t context_string_len; /**< Length in bytes of context_string */
     /**
@@ -57,8 +104,6 @@ typedef struct prov_rfc10073_composite_ctx_st {
      */
     uint8_t test_entropy[ML_DSA_ENTROPY_LEN];
     size_t test_entropy_len; /**< Length in bytes of test_entropy, 0 if unset */
-    const char *prehash_alg; /**< Hash algorithm used for PH(M) */
-    size_t prehash_len; /**< Output length in bytes of PH(M) */
 
     EVP_PKEY_CTX *classic_ctx; /**< Context for the classical component; currently unused */
 
@@ -72,17 +117,16 @@ typedef struct prov_rfc10073_composite_ctx_st {
 } PROV_RFC10073_COMPOSITE_CTX;
 
 /**
- * @brief Allocate an empty ML-DSA composite key of the given ML-DSA variant.
+ * @brief Allocate an empty composite key of the given variant.
  * The classical component is not set; the caller fills it in.
  * @param ctx the provider context, used for the library context
  * @param propq the property query string for algorithm fetches, may be NULL
- * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87, selecting
- * the ML-DSA variant
+ * @param variant the composite variant of the key
  * @returns a newly allocated key, or NULL on failure or when the provider is
  * not running
  */
 RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const char *propq,
-    int ml_dsa_evp_type);
+    const RFC10073_COMPOSITE_VARIANT *variant);
 
 /**
  * @brief Free an ML-DSA composite key and both of its components.

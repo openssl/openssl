@@ -114,6 +114,9 @@ providers/implementations/encode_decode/decode_pvk2key.inc
 providers/implementations/encode_decode/decode_spki2typespki.inc
 providers/implementations/encode_decode/encode_key2any.inc
 providers/implementations/encode_decode/encode_key2ms.inc
+providers/implementations/encode_decode/rfc10073_composite_decoders.inc
+providers/implementations/encode_decode/rfc10073_composite_encoders.inc
+providers/implementations/encode_decode/rfc10073_composite_text_encoders.inc
 providers/implementations/kdfs/argon2.inc
 providers/implementations/kdfs/hkdf.inc
 providers/implementations/kdfs/hmacdrbg_kdf.inc
@@ -150,8 +153,10 @@ providers/implementations/keymgmt/ml_kem_kmgmt.inc
 providers/implementations/keymgmt/mlx_kmgmt.inc
 providers/implementations/keymgmt/slh_dsa_kmgmt.inc
 providers/implementations/keymgmt/rfc10073_composite_kmgmt.inc
+providers/implementations/keymgmt/rfc10073_composite_kmgmt_variants.inc
 providers/implementations/keymgmt/template_kmgmt.inc
 providers/implementations/signature/rfc10073_composite_sig.inc
+providers/implementations/signature/rfc10073_composite_sig_variants.inc
 providers/implementations/signature/eddsa_sig.inc
 providers/implementations/signature/lms_signature.inc
 providers/implementations/signature/mac_legacy_sig.inc

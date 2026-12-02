@@ -20,12 +20,72 @@
 #include <openssl/bn.h>
 #include <openssl/proverr.h>
 #include "crypto/ml_dsa.h"
+#include "internal/nelem.h"
 #include "prov/rfc10073_composite_codecs.h"
 #include "prov/ml_dsa_codecs.h"
 #include "prov/provider_ctx.h"
 
 #if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
 
+/*
+ * The RFC 10073 composite variants. This table is the one place that describes
+ * a variant: the keymgmt, signature and codec code look the entry up by name
+ * or NID and read what they need from it.
+ *
+ * prehash_alg is the hash used for the composite PH(M) step. classic_hash is
+ * the hash used by the traditional component signature, which may differ from
+ * prehash_alg per RFC 10073 section 6.
+ */
+static const RFC10073_COMPOSITE_VARIANT rfc10073_composite_variants[] = {
+    { "ML-DSA-44-RSA2048-PSS-SHA256", NID_ML_DSA_44_RSA2048_PSS_SHA256,
+        ossl_der_oid_id_mldsa44_rsa2048_pss_sha256,
+        DER_OID_SZ_id_mldsa44_rsa2048_pss_sha256,
+        "COMPSIG-MLDSA44-RSA2048-PSS-SHA256", EVP_PKEY_ML_DSA_44,
+        RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 2048, NULL,
+        "SHA-256", 32, "SHA-256", 32 },
+    { "ML-DSA-44-ECDSA-P256-SHA256", NID_ML_DSA_44_ECDSA_P256_SHA256,
+        ossl_der_oid_id_mldsa44_ecdsa_p256_sha256,
+        DER_OID_SZ_id_mldsa44_ecdsa_p256_sha256,
+        "COMPSIG-MLDSA44-ECDSA-P256-SHA256", EVP_PKEY_ML_DSA_44,
+        RFC10073_COMPOSITE_CLASSIC_ECDSA, 0, "P-256",
+        "SHA-256", 32, "SHA-256", 0 },
+    { "ML-DSA-87-ECDSA-P384-SHA512", NID_ML_DSA_87_ECDSA_P384_SHA512,
+        ossl_der_oid_id_mldsa87_ecdsa_p384_sha512,
+        DER_OID_SZ_id_mldsa87_ecdsa_p384_sha512,
+        "COMPSIG-MLDSA87-ECDSA-P384-SHA512", EVP_PKEY_ML_DSA_87,
+        RFC10073_COMPOSITE_CLASSIC_ECDSA, 0, "P-384",
+        "SHA-512", 64, "SHA-384", 0 }, /* ecdsa-with-SHA384 */
+    { "ML-DSA-87-RSA4096-PSS-SHA512", NID_ML_DSA_87_RSA4096_PSS_SHA512,
+        ossl_der_oid_id_mldsa87_rsa4096_pss_sha512,
+        DER_OID_SZ_id_mldsa87_rsa4096_pss_sha512,
+        "COMPSIG-MLDSA87-RSA4096-PSS-SHA512", EVP_PKEY_ML_DSA_87,
+        RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 4096, NULL,
+        "SHA-512", 64, "SHA-384", 48 },
+};
+
+const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_name(const char *name)
+{
+    size_t i;
+
+    if (name == NULL)
+        return NULL;
+    for (i = 0; i < OSSL_NELEM(rfc10073_composite_variants); i++) {
+        if (OPENSSL_strcasecmp(name, rfc10073_composite_variants[i].name) == 0)
+            return &rfc10073_composite_variants[i];
+    }
+    return NULL;
+}
+
+const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_nid(int nid)
+{
+    size_t i;
+
+    for (i = 0; i < OSSL_NELEM(rfc10073_composite_variants); i++) {
+        if (rfc10073_composite_variants[i].nid == nid)
+            return &rfc10073_composite_variants[i];
+    }
+    return NULL;
+}
 /**
  * @brief Encode the classic sub-key public component to its raw wire format
  * (RFC 10073):
@@ -317,26 +377,24 @@ static int rfc10073_composite_ec_curve_matches(const char *grp, const char *ec_c
  * RSA keys are checked for modulus size, EC keys for curve; other
  * algorithms are not checked.
  * @param pkey the decoded classic key
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected key size in bits, checked for RSA only
- * @param ec_curve the expected curve name, used for EC only
+ * @param variant the composite variant the key must match
  * @returns 1 if the parameters match, 0 otherwise
  */
 static int rfc10073_composite_codecs_check_classic_params(EVP_PKEY *pkey,
-    const char *classic_alg, int classic_bits, const char *ec_curve)
+    const RFC10073_COMPOSITE_VARIANT *variant)
 {
-    if (strcmp(classic_alg, "RSA") == 0) {
-        if (EVP_PKEY_get_bits(pkey) != classic_bits) {
+    if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_RSA_PSS) {
+        if (EVP_PKEY_get_bits(pkey) != variant->classic_bits) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
             return 0;
         }
-    } else if (strcmp(classic_alg, "EC") == 0) {
+    } else if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_ECDSA) {
         char grp[80];
         size_t grplen = 0;
 
         if (!EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME,
                 grp, sizeof(grp), &grplen)
-            || !rfc10073_composite_ec_curve_matches(grp, ec_curve)) {
+            || !rfc10073_composite_ec_curve_matches(grp, variant->ec_curve)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_CURVE);
             return 0;
         }
@@ -555,23 +613,18 @@ static int rfc10073_composite_codecs_is_canonical(const EVP_PKEY *pkey,
  *
  * Used by ossl_rfc10073_composite_d2i_pubkey() and ossl_rfc10073_composite_d2i_prvkey().
  * RSA is RSAPublicKey DER (PKCS#1); EC is an uncompressed X9.62 point on
- * the curve ec_curve. The decoded key must satisfy
+ * the curve of the variant. The decoded key must satisfy
  * rfc10073_composite_codecs_check_classic_params().
  * @param libctx the library context
  * @param propq the property query for fetches, may be NULL
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected key size in bits, checked for RSA only
- * @param ec_curve the expected curve name, used for EC only
+ * @param variant the composite variant the key belongs to
  * @param buf the encoded public key
  * @param buf_len the number of bytes at buf
- * @returns a newly allocated key, or NULL on failure or unsupported
- * classic_alg
+ * @returns a newly allocated key, or NULL on failure
  */
 static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libctx,
     const char *propq,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     const unsigned char *buf,
     size_t buf_len)
 {
@@ -582,7 +635,7 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
     OSSL_PARAM params[3];
     EVP_PKEY_CTX *pctx;
 
-    if (strcmp(classic_alg, "RSA") == 0) {
+    if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_RSA_PSS) {
         dctx = OSSL_DECODER_CTX_new_for_pkey(
             &pkey, "DER", "type-specific", "RSA",
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY, libctx, propq);
@@ -593,9 +646,9 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
             pkey = NULL;
         }
         OSSL_DECODER_CTX_free(dctx);
-    } else if (strcmp(classic_alg, "EC") == 0) {
+    } else if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_ECDSA) {
         params[0] = OSSL_PARAM_construct_utf8_string(
-            OSSL_PKEY_PARAM_GROUP_NAME, (char *)ec_curve, 0);
+            OSSL_PKEY_PARAM_GROUP_NAME, (char *)variant->ec_curve, 0);
         params[1] = OSSL_PARAM_construct_octet_string(
             OSSL_PKEY_PARAM_PUB_KEY, (void *)buf, buf_len);
         params[2] = OSSL_PARAM_construct_end();
@@ -610,8 +663,7 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
         EVP_PKEY_CTX_free(pctx);
     }
     if (pkey != NULL
-        && (!rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
-                classic_bits, ec_curve)
+        && (!rfc10073_composite_codecs_check_classic_params(pkey, variant)
             || !rfc10073_composite_codecs_is_canonical(pkey, propq, 0, buf, buf_len))) {
         EVP_PKEY_free(pkey);
         pkey = NULL;
@@ -627,19 +679,14 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libc
  * decoded key must satisfy rfc10073_composite_codecs_check_classic_params().
  * @param libctx the library context
  * @param propq the property query for fetches, may be NULL
- * @param classic_alg the classical algorithm: "RSA" or "EC"
- * @param classic_bits the expected key size in bits, checked for RSA only
- * @param ec_curve the expected curve name, used for EC only
+ * @param variant the composite variant the key belongs to
  * @param buf the encoded private key
  * @param buf_len the number of bytes at buf
- * @returns a newly allocated key, or NULL on failure or unsupported
- * classic_alg
+ * @returns a newly allocated key, or NULL on failure
  */
 static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *libctx,
     const char *propq,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     const unsigned char *buf,
     size_t buf_len)
 {
@@ -648,7 +695,7 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
     size_t ptrlen = buf_len;
     OSSL_DECODER_CTX *dctx;
 
-    if (strcmp(classic_alg, "RSA") == 0) {
+    if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_RSA_PSS) {
         dctx = OSSL_DECODER_CTX_new_for_pkey(
             &pkey, "DER", "type-specific", "RSA",
             OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, propq);
@@ -659,7 +706,7 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
             pkey = NULL;
         }
         OSSL_DECODER_CTX_free(dctx);
-    } else if (strcmp(classic_alg, "EC") == 0) {
+    } else if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_ECDSA) {
         /*
          * The stock decoder derives a missing public key through the default
          * library context, which fails when only libctx has providers
@@ -678,12 +725,11 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
         if (pkey == NULL) {
             ERR_clear_error();
             pkey = rfc10073_composite_ec_priv_from_der(libctx, propq,
-                ec_curve, buf, buf_len);
+                variant->ec_curve, buf, buf_len);
         }
     }
     if (pkey != NULL
-        && (!rfc10073_composite_codecs_check_classic_params(pkey, classic_alg,
-                classic_bits, ec_curve)
+        && (!rfc10073_composite_codecs_check_classic_params(pkey, variant)
             || !rfc10073_composite_codecs_is_canonical(pkey, propq, 1, buf, buf_len))) {
         EVP_PKEY_free(pkey);
         pkey = NULL;
@@ -692,15 +738,16 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
 }
 
 EVP_PKEY *ossl_rfc10073_composite_classic_decode(OSSL_LIB_CTX *libctx,
-    const char *propq, const char *classic_alg, int classic_bits,
-    const char *ec_curve, int include_priv,
-    const unsigned char *buf, size_t buf_len)
+    const char *propq, const RFC10073_COMPOSITE_VARIANT *variant,
+    int include_priv, const unsigned char *buf, size_t buf_len)
 {
+    if (variant == NULL)
+        return NULL;
     if (include_priv)
         return rfc10073_composite_codecs_decode_classic_priv(libctx, propq,
-            classic_alg, classic_bits, ec_curve, buf, buf_len);
+            variant, buf, buf_len);
     return rfc10073_composite_codecs_decode_classic_pub(libctx, propq,
-        classic_alg, classic_bits, ec_curve, buf, buf_len);
+        variant, buf, buf_len);
 }
 
 int ossl_rfc10073_composite_classic_encode(const EVP_PKEY *pkey,
@@ -714,10 +761,7 @@ int ossl_rfc10073_composite_classic_encode(const EVP_PKEY *pkey,
 
 RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *pk,
     int pk_len,
-    int ml_dsa_evp_type,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     PROV_CTX *provctx,
     const char *propq)
 {
@@ -726,10 +770,10 @@ RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *
     RFC10073_COMPOSITE_KEY *key;
     size_t ml_dsa_len;
 
-    if (pk == NULL || pk_len <= 0 || classic_alg == NULL)
+    if (pk == NULL || pk_len <= 0 || variant == NULL)
         return NULL;
 
-    key = ossl_prov_rfc10073_composite_new(provctx, propq, ml_dsa_evp_type);
+    key = ossl_prov_rfc10073_composite_new(provctx, propq, variant);
     if (key == NULL)
         return NULL;
 
@@ -747,7 +791,7 @@ RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_pubkey(const unsigned char *
     }
 
     key->classic_key = rfc10073_composite_codecs_decode_classic_pub(
-        libctx, propq, classic_alg, classic_bits, ec_curve,
+        libctx, propq, variant,
         pk + ml_dsa_len, (size_t)pk_len - ml_dsa_len);
     if (key->classic_key == NULL)
         goto err;
@@ -761,20 +805,17 @@ err:
 
 RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned char *priv,
     int priv_len,
-    int ml_dsa_evp_type,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
+    const RFC10073_COMPOSITE_VARIANT *variant,
     PROV_CTX *provctx,
     const char *propq)
 {
     OSSL_LIB_CTX *libctx = PROV_LIBCTX_OF(provctx);
     RFC10073_COMPOSITE_KEY *key;
 
-    if (priv == NULL || priv_len <= ML_DSA_SEED_BYTES || classic_alg == NULL)
+    if (priv == NULL || priv_len <= ML_DSA_SEED_BYTES || variant == NULL)
         return NULL;
 
-    key = ossl_prov_rfc10073_composite_new(provctx, propq, ml_dsa_evp_type);
+    key = ossl_prov_rfc10073_composite_new(provctx, propq, variant);
     if (key == NULL)
         return NULL;
 
@@ -790,7 +831,7 @@ RFC10073_COMPOSITE_KEY *ossl_rfc10073_composite_d2i_prvkey(const unsigned char *
     }
 
     key->classic_key = rfc10073_composite_codecs_decode_classic_priv(
-        libctx, propq, classic_alg, classic_bits, ec_curve,
+        libctx, propq, variant,
         priv + ML_DSA_SEED_BYTES,
         (size_t)priv_len - ML_DSA_SEED_BYTES);
     if (key->classic_key == NULL)
