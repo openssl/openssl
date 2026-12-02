@@ -608,7 +608,7 @@ int ossl_x509_mtc_leaf_checks(X509_STORE_CTX *ctx);
  * CA identifiers in the TLS trust_anchors extension
  * (https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/); a
  * Merkle Tree Certificate CA ID serves as the trust anchor ID (section 8.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  *
  * The caller must not mutate the store concurrently, matching the other get0
  * store accessors: the trusted-CA set is expected to be configured before the

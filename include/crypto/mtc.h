@@ -12,7 +12,7 @@
  * application use.
  *
  * This implements the Merkle-tree subtree operations from section 4 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/:
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/:
  * the definition of a subtree, the verification of subtree inclusion proofs
  * (section 4.3), and the verification of subtree consistency proofs
  * (section 4.4).  For the whole-tree case these degenerate to the inclusion
@@ -62,7 +62,7 @@ int ossl_mtc_reloid_from_text(const char *text, size_t len, uint8_t **out,
  * [start, end).
  *
  * This corresponds to a "subtree" as defined in section 4.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  * A subtree is valid only when start <= end and its left edge is suitably
  * aligned; see ossl_mtc_subtree_is_valid().
  */
@@ -146,7 +146,7 @@ int ossl_mtc_subtree_contains_subtree(OSSL_MTC_SUBTREE outer,
 
 /**
  * @brief Cover an arbitrary interval with two subtrees, per section 4.5
- * of https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * of https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  *
  * Given any half-open interval [start, end) with start <= end, this writes
  * two valid subtrees that efficiently cover it.  They are adjacent
@@ -189,7 +189,7 @@ int ossl_mtc_hash_node(const EVP_MD *md, const uint8_t *left,
 
 /**
  * @brief Verify a subtree consistency proof, per section 4.4.3 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  *
  * Given a Merkle tree over n leaves with root hash root_hash, a subtree with
  * hash node_hash, and a consistency proof, this checks that the subtree is
@@ -208,7 +208,7 @@ int ossl_mtc_hash_node(const EVP_MD *md, const uint8_t *left,
  * @param node_hash the hash of subtree
  * @param root_hash the trusted root hash of the full tree
  * @returns 1 if the proof verifies, 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_verify_subtree_consistency_proof(
     const EVP_MD *md, uint64_t n, OSSL_MTC_SUBTREE subtree,
@@ -217,7 +217,7 @@ int ossl_mtc_verify_subtree_consistency_proof(
 
 /**
  * @brief Evaluate a subtree inclusion proof, per section 4.3.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  *
  * Given the hash of the leaf at index and an inclusion proof, this
  * recomputes the hash of subtree, which the caller must compare against the
@@ -233,7 +233,7 @@ int ossl_mtc_verify_subtree_consistency_proof(
  * @param out_root_hash buffer receiving the computed subtree hash
  * @returns 1 if the proof was well-formed (out_root_hash is then set),
  * 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_eval_subtree_inclusion_proof(
     const EVP_MD *md, const uint8_t *inclusion_proof, size_t proof_len,

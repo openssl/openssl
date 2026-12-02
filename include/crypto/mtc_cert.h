@@ -9,7 +9,7 @@
 
 /*-
  * Internal parsing of the Merkle Tree Certificate (MTC) MTCProof from section 6
- * of https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * of https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  * Not for application use.
  *
  * An MTC certificate is an ordinary X.509 certificate whose signatureAlgorithm
@@ -18,7 +18,7 @@
  * OpenSSL machinery; this module decodes the MTCProof blob.
  *
  * Only the wire formats from
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  * are handled.
  *
  * These are internal interfaces: callers pass valid, non-NULL pointers and the
@@ -61,7 +61,7 @@ typedef struct ossl_mtc_proof_st {
     uint64_t end; /**< subtree end (uint48 on wire) */
     const uint8_t *inclusion_proof; /**< opaque inclusion_proof<> */
     size_t inclusion_proof_len;
-    const uint8_t *signatures; /**< raw SubtreeSignature<> list body */
+    const uint8_t *signatures; /**< raw Cosignature<> list body */
     size_t signatures_len;
 } OSSL_MTC_PROOF;
 
@@ -81,7 +81,7 @@ typedef struct ossl_mtc_proof_st {
  * @param proof structure populated with spans into in on success, untouched on
  * failure
  * @returns 1 on success, 0 on malformed input.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_proof_parse(const uint8_t *in, size_t in_len,
     OSSL_MTC_PROOF *proof);
@@ -102,7 +102,7 @@ int ossl_mtc_proof_parse(const uint8_t *in, size_t in_len,
  * @param max number of entries out can hold (ignored when out is NULL)
  * @param count set to the number of cosignatures present, untouched on failure
  * @returns 1 on success, 0 on malformed input or if the count exceeds max.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_proof_get_cosignatures(const OSSL_MTC_PROOF *proof,
     OSSL_MTC_COSIGNATURE *out, size_t max,

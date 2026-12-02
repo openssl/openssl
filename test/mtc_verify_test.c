@@ -9,7 +9,7 @@
 
 /*-
  * Verify Merkle Tree Certificates end to end (section 7.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/)
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/)
  * against the test certificates in test/mtc (see its README.md).  The CA
  * parameters below are those the certificates were generated with: CA ID
  * 32473.1, log 1, a 10-entry tree, and an ML-DSA-44 CA cosigner keyed from the

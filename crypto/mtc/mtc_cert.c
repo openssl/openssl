@@ -9,7 +9,7 @@
 
 /*-
  * Parsing of Merkle Tree Certificate wire structures from section 6 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  * See include/crypto/mtc_cert.h.
  *
  * The MTCProof is a TLS-presentation-language structure, decoded here with
@@ -35,8 +35,8 @@ int ossl_mtc_proof_parse(const uint8_t *in, size_t in_len,
      *   MTCLogEntryExtension extensions<0..2^16-1>;
      *   uint48 start;
      *   uint48 end;
-     *   HashValue inclusion_proof<0..2^16-1>;
-     *   SubtreeSignature signatures<0..2^24-1>;
+     *   opaque inclusion_proof<0..2^16-1>;
+     *   Cosignature signatures<0..2^24-1>;
      */
     if (!PACKET_buf_init(&pkt, in, in_len)
         || !PACKET_get_length_prefixed_2(&pkt, &extensions)
@@ -86,7 +86,7 @@ int ossl_mtc_proof_get_cosignatures(const OSSL_MTC_PROOF *proof,
         PACKET cosigner_id, signature;
 
         /*
-         * SubtreeSignature (section 6.2):
+         * Cosignature (section 6.2):
          *   TrustAnchorID cosigner_id;      (opaque<1..2^8-1>)
          *   opaque signature<0..2^16-1>;
          */

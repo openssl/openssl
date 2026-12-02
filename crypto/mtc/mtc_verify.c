@@ -9,7 +9,7 @@
 
 /*-
  * Verification of a Merkle Tree Certificate proof, per section 7.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  */
 
 #include <stdio.h>
@@ -31,12 +31,12 @@
 #include <crypto/mtc_cosigner.h>
 #include <crypto/mtc_verify.h>
 
-/* Experimental id-alg-mtcProof (6.2): 1.3.6.1.4.1.44363.47.0. */
+/* Experimental id-alg-mtcProof: 1.3.6.1.4.1.44363.47.0. */
 static const uint8_t mtc_proof_alg_oid[] = {
     0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x00
 };
 
-/* Experimental trustAnchorID issuer attribute (5.1): 1.3.6.1.4.1.44363.47.3. */
+/* Experimental trustAnchorID issuer attribute: 1.3.6.1.4.1.44363.47.3. */
 static const uint8_t mtc_taid_attr_oid[] = {
     0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2f, 0x03
 };
@@ -399,7 +399,7 @@ static int mtc_serial_from_tbs(const uint8_t *tbs, size_t tbs_len, uint64_t *out
 }
 
 /**
- * @brief Build the CosignedMessage a cosigner signs (section 5.3.1).
+ * @brief Build the CosignedSubtree a cosigner signs (section 5.3.1).
  *
  * The message is label, cosigner_name, timestamp (0), log_origin, start, end,
  * subtree_hash.  cosigner_name is the trust-anchor prefix followed by the

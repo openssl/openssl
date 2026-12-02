@@ -10,10 +10,11 @@
 /*
  * Build trusted Merkle Tree Certificate CAs from the certificates that
  * represent them (section 5.5 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
- * The experimental OIDs are used: the CA ID is a RELATIVE-OID subject
- * attribute (1.3.6.1.4.1.44363.47.3) and the parameters are carried in the
- * id-pe-mtcCertificationAuthority-SHA256 extension (1.3.6.1.4.1.44363.47.4).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
+ * The CA ID is the RELATIVE-OID value of an id-rdna-trustAnchorID subject
+ * attribute and the parameters are carried in the
+ * id-pe-mtcCertificationAuthority-SHA256 extension.  The experimental OIDs for
+ * both are also accepted.
  * The PEM reader is shared with the cosigner certificate parser
  * (mtc_cosigner.c), which reads the same subject attribute from a certificate
  * without the extension.

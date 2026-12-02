@@ -142,7 +142,7 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
      * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/) as
      * a RequestedTrustAnchorList, so the peer can select a matching
      * certificate.  A trust anchor ID is a CA ID (section 8.1 of
-     * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+     * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
      *
      * The list advertised is, in order of precedence: the list configured on
      * this connection with SSL_set1_requested_trust_anchors(), else the list
@@ -573,7 +573,7 @@ static const EXTENSION_DEFINITION ext_defs[] = {
          * TLS 1.3.  We only construct it in the ClientHello, where
          * it carries the identifiers of the configured Merkle Tree Certificate
          * CAs (a trust anchor ID is a CA ID; section 8.1 of
-         * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+         * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
          * A server that has any trust anchor to offer replies with a non-empty
          * list in EncryptedExtensions, which we keep for the application, and
          * marks a certificate it selected for the request with an empty
