@@ -23,7 +23,7 @@
  * Decorate a PEM certificate chain with a CERTIFICATE PROPERTIES block so that
  * an authenticating party can select it by the trust anchor its peer requests
  * (section 7 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).  The
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).  The
  * block encodes a CertificatePropertyList carrying a trust_anchor_id, optional
  * trust_anchor_groups, and an optional trust_anchor_negotiation marker.
  */
@@ -112,7 +112,7 @@ static int buf_close(BUF_MEM *buf, size_t prefix_len, size_t at)
 /*
  * Encode a trust anchor ID pattern from its text representation, dot-separated
  * components each "n", "{min-max}" or "{min-}" (section 5.3.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).
  */
 static int add_pattern(BUF_MEM *buf, const char *text)
 {

@@ -27,7 +27,7 @@ anchor in the B<trust_anchors> extension (see
 L<https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids/>).
 
 The input must not already contain a B<CERTIFICATE PROPERTIES> block, and,
-as section 7.4 of the draft requires, must omit the trust anchor itself. The
+as section 7.3 of the draft requires, must omit the trust anchor itself. The
 certificates are copied through unchanged; only the properties block is added.
 
 =head1 OPTIONS

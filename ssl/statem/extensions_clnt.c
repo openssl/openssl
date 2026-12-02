@@ -3105,7 +3105,7 @@ EXT_RETURN tls_construct_ctos_grease2(SSL_CONNECTION *s, WPACKET *pkt,
 
 /*
  * The trust_anchors extension as a client receives it, in two forms (see
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).  In
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).  In
  * EncryptedExtensions it is the AvailableTrustAnchorList: the trust anchors
  * the server has a certification path for, in its preference order, kept for
  * the application, which may use it to try again with one the server has.

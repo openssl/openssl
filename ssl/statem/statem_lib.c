@@ -1452,7 +1452,7 @@ unsigned long ssl3_output_cert_chain(SSL_CONNECTION *s, WPACKET *pkt,
  * to be the complete, correctly ordered path for that trust anchor with no
  * extraneous certificates, and an empty trust_anchors extension in the first
  * CertificateEntry acknowledges the match; see
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
  * TLS 1.3 only.
  */
 unsigned long ssl3_output_cred_chain(SSL_CONNECTION *s, WPACKET *pkt,
