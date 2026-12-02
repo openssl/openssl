@@ -324,6 +324,15 @@ static int proof_verify_cb(int ok, X509_STORE_CTX *ctx)
 }
 
 /*
+ * The X.509 verification flags that request a check an X.509-based proof
+ * verification does not perform: OCSP, CRLs beyond the complete CRL of the
+ * issuer, certificate policy processing, and the Suite B checks.
+ */
+#define PROOF_X509_FLAGS_UNSUPPORTED                                 \
+    (X509_V_FLAG_OCSP_RESP_CHECK | X509_V_FLAG_OCSP_RESP_CHECK_ALL   \
+        | X509_V_FLAG_EXTENDED_CRL_SUPPORT | X509_V_FLAG_POLICY_MASK \
+        | X509_V_FLAG_SUITEB_128_LOS)
+/*
  * Verify an MTC proof: the section 7.2 proof plus the X.509 leaf checks,
  * against a transient X509_STORE_CTX carrying the trust store and parameters.
  * The outcome is recorded on output, which must be of the MTC form.
@@ -335,6 +344,7 @@ static int proof_verify_mtc(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
     const char *propq = trust != NULL ? trust->propq : NULL;
     X509_STORE *store = trust != NULL ? trust->store : NULL;
     X509_STORE_CTX *ctx = NULL;
+    unsigned long v_flags;
     int ret = 0;
 
     if ((ctx = X509_STORE_CTX_new_ex(libctx, propq)) == NULL) {
@@ -350,6 +360,11 @@ static int proof_verify_mtc(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
         && !X509_VERIFY_PARAM_set1(X509_STORE_CTX_get0_param(ctx),
             params->x509_param))
         goto err;
+    v_flags = X509_VERIFY_PARAM_get_flags(X509_STORE_CTX_get0_param(ctx));
+    if ((v_flags & PROOF_X509_FLAGS_UNSUPPORTED) != 0) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
+        goto err;
+    }
     X509_STORE_CTX_set_verify_cb(ctx, proof_verify_cb);
     ret = ossl_x509_verify_mtc(ctx,
         params != NULL ? params->mtc_cosigner_quorum : 0);
@@ -362,16 +377,6 @@ err:
     return ret;
 }
 
-/*
- * The X.509 verification flags that request a check an X.509-based proof
- * verification does not perform: OCSP, CRLs beyond the complete CRL of the
- * issuer, certificate policy processing, and the Suite B checks.
- */
-#define PROOF_X509_FLAGS_UNSUPPORTED                                 \
-    (X509_V_FLAG_OCSP_RESP_CHECK | X509_V_FLAG_OCSP_RESP_CHECK_ALL   \
-        | X509_V_FLAG_EXTENDED_CRL_SUPPORT | X509_V_FLAG_POLICY_MASK \
-        | X509_V_FLAG_SUITEB_128_LOS)
-
 int OSSL_PROOF_verify(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
     const OSSL_PROOF_PARAMS *params, OSSL_PROOF_OUTPUT **out_output)
 {
@@ -382,13 +387,6 @@ int OSSL_PROOF_verify(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
         *out_output = NULL;
     if (proof == NULL) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
-        return 0;
-    }
-    if (params != NULL && proof_type_is_x509(proof->type)
-        && (X509_VERIFY_PARAM_get_flags(params->x509_param)
-               & PROOF_X509_FLAGS_UNSUPPORTED)
-            != 0) {
-        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
     }
     if ((output = proof_output_new(proof->type)) == NULL)
