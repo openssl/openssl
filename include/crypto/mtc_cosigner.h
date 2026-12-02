@@ -10,7 +10,7 @@
 /*-
  * A Merkle Tree Certificate cosigner a relying party trusts (sections 5.3
  * and 7.3 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  * Not for application use.
  *
  * A cosigner is a (cosigner ID, public key) pair.  The CA cosigner (section
@@ -43,7 +43,7 @@
  * its storage: id is a copy and a reference is held on pkey.  Immutable once
  * created, so it needs no lock.
  *
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 struct ossl_mtc_cosigner_st {
     uint8_t *id; /**< cosigner ID: a TrustAnchorID, i.e. relative-OID bytes (5.3) */
@@ -63,7 +63,7 @@ struct ossl_mtc_cosigner_st {
  * @param id_len the length of id
  * @param pkey the cosigner public key
  * @returns the new cosigner, or NULL on error.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 OSSL_MTC_COSIGNER *ossl_mtc_cosigner_new(const uint8_t *id, size_t id_len,
     EVP_PKEY *pkey);
@@ -120,7 +120,7 @@ int ossl_mtc_cosigner_stack_add(STACK_OF(OSSL_MTC_COSIGNER) *cosigners,
  * @param id the cosigner ID to find
  * @param id_len the length of id
  * @returns the matching cosigner (borrowed), or NULL if none matches.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 OSSL_MTC_COSIGNER *ossl_mtc_cosigner_stack_lookup(
     const STACK_OF(OSSL_MTC_COSIGNER) *cosigners, const uint8_t *id,

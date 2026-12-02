@@ -18,7 +18,7 @@ X509_STORE_trust_mtc_cosigner
 
 X509_STORE_trust_mtc_ca() adds I<ca> to I<store> as a trusted Merkle Tree
 Certificate CA
-(L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>).
+(L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>).
 A Merkle Tree Certificate
 is accepted by L<OSSL_PROOF_verify(3)> if it is issued by one of the store's
 trusted MTC CAs; the store's MTC CAs are consulted through the X509_STORE of
@@ -52,7 +52,7 @@ L<OSSL_PROOF_PARAMS_set_mtc_cosigner_quorum(3)>, L<OSSL_PROOF_verify(3)>,
 L<X509_STORE_new(3)>
 
 The Merkle Tree Certificates draft:
-L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>
+L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>
 
 =head1 HISTORY
 

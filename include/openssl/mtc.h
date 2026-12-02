@@ -21,7 +21,7 @@ extern "C" {
 /*-
  * Provisional public API to configure a trusted Merkle Tree Certificate CA
  * (sections 5 and 7.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  */
 
 DEFINE_STACK_OF(OSSL_MTC_CA)

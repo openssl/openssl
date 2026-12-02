@@ -63,7 +63,7 @@ proof's form.
 
 OSSL_PROOF_new_mtc() creates an X.509-based proof from the Merkle Tree
 Certificate I<cert> (see
-L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>).
+L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>).
 It takes a reference on I<cert> and only reads it, so the caller may free
 I<cert> independently but must not modify it while the proof holds it.
 
@@ -183,7 +183,7 @@ I<output> and are freed with it; the caller must not free them.
 
 When I<proof> is a Merkle Tree Certificate, OSSL_PROOF_verify() performs the
 following steps in order, following section 7.2 of
-L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>.
+L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>.
 OSSL_PROOF_verify() fails at the first step that does not pass, and the returned
 B<OSSL_PROOF_OUTPUT> carries the X.509 error code named below (read out with
 OSSL_PROOF_OUTPUT_get_x509_error()), at depth 0, referring to the certificate.
@@ -390,7 +390,7 @@ L<X509_VERIFY_PARAM_set1_host(3)>, L<X509_check_certificate_times(3)>,
 L<X509_STORE_CTX_get_error(3)>, L<OSSL_LIB_CTX(3)>
 
 The Merkle Tree Certificates draft:
-L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/>
+L<https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/>
 
 =head1 HISTORY
 

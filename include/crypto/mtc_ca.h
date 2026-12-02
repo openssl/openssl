@@ -10,7 +10,7 @@
 /*-
  * A trusted Merkle Tree Certification Authority (MTC CA), as configured by a
  * relying party (section 7.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/).
  * Not for application use.
  *
  * This is the identity core of the CA configuration: the CA identifier, its
@@ -72,7 +72,7 @@ typedef struct ossl_mtc_serial_range_st {
  * OSSL_MTC_LOG this belongs to, so it is not stored here.  Owns its hash
  * storage.
  *
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 typedef struct ossl_mtc_trusted_subtree_st {
     uint64_t landmark; /**< active landmark this subtree covers (6.4.1) */
@@ -100,7 +100,7 @@ DEFINE_STACK_OF(OSSL_MTC_TRUSTED_SUBTREE)
  * has published.  A landmark update (section 6.4.3) replaces the window
  * wholesale.  Owns its subtrees.
  *
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 typedef struct ossl_mtc_log_st {
     uint64_t log_number; /**< the issuance log number (5.2) */
@@ -120,7 +120,7 @@ DEFINE_STACK_OF(OSSL_MTC_LOG)
  * configuration: callers reading the CA take a read lock and callers modifying
  * it take a write lock.  It is created with the CA and lives for its lifetime.
  *
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 struct ossl_mtc_ca_st {
     uint8_t *ca_id; /**< CA ID: a TrustAnchorID, i.e. relative-OID bytes (5.1) */
@@ -157,7 +157,7 @@ struct ossl_mtc_ca_st {
  * @param min_serial the CA's minimum allowed serial number (section 5.5)
  * @param cosigner_pkey the CA cosigner public key
  * @returns the new CA record, or NULL on error.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 OSSL_MTC_CA *ossl_mtc_ca_new(const uint8_t *ca_id, size_t ca_id_len,
     const EVP_MD *hash, uint64_t min_serial, EVP_PKEY *cosigner_pkey);
@@ -184,7 +184,7 @@ void ossl_mtc_ca_free(OSSL_MTC_CA *ca);
  * @param start the first revoked serial (inclusive)
  * @param end the first serial past the range (exclusive)
  * @returns 1 on success, 0 on error or if start >= end.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_add_revoked_range(OSSL_MTC_CA *ca, uint64_t start,
     uint64_t end);
@@ -199,7 +199,7 @@ int ossl_mtc_ca_add_revoked_range(OSSL_MTC_CA *ca, uint64_t start,
  * @param ca the CA
  * @param serial the serial number to test
  * @returns 1 if revoked, 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_serial_is_revoked(const OSSL_MTC_CA *ca, uint64_t serial);
 
@@ -212,7 +212,7 @@ int ossl_mtc_ca_serial_is_revoked(const OSSL_MTC_CA *ca, uint64_t serial);
  * @param ca the CA
  * @param max_serial the highest accepted serial number
  * @returns 1 on success, 0 on error.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_set_max_serial(OSSL_MTC_CA *ca, uint64_t max_serial);
 
@@ -254,7 +254,7 @@ int ossl_mtc_ca_load_landmarks(OSSL_MTC_CA *ca, uint64_t log_number, BIO *in,
  * @param hash, hash_len the subtree hash (copied in) and its length in bytes
  * @returns 1 on success, 0 if the subtree is not active, hash_len is wrong, a
  *          different hash is already recorded, or on allocation failure.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_add_subtree_hash(OSSL_MTC_CA *ca, uint64_t log_number,
     uint64_t start, uint64_t end, const uint8_t *hash, size_t hash_len);
@@ -276,7 +276,7 @@ int ossl_mtc_ca_add_subtree_hash(OSSL_MTC_CA *ca, uint64_t log_number,
  * @param found set to 1 if a subtree with those coordinates is active and has
  *        a hash, 0 otherwise
  * @returns 1 if such a subtree exists and its hash matches, 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_trusted_subtree_matches(const OSSL_MTC_CA *ca,
     uint64_t log_number, uint64_t start, uint64_t end, const uint8_t *hash,
@@ -300,7 +300,7 @@ int ossl_mtc_ca_trusted_subtree_matches(const OSSL_MTC_CA *ca,
  * @param ca the CA
  * @param pkt the packet the run of u8-length-prefixed IDs is appended to
  * @returns 1 on success, 0 on error.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_ca_put_advertised_ids(const OSSL_MTC_CA *ca, WPACKET *pkt);
 
@@ -336,7 +336,7 @@ EVP_PKEY *ossl_mtc_ca_cosigner_pkey(const OSSL_MTC_CA *ca);
  *
  * @param cert the certificate
  * @returns 1 if the extension is present, 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_cert_is_ca(const X509 *cert);
 
@@ -403,7 +403,7 @@ int ossl_mtc_ca_stack_add(STACK_OF(OSSL_MTC_CA) *cas, OSSL_MTC_CA *ca);
  * @param ca_id the CA identifier to find
  * @param ca_id_len the length of ca_id
  * @returns the matching CA (borrowed), or NULL if none matches.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 OSSL_MTC_CA *ossl_mtc_ca_stack_lookup(const STACK_OF(OSSL_MTC_CA) *cas,
     const uint8_t *ca_id, size_t ca_id_len);

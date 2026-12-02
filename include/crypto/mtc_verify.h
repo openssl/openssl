@@ -9,7 +9,7 @@
 
 /*-
  * Internal verification of a Merkle Tree Certificate proof, per section 7.2 of
- * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/.
+ * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/.
  */
 
 #if !defined(OSSL_CRYPTO_MTC_VERIFY_H)
@@ -99,7 +99,7 @@ typedef OSSL_MTC_COSIGNER *(*ossl_mtc_cosigner_lookup_fn)(const uint8_t *id,
  * @param proof_len the length of proof
  * @param error set to an X509_V_ERR_* value describing the outcome
  * @returns 1 if the proof is valid, 0 otherwise.
- * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
+ * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-09/
  */
 int ossl_mtc_verify(OSSL_LIB_CTX *libctx, const char *propq, OSSL_MTC_CA *ca,
     ossl_mtc_cosigner_lookup_fn lookup, void *lookup_arg, size_t quorum,
