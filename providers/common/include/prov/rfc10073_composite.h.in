@@ -16,8 +16,6 @@
 #include "crypto/ml_dsa.h"
 #include "prov/provider_ctx.h"
 
-#define RFC10073_COMPOSITE_PREFIX "436F6D706F73697465416C676F726974686D5369676E61747572657332303235"
-
 /* Well known OIDs precompiled */
 /* clang-format off */
 {-
@@ -104,8 +102,6 @@ typedef struct prov_rfc10073_composite_ctx_st {
      */
     uint8_t test_entropy[ML_DSA_ENTROPY_LEN];
     size_t test_entropy_len; /**< Length in bytes of test_entropy, 0 if unset */
-
-    EVP_PKEY_CTX *classic_ctx; /**< Context for the classical component; currently unused */
 
     RFC10073_COMPOSITE_KEY *key; /**< The key in use */
 
