@@ -196,6 +196,10 @@ L<EVP_KEYMGMT(3)>, L<EVP_PKEY(3)>, L<provider-keymgmt(7)>,
 L<EVP_KEYEXCH-X25519(7)>, L<EVP_KEYEXCH-X448(7)>,
 L<EVP_SIGNATURE-ED25519(7)>, L<EVP_SIGNATURE-ED448(7)>
 
+=head1 HISTORY
+
+The B<"x25519-scalar-mode"> parameter was added in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
 Copyright 2020-2026 The OpenSSL Project Authors. All Rights Reserved.
