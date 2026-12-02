@@ -114,21 +114,6 @@ L<EVP_PKEY_sign(3)> and L<EVP_PKEY_verify(3)> accept a pre-computed B<PH(M)>.
 
 =back
 
-The following parameter can be used when signing. It can be set by passing
-an B<OSSL_PARAM> array to L<EVP_PKEY_sign_message_init(3)>.
-
-=over 4
-
-=item "test-entropy" (B<OSSL_SIGNATURE_PARAM_TEST_ENTROPY>) <octet string>
-
-Used for testing to pass a fixed 32-byte per-message random value for the
-B<ML-DSA> component, in place of one drawn from a DRBG. If set, the size
-must be 32 bytes. This parameter is intended for producing deterministic
-test vectors only, and must not be used to sign real messages, since a
-reused or predictable value makes the resulting signatures reproducible.
-
-=back
-
 The following parameter can be used when verifying. It can be set by
 passing an B<OSSL_PARAM> array to L<EVP_PKEY_verify_message_init(3)>.
 
