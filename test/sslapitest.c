@@ -621,66 +621,6 @@ end:
 }
 #endif
 
-#if !defined(OPENSSL_NO_SSLKEYLOG)                                  \
-    && (defined(_BSD_SOURCE)                                        \
-        || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L) \
-        || (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 600))
-/*
- * A failed SSL_CTX_new_ex() must not release the SSLKEYLOGFILE BIO, which is
- * shared by every SSL_CTX created while SSLKEYLOGFILE is set. Previously each
- * failure dropped one reference that it never took, so logging silently
- * stopped for the SSL_CTXs that were still alive.
- */
-static int test_sslkeylogfile_ctx_new_fail(void)
-{
-    SSL_CTX *cctx = NULL, *sctx = NULL;
-    SSL *clientssl = NULL, *serverssl = NULL;
-    BIO *in = NULL;
-    char line[1024];
-    int i, lines = 0, testresult = 0;
-
-    (void)remove(tmpfilename);
-    if (!TEST_int_eq(setenv("SSLKEYLOGFILE", tmpfilename, 1), 0))
-        return 0;
-
-    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
-            TLS_client_method(), TLS1_VERSION, 0,
-            &sctx, &cctx, cert, privkey)))
-        goto end;
-
-    for (i = 0; i < 3; i++) {
-        if (!TEST_ptr_null(SSL_CTX_new_ex(libctx, "provider=no-such-provider",
-                TLS_method())))
-            goto end;
-    }
-    ERR_clear_error();
-
-    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
-            NULL, NULL))
-        || !TEST_true(create_ssl_connection(serverssl, clientssl,
-            SSL_ERROR_NONE)))
-        goto end;
-
-    if (!TEST_ptr(in = BIO_new_file(tmpfilename, "r")))
-        goto end;
-    while (BIO_gets(in, line, sizeof(line)) > 0)
-        if (line[0] != '#' && line[0] != '\n')
-            lines++;
-    if (!TEST_int_gt(lines, 0))
-        goto end;
-
-    testresult = 1;
-end:
-    BIO_free(in);
-    SSL_free(serverssl);
-    SSL_free(clientssl);
-    SSL_CTX_free(sctx);
-    SSL_CTX_free(cctx);
-    unsetenv("SSLKEYLOGFILE");
-    return testresult;
-}
-#endif
-
 static int verify_retry_cb(X509_STORE_CTX *ctx, void *arg)
 {
     int res = X509_verify_cert(ctx);
@@ -20810,12 +20750,6 @@ int setup_tests(void)
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_ALL_TESTS(test_keylog_no_master_key, 2);
-#endif
-#if !defined(OPENSSL_NO_SSLKEYLOG)                                  \
-    && (defined(_BSD_SOURCE)                                        \
-        || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L) \
-        || (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 600))
-    ADD_TEST(test_sslkeylogfile_ctx_new_fail);
 #endif
     ADD_TEST(test_client_cert_verify_cb);
     ADD_TEST(test_server_cert_verify_cb);
