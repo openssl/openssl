@@ -839,6 +839,243 @@ err:
 }
 
 /* =========================================================================
+ * Classic component with the wrong parameters, through the SPKI/PKCS#8 decoders
+ * ========================================================================= */
+
+static const struct wrong_classic_case {
+    const char *alg;
+    int priv; /* 1 for PrivateKeyInfo, 0 for SubjectPublicKeyInfo */
+    size_t mldsa_len; /* length in bytes of the ML-DSA part of the key material */
+    const char *classic; /* "RSA" or "EC" */
+    unsigned int good_bits, bad_bits; /* RSA modulus sizes */
+    const char *good_curve, *bad_curve; /* EC group names */
+} wrong_classic_cases[] = {
+    { "ML-DSA-44-RSA2048-PSS-SHA256", 0, 1312, "RSA", 2048, 1024, NULL, NULL },
+    { "ML-DSA-87-ECDSA-P384-SHA512", 0, 2592, "EC", 0, 0, "P-384", "P-256" },
+    { "ML-DSA-44-RSA2048-PSS-SHA256", 1, 32, "RSA", 2048, 1024, NULL, NULL },
+    { "ML-DSA-87-ECDSA-P384-SHA512", 1, 32, "EC", 0, 0, "P-384", "P-256" },
+};
+
+/*
+ * The composite format only accepts an ECPrivateKey without the optional
+ * public key, which the stock encoder includes. Return |der| without it.
+ */
+static unsigned char *drop_ec_public_key(const unsigned char *der,
+    size_t der_len, size_t *out_len)
+{
+    size_t ho, co, off = 0, h, c, n = 0, hdr_n;
+    const unsigned char *content;
+    unsigned char hdr[4], *out;
+
+    if (!der_hdr(der, der_len, &ho, &co))
+        return NULL;
+    content = der + ho;
+    if ((out = OPENSSL_malloc(der_len + 4)) == NULL)
+        return NULL;
+    /* Keep the elements in a scratch area behind the header space */
+    while (off < co) {
+        if (!der_hdr(content + off, co - off, &h, &c)) {
+            OPENSSL_free(out);
+            return NULL;
+        }
+        if (content[off] != 0xA1) { /* [1] publicKey */
+            memcpy(out + 4 + n, content + off, h + c);
+            n += h + c;
+        }
+        off += h + c;
+    }
+    hdr[0] = der[0];
+    hdr_n = der_len_enc(hdr + 1, n, 0) + 1;
+    memmove(out + hdr_n, out + 4, n);
+    memcpy(out, hdr, hdr_n);
+    *out_len = hdr_n + n;
+    return out;
+}
+
+/*
+ * Replace the key material of a DER SubjectPublicKeyInfo (|bitstring| = 1) or
+ * PrivateKeyInfo (|bitstring| = 0), which must be its last element, by |km|.
+ */
+static unsigned char *replace_key_material(const unsigned char *der,
+    size_t der_len, const unsigned char *km, size_t km_len, int bitstring,
+    size_t *out_len)
+{
+    size_t ho, co, off = 0, h, c, last = 0, elem_len, body_len, n;
+    const unsigned char *content;
+    unsigned char elen[4], olen[4], *out, *p;
+    size_t elen_n, olen_n;
+
+    if (!der_hdr(der, der_len, &ho, &co))
+        return NULL;
+    content = der + ho;
+    while (off < co) {
+        if (!der_hdr(content + off, co - off, &h, &c))
+            return NULL;
+        last = off;
+        off += h + c;
+    }
+    if (content[last] != (bitstring ? 0x03 : 0x04))
+        return NULL;
+
+    elem_len = km_len + (bitstring ? 1 : 0);
+    elen_n = der_len_enc(elen, elem_len, 0);
+    body_len = last + 1 + elen_n + elem_len;
+    olen_n = der_len_enc(olen, body_len, 0);
+    n = 1 + olen_n + body_len;
+    if ((out = OPENSSL_malloc(n)) == NULL)
+        return NULL;
+
+    p = out;
+    *p++ = der[0];
+    memcpy(p, olen, olen_n);
+    p += olen_n;
+    memcpy(p, content, last);
+    p += last;
+    *p++ = content[last];
+    memcpy(p, elen, elen_n);
+    p += elen_n;
+    if (bitstring)
+        *p++ = 0; /* no unused bits */
+    memcpy(p, km, km_len);
+    *out_len = n;
+    return out;
+}
+
+/* Generate a classic key with the good or the bad parameters and encode it raw */
+static int make_classic_part(const struct wrong_classic_case *tc, int good,
+    unsigned char **out, size_t *out_len)
+{
+    int ret = 0, rsa = strcmp(tc->classic, "RSA") == 0;
+    unsigned int bits = good ? tc->good_bits : tc->bad_bits;
+    EVP_PKEY_CTX *kctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_uint(OSSL_PKEY_PARAM_RSA_BITS, &bits);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(kctx = EVP_PKEY_CTX_new_from_name(lib_ctx, tc->classic, NULL))
+        || !TEST_int_eq(EVP_PKEY_keygen_init(kctx), 1)
+        || !TEST_int_eq(rsa ? EVP_PKEY_CTX_set_params(kctx, params)
+                            : EVP_PKEY_CTX_set_group_name(kctx,
+                                  good ? tc->good_curve : tc->bad_curve),
+            1)
+        || !TEST_int_eq(EVP_PKEY_generate(kctx, &pkey), 1))
+        goto err;
+
+    if (!rsa && !tc->priv) {
+        /* The raw public key of an EC key is the uncompressed point */
+        if (!TEST_int_eq(EVP_PKEY_get_octet_string_param(pkey,
+                             OSSL_PKEY_PARAM_PUB_KEY, NULL, 0, out_len),
+                1)
+            || !TEST_ptr(*out = OPENSSL_malloc(*out_len))
+            || !TEST_int_eq(EVP_PKEY_get_octet_string_param(pkey,
+                                OSSL_PKEY_PARAM_PUB_KEY, *out, *out_len, out_len),
+                1))
+            goto err;
+    } else if (!TEST_true(encode_classic_component(pkey,
+                   tc->priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
+                            : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
+                   out, out_len))) {
+        goto err;
+    }
+    if (!rsa && tc->priv) {
+        size_t stripped_len = 0;
+        unsigned char *stripped = drop_ec_public_key(*out, *out_len, &stripped_len);
+
+        OPENSSL_clear_free(*out, *out_len);
+        *out = stripped;
+        *out_len = stripped_len;
+        if (!TEST_ptr(stripped))
+            goto err;
+    }
+    ret = 1;
+err:
+    EVP_PKEY_CTX_free(kctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
+/*
+ * A composite SPKI or PKCS#8 whose classic component is a valid key of the
+ * wrong size or on the wrong curve must be rejected by the decoder.
+ *
+ * Each case first rebuilds the DER with a classic key that has the right
+ * parameters, which must decode: that way the wrong parameters are the only
+ * difference. The decoder framework hides the provider's error reason, so the
+ * control is what shows the rejection is caused by the parameters.
+ */
+static int rfc10073_composite_wrong_classic_params_test(int tst_id)
+{
+    const struct wrong_classic_case *tc = &wrong_classic_cases[tst_id];
+    const char *structure = tc->priv ? "PrivateKeyInfo" : "SubjectPublicKeyInfo";
+    int selection = tc->priv ? OSSL_KEYMGMT_SELECT_KEYPAIR
+                             : OSSL_KEYMGMT_SELECT_PUBLIC_KEY;
+    const char *km_param = tc->priv ? OSSL_PKEY_PARAM_PRIV_KEY
+                                    : OSSL_PKEY_PARAM_PUB_KEY;
+    int ret = 0, good;
+    EVP_PKEY *key = NULL;
+    OSSL_ENCODER_CTX *ectx = NULL;
+    unsigned char *der = NULL, *km = NULL, *classic = NULL;
+    unsigned char *blob = NULL, *new_der = NULL;
+    size_t der_len = 0, km_len = 0, classic_len = 0, blob_len = 0, new_len = 0;
+
+    if (!TEST_ptr(key = do_gen_key(tc->alg))
+        || !TEST_ptr(ectx = OSSL_ENCODER_CTX_new_for_pkey(key, selection, "DER",
+                         structure, NULL))
+        || !TEST_true(OSSL_ENCODER_to_data(ectx, &der, &der_len))
+        || !TEST_int_eq(EVP_PKEY_get_octet_string_param(key, km_param, NULL, 0,
+                            &km_len),
+            1)
+        || !TEST_ptr(km = OPENSSL_malloc(km_len))
+        || !TEST_int_eq(EVP_PKEY_get_octet_string_param(key, km_param, km,
+                            km_len, &km_len),
+            1)
+        || !TEST_size_t_lt(tc->mldsa_len, km_len))
+        goto err;
+
+    for (good = 1; good >= 0; good--) {
+        OPENSSL_clear_free(classic, classic_len);
+        classic = NULL;
+        OPENSSL_clear_free(blob, blob_len);
+        blob = NULL;
+        OPENSSL_clear_free(new_der, new_len);
+        new_der = NULL;
+
+        if (!make_classic_part(tc, good, &classic, &classic_len))
+            goto err;
+        blob_len = tc->mldsa_len + classic_len;
+        if (!TEST_ptr(blob = OPENSSL_malloc(blob_len)))
+            goto err;
+        memcpy(blob, km, tc->mldsa_len);
+        memcpy(blob + tc->mldsa_len, classic, classic_len);
+        if (!TEST_ptr(new_der = replace_key_material(der, der_len, blob,
+                          blob_len, !tc->priv, &new_len)))
+            goto err;
+
+        if (good) {
+            if (!TEST_int_eq(decode_composite_der(tc->alg, structure, selection,
+                                 new_der, new_len),
+                    1))
+                goto err;
+        } else if (!TEST_int_eq(decode_composite_der(tc->alg, structure,
+                                    selection, new_der, new_len),
+                       0)) {
+            goto err;
+        }
+    }
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    OSSL_ENCODER_CTX_free(ectx);
+    OPENSSL_clear_free(der, der_len);
+    OPENSSL_clear_free(km, km_len);
+    OPENSSL_clear_free(classic, classic_len);
+    OPENSSL_clear_free(blob, blob_len);
+    OPENSSL_clear_free(new_der, new_len);
+    return ret;
+}
+
+/* =========================================================================
  * Streaming (sign/verify_message_update) tests
  * ========================================================================= */
 
@@ -1381,6 +1618,8 @@ int setup_tests(void)
     ADD_TEST(rfc10073_composite_oversized_mldsa_component_test);
     ADD_TEST(rfc10073_composite_spki_bad_unused_bits_test);
     ADD_ALL_TESTS(rfc10073_composite_strict_der_test, NUM_RFC10073_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(rfc10073_composite_wrong_classic_params_test,
+        OSSL_NELEM(wrong_classic_cases));
 
     /* Streaming (sign/verify_message_update) tests */
     ADD_ALL_TESTS(rfc10073_composite_streaming_sign_verify_test, NUM_RFC10073_COMPOSITE_ALGS);
