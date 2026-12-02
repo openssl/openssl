@@ -9909,6 +9909,97 @@ end:
     return testresult;
 }
 
+static SSL_CTX *cookie_switch_target = NULL;
+
+static int generate_stateless_cookie_switch_callback(SSL *ssl,
+    unsigned char *cookie, size_t *cookie_len)
+{
+    /*
+     * Switch the connection to a different context, as an application
+     * performing per-connection context selection might. If the connection
+     * held the last reference to the original context, this frees it.
+     */
+    if (cookie_switch_target != NULL
+        && SSL_set_SSL_CTX(ssl, cookie_switch_target) == NULL)
+        return 0;
+
+    return generate_stateless_cookie_callback(ssl, cookie, cookie_len);
+}
+
+/*
+ * The stateless cookie generation callback switches the connection's
+ * SSL_CTX (and frees the original context, whose last reference is held
+ * by the connection). tls_construct_stoc_cookie() must not use the
+ * original context after the callback returns.
+ */
+static int test_stateless_cookie_ctx_switch(void)
+{
+    SSL_CTX *sctx = NULL, *oldsctx = NULL, *newsctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, 0,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            TLS1_VERSION, 0, &oldsctx, NULL, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            TLS1_VERSION, 0, &newsctx, NULL, cert, privkey)))
+        goto end;
+
+    /* The arrival of CCS messages can confuse the test */
+    SSL_CTX_clear_options(cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+
+    SSL_CTX_set_stateless_cookie_generate_cb(oldsctx,
+        generate_stateless_cookie_switch_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(oldsctx,
+        verify_stateless_cookie_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(newsctx,
+        verify_stateless_cookie_callback);
+
+    cookie_switch_target = newsctx;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_ptr(SSL_set_SSL_CTX(serverssl, oldsctx)))
+        goto end;
+
+    /* Leave the connection holding the only reference to oldsctx */
+    SSL_CTX_free(oldsctx);
+    oldsctx = NULL;
+
+    if (/* Send the first ClientHello */
+        !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_WANT_READ))
+        /* Cookie generation switches (and frees) the starting context */
+        || !TEST_int_eq(SSL_stateless(serverssl), 0)
+        /* Send the second ClientHello */
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_WANT_READ))
+        /* This should succeed because a cookie is now present */
+        || !TEST_int_eq(SSL_stateless(serverssl), 1)
+        /* Complete the connection */
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    shutdown_ssl_connection(serverssl, clientssl);
+    serverssl = clientssl = NULL;
+    testresult = 1;
+
+end:
+    cookie_switch_target = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(oldsctx);
+    SSL_CTX_free(newsctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 /* Resume a session through SSL_stateless(), which verifies the PSK binder */
 static int test_stateless_psk(void)
 {
@@ -21272,6 +21363,7 @@ int setup_tests(void)
 #endif
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_stateless);
+    ADD_TEST(test_stateless_cookie_ctx_switch);
     ADD_TEST(test_stateless_psk);
 #endif
     ADD_ALL_TESTS(test_export_key_mat, 6);

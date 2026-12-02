@@ -2316,6 +2316,12 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
         gen_ret = sctx->gen_stateless_cookie_cb(ussl, appcookie1, &appcookielen);
     }
 
+    /*
+     * The callback may have called SSL_set_SSL_CTX(), which can free the
+     * context we started with. Use the current one from here on.
+     */
+    sctx = SSL_CONNECTION_GET_CTX(s);
+
     if (gen_ret == 0) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_COOKIE_GEN_CALLBACK_FAILURE);
         return EXT_RETURN_FAIL;
