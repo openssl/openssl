@@ -22,6 +22,9 @@
 #include "crypto/dh.h" /* required by DSA_dup_DH() */
 #include "dsa_local.h"
 
+/* Widest q that DSA parameter generation produces */
+#define DSA_MAX_Q_BITS 512
+
 static DSA *dsa_new_intern(OSSL_LIB_CTX *libctx);
 
 #ifndef FIPS_MODULE
@@ -292,8 +295,12 @@ void DSA_get0_key(const DSA *d,
 
 int DSA_set0_key(DSA *d, BIGNUM *pub_key, BIGNUM *priv_key)
 {
-    /* The private key width is known only once q is set */
+    /*
+     * The private key width is known only once q is set.  A q wider than
+     * DSA parameter generation produces is outside the checked range.
+     */
     if (priv_key != NULL && d->params.q != NULL && !BN_is_zero(d->params.q)
+        && BN_num_bits(d->params.q) <= DSA_MAX_Q_BITS
         && ossl_secret_check_enabled()
         && !ossl_secret_bn_check(priv_key, BN_num_bits(d->params.q))) {
         ERR_raise(ERR_LIB_DSA, ERR_R_SECRET_NOT_KEY_MATERIAL);

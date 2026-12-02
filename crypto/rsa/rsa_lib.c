@@ -383,7 +383,9 @@ int RSA_set0_key(RSA *r, BIGNUM *n, BIGNUM *e, BIGNUM *d)
     if (d != NULL && ossl_secret_check_enabled()) {
         int width_bits = BN_num_bits(n != NULL ? n : r->n);
 
-        if (width_bits != 0 && !ossl_secret_bn_check(d, (size_t)width_bits)) {
+        /* A modulus wider than RSA operations accept is not checked */
+        if (width_bits != 0 && width_bits <= OPENSSL_RSA_MAX_MODULUS_BITS
+            && !ossl_secret_bn_check(d, (size_t)width_bits)) {
             ERR_raise(ERR_LIB_RSA, ERR_R_SECRET_NOT_KEY_MATERIAL);
             return 0;
         }
