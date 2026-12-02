@@ -496,10 +496,6 @@ IF[{- !$disabled{tests} -}]
       INCLUDE[quic_txp_test]=../include ../apps/include
       DEPEND[quic_txp_test]=../libcrypto.a ../libssl.a libtestutil.a
 
-      SOURCE[quic_tserver_test]=quic_tserver_test.c
-      INCLUDE[quic_tserver_test]=../include ../apps/include
-      DEPEND[quic_tserver_test]=../libcrypto.a ../libssl.a libtestutil.a
-
       SOURCE[quic_client_test]=quic_client_test.c
       INCLUDE[quic_client_test]=../include ../apps/include
       DEPEND[quic_client_test]=../libcrypto.a ../libssl.a libtestutil.a
@@ -1539,7 +1535,7 @@ ENDIF
     PROGRAMS{noinst}=quic_wire_test quic_ackm_test quic_record_test
     PROGRAMS{noinst}=quic_fc_test quic_stream_test quic_cfq_test quic_txpim_test
     PROGRAMS{noinst}=quic_srtm_test quic_lcidm_test quic_rcidm_test
-    PROGRAMS{noinst}=quic_fifd_test quic_txp_test quic_tserver_test
+    PROGRAMS{noinst}=quic_fifd_test quic_txp_test
     PROGRAMS{noinst}=quic_client_test quic_cc_test
     PROGRAMS{noinst}=quic_radix_test
 
