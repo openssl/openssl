@@ -270,7 +270,7 @@ static int kmac_setkey(struct kmac_data_st *kctx, const unsigned char *key,
         if (keylen == 0) {
             key = (const unsigned char *)"";
         } else {
-            ERR_raise(ERR_LIB_PROV, PROV_R_NULL_LENGTH_POINTER);
+            ERR_raise(ERR_LIB_PROV, ERR_R_PASSED_NULL_PARAMETER);
             return 0;
         }
     }
