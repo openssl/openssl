@@ -40,14 +40,6 @@ typedef struct prov_rfc10073_composite_ctx_st {
     const RFC10073_COMPOSITE_VARIANT *variant; /**< The variant being signed or verified */
     uint8_t context_string[255]; /**< Caller-supplied context string (ML_DSA_MAX_CONTEXT_STRING_LEN) */
     size_t context_string_len; /**< Length in bytes of context_string */
-    /**
-     * Optional fixed entropy for the ML-DSA randomizer (test use only).
-     * When test_entropy_len != 0 the 32-byte value is used instead of
-     * RAND_priv_bytes_ex, enabling deterministic signing for test vectors.
-     * Mirrors OSSL_SIGNATURE_PARAM_TEST_ENTROPY in ml_dsa_sig.c.
-     */
-    uint8_t test_entropy[ML_DSA_ENTROPY_LEN];
-    size_t test_entropy_len; /**< Length in bytes of test_entropy, 0 if unset */
 
     RFC10073_COMPOSITE_KEY *key; /**< The key in use */
 
@@ -280,12 +272,8 @@ static int rfc10073_composite_sign_ph(PROV_RFC10073_COMPOSITE_CTX *ctx,
         goto err;
 
     /* ML-DSA component: pure ML-DSA on M', with Label as mldsa_ctx per §3.1 */
-    if (ctx->test_entropy_len != 0) {
-        /* Fixed entropy for deterministic test vectors (non-PSS algorithms). */
-        memcpy(rnd, ctx->test_entropy, sizeof(rnd));
-    } else if (RAND_priv_bytes_ex(ctx->libctx, rnd, sizeof(rnd), 0) <= 0) {
+    if (RAND_priv_bytes_ex(ctx->libctx, rnd, sizeof(rnd), 0) <= 0)
         goto err;
-    }
 
     ml_dsa_siglen = ml_dsa_sig_max;
     if (!ossl_ml_dsa_sign(ctx->key->ml_dsa_key, 0,
@@ -367,7 +355,6 @@ static void rfc10073_composite_freectx(void *vctx)
     EVP_MD_CTX_free(ctx->prehash_ctx);
     OPENSSL_free(ctx->sig);
     OPENSSL_free(ctx->propq);
-    OPENSSL_cleanse(ctx->test_entropy, sizeof(ctx->test_entropy));
     OPENSSL_free(ctx);
 }
 
@@ -873,13 +860,11 @@ static const OSSL_PARAM *rfc10073_composite_gettable_ctx_params(void *vctx, void
 
 /**
  * @brief OSSL_FUNC_signature_set_ctx_params: set context parameters.
- * Handles the context string, test entropy (32 bytes exactly), the
- * caller-supplied prehash flag, and, for verification only, the signature
- * to check.
+ * Handles the context string, the caller-supplied prehash flag, and, for
+ * verification only, the signature to check.
  * @param vctx the PROV_RFC10073_COMPOSITE_CTX
  * @param params parameters to apply
- * @returns 1 on success, 0 on failure, including NULL vctx, a bad parameter
- * or a test entropy of the wrong length
+ * @returns 1 on success, 0 on failure, including NULL vctx or a bad parameter
  */
 static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
@@ -895,20 +880,6 @@ static int rfc10073_composite_set_ctx_params(void *vctx, const OSSL_PARAM params
         if (!OSSL_PARAM_get_octet_string(p.ctx, &vp, sizeof(ctx->context_string),
                 &ctx->context_string_len)) {
             ctx->context_string_len = 0;
-            return 0;
-        }
-    }
-
-    if (p.ent != NULL) {
-        void *vp = ctx->test_entropy;
-
-        ctx->test_entropy_len = 0;
-        if (!OSSL_PARAM_get_octet_string(p.ent, &vp, sizeof(ctx->test_entropy),
-                &ctx->test_entropy_len))
-            return 0;
-        if (ctx->test_entropy_len != sizeof(ctx->test_entropy)) {
-            ctx->test_entropy_len = 0;
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_SEED_LENGTH);
             return 0;
         }
     }
