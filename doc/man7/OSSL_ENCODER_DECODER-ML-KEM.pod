@@ -86,7 +86,7 @@ The following input structures are supported for DER decoding:
 =item "cipher" (B<OSSL_ENCODER_PARAM_CIPHER>) <UTF8 string>
 
 The name of the cipher to use when encrypting the private key in
-EncryptedPrivateKeyInfo format.  If not specified, no encryption is performed.
+EncryptedPrivateKeyInfo format.
 
 =item "properties" (B<OSSL_ENCODER_PARAM_PROPERTIES>) <UTF8 string>
 
@@ -94,7 +94,8 @@ Property query string used when fetching the cipher.
 
 =item "output_formats" (B<OSSL_PKEY_PARAM_OUTPUT_FORMATS>) <UTF8 string>
 
-Controls the private key output format.
+Selects the preferred B<PKCS#8> output formats of a private key.
+See L<EVP_PKEY-ML-KEM(7)> for the format names and the default behaviour.
 
 =back
 
@@ -109,7 +110,7 @@ This functionality was added in OpenSSL 3.5.
 
 =head1 COPYRIGHT
 
-Copyright 2024-2026 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
