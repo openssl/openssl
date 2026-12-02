@@ -4783,12 +4783,6 @@ SSL_CTX *SSL_CTX_new_ex(OSSL_LIB_CTX *libctx, const char *propq,
     if ((ret->ext.secure = OPENSSL_secure_zalloc(sizeof(*ret->ext.secure))) == NULL)
         goto err;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
-    /* No compression for DTLS */
-    if (!(meth->ssl3_enc->enc_flags & SSL_ENC_FLAG_DTLS))
-        ret->comp_methods = SSL_COMP_get_compression_methods();
-#endif
-
     ret->max_send_fragment = SSL3_RT_MAX_PLAIN_LENGTH;
     ret->split_send_fragment = SSL3_RT_MAX_PLAIN_LENGTH;
 
@@ -4833,12 +4827,11 @@ SSL_CTX *SSL_CTX_new_ex(OSSL_LIB_CTX *libctx, const char *propq,
         ret->cert_comp_prefs[i++] = TLSEXT_comp_cert_zstd;
 #endif
     /*
-     * Disable compression by default to prevent CRIME. Applications can
-     * re-enable compression by configuring
-     * SSL_CTX_clear_options(ctx, SSL_OP_NO_COMPRESSION);
-     * or by using the SSL_CONF library. Similarly we also enable TLSv1.3
-     * middlebox compatibility by default. This may be disabled by default in
-     * a later OpenSSL version.
+     * TLS record compression is no longer supported (CRIME), so
+     * SSL_OP_NO_COMPRESSION has no effect; it stays set by default so that
+     * SSL_CTX_get_options() reports the same value as before.  We also
+     * enable TLSv1.3 middlebox compatibility by default.  This may be
+     * disabled by default in a later OpenSSL version.
      */
     ret->options |= SSL_OP_NO_COMPRESSION | SSL_OP_ENABLE_MIDDLEBOX_COMPAT;
 

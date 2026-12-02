@@ -368,7 +368,10 @@ typedef int (*SSL_async_callback_fn)(SSL *s, void *arg);
 #endif
 /* As server, disallow session resumption on renegotiation */
 #define SSL_OP_NO_SESSION_RESUMPTION_ON_RENEGOTIATION SSL_OP_BIT(16)
-/* Don't use compression even if supported */
+/*
+ * TLS record compression is no longer supported (CRIME).  This option is
+ * retained for API compatibility but has no effect.
+ */
 #define SSL_OP_NO_COMPRESSION SSL_OP_BIT(17)
 /* Permit unsafe legacy renegotiation */
 #define SSL_OP_ALLOW_UNSAFE_LEGACY_RENEGOTIATION SSL_OP_BIT(18)

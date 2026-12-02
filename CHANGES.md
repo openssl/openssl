@@ -115,6 +115,16 @@ OpenSSL 4.2
 
    *John Claus*
 
+ * Removed TLS record compression.  Clients offer, and servers select, only
+   the null compression method, and a session that used compression can no
+   longer be resumed.  `SSL_OP_NO_COMPRESSION` is kept but has no effect, and
+   the deprecated `SSL_COMP_*()`, `SSL_get_current_compression()`,
+   `SSL_get_current_expansion()` and `SSL_SESSION_get_compress_id()` functions
+   no longer affect the handshake.  Certificate compression (RFC 8879) is
+   unchanged.
+
+   *John Claus*
+
  * Changed TLS 1.3 clients to offer a PSK, and to attempt 0-RTT early data,
    only when it can actually be used. A resumption ticket or external PSK is
    offered only if some offered ciphersuite shares its handshake digest, and

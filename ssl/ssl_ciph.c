@@ -491,23 +491,9 @@ int ssl_cipher_get_evp(SSL_CTX *ctx, const SSL_SESSION *s,
     c = s->cipher;
     if (c == NULL)
         return 0;
+    /* TLS record compression is no longer supported */
     if (comp != NULL) {
         *comp = NULL;
-#ifndef OPENSSL_NO_DEPRECATED_4_2
-        {
-            int i;
-            SSL_COMP ctmp;
-            STACK_OF(SSL_COMP) *comp_methods;
-
-            ctmp.id = s->compress_meth;
-            comp_methods = SSL_COMP_get_compression_methods();
-            if (comp_methods != NULL) {
-                i = sk_SSL_COMP_find(comp_methods, &ctmp);
-                if (i >= 0)
-                    *comp = sk_SSL_COMP_value(comp_methods, i);
-            }
-        }
-#endif
         /* If were only interested in comp then return success */
         if ((enc == NULL) && (md == NULL))
             return 1;
