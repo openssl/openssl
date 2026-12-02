@@ -199,7 +199,7 @@ malformed:
 /*
  * Remove an encoded base-128 integer from the front of in, leaving its
  * encoding in out (section 5.3.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/).
  * Fails if in is empty, or the integer is not minimally encoded or is
  * truncated.
  */

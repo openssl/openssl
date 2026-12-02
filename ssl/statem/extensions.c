@@ -139,7 +139,7 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
 
     /*
      * Send the trust_anchors extension (section 5 of
-     * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/) as
+     * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/) as
      * a RequestedTrustAnchorList, so the peer can select a matching
      * certificate.  A trust anchor ID is a CA ID (section 8.1 of
      * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
@@ -567,7 +567,7 @@ static const EXTENSION_DEFINITION ext_defs[] = {
     {
         /*
          * Trust Anchor Identifiers, per section 5 of
-         * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+         * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
          * That section makes the extension valid in the ClientHello,
          * EncryptedExtensions, CertificateRequest and Certificate messages of
          * TLS 1.3.  We only construct it in the ClientHello, where

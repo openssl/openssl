@@ -606,7 +606,7 @@ int ossl_x509_mtc_leaf_checks(X509_STORE_CTX *ctx);
  * is borrowed from the store (not reference-counted) and may be NULL if none
  * have been configured.  It is intended to let libssl advertise the configured
  * CA identifiers in the TLS trust_anchors extension
- * (https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/); a
+ * (https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/); a
  * Merkle Tree Certificate CA ID serves as the trust anchor ID (section 8.1 of
  * https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/).
  *

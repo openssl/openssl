@@ -2759,7 +2759,7 @@ typedef enum {
  *
  * A pattern is a sequence of min and max pairs, one per ID component, and
  * describes a collection of related trust anchor group IDs; see section 5.3.1
- * of https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+ * of https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
  */
 typedef struct ssl_trust_anchor_pattern_st {
     uint8_t *pattern; /**< the pattern's byte representation, owned */
@@ -2772,7 +2772,7 @@ typedef struct ssl_trust_anchor_pattern_st {
  *
  * A credential added to an SSL_CTX participates in trust anchor negotiation
  * (the trust_anchors extension, see
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/):
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/):
  * unlike the default certificate configured through the legacy interfaces,
  * it is only used when the relying party requests its trust anchor.  Owns a
  * reference on everything it holds.
@@ -2870,7 +2870,7 @@ int ossl_ssl_credential_add1_trust_anchor_group(SSL_CREDENTIAL *cred,
  * Parses the property list and sets the credential's trust anchor ID and
  * trust anchor group patterns from the trust_anchor_id and
  * trust_anchor_groups properties; see section 7 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/.
  * Properties must be numerically sorted by type with no duplicates, and the
  * trust_anchor_negotiation property must be empty; unknown property types are
  * ignored but must be well formed.
@@ -2887,7 +2887,7 @@ int ossl_ssl_credential_set1_certificate_properties(SSL_CREDENTIAL *cred,
  * @brief Check whether a trust anchor ID pattern contains a trust anchor ID.
  *
  * Follows the containment procedure of section 5.3.1 of
- * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/, so a
+ * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/, so a
  * malformed pattern or ID contains nothing.
  *
  * @param pattern the trust anchor ID pattern's byte representation

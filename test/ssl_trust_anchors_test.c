@@ -159,8 +159,8 @@ err:
     "\x81\xfd\x59\x81\xfd\x59\x01\x01\x02\x02\x01\x01\x03\x80"
 
 /*
- * Trust anchor ID pattern test vectors: those of section 5.3.1 and Appendix A
- * of https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/,
+ * Trust anchor ID pattern test vectors: those of section 5.3.1 and Appendix B
+ * of https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-08/,
  * then a landmark group pattern.
  */
 static const struct {
