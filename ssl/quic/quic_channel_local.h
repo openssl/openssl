@@ -501,8 +501,6 @@ struct quic_channel_st {
     /* Has qlog been requested? */
     unsigned int use_qlog : 1;
 
-    /* Has qlog been requested? */
-    unsigned int is_tserver_ch : 1;
     /*
      * RFC 9000 Section 9.2.1 says:
      *      However, an endpoint SHOULD NOT send multiple

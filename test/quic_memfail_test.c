@@ -25,7 +25,7 @@
 #include "../ssl/quic/quic_port_local.h"
 #include "testutil.h"
 
-static int test_ossl_quic_port_create_incoming(void)
+static int test_ossl_quic_port_create_server_channel(void)
 {
     SSL_CTX *ctx = NULL;
     SSL *listener = NULL;
@@ -52,7 +52,7 @@ static int test_ossl_quic_port_create_incoming(void)
         goto err;
 
     MFAIL_start();
-    ch = ossl_quic_port_create_incoming(ql->port, NULL);
+    ch = ossl_quic_port_create_server_channel(ql->port, NULL);
     MFAIL_end();
 
     if (ch == NULL)
@@ -108,7 +108,6 @@ static int test_ch_cleanup_idempotent(void)
     args.lcidm = ql->port->lcidm;
     args.srtm = ql->port->srtm;
     args.is_server = 1;
-    args.is_tserver_ch = 1;
     args.use_qlog = 1;
     args.qlog_title = "qlog";
 
@@ -166,7 +165,6 @@ static int test_ossl_quic_stream_map_alloc_fail(void)
     args.lcidm = ql->port->lcidm;
     args.srtm = ql->port->srtm;
     args.is_server = 1;
-    args.is_tserver_ch = 1;
 
     ch = ossl_quic_channel_alloc(&args);
     if (ch == NULL)
@@ -230,7 +228,7 @@ err:
 
 int setup_tests(void)
 {
-    ADD_MFAIL_TEST(test_ossl_quic_port_create_incoming);
+    ADD_MFAIL_TEST(test_ossl_quic_port_create_server_channel);
     ADD_MFAIL_TEST(test_ch_cleanup_idempotent);
     ADD_MFAIL_TEST(test_ossl_quic_stream_map_alloc_fail);
     ADD_MFAIL_TEST(test_ossl_quic_peer_token_fail);

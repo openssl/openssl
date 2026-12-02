@@ -894,8 +894,6 @@ TypeNames:
   - "QUIC_TLS"
   - "QUIC_TLS_ARGS"
   - "QUIC_TOKEN"
-  - "QUIC_TSERVER"
-  - "QUIC_TSERVER_ARGS"
   - "QUIC_TXFC"
   - "QUIC_TXPIM"
   - "QUIC_TXPIM_CHUNK"

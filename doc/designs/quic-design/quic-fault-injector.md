@@ -194,69 +194,57 @@ we might expand the API over time:
 
 ```` C
 /* Type to represent the Fault Injector */
-typedef struct ossl_quic_fault OSSL_QUIC_FAULT;
+typedef struct qtest_fault QTEST_FAULT;
 
 /*
  * Structure representing a parsed EncryptedExtension message. Listeners can
  * make changes to the contents of structure objects as required and the fault
  * injector will reconstruct the message to be sent on
  */
-typedef struct ossl_qf_encrypted_extensions {
+typedef struct qtest_fault_encrypted_extensions {
     /* EncryptedExtension messages just have an extensions block */
     unsigned char *extensions;
     size_t extensionslen;
-} OSSL_QF_ENCRYPTED_EXTENSIONS;
+} QTEST_ENCRYPTED_EXTENSIONS;
 
 /*
- * Given an SSL_CTX for the client and filenames for the server certificate and
- * keyfile, create a server and client instances as well as a fault injector
- * instance. |block| indicates whether we are using blocking mode or not.
+ * Create a client SSL object, a listener and optionally a fault injector.
  */
-int qtest_create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
-                              SSL_CTX *serverctx, char *certfile, char *keyfile,
-                              int block, QUIC_TSERVER **qtserv, SSL **cssl,
-                              OSSL_QUIC_FAULT **fault, BIO **tracebio);
+int qtest_create_quic_objects_ex(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
+    SSL_CTX *serverctx, char *certfile, char *keyfile,
+    int flags, SSL **listener, SSL **cssl,
+    QTEST_FAULT **fault, BIO **tracebio);
+
+void qtest_fault_free(QTEST_FAULT *fault);
 
 /*
- * Free up a Fault Injector instance
+ * Run the handshake and return the accepted server connection.
  */
-void ossl_quic_fault_free(OSSL_QUIC_FAULT *fault);
+int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
+    SSL **sconn);
 
 /*
- * Run the TLS handshake to create a QUIC connection between the client and
- * server.
+ * Stop successfully if the client reports the given SSL_get_error() value.
  */
-int qtest_create_quic_connection(QUIC_TSERVER *qtserv, SSL *clientssl);
+int qtest_create_quic_connection_ssl_ex(SSL *listener, SSL *clientssl,
+    SSL **sconn, int wanterr);
 
 /*
- * Same as qtest_create_quic_connection but will stop (successfully) if the
- * clientssl indicates SSL_ERROR_WANT_XXX as specified by |wanterr|
+ * Confirm that the accepted server connection received the transport error.
  */
-int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
-                                    int wanterr);
-
-/*
- * Confirm that the server has received the given transport error code.
- */
-int qtest_check_server_transport_err(QUIC_TSERVER *qtserv, uint64_t code);
-
-/*
- * Confirm the server has received a protocol error. Equivalent to calling
- * qtest_check_server_transport_err with a code of QUIC_ERR_PROTOCOL_VIOLATION
- */
-int qtest_check_server_protocol_err(QUIC_TSERVER *qtserv);
+int qtest_check_server_transport_err_ssl(SSL *sconn, uint64_t code);
 
 /*
  * Enable tests to listen for pre-encryption QUIC packets being sent
  */
-typedef int (*ossl_quic_fault_on_packet_plain_cb)(OSSL_QUIC_FAULT *fault,
+typedef int (*qtest_fault_on_packet_plain_cb)(QTEST_FAULT *fault,
                                                   QUIC_PKT_HDR *hdr,
                                                   unsigned char *buf,
                                                   size_t len,
                                                   void *cbarg);
 
-int ossl_quic_fault_set_packet_plain_listener(OSSL_QUIC_FAULT *fault,
-                                    ossl_quic_fault_on_packet_plain_cb pplaincb,
+int qtest_fault_set_packet_plain_listener(QTEST_FAULT *fault,
+                                    qtest_fault_on_packet_plain_cb pplaincb,
                                     void *pplaincbarg);
 
 
@@ -268,26 +256,26 @@ int ossl_quic_fault_set_packet_plain_listener(OSSL_QUIC_FAULT *fault,
  * This will fail if a large resize is attempted that exceeds the over
  * allocation.
  */
-int ossl_quic_fault_resize_plain_packet(OSSL_QUIC_FAULT *fault, size_t newlen);
+int qtest_fault_resize_plain_packet(QTEST_FAULT *fault, size_t newlen);
 
 /*
  * Prepend frame data into a packet. To be called from a packet_plain_listener
  * callback
  */
-int ossl_quic_fault_prepend_frame(OSSL_QUIC_FAULT *fault, unsigned char *frame,
+int qtest_fault_prepend_frame(QTEST_FAULT *fault, unsigned char *frame,
                                   size_t frame_len);
 
 /*
  * The general handshake message listener is sent the entire handshake message
  * data block, including the handshake header itself
  */
-typedef int (*ossl_quic_fault_on_handshake_cb)(OSSL_QUIC_FAULT *fault,
+typedef int (*qtest_fault_on_handshake_cb)(QTEST_FAULT *fault,
                                                unsigned char *msg,
                                                size_t msglen,
                                                void *handshakecbarg);
 
-int ossl_quic_fault_set_handshake_listener(OSSL_QUIC_FAULT *fault,
-                                           ossl_quic_fault_on_handshake_cb handshakecb,
+int qtest_fault_set_handshake_listener(QTEST_FAULT *fault,
+                                           qtest_fault_on_handshake_cb handshakecb,
                                            void *handshakecbarg);
 
 /*
@@ -299,7 +287,7 @@ int ossl_quic_fault_set_handshake_listener(OSSL_QUIC_FAULT *fault,
  * This will fail if a large resize is attempted that exceeds the over
  * allocation.
  */
-int ossl_quic_fault_resize_handshake(OSSL_QUIC_FAULT *fault, size_t newlen);
+int qtest_fault_resize_handshake(QTEST_FAULT *fault, size_t newlen);
 
 /*
  * TODO(QUIC TESTING): Add listeners for specific types of frame here. E.g.
@@ -312,13 +300,13 @@ int ossl_quic_fault_resize_handshake(OSSL_QUIC_FAULT *fault, size_t newlen);
  * listener these messages are pre-parsed and supplied with message specific
  * data and exclude the handshake header.
  */
-typedef int (*ossl_quic_fault_on_enc_ext_cb)(OSSL_QUIC_FAULT *fault,
-                                             OSSL_QF_ENCRYPTED_EXTENSIONS *ee,
+typedef int (*qtest_fault_on_enc_ext_cb)(QTEST_FAULT *fault,
+                                             QTEST_ENCRYPTED_EXTENSIONS *ee,
                                              size_t eelen,
                                              void *encextcbarg);
 
-int ossl_quic_fault_set_hand_enc_ext_listener(OSSL_QUIC_FAULT *fault,
-                                              ossl_quic_fault_on_enc_ext_cb encextcb,
+int qtest_fault_set_hand_enc_ext_listener(QTEST_FAULT *fault,
+                                              qtest_fault_on_enc_ext_cb encextcb,
                                               void *encextcbarg);
 
 /* TODO(QUIC TESTING): Add listeners for other types of handshake message here */
@@ -332,7 +320,7 @@ int ossl_quic_fault_set_hand_enc_ext_listener(OSSL_QUIC_FAULT *fault,
  * address of the buffer. This will fail if a large resize is attempted that
  * exceeds the over allocation.
  */
-int ossl_quic_fault_resize_message(OSSL_QUIC_FAULT *fault, size_t newlen);
+int qtest_fault_resize_message(QTEST_FAULT *fault, size_t newlen);
 
 /*
  * Helper function to delete an extension from an extension block. |exttype| is
@@ -340,9 +328,9 @@ int ossl_quic_fault_resize_message(OSSL_QUIC_FAULT *fault, size_t newlen);
  * On entry |*extlen| contains the length of the extension block. It is updated
  * with the new length on exit.
  */
-int ossl_quic_fault_delete_extension(OSSL_QUIC_FAULT *fault,
-                                     unsigned int exttype, unsigned char *ext,
-                                     size_t *extlen);
+int qtest_fault_delete_extension(QTEST_FAULT *fault,
+    unsigned int exttype, unsigned char *ext, size_t *extlen,
+    BUF_MEM *old_ext);
 
 /*
  * TODO(QUIC TESTING): Add additional helper functions for querying extensions
@@ -353,7 +341,7 @@ int ossl_quic_fault_delete_extension(OSSL_QUIC_FAULT *fault,
 /*
  * Enable tests to listen for post-encryption QUIC packets being sent
  */
-typedef int (*ossl_quic_fault_on_packet_cipher_cb)(OSSL_QUIC_FAULT *fault,
+typedef int (*qtest_fault_on_packet_cipher_cb)(QTEST_FAULT *fault,
                                                    /* The parsed packet header */
                                                    QUIC_PKT_HDR *hdr,
                                                    /* The packet payload data */
@@ -362,20 +350,20 @@ typedef int (*ossl_quic_fault_on_packet_cipher_cb)(OSSL_QUIC_FAULT *fault,
                                                    size_t len,
                                                    void *cbarg);
 
-int ossl_quic_fault_set_packet_cipher_listener(OSSL_QUIC_FAULT *fault,
-                                ossl_quic_fault_on_packet_cipher_cb pciphercb,
+int qtest_fault_set_packet_cipher_listener(QTEST_FAULT *fault,
+                                qtest_fault_on_packet_cipher_cb pciphercb,
                                 void *picphercbarg);
 
 /*
  * Enable tests to listen for datagrams being sent
  */
-typedef int (*ossl_quic_fault_on_datagram_cb)(OSSL_QUIC_FAULT *fault,
+typedef int (*qtest_fault_on_datagram_cb)(QTEST_FAULT *fault,
                                               BIO_MSG *m,
                                               size_t stride,
                                               void *cbarg);
 
-int ossl_quic_fault_set_datagram_listener(OSSL_QUIC_FAULT *fault,
-                                          ossl_quic_fault_on_datagram_cb datagramcb,
+int qtest_fault_set_datagram_listener(QTEST_FAULT *fault,
+                                          qtest_fault_on_datagram_cb datagramcb,
                                           void *datagramcbarg);
 
 /*
@@ -384,7 +372,7 @@ int ossl_quic_fault_set_datagram_listener(OSSL_QUIC_FAULT *fault,
  * address of the buffer. This will fail if a large resize is attempted that
  * exceeds the over allocation.
  */
-int ossl_quic_fault_resize_datagram(OSSL_QUIC_FAULT *fault, size_t newlen);
+int qtest_fault_resize_datagram(QTEST_FAULT *fault, size_t newlen);
 
 ````
 
@@ -403,8 +391,8 @@ client:
 /*
  * Test that adding an unknown frame type is handled correctly
  */
-static int add_unknown_frame_cb(OSSL_QUIC_FAULT *fault, QUIC_PKT_HDR *hdr,
-                                unsigned char *buf, size_t len, void *cbarg)
+static int add_unknown_frame_cb(QTEST_FAULT *fault, QUIC_PKT_HDR *hdr,
+    unsigned char *buf, size_t len, void *cbarg)
 {
     static size_t done = 0;
     /*
@@ -420,50 +408,51 @@ static int add_unknown_frame_cb(OSSL_QUIC_FAULT *fault, QUIC_PKT_HDR *hdr,
     if (done++)
         return 1;
 
-    return ossl_quic_fault_prepend_frame(fault, unknown_frame,
-                                         sizeof(unknown_frame));
+    return qtest_fault_prepend_frame(fault, unknown_frame,
+        sizeof(unknown_frame));
 }
 
 static int test_unknown_frame(void)
 {
     int testresult = 0, ret;
     SSL_CTX *cctx = SSL_CTX_new(OSSL_QUIC_client_method());
-    QUIC_TSERVER *qtserv = NULL;
-    SSL *cssl = NULL;
+    SSL *cssl = NULL, *listener = NULL, *sconn = NULL, *sstream = NULL;
     char *msg = "Hello World!";
     size_t msglen = strlen(msg);
     unsigned char buf[80];
     size_t byteswritten;
-    OSSL_QUIC_FAULT *fault = NULL;
+    QTEST_FAULT *fault = NULL;
 
     if (!TEST_ptr(cctx))
         goto err;
 
-    if (!TEST_true(qtest_create_quic_objects(NULL, cctx, NULL, cert, privkey, 0,
-                                             &qtserv, &cssl, &fault, NULL)))
+    if (!TEST_true(qtest_create_quic_objects_ex(NULL, cctx, NULL, cert, privkey,
+            0, &listener, &cssl, &fault, NULL)))
         goto err;
 
-    if (!TEST_true(qtest_create_quic_connection(qtserv, cssl)))
+    if (!TEST_true(qtest_create_quic_connection_ssl(listener, cssl, &sconn)))
         goto err;
 
     /*
      * Write a message from the server to the client and add an unknown frame
      * type
      */
-    if (!TEST_true(ossl_quic_fault_set_packet_plain_listener(fault,
-                                                             add_unknown_frame_cb,
-                                                             NULL)))
+    if (!TEST_true(qtest_fault_set_packet_plain_listener(fault,
+            add_unknown_frame_cb,
+            NULL)))
         goto err;
 
-    if (!TEST_true(ossl_quic_tserver_write(qtserv, (unsigned char *)msg, msglen,
-                                           &byteswritten)))
+    if (!TEST_ptr(sstream = SSL_new_stream(sconn, 0))
+        || !TEST_uint64_t_eq(SSL_get_stream_id(sstream), 1))
+        goto err;
+
+    if (!TEST_true(SSL_write_ex(sstream, msg, msglen, &byteswritten)))
         goto err;
 
     if (!TEST_size_t_eq(msglen, byteswritten))
         goto err;
 
-    ossl_quic_tserver_tick(qtserv);
-    if (!TEST_true(SSL_tick(cssl)))
+    if (!TEST_true(SSL_handle_events(cssl)))
         goto err;
 
     if (!TEST_int_le(ret = SSL_read(cssl, buf, sizeof(buf)), 0))
@@ -473,17 +462,20 @@ static int test_unknown_frame(void)
         goto err;
 
     if (!TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
-                     SSL_R_UNKNOWN_FRAME_TYPE_RECEIVED))
+            SSL_R_QUIC_PROTOCOL_ERROR))
         goto err;
 
-    if (!TEST_true(qtest_check_server_protocol_err(qtserv)))
+    if (!TEST_true(qtest_check_server_transport_err_ssl(sconn,
+            OSSL_QUIC_ERR_FRAME_ENCODING_ERROR)))
         goto err;
 
     testresult = 1;
- err:
-    ossl_quic_fault_free(fault);
+err:
+    qtest_fault_free(fault);
     SSL_free(cssl);
-    ossl_quic_tserver_free(qtserv);
+    SSL_free(sstream);
+    SSL_free(sconn);
+    SSL_free(listener);
     SSL_CTX_free(cctx);
     return testresult;
 }
@@ -495,17 +487,14 @@ An example test showing the case where a server does not supply any transport
 parameters in the TLS handshake:
 
 ```` C
-/*
- * Test that a server that fails to provide transport params cannot be
- * connected to.
- */
-static int drop_transport_params_cb(OSSL_QUIC_FAULT *fault,
-                                    OSSL_QF_ENCRYPTED_EXTENSIONS *ee,
-                                    size_t eelen, void *encextcbarg)
+static int drop_extensions_cb(QTEST_FAULT *fault,
+    QTEST_ENCRYPTED_EXTENSIONS *ee,
+    size_t eelen, void *encextcbarg)
 {
-    if (!ossl_quic_fault_delete_extension(fault,
-                                          TLSEXT_TYPE_quic_transport_parameters,
-                                          ee->extensions, &ee->extensionslen))
+    int *ext = (int *)encextcbarg;
+
+    if (!qtest_fault_delete_extension(fault, *ext, ee->extensions,
+            &ee->extensionslen, NULL))
         return 0;
 
     return 1;
@@ -515,39 +504,40 @@ static int test_no_transport_params(void)
 {
     int testresult = 0;
     SSL_CTX *cctx = SSL_CTX_new(OSSL_QUIC_client_method());
-    QUIC_TSERVER *qtserv = NULL;
-    SSL *cssl = NULL;
-    OSSL_QUIC_FAULT *fault = NULL;
+    SSL *cssl = NULL, *listener = NULL, *sconn = NULL;
+    QTEST_FAULT *fault = NULL;
+    int ext = TLSEXT_TYPE_quic_transport_parameters;
 
     if (!TEST_ptr(cctx))
         goto err;
 
-    if (!TEST_true(qtest_create_quic_objects(NULL, cctx, NULL, cert, privkey, 0,
-                                             &qtserv, &cssl, &fault, NULL)))
+    if (!TEST_true(qtest_create_quic_objects_ex(NULL, cctx, NULL, cert, privkey,
+            0, &listener, &cssl, &fault, NULL)))
         goto err;
 
-    if (!TEST_true(ossl_quic_fault_set_hand_enc_ext_listener(fault,
-                                                             drop_transport_params_cb,
-                                                             NULL)))
+    if (!TEST_true(qtest_fault_set_hand_enc_ext_listener(fault,
+            drop_extensions_cb,
+            &ext)))
         goto err;
 
     /*
      * We expect the connection to fail because the server failed to provide
      * transport parameters
      */
-    if (!TEST_false(qtest_create_quic_connection(qtserv, cssl)))
+    if (!TEST_false(qtest_create_quic_connection_ssl(listener, cssl, &sconn)))
         goto err;
 
-    if (!TEST_true(qtest_check_server_protocol_err(qtserv)))
+    if (!TEST_true(qtest_check_server_transport_err_ssl(sconn,
+            OSSL_QUIC_ERR_CRYPTO_MISSING_EXT)))
         goto err;
 
     testresult = 1;
- err:
-    ossl_quic_fault_free(fault);
+err:
+    qtest_fault_free(fault);
     SSL_free(cssl);
-    ossl_quic_tserver_free(qtserv);
+    SSL_free(sconn);
+    SSL_free(listener);
     SSL_CTX_free(cctx);
     return testresult;
-
 }
 ````

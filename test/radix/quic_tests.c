@@ -1342,10 +1342,6 @@ DEF_SCRIPT(check_pc_flood, "check path challenge flood")
  * 2) That the object returned from SSL_accept_connection matches the one passed
  *    to various callbacks
  *
- * It would be better as its own test, but currently the tserver used in the
- * other quic_tests doesn't actually accept connections (it pre-creates them
- * and fixes them up in place), so testing there is not feasible at the moment
- *
  * For details on this issue see:
  * https://github.com/openssl/project/issues/918
  */

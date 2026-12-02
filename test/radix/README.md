@@ -37,9 +37,7 @@ Distinctive features
 The RADIX test framework has the following features:
 
 - Because it uses the QUIC server API, opcodes are not split into “C” and “S”
-  variants. All endpoints are treated symmetrically. The legacy `QUIC_TSERVER`
-  facility is not used and will eventually be retired once other test suites
-  no longer rely on it.
+  variants. All endpoints are treated symmetrically.
 
 - The framework is not limited to two objects (client and server),
   but can instead instantiate an arbitrary number of SSL objects and pass these
