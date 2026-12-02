@@ -13,7 +13,6 @@ B<openssl> B<generate_tai_chain>
 B<-chain> I<filename>
 B<-oid> I<id>
 [B<-group> I<patterns>]
-[B<-trust-anchor-negotiation>]
 [B<-out> I<filename>]
 
 =head1 DESCRIPTION
@@ -56,11 +55,6 @@ dot-separated components, each a decimal number I<n>, a range
 C<{>I<min>C<E<45>>I<max>C<}>, or a range with no upper bound
 C<{>I<min>C<E<45>}>. For example,
 C<32473.1.2.{0E<45>}.{0E<45>},32473.{123-456}.{789E<45>}>.
-
-=item B<-trust-anchor-negotiation>
-
-Also add the C<trust_anchor_negotiation> property, marking the chain to be
-served only when the relying party requested its trust anchor. Off by default.
 
 =item B<-out> I<filename>
 

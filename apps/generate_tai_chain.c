@@ -24,8 +24,8 @@
  * an authenticating party can select it by the trust anchor its peer requests
  * (section 7 of
  * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/).  The
- * block encodes a CertificatePropertyList carrying a trust_anchor_id, optional
- * trust_anchor_groups, and an optional trust_anchor_negotiation marker.
+ * block encodes a CertificatePropertyList carrying a trust_anchor_id and
+ * optional trust_anchor_groups.
  */
 
 typedef enum OPTION_choice {
@@ -33,7 +33,6 @@ typedef enum OPTION_choice {
     OPT_CHAIN,
     OPT_OID,
     OPT_GROUP,
-    OPT_TRUST_ANCHOR_NEGOTIATION,
     OPT_OUT
 } OPTION_CHOICE;
 
@@ -50,9 +49,6 @@ const OPTIONS generate_tai_chain_options[] = {
     { "group", OPT_GROUP, 's',
         "Comma-separated trust_anchor_groups patterns, such as"
         " 32473.1.2.1.{3-}" },
-    { "trust-anchor-negotiation", OPT_TRUST_ANCHOR_NEGOTIATION, '-',
-        "Add the trust_anchor_negotiation property, so the chain is served"
-        " only when its trust anchor was requested (off by default)" },
 
     OPT_SECTION("Output"),
     { "out", OPT_OUT, '>', "Output file (default stdout)" },
@@ -182,11 +178,11 @@ static int add_groups(BUF_MEM *buf, char *group)
 
 /*
  * Build a CertificatePropertyList into buf: a trust_anchor_id property, then
- * any trust_anchor_groups, then trust_anchor_negotiation.  Properties are
- * ordered by type.  group is modified in place and may be NULL.
+ * any trust_anchor_groups.  Properties are ordered by type.  group is modified
+ * in place and may be NULL.
  */
 static int build_properties(BUF_MEM *buf, size_t *out_len, const char *oid,
-    char *group, int negotiation)
+    char *group)
 {
     size_t list, data, groups;
 
@@ -209,13 +205,6 @@ static int build_properties(BUF_MEM *buf, size_t *out_len, const char *oid,
             || !buf_close(buf, 2, data)))
         return 0;
 
-    /* trust_anchor_negotiation (type 2), empty data */
-    if (negotiation
-        && (!buf_put_u16(buf, 2)
-            || !buf_open(buf, 2, &data)
-            || !buf_close(buf, 2, data)))
-        return 0;
-
     if (!buf_close(buf, 2, list))
         return 0;
     *out_len = buf->length;
@@ -228,7 +217,7 @@ int generate_tai_chain_main(int argc, char **argv)
     BUF_MEM *props = NULL;
     char *chainfile = NULL, *oid = NULL, *group = NULL, *groupdup = NULL;
     char *outfile = NULL, *prog, *certdata = NULL;
-    int negotiation = 0, ncerts = 0, has_props = 0, failed = 0;
+    int ncerts = 0, has_props = 0, failed = 0;
     size_t propslen = 0;
     long certlen;
     OPTION_CHOICE o;
@@ -254,9 +243,6 @@ int generate_tai_chain_main(int argc, char **argv)
             break;
         case OPT_GROUP:
             group = opt_arg();
-            break;
-        case OPT_TRUST_ANCHOR_NEGOTIATION:
-            negotiation = 1;
             break;
         case OPT_OUT:
             outfile = opt_arg();
@@ -322,7 +308,7 @@ int generate_tai_chain_main(int argc, char **argv)
         goto end;
     props = BUF_MEM_new();
     if (props == NULL
-        || !build_properties(props, &propslen, oid, groupdup, negotiation)) {
+        || !build_properties(props, &propslen, oid, groupdup)) {
         BIO_printf(bio_err, "%s: could not encode certificate properties\n",
             prog);
         goto end;

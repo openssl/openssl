@@ -2871,9 +2871,8 @@ int ossl_ssl_credential_add1_trust_anchor_group(SSL_CREDENTIAL *cred,
  * trust anchor group patterns from the trust_anchor_id and
  * trust_anchor_groups properties; see section 7 of
  * https://datatracker.ietf.org/doc/draft-ietf-tls-trust-anchor-ids-05/.
- * Properties must be numerically sorted by type with no duplicates, and the
- * trust_anchor_negotiation property must be empty; unknown property types are
- * ignored but must be well formed.
+ * Properties must be numerically sorted by type with no duplicates; unknown
+ * property types are ignored but must be well formed.
  *
  * @param cred the credential to populate
  * @param props the encoded CertificatePropertyList

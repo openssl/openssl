@@ -67,14 +67,13 @@ ok(!run(app(["openssl", "generate_tai_chain",
              "-group", "2187.{notanumber-200}"])),
    "reject a malformed group pattern");
 
-# Group patterns and trust_anchor_negotiation follow the trust_anchor_id.
+# Group patterns follow the trust_anchor_id.
 ok(run(app(["openssl", "generate_tai_chain",
             "-chain", $cert, "-oid", "32473.1", "-out", $out,
-            "-group", "32473.1.2.{0-}.{0-},32473.{123-456}.{789-}",
-            "-trust-anchor-negotiation"])),
+            "-group", "32473.1.2.{0-}.{0-},32473.{123-456}.{789-}"])),
    "decorate a certificate with group patterns");
 $props = read_pem_block($out, "CERTIFICATE PROPERTIES");
 is(defined $props ? unpack("H*", $props) : "",
-   "002e0000000481fd59010001001e001c0e81fd5981fd590101020200800080"
-   . "0c81fd5981fd597b834886158000020000",
+   "002a0000000481fd59010001001e001c0e81fd5981fd590101020200800080"
+   . "0c81fd5981fd597b8348861580",
    "properties encode the expected trust_anchor_groups");
