@@ -18,6 +18,7 @@
 
 #include <openssl/core_names.h>
 #include <openssl/proof.h>
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/mtc.h>
 #include <openssl/params.h>
@@ -517,22 +518,38 @@ static int test_crl_shard_not_covering(void)
         X509_V_ERR_UNABLE_TO_GET_CRL);
 }
 
-/* Parameters with flags set are refused: no verification, no output. */
-static int check_flags_refused(unsigned long flags)
+/*
+ * Flags set on the parameters, or on the trust store with no parameters given,
+ * are refused: no verification, no output.
+ */
+static int check_flags_refused(unsigned long flags, int on_store)
 {
     OSSL_MTC_CA *ca = make_ca(ca_id, sizeof(ca_id), 0);
     OSSL_PROOF_TRUST *trust = build_trust(ca, NULL, 0);
-    OSSL_PROOF_PARAMS *params = build_params(NULL, valid_time, 0);
+    OSSL_PROOF_PARAMS *params = NULL;
     OSSL_PROOF *proof = load_proof("mtc-leaf-standalone.pem");
     OSSL_PROOF_OUTPUT *output = NULL;
     int ret = 0;
 
-    if (TEST_ptr(trust) && TEST_ptr(params) && TEST_ptr(proof)
-        && TEST_true(X509_VERIFY_PARAM_set_flags(
-            OSSL_PROOF_PARAMS_get0_x509_param(params), flags))
-        && TEST_int_eq(OSSL_PROOF_verify(trust, proof, params, &output), 0)
-        && TEST_ptr_null(output))
+    if (!TEST_ptr(trust) || !TEST_ptr(proof))
+        goto err;
+    if (on_store) {
+        if (!TEST_true(X509_STORE_set_flags(
+                OSSL_PROOF_TRUST_get0_x509_store(trust), flags)))
+            goto err;
+    } else {
+        if (!TEST_ptr(params = build_params(NULL, valid_time, 0))
+            || !TEST_true(X509_VERIFY_PARAM_set_flags(
+                OSSL_PROOF_PARAMS_get0_x509_param(params), flags)))
+            goto err;
+    }
+    ERR_clear_error();
+    if (TEST_int_eq(OSSL_PROOF_verify(trust, proof, params, &output), 0)
+        && TEST_ptr_null(output)
+        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ERR_R_PASSED_INVALID_ARGUMENT))
         ret = 1;
+err:
     OSSL_PROOF_OUTPUT_free(output);
     OSSL_PROOF_free(proof);
     OSSL_PROOF_PARAMS_free(params);
@@ -541,27 +558,27 @@ static int check_flags_refused(unsigned long flags)
     return ret;
 }
 
-/* Parameters requesting OCSP checking are refused. */
-static int test_ocsp_flag_refused(void)
+/* OCSP checking, requested by the parameters or the store, is refused. */
+static int test_ocsp_flag_refused(int on_store)
 {
-    return check_flags_refused(X509_V_FLAG_OCSP_RESP_CHECK);
+    return check_flags_refused(X509_V_FLAG_OCSP_RESP_CHECK, on_store);
 }
 
-/* Parameters requesting certificate policy processing are refused. */
-static int test_policy_flags_refused(void)
+/* Policy processing, requested by the parameters or the store, is refused. */
+static int test_policy_flags_refused(int on_store)
 {
-    return check_flags_refused(X509_V_FLAG_POLICY_CHECK)
-        && check_flags_refused(X509_V_FLAG_EXPLICIT_POLICY)
-        && check_flags_refused(X509_V_FLAG_INHIBIT_ANY)
-        && check_flags_refused(X509_V_FLAG_INHIBIT_MAP);
+    return check_flags_refused(X509_V_FLAG_POLICY_CHECK, on_store)
+        && check_flags_refused(X509_V_FLAG_EXPLICIT_POLICY, on_store)
+        && check_flags_refused(X509_V_FLAG_INHIBIT_ANY, on_store)
+        && check_flags_refused(X509_V_FLAG_INHIBIT_MAP, on_store);
 }
 
-/* Parameters requesting the Suite B checks are refused. */
-static int test_suiteb_flags_refused(void)
+/* The Suite B checks, requested by the parameters or the store, are refused. */
+static int test_suiteb_flags_refused(int on_store)
 {
-    return check_flags_refused(X509_V_FLAG_SUITEB_128_LOS_ONLY)
-        && check_flags_refused(X509_V_FLAG_SUITEB_192_LOS)
-        && check_flags_refused(X509_V_FLAG_SUITEB_128_LOS);
+    return check_flags_refused(X509_V_FLAG_SUITEB_128_LOS_ONLY, on_store)
+        && check_flags_refused(X509_V_FLAG_SUITEB_192_LOS, on_store)
+        && check_flags_refused(X509_V_FLAG_SUITEB_128_LOS, on_store);
 }
 
 /* A store CRL is not consulted without CRL checking enabled. */
@@ -650,9 +667,9 @@ int setup_tests(void)
     ADD_TEST(test_crl_indirect_not_used);
     ADD_TEST(test_crl_shard_not_covering);
     ADD_TEST(test_crl_not_checked);
-    ADD_TEST(test_ocsp_flag_refused);
-    ADD_TEST(test_policy_flags_refused);
-    ADD_TEST(test_suiteb_flags_refused);
+    ADD_ALL_TESTS(test_ocsp_flag_refused, 2);
+    ADD_ALL_TESTS(test_policy_flags_refused, 2);
+    ADD_ALL_TESTS(test_suiteb_flags_refused, 2);
     ADD_TEST(test_null_output_out);
     ADD_TEST(test_null_proof);
     ADD_TEST(test_null_trust);
