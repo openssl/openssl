@@ -293,19 +293,27 @@ void DSA_get0_key(const DSA *d,
         *priv_key = d->priv_key;
 }
 
-int DSA_set0_key(DSA *d, BIGNUM *pub_key, BIGNUM *priv_key)
+int ossl_dsa_secret_check_priv(const BIGNUM *priv_key, const BIGNUM *q)
 {
-    /*
-     * The private key width is known only once q is set.  A q wider than
-     * DSA parameter generation produces is outside the checked range.
-     */
-    if (priv_key != NULL && d->params.q != NULL && !BN_is_zero(d->params.q)
-        && BN_num_bits(d->params.q) <= DSA_MAX_Q_BITS
-        && ossl_secret_check_enabled()
-        && !ossl_secret_bn_check(priv_key, BN_num_bits(d->params.q))) {
+    int q_bits;
+
+    if (priv_key == NULL || q == NULL || !ossl_secret_check_enabled())
+        return 1;
+    q_bits = BN_num_bits(q);
+    /* A q wider than DSA parameter generation produces is not checked */
+    if (q_bits == 0 || q_bits > DSA_MAX_Q_BITS)
+        return 1;
+    if (!ossl_secret_bn_check(priv_key, (size_t)q_bits)) {
         ERR_raise(ERR_LIB_DSA, ERR_R_SECRET_NOT_KEY_MATERIAL);
         return 0;
     }
+    return 1;
+}
+
+int DSA_set0_key(DSA *d, BIGNUM *pub_key, BIGNUM *priv_key)
+{
+    if (!ossl_dsa_secret_check_priv(priv_key, d->params.q))
+        return 0;
     if (pub_key != NULL) {
         BN_free(d->pub_key);
         d->pub_key = pub_key;

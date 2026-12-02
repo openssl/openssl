@@ -168,6 +168,18 @@ int ossl_rsa_get_lcm(BN_CTX *ctx, const BIGNUM *p, const BIGNUM *q,
     BIGNUM *lcm, BIGNUM *gcd, BIGNUM *p1, BIGNUM *q1,
     BIGNUM *p1q1);
 
+/**
+ * @brief Apply the secret check to an RSA private exponent.
+ * The width of the exponent is that of n. Nothing is checked when the
+ * check is disabled, when d or n is absent, or when n is zero or wider
+ * than OPENSSL_RSA_MAX_MODULUS_BITS.
+ * @param d the private exponent, or NULL
+ * @param n the modulus, or NULL
+ * @returns 0 with ERR_R_SECRET_NOT_KEY_MATERIAL raised if the check rejects
+ * d, 1 otherwise
+ */
+int ossl_rsa_secret_check_d(const BIGNUM *d, const BIGNUM *n);
+
 int ossl_rsa_check_public_exponent(const BIGNUM *e);
 int ossl_rsa_check_private_exponent(const RSA *rsa, int nbits, BN_CTX *ctx);
 int ossl_rsa_check_prime_factor(BIGNUM *p, BIGNUM *e, int nbits, BN_CTX *ctx);

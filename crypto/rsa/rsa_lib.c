@@ -370,6 +370,23 @@ int RSA_security_bits(const RSA *rsa)
     return ossl_ifc_ffc_compute_security_bits(bits);
 }
 
+int ossl_rsa_secret_check_d(const BIGNUM *d, const BIGNUM *n)
+{
+    int width_bits;
+
+    if (d == NULL || n == NULL || !ossl_secret_check_enabled())
+        return 1;
+    width_bits = BN_num_bits(n);
+    /* A modulus wider than RSA operations accept is not checked */
+    if (width_bits == 0 || width_bits > OPENSSL_RSA_MAX_MODULUS_BITS)
+        return 1;
+    if (!ossl_secret_bn_check(d, (size_t)width_bits)) {
+        ERR_raise(ERR_LIB_RSA, ERR_R_SECRET_NOT_KEY_MATERIAL);
+        return 0;
+    }
+    return 1;
+}
+
 int RSA_set0_key(RSA *r, BIGNUM *n, BIGNUM *e, BIGNUM *d)
 {
     /* If the fields n and e in r are NULL, the corresponding input
@@ -380,16 +397,8 @@ int RSA_set0_key(RSA *r, BIGNUM *n, BIGNUM *e, BIGNUM *d)
         || (r->e == NULL && e == NULL))
         return 0;
 
-    if (d != NULL && ossl_secret_check_enabled()) {
-        int width_bits = BN_num_bits(n != NULL ? n : r->n);
-
-        /* A modulus wider than RSA operations accept is not checked */
-        if (width_bits != 0 && width_bits <= OPENSSL_RSA_MAX_MODULUS_BITS
-            && !ossl_secret_bn_check(d, (size_t)width_bits)) {
-            ERR_raise(ERR_LIB_RSA, ERR_R_SECRET_NOT_KEY_MATERIAL);
-            return 0;
-        }
-    }
+    if (!ossl_rsa_secret_check_d(d, n != NULL ? n : r->n))
+        return 0;
 
     if (n != NULL) {
         ossl_public_bn_free(r->n);
