@@ -6,6 +6,7 @@
 ! https://www.openssl.org/source/license.html
 !
 !  To expand the m4 macros: m4 des_enc.m4 > des_enc.S
+!  (the System V m4 on Solaris needs -B 8192 to handle rounds_macro)
 !
 !  Global registers 1 to 5 are used. This is the same as done by the
 !  cc compiler. The UltraSPARC load/store little endian feature is used.
