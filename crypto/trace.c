@@ -256,6 +256,15 @@ static int set_trace_data(int category, int type, BIO **channel,
     if (!RUN_ONCE(&trace_inited, ossl_trace_init))
         return 0;
 
+    /*
+     * A CRYPTO_ONCE cannot be reset, so after ossl_trace_cleanup() has freed
+     * |trace_lock| the RUN_ONCE above still succeeds without recreating it.
+     * Refuse to attach anything then, so that OSSL_trace_begin() is never
+     * reached for a category and cannot lock the freed lock.
+     */
+    if (trace_lock == NULL)
+        return 0;
+
     curr_channel = trace_channels[category].bio;
     curr_prefix = trace_channels[category].prefix;
     curr_suffix = trace_channels[category].suffix;
@@ -355,6 +364,7 @@ void ossl_trace_cleanup(void)
         &prefix, &suffix,
         trace_attach_cb, trace_detach_cb);
     CRYPTO_THREAD_lock_free(trace_lock);
+    trace_lock = NULL;
 #endif
 }
 
@@ -483,7 +493,7 @@ BIO *OSSL_trace_begin(int category)
     prefix = trace_channels[category].prefix;
 
     if (channel != NULL) {
-        if (!CRYPTO_THREAD_write_lock(trace_lock))
+        if (trace_lock == NULL || !CRYPTO_THREAD_write_lock(trace_lock))
             return NULL;
         current_channel = channel;
         switch (trace_channels[category].type) {

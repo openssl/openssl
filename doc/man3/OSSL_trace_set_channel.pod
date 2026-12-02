@@ -76,6 +76,10 @@ Calling OSSL_trace_set_channel() with NULL for I<channel> or
 OSSL_trace_set_callback() with NULL for I<cb> disables tracing for
 the given I<category>.
 
+After OPENSSL_cleanup() has run, OSSL_trace_set_channel(),
+OSSL_trace_set_prefix(), OSSL_trace_set_suffix() and
+OSSL_trace_set_callback() fail.
+
 =head2 Trace callback
 
 The tracer callback must return a B<size_t>, which must be zero on

@@ -33,6 +33,7 @@ int async_local_init(void)
 void async_local_deinit(void)
 {
     CRYPTO_THREAD_lock_free(async_mem_lock);
+    async_mem_lock = NULL;
 }
 
 static int allow_customize = 1;
@@ -53,7 +54,12 @@ int ASYNC_is_capable(void)
 int ASYNC_set_mem_functions(ASYNC_stack_alloc_fn alloc_fn,
     ASYNC_stack_free_fn free_fn)
 {
-    OPENSSL_init_crypto(OPENSSL_INIT_ASYNC, NULL);
+    /*
+     * This fails after OPENSSL_cleanup(), when |async_mem_lock| has been
+     * freed, so it must be checked before the lock is used.
+     */
+    if (!OPENSSL_init_crypto(OPENSSL_INIT_ASYNC, NULL))
+        return 0;
 
     if (!CRYPTO_THREAD_write_lock(async_mem_lock))
         return 0;
