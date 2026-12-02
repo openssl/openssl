@@ -1525,6 +1525,27 @@ DEF_SCRIPT(check_thread_assisted_transfer,
     OP_TICK_ENABLE(C);
 }
 
+DEF_SCRIPT(check_thread_assisted_udp,
+    "thread-assisted client transfers stream data over UDP")
+{
+    OP_NEW_SSL_L_LISTEN(L);
+    OP_NEW_SSL_C_TA(C);
+    OP_SET_PEER_ADDR_FROM(C, L);
+    OP_CONNECT_WAIT(C);
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    OP_TICK_DISABLE(C);
+    OP_WRITE_B(C, "raspberry");
+    OP_CONCLUDE(C);
+    OP_READ_EXPECT_B(Sa, "raspberry");
+    OP_EXPECT_FIN(Sa);
+
+    OP_WRITE_B(Sa, "elderberry");
+    OP_CONCLUDE(Sa);
+    OP_READ_EXPECT_B(C, "elderberry");
+    OP_EXPECT_FIN(C);
+}
+
 DEF_FUNC(check_stream_reset_5)
 {
     int ok = 0;
@@ -6365,6 +6386,7 @@ static SCRIPT_INFO *const scripts[] = {
     USE(check_ctx_cbks),
     USE(check_thread_assisted_idle),
     USE(check_thread_assisted_transfer),
+    USE(check_thread_assisted_udp),
     USE(check_thread_assisted_close_local),
     USE(check_thread_assisted_close_remote),
     USE(check_thread_assisted_stream_reset),
