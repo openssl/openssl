@@ -240,10 +240,8 @@ static const struct {
     /* Trailing data after trust_anchor_groups. */
     { (const uint8_t *)"\x00\x09\x00\x01\x00\x05\x00\x02\x01\x11\x00", 11,
         0 },
-    /* trust_anchor_negotiation, which has empty data. */
-    { (const uint8_t *)"\x00\x04\x00\x02\x00\x00", 6, 1 },
-    /* trust_anchor_negotiation with data. */
-    { (const uint8_t *)"\x00\x05\x00\x02\x00\x01\x00", 7, 0 },
+    /* The reserved type 2, ignored as an unknown property. */
+    { (const uint8_t *)"\x00\x05\x00\x02\x00\x01\x00", 7, 1 },
 };
 
 static int test_certificate_properties(int idx)

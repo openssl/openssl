@@ -179,10 +179,6 @@ int ossl_ssl_credential_set1_certificate_properties(SSL_CREDENTIAL *cred,
             }
             break;
         }
-        case 2: /* trust_anchor_negotiation */
-            if (PACKET_remaining(&data) != 0)
-                goto malformed;
-            break;
         default:
             /* Unknown property types are ignored but must be well formed. */
             break;
