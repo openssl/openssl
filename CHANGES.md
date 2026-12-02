@@ -33,6 +33,10 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added `ERR_HANDLE` api to reduce overhead in err stack handling
+
+   *Neil Horman*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
