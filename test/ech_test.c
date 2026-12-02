@@ -1585,6 +1585,63 @@ static int ech_v12_test(int idx)
 }
 
 /*
+ * An ECH client and a server that doesn't do ECH, so ECH is rejected, and the
+ * client keeps its inner and outer names for SSL_ech_get1_status(). With a
+ * HelloRetryRequest the rejection is seen twice, in the HelloRetryRequest
+ * and in the ServerHello, and the client must fall back to the public name
+ * only once.
+ * idx 0: no HelloRetryRequest
+ * idx 1: with a HelloRetryRequest
+ * idx 2: with a HelloRetryRequest and no inner name
+ */
+static int ech_reject_hrr_names_test(int idx)
+{
+    int res = 0;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *cinner = NULL, *couter = NULL;
+    const char *inner = idx == 2 ? NULL : "server.example";
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set1_ech_config_list(clientssl,
+            (unsigned char *)ec_kp1, ec_kp1len)))
+        goto end;
+    if (inner != NULL
+        && !TEST_true(SSL_set_tlsext_host_name(clientssl, inner)))
+        goto end;
+    if (idx >= 1 && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        goto end;
+    /* ECH is rejected, so the client fails with ech_required at the end */
+    if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL)))
+        goto end;
+    SSL_ech_get1_status(clientssl, &cinner, &couter);
+    if (inner == NULL) {
+        if (!TEST_ptr_null(cinner))
+            goto end;
+    } else if (!TEST_str_eq(cinner, inner)) {
+        goto end;
+    }
+    /* the public name in ec_kp1 */
+    if (!TEST_str_eq(couter, "example.com"))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
+/*
  * Test roundtrip with SNI/ALPN variations.
  * Inner and outer names can be supplied to SSL_CTX or SSL
  * connection via ECH APIs, and inner can be supplied via
@@ -2690,6 +2747,218 @@ end:
     return res;
 }
 
+/*
+ * A server that rejected ECH can't select the GREASE PSK in our
+ * ClientHelloOuter, so to have it select a PSK, the server sends a custom
+ * ServerHello extension that has the body of a "pre_shared_key" extension
+ * selecting identity 0. A client message callback, which gets the received
+ * message before it is processed, changes the type of that extension to
+ * "pre_shared_key".
+ * A server that rejects ECH MAY send an "encrypted_client_hello" extension
+ * with random octets in a HelloRetryRequest (RFC 9849, section 7.1); ours
+ * does. To test the case where it doesn't, the callback can also give that
+ * extension our custom type, which is allowed in a HelloRetryRequest.
+ */
+#define TEST_EXT_SH_PSK 0xffef
+
+static int sh_psk_edited = 0; /* number of edits done */
+static int sh_psk_hrr_edited = 0; /* number of HelloRetryRequest edits */
+static int sh_psk_alert = -1; /* alert the client sent */
+
+static int sh_psk_add_cb(SSL *s, unsigned int ext_type, unsigned int context,
+    const unsigned char **out, size_t *outlen, X509 *x,
+    size_t chainidx, int *al, void *add_arg)
+{
+    static const unsigned char identity0[] = { 0x00, 0x00 };
+
+    if (context == SSL_EXT_TLS1_3_HELLO_RETRY_REQUEST)
+        return 0; /* don't send it */
+    if (context == SSL_EXT_TLS1_3_SERVER_HELLO) {
+        *out = identity0;
+        *outlen = sizeof(identity0);
+    } else {
+        *out = NULL;
+        *outlen = 0;
+    }
+    return 1;
+}
+
+static void sh_psk_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    unsigned char *msg = (unsigned char *)buf;
+    unsigned int type;
+    PACKET pkt, exts, ext;
+
+    if (write_p == 1 && content_type == SSL3_RT_ALERT && msglen == 2) {
+        sh_psk_alert = msg[1];
+        return;
+    }
+    if (write_p != 0 || content_type != SSL3_RT_HANDSHAKE
+        || msglen < SSL3_HM_HEADER_LENGTH || msg[0] != SSL3_MT_SERVER_HELLO
+        || !PACKET_buf_init(&pkt, msg + SSL3_HM_HEADER_LENGTH,
+            msglen - SSL3_HM_HEADER_LENGTH)
+        || !PACKET_forward(&pkt, 2 + SSL3_RANDOM_SIZE) /* version, random */
+        || !PACKET_get_length_prefixed_1(&pkt, &ext) /* session id */
+        || !PACKET_forward(&pkt, 2 + 1) /* cipher suite, compression */
+        || !PACKET_as_length_prefixed_2(&pkt, &exts))
+        return;
+    while (PACKET_get_net_2(&exts, &type)
+        && PACKET_get_length_prefixed_2(&exts, &ext)) {
+        unsigned char *p = (unsigned char *)PACKET_data(&ext) - 4;
+
+        if (type == TEST_EXT_SH_PSK) {
+            p[0] = (TLSEXT_TYPE_psk >> 8) & 0xff;
+            p[1] = TLSEXT_TYPE_psk & 0xff;
+            sh_psk_edited++;
+            return;
+        }
+        /* only a HelloRetryRequest has an ECH extension */
+        if (type == TLSEXT_TYPE_ech && arg != NULL) {
+            p[0] = (TEST_EXT_SH_PSK >> 8) & 0xff;
+            p[1] = TEST_EXT_SH_PSK & 0xff;
+            sh_psk_hrr_edited++;
+            return;
+        }
+    }
+}
+
+/* is |reason| in the error queue? Empties the queue. */
+static int err_has_reason(int reason)
+{
+    unsigned long err;
+    int found = 0;
+
+    while ((err = ERR_get_error()) != 0)
+        if (ERR_GET_REASON(err) == reason)
+            found = 1;
+    return found;
+}
+
+/*
+ * If ECH is rejected and the server sends a "pre_shared_key" extension in
+ * its ServerHello, the client MUST abort with an "illegal_parameter" alert
+ * (RFC 9849, section 6.1.2).
+ * idx 0: ECH rejected, the ServerHello selects a PSK
+ * idx 1: as idx 0, after a HelloRetryRequest without an ECH extension
+ * idx 2: GREASE ECH, the server resumes a session made without ECH, which
+ *        is fine (RFC 9849, section 6.2.1)
+ * idx 3: ECH accepted, the server resumes, which is fine
+ * idx 4: as idx 3, after a HelloRetryRequest
+ */
+static int ech_reject_psk_test(int idx)
+{
+    int res = 0;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    unsigned int context = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_SERVER_HELLO
+        | SSL_EXT_TLS1_3_HELLO_RETRY_REQUEST;
+    char *sinner = NULL, *souter = NULL;
+    OSSL_ECHSTORE *es = NULL;
+    BIO *in = NULL;
+
+    sh_psk_edited = 0;
+    sh_psk_hrr_edited = 0;
+    sh_psk_alert = -1;
+    if ((in = BIO_new(BIO_s_mem())) == NULL
+        || BIO_write(in, pem_kp1, (int)strlen(pem_kp1)) <= 0
+        || !TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es, in, OSSL_ECH_FOR_RETRY))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EXT_SH_PSK, context,
+            sh_psk_add_cb, NULL, NULL,
+            NULL, NULL))
+        || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_EXT_SH_PSK, context,
+            sh_psk_add_cb, NULL, NULL,
+            NULL, NULL)))
+        goto end;
+
+    /* get a session to resume, without ECH for idx 2, else ECH accepted */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || (idx != 2
+            && !TEST_true(SSL_set1_ech_config_list(clientssl,
+                (unsigned char *)ec_kp1, ec_kp1len)))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+        goto end;
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(SSL_set_session(clientssl, sess)))
+        goto end;
+    if ((idx == 1 || idx == 4)
+        && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        goto end;
+    if (idx == 2) {
+        if (!TEST_true(SSL_set_options(clientssl, SSL_OP_ECH_GREASE))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_true(SSL_session_reused(clientssl)))
+            goto end;
+        res = 1;
+        goto end;
+    }
+    if (idx == 3 || idx == 4) {
+        if (!TEST_true(SSL_set1_ech_config_list(clientssl,
+                (unsigned char *)ec_kp1, ec_kp1len))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_true(SSL_session_reused(clientssl)))
+            goto end;
+        /* override cert verification */
+        SSL_set_verify_result(clientssl, X509_V_OK);
+        if (!TEST_int_eq(SSL_ech_get1_status(clientssl, &sinner, &souter),
+                SSL_ECH_STATUS_SUCCESS))
+            goto end;
+        res = 1;
+        goto end;
+    }
+    /* a real ECHConfig the server doesn't have, so ECH is rejected */
+    if (!TEST_true(SSL_set1_ech_config_list(clientssl,
+            (unsigned char *)ec_kp2, ec_kp2len)))
+        goto end;
+    SSL_set_msg_callback(clientssl, sh_psk_msg_cb);
+    /* for idx 1, the callback also edits the HelloRetryRequest */
+    if (idx == 1)
+        SSL_set_msg_callback_arg(clientssl, &idx);
+    if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL))
+        || !TEST_true(err_has_reason(SSL_R_BAD_PSK_IDENTITY))
+        || !TEST_int_eq(sh_psk_edited, 1)
+        || !TEST_int_eq(sh_psk_hrr_edited, idx == 1 ? 1 : 0)
+        || !TEST_int_eq(SSL_ech_get1_status(serverssl, &sinner, &souter),
+            SSL_ECH_STATUS_GREASE)
+        || !TEST_int_eq(sh_psk_alert, SSL_AD_ILLEGAL_PARAMETER)
+        || !TEST_false(SSL_session_reused(clientssl)))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    SSL_SESSION_free(sess);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    OSSL_ECHSTORE_free(es);
+    BIO_free_all(in);
+    return res;
+}
+
 #endif
 
 int setup_tests(void)
@@ -2737,6 +3006,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
+    ADD_ALL_TESTS(ech_reject_hrr_names_test, 3);
     ADD_ALL_TESTS(ech_in_out_test, 14);
     ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
     ADD_ALL_TESTS(ech_grease_test, 4);
@@ -2744,6 +3014,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
+    ADD_ALL_TESTS(ech_reject_psk_test, 5);
     return 1;
 err:
     return 0;

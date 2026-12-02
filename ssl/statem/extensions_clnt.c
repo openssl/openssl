@@ -2579,6 +2579,21 @@ int tls_parse_stoc_psk(SSL_CONNECTION *s, PACKET *pkt,
         return 0;
     }
 
+#ifndef OPENSSL_NO_ECH
+    /*
+     * If we offered ECH (the ECH-offered test from tls_process_server_hello())
+     * and the server rejected it, then it is using our ClientHelloOuter, in
+     * which it may not resume (RFC 9849, section 6.1.2). GREASE ECH is not
+     * offering ECH, so it doesn't count here.
+     */
+    if (s->ext.ech.es != NULL && s->ext.ech.grease == OSSL_ECH_NOT_GREASE
+        && s->ext.ech.attempted_type == TLSEXT_TYPE_ech
+        && s->ext.ech.success != 1) {
+        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_PSK_IDENTITY);
+        return 0;
+    }
+#endif
+
     if (identity >= (unsigned int)s->ext.tick_identity) {
         SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_PSK_IDENTITY);
         return 0;
