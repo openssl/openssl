@@ -243,6 +243,85 @@ cleanup:
     OSSL_LIB_CTX_free(cust_ctx);
     return status;
 }
+
+static volatile int try_start_release;
+
+static uint32_t test_thread_try_start_fn(void *data)
+{
+    uint32_t *ldata = (uint32_t *)data;
+
+    *ldata = *ldata + 1;
+    while (!try_start_release)
+        OSSL_sleep(1);
+    return 0;
+}
+
+static int test_thread_internal_try_start(void)
+{
+    uint32_t local = 0;
+    void *t0 = NULL, *t1 = NULL;
+    OSSL_LIB_CTX *libctx = NULL;
+    int status = 0;
+
+    /* use a fresh context so the pool accounting starts from zero */
+    libctx = OSSL_LIB_CTX_new();
+    if (!TEST_ptr(libctx))
+        goto cleanup;
+
+    if (!TEST_int_eq(OSSL_set_max_threads(libctx, 1), 1))
+        goto cleanup;
+
+    /* occupy the only pool slot with a worker that blocks until released */
+    try_start_release = 0;
+    t0 = ossl_crypto_thread_try_start(libctx, test_thread_try_start_fn,
+        &local);
+    if (!TEST_ptr(t0))
+        goto cleanup;
+
+    /* the pool is full: try_start must return NULL rather than wait */
+    t1 = ossl_crypto_thread_try_start(libctx, test_thread_try_start_fn,
+        &local);
+    if (!TEST_ptr_null(t1))
+        goto cleanup;
+
+    /* release the worker and join it: a slot becomes available again */
+    try_start_release = 1;
+    if (!TEST_int_eq(ossl_crypto_thread_join(t0, NULL), 1))
+        goto cleanup;
+    if (!TEST_int_eq(ossl_crypto_thread_clean(t0), 1))
+        goto cleanup;
+    t0 = NULL;
+
+    t1 = ossl_crypto_thread_try_start(libctx, test_thread_try_start_fn,
+        &local);
+    if (!TEST_ptr(t1))
+        goto cleanup;
+    if (!TEST_int_eq(ossl_crypto_thread_join(t1, NULL), 1))
+        goto cleanup;
+    if (!TEST_int_eq(ossl_crypto_thread_clean(t1), 1))
+        goto cleanup;
+    t1 = NULL;
+
+    if (!TEST_uint_eq(local, 2))
+        goto cleanup;
+
+    status = 1;
+cleanup:
+    try_start_release = 1;
+    if (t0 != NULL) {
+        ossl_crypto_thread_join(t0, NULL);
+        ossl_crypto_thread_clean(t0);
+    }
+    if (t1 != NULL) {
+        ossl_crypto_thread_join(t1, NULL);
+        ossl_crypto_thread_clean(t1);
+    }
+    if (libctx != NULL) {
+        OSSL_set_max_threads(libctx, 0);
+        OSSL_LIB_CTX_free(libctx);
+    }
+    return status;
+}
 #endif
 
 static uint32_t test_thread_native_multiple_joins_fn1(void *data)
@@ -300,6 +379,7 @@ int setup_tests(void)
     ADD_TEST(test_thread_native_multiple_joins);
 #if !defined(OPENSSL_NO_DEFAULT_THREAD_POOL)
     ADD_TEST(test_thread_internal);
+    ADD_TEST(test_thread_internal_try_start);
 #endif
 #endif
 

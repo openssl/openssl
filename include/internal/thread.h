@@ -18,9 +18,19 @@
 
 void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
     void *data);
+/*
+ * Non-blocking variant of ossl_crypto_thread_start(): returns NULL
+ * immediately instead of waiting when no thread pool slot is available.
+ * Callers that hold pool slots while starting further work must use this
+ * variant (and make progress another way on NULL), because slots are only
+ * released by ossl_crypto_thread_join() and waiting for one can deadlock.
+ */
+void *ossl_crypto_thread_try_start(OSSL_LIB_CTX *ctx,
+    CRYPTO_THREAD_ROUTINE start, void *data);
 int ossl_crypto_thread_join(void *task, CRYPTO_THREAD_RETVAL *retval);
 int ossl_crypto_thread_clean(void *vhandle);
 uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx);
+uint64_t ossl_get_max_threads(OSSL_LIB_CTX *ctx);
 
 #if defined(OPENSSL_THREADS)
 
