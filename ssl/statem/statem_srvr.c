@@ -2297,7 +2297,8 @@ err:
  *
  * The collected extensions are indexed by the custom extensions of the SSL_CTX
  * in use when they were collected, and the new SSL_CTX may have a different
- * set.  Nothing is done when neither set has any custom extensions.
+ * set.  Nothing is done when the SSL_CTX has not been switched since they
+ * were last collected, or when neither set has any custom extensions.
  *
  * The built-in extensions keep their positions.  Those already parsed stay
  * marked as parsed, so that they are not parsed a second time.
@@ -2324,6 +2325,9 @@ static int recollect_client_hello_exts(SSL_CONNECTION *s,
     size_t i;
     int ret;
 
+    if (!clienthello->ctx_switched)
+        return 1;
+    clienthello->ctx_switched = 0;
     if (clienthello->pre_proc_exts_len == TLSEXT_IDX_num_builtins
         && s->cert->custext.meths_count == 0)
         return 1;
@@ -2652,8 +2656,9 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
 
     /*
      * The callbacks called since the extensions were last collected, such as
-     * the PSK and session ticket callbacks, may also have switched to another
-     * SSL_CTX.  No custom extension has been parsed yet.
+     * the PSK callbacks and the ticket key and decrypt callbacks, may also
+     * have switched to another SSL_CTX.  No custom extension has been parsed
+     * yet.
      */
     if (!recollect_client_hello_exts(s, clienthello)) {
         /* SSLfatal() already called */
