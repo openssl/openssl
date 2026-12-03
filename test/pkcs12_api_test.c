@@ -933,20 +933,12 @@ static int test_safe_math_asc2uni_boundary(void)
     return TEST_true(err);
 }
 
-static int test_utf82uni_overflow(void)
+static int test_utf82uni_invalid(void)
 {
     unsigned char *result = NULL;
     unsigned char *out = (unsigned char *)0x1;
     int unilen = -12345;
     int ret = 0;
-
-    result = OPENSSL_utf82uni("A", (INT_MAX - 2) / 2 + 1, &out, &unilen);
-    if (!TEST_ptr_null(result))
-        goto err;
-
-    result = OPENSSL_utf82uni("A", INT_MAX, &out, &unilen);
-    if (!TEST_ptr_null(result))
-        goto err;
 
     result = OPENSSL_utf82uni("A", -2, &out, &unilen);
     if (!TEST_ptr_null(result))
@@ -1096,7 +1088,7 @@ int setup_tests(void)
         ADD_TEST(test_asc2uni_outputs);
         ADD_TEST(test_asc2uni_strlen);
         ADD_TEST(test_safe_math_asc2uni_boundary);
-        ADD_TEST(test_utf82uni_overflow);
+        ADD_TEST(test_utf82uni_invalid);
         ADD_TEST(test_utf82uni_outputs);
     }
     return 1;

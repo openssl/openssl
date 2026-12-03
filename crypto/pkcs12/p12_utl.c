@@ -107,10 +107,6 @@ unsigned char *OPENSSL_utf82uni(const char *asc, int asclen,
     }
     if (asclen < 0)
         return NULL;
-    /* The resulting length is discarded: this is only an overflow check. */
-    (void)safe_add_int(safe_mul_int(asclen, 2, &err), 2, &err);
-    if (err)
-        return NULL;
 
     for (ulen = 0, i = 0; i < asclen; i += j) {
         j = ossl_utf8_getc_internal((const unsigned char *)asc + i, asclen - i,
@@ -139,12 +135,16 @@ unsigned char *OPENSSL_utf82uni(const char *asc, int asclen,
             return NULL;
 
         if (utf32chr >= 0x10000) /* pair of UTF-16 characters */
-            ulen += 2 * 2;
+            ulen = safe_add_int(ulen, 2 * 2, &err);
         else /* or just one */
-            ulen += 2;
+            ulen = safe_add_int(ulen, 2, &err);
+        if (err)
+            return NULL;
     }
 
-    ulen += 2; /* for trailing UTF16 zero */
+    ulen = safe_add_int(ulen, 2, &err); /* for trailing UTF16 zero */
+    if (err)
+        return NULL;
 
     if ((ret = OPENSSL_malloc(ulen)) == NULL)
         return NULL;
