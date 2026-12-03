@@ -103,10 +103,10 @@ jobs:
         persist-credentials: false
     - name: checkout fuzz/corpora submodule
       run: git submodule update --init --depth 1 fuzz/corpora
-    - name: install build tools
-      run: |
-        choco install nasm ninja
-        "C:\Program Files\NASM" | Out-File -FilePath "$env:GITHUB_PATH" -Append
+    - name: install nasm
+      uses: ./.github/actions/install-nasm
+    - name: install ninja
+      uses: ./.github/actions/install-ninja
     - name: prepare the build directory
       run: mkdir _build
     - name: config
