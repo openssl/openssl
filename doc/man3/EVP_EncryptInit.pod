@@ -1575,6 +1575,11 @@ In OCB mode, calling this with C<tag> set to C<NULL> sets the tag length.
 The tag length can only be set before specifying an IV. If this is not called
 prior to setting the IV, then a default tag length is used.
 
+For OCB, setting the expected tag also sets the tag length if no AAD or
+ciphertext has been processed yet, otherwise C<taglen> must match the tag
+length in use. A key should be used with a single tag length, so applications
+should check the length of a received tag before setting it.
+
 For OCB AES, the default tag length is 16 (i.e. 128 bits).  It is also the
 maximum tag length for OCB.
 
@@ -1999,6 +2004,10 @@ EVP_CipherInit_SKEY() was added in OpenSSL 3.5.
 Prior to OpenSSL 3.5, passing a NULL I<ctx> to
 B<EVP_CIPHER_CTX_get_block_size()> would result in a NULL pointer dereference,
 rather than a 0 return value indicating an error.
+
+Prior to OpenSSL 4.2, setting an expected OCB tag of a length other than the
+default one failed unless the tag length was set first by calling
+B<EVP_CTRL_AEAD_SET_TAG> with a NULL tag.
 
 =head1 COPYRIGHT
 
