@@ -70,7 +70,14 @@ static void *crypto_thread_start(OSSL_LIB_CTX *ctx,
     if (wait) {
         while (_ossl_get_avail_threads(tdata) == 0)
             ossl_crypto_condvar_wait(tdata->cond_finished, tdata->lock);
-    } else if (_ossl_get_avail_threads(tdata) == 0) {
+    } else if (tdata->active_threads >= tdata->max_threads) {
+        /*
+         * The pool is full.  Compare the counts directly rather than
+         * using _ossl_get_avail_threads(): if the configured maximum
+         * has been lowered below the number of outstanding workers,
+         * the unsigned availability count wraps around and would
+         * wrongly suggest that a slot is free.
+         */
         ossl_crypto_mutex_unlock(tdata->lock);
         return NULL;
     }
