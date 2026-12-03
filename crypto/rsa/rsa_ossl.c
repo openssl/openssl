@@ -264,8 +264,17 @@ static BN_BLINDING *ossl_rsa_get_thread_bn_blinding(RSA *rsa)
 {
     SPARSE_ARRAY_OF(BN_BLINDING) *blindings = rsa->blindings_sa;
     uintptr_t tid = get_unique_thread_id();
+    BN_BLINDING *current = NULL;
 
-    return ossl_sa_BN_BLINDING_get(blindings, tid);
+    CRYPTO_atomic_load_ptr(&rsa->current_blinding, (void **)&current, rsa->lock);
+    if (current != NULL && BN_BLINDING_is_current_thread(current))
+        return current;
+    if (!CRYPTO_THREAD_read_lock(rsa->lock))
+        return NULL;
+    current = ossl_sa_BN_BLINDING_get(blindings, tid);
+    CRYPTO_THREAD_unlock(rsa->lock);
+    CRYPTO_atomic_store_ptr(&rsa->current_blinding, (void **)&current, rsa->lock);
+    return current;
 }
 
 static int ossl_rsa_set_thread_bn_blinding(RSA *rsa, BN_BLINDING *b)
@@ -280,11 +289,7 @@ static BN_BLINDING *rsa_get_blinding(RSA *rsa, BN_CTX *ctx)
 {
     BN_BLINDING *ret;
 
-    if (!CRYPTO_THREAD_read_lock(rsa->lock))
-        return NULL;
-
     ret = ossl_rsa_get_thread_bn_blinding(rsa);
-    CRYPTO_THREAD_unlock(rsa->lock);
 
     if (ret == NULL) {
         ret = RSA_setup_blinding(rsa, ctx);

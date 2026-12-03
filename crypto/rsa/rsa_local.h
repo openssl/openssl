@@ -92,6 +92,7 @@ struct rsa_st {
     BN_MONT_CTX *_method_mod_p;
     BN_MONT_CTX *_method_mod_q;
     void *blindings_sa;
+    void *current_blinding;
     CRYPTO_RWLOCK *lock;
 
     int dirty_cnt;
