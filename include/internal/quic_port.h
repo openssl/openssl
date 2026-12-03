@@ -201,6 +201,31 @@ void ossl_quic_port_restore_err_state(const QUIC_PORT *port);
 void ossl_quic_port_subtick(QUIC_PORT *port, QUIC_TICK_RESULT *r,
     uint32_t flags);
 
+/**
+ * @brief For use by QUIC_CHANNEL. Schedule the channel for a full tick on the
+ * next port tick by adding it to the port's active channel list. Ignored while
+ * the channel is being ticked.
+ * @param ch the channel
+ */
+void ossl_quic_port_mark_channel_active(QUIC_CHANNEL *ch);
+
+/**
+ * @brief For use by QUIC_CHANNEL. Insert the channel into the port's timer
+ * heap, or reposition it, after its cached next_tick_deadline has changed.
+ * No-op if the port has fallen back to scanning all channels.
+ * @param port the port owning |ch|
+ * @param ch the channel
+ */
+void ossl_quic_port_update_channel_deadline(QUIC_PORT *port, QUIC_CHANNEL *ch);
+
+/**
+ * @brief For use by QUIC_CHANNEL. Remove the channel from the port's active
+ * channel list and timer heap before the channel is freed.
+ * @param port the port owning |ch|
+ * @param ch the channel
+ */
+void ossl_quic_port_unlink_channel(QUIC_PORT *port, QUIC_CHANNEL *ch);
+
 /* Returns the number of queued incoming channels. */
 size_t ossl_quic_port_get_num_incoming_channels(const QUIC_PORT *port);
 

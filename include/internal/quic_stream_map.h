@@ -876,6 +876,14 @@ size_t ossl_quic_stream_map_get_total_accept_queue_len(QUIC_STREAM_MAP *qsm);
  */
 void ossl_quic_stream_map_gc(QUIC_STREAM_MAP *qsm);
 
+/**
+ * @brief Check whether the stream map holds work which requires a full channel
+ * tick (active streams or streams awaiting GC).
+ * @param qsm the stream map, may be NULL
+ * @return 1 if there is pending work, 0 otherwise
+ */
+int ossl_quic_stream_map_has_pending_work(const QUIC_STREAM_MAP *qsm);
+
 /*
  * Begins shutdown stream flush triage. Analyses all streams, including deleted
  * but not yet GC'd streams, to determine if we should wait for that stream to
