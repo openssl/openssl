@@ -6465,7 +6465,6 @@ static int ct_extract_ocsp_response_scts(SSL_CONNECTION *s)
     const unsigned char *p;
     OCSP_BASICRESP *br = NULL;
     OCSP_RESPONSE *rsp = NULL;
-    STACK_OF(SCT) *scts = NULL;
     int i;
 
     if (s->ext.ocsp.resp == NULL || s->ext.ocsp.resp_len == 0)
@@ -6482,17 +6481,18 @@ static int ct_extract_ocsp_response_scts(SSL_CONNECTION *s)
 
     for (i = 0; i < OCSP_resp_count(br); ++i) {
         OCSP_SINGLERESP *single = OCSP_resp_get0(br, i);
+        STACK_OF(SCT) *scts;
 
         if (single == NULL)
             continue;
 
         scts = OCSP_SINGLERESP_get1_ext_d2i(single, NID_ct_cert_scts, NULL, NULL);
         scts_extracted = ct_move_scts(&s->scts, scts, SCT_SOURCE_OCSP_STAPLED_RESPONSE);
+        SCT_LIST_free(scts);
         if (scts_extracted < 0)
             goto err;
     }
 err:
-    SCT_LIST_free(scts);
     OCSP_BASICRESP_free(br);
     OCSP_RESPONSE_free(rsp);
     return scts_extracted;
