@@ -2361,18 +2361,26 @@ end:
  *
  * The alerts are the same, but the server's local error reasons differ.  They
  * are checked to make sure the known identity gets as far as its binder, and
- * the unknown one does not.
+ * the unknown one does not.  With a certificate callback (idx 3), the unknown
+ * identity reaches the callback and the bad binder does not.
  */
 static int test_tls13_psk_unknown_identity_alert(int idx)
 {
     int unknown_reason = 0, bad_binder_reason = 0;
-    int unknown = psk_failure_alert(idx, 0, &unknown_reason);
-    int bad_binder = psk_failure_alert(idx, 1, &bad_binder_reason);
+    int unknown, unknown_calls, bad_binder;
+    int unknown_expect = idx == 3 ? SSL_R_CERT_CB_ERROR
+                                  : SSL_R_PSK_IDENTITY_NOT_FOUND;
+
+    unknown = psk_failure_alert(idx, 0, &unknown_reason);
+    unknown_calls = probe_cb_calls;
+    bad_binder = psk_failure_alert(idx, 1, &bad_binder_reason);
 
     return TEST_int_eq(bad_binder, SSL_AD_DECRYPT_ERROR)
         && TEST_int_eq(unknown, bad_binder)
         && TEST_int_eq(bad_binder_reason, SSL_R_BINDER_DOES_NOT_VERIFY)
-        && TEST_int_ne(unknown_reason, SSL_R_BINDER_DOES_NOT_VERIFY);
+        && TEST_int_eq(unknown_reason, unknown_expect)
+        && TEST_int_eq(unknown_calls, idx == 3)
+        && TEST_int_eq(probe_cb_calls, 0);
 }
 
 /*
