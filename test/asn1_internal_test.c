@@ -369,6 +369,51 @@ static int test_obj_nid_undef(void)
     return 1;
 }
 
+/*
+ * OBJ_sigid_free() must leave the sigid API usable.  It used to free the
+ * lock created by a RUN_ONCE, so the next OBJ_add_sigid() locked a NULL
+ * pointer and crashed (GitHub issue #34034).
+ */
+static int test_obj_sigid_free(void)
+{
+    int signid;
+    int dig_nid = NID_undef;
+    int pkey_nid = NID_undef;
+
+    /* Register a custom signature algorithm and check it can be looked up */
+    if (!TEST_int_ne(signid = OBJ_create("1.3.6.1.4.1.16604.998877",
+                         "sigid-free-test", "sigid free test"),
+            NID_undef)
+        || !TEST_true(OBJ_add_sigid(signid, NID_sha256, NID_rsaEncryption))
+        || !TEST_true(OBJ_find_sigid_algs(signid, &dig_nid, &pkey_nid))
+        || !TEST_int_eq(dig_nid, NID_sha256)
+        || !TEST_int_eq(pkey_nid, NID_rsaEncryption))
+        return 0;
+
+    /* Calling the free function we are interested in testing */
+    OBJ_sigid_free();
+
+    /* All added entries are gone */
+    if (!TEST_false(OBJ_find_sigid_algs(signid, NULL, NULL)))
+        return 0;
+
+    /* The API must still be fully functional (previously this crashed) */
+    dig_nid = pkey_nid = NID_undef;
+    if (!TEST_true(OBJ_add_sigid(signid, NID_sha256, NID_rsaEncryption))
+        || !TEST_true(OBJ_find_sigid_algs(signid, &dig_nid, &pkey_nid))
+        || !TEST_int_eq(dig_nid, NID_sha256)
+        || !TEST_int_eq(pkey_nid, NID_rsaEncryption))
+        return 0;
+
+    /* Calling the free twice should work */
+    OBJ_sigid_free();
+    OBJ_sigid_free();
+    if (!TEST_true(OBJ_add_sigid(signid, NID_sha256, NID_rsaEncryption)))
+        return 0;
+
+    return 1;
+}
+
 /* 0000-01-01 00:00:00 UTC */
 #define MIN_POSIX_TIME INT64_C(-62167219200)
 /* 9999-12-31 23:59:59 UTC */
@@ -766,6 +811,7 @@ int setup_tests(void)
     ADD_TEST(test_invalid_utf8);
     ADD_TEST(test_obj_create);
     ADD_TEST(test_obj_nid_undef);
+    ADD_TEST(test_obj_sigid_free);
     ADD_TEST(posix_time_test);
     ADD_TEST(test_asn1_time_tm_conversions);
     ADD_TEST(test_mbstring_ncopy);

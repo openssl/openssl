@@ -189,7 +189,7 @@ void evp_cleanup_int(void)
     OBJ_NAME_cleanup(-1);
 
     EVP_PBE_cleanup();
-    OBJ_sigid_free();
+    ossl_obj_sigid_cleanup_int();
 }
 
 struct doall_cipher {
