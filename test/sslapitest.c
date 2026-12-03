@@ -33,6 +33,7 @@
 #include <openssl/param_build.h>
 #include <openssl/x509v3.h>
 #include <openssl/dh.h>
+#include <openssl/trace.h>
 
 #include "helpers/ssltestlib.h"
 #include "testutil.h"
@@ -480,6 +481,99 @@ end:
     SSL_CTX_free(cctx);
 
     return testresult;
+}
+#endif
+
+#if !defined(OPENSSL_NO_TRACE) \
+    && (!defined(OPENSSL_NO_TLS1_2) || !defined(OPENSSL_NO_DTLS1_2))
+/* Look for the first eight bytes in the format used by BIO_dump_indent(). */
+static int test_trace_no_secret(const char *trace, const unsigned char *secret)
+{
+    char hex[24];
+    size_t i;
+
+    for (i = 0; i < 8; i++)
+        BIO_snprintf(hex + 3 * i, sizeof(hex) - 3 * i,
+            i == 7 ? "%02x" : "%02x ", secret[i]);
+    return TEST_ptr_null(strstr(trace, hex));
+}
+
+static int test_tls_trace_no_secrets(int idx)
+{
+    static const unsigned char message[] = "trace-private-application-data";
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    const SSL_METHOD *smeth, *cmeth;
+    BIO *trace = NULL;
+    char *trace_data = NULL, *trace_text = NULL;
+    unsigned char received[sizeof(message)], master[SSL_MAX_MASTER_KEY_LENGTH];
+    size_t written, readbytes, master_len;
+    long trace_len;
+    int version, channel_set = 0, ret = 0;
+
+    if (idx == 0) {
+#ifdef OPENSSL_NO_TLS1_2
+        return TEST_skip("TLS 1.2 is disabled");
+#else
+        smeth = TLS_server_method();
+        cmeth = TLS_client_method();
+        version = TLS1_2_VERSION;
+#endif
+    } else {
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS 1.2 is disabled");
+#else
+        smeth = DTLS_server_method();
+        cmeth = DTLS_client_method();
+        version = DTLS1_2_VERSION;
+#endif
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, smeth, cmeth, version,
+            version, &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA256")))
+        goto end;
+    /* Exercise both the plaintext MAC input and decrypted record traces. */
+    SSL_CTX_set_options(cctx, SSL_OP_NO_ENCRYPT_THEN_MAC);
+    SSL_CTX_set_options(sctx, SSL_OP_NO_ENCRYPT_THEN_MAC);
+
+    if (!TEST_ptr(trace = BIO_new(BIO_s_mem()))
+        || !TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_TLS, trace)))
+        goto end;
+    channel_set = 1;
+
+    if (!TEST_true(OSSL_trace_enabled(OSSL_TRACE_CATEGORY_TLS))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+            &clientssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_true(SSL_write_ex(clientssl, message, sizeof(message), &written))
+        || !TEST_size_t_eq(written, sizeof(message))
+        || !TEST_true(SSL_read_ex(serverssl, received, sizeof(received), &readbytes))
+        || !TEST_mem_eq(received, readbytes, message, sizeof(message)))
+        goto end;
+
+    master_len = SSL_SESSION_get_master_key(SSL_get_session(clientssl),
+        master, sizeof(master));
+    trace_len = BIO_get_mem_data(trace, &trace_data);
+    if (!TEST_size_t_ge(master_len, 8)
+        || !TEST_long_gt(trace_len, 0)
+        || !TEST_ptr(trace_text = OPENSSL_strndup(trace_data, trace_len)))
+        goto end;
+
+    ret = test_trace_no_secret(trace_text, master);
+    ret &= test_trace_no_secret(trace_text, message);
+
+end:
+    if (channel_set)
+        ret &= TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_TLS, NULL));
+    else
+        BIO_free(trace);
+    OPENSSL_free(trace_text);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ret;
 }
 #endif
 
@@ -20747,6 +20841,10 @@ int setup_tests(void)
 #if !defined(OPENSSL_NO_TLS1_2) || defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_set_sigalgs, OSSL_NELEM(testsigalgs) * 2);
     ADD_TEST(test_keylog);
+#endif
+#if !defined(OPENSSL_NO_TRACE) \
+    && (!defined(OPENSSL_NO_TLS1_2) || !defined(OPENSSL_NO_DTLS1_2))
+    ADD_ALL_TESTS(test_tls_trace_no_secrets, 2);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_ALL_TESTS(test_keylog_no_master_key, 2);

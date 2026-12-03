@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <openssl/pkcs12.h>
 #include <openssl/trace.h>
 
 #include "testutil.h"
@@ -185,6 +186,162 @@ static int test_trace_callback(void)
 end:
     return ret;
 }
+
+/**
+ * @brief Copy nonempty memory-BIO trace output into a NUL-terminated string.
+ * @param bio The memory BIO receiving trace output.
+ * @returns An allocated string, or NULL on error or empty trace output.
+ */
+static char *get_trace_output(BIO *bio)
+{
+    char *buf = NULL;
+    long len = BIO_get_mem_data(bio, &buf);
+
+    if (!TEST_long_gt(len, 0))
+        return NULL;
+    return OPENSSL_strndup(buf, (size_t)len);
+}
+
+/** @brief Check that PBKDF2 tracing excludes passwords and derived keys. */
+static int test_pkcs5_trace(void)
+{
+    static const char password[] = "password";
+    static const unsigned char salt[] = "salt";
+    /* SHA-256, iteration 1, from evppbe_pbkdf2.txt. */
+    static const unsigned char expected[] = {
+        0x12, 0x0f, 0xb6, 0xcf, 0xfc, 0xf8, 0xb3, 0x2c,
+        0x43, 0xe7, 0x22, 0x52, 0x56, 0xc4, 0xf8, 0x37,
+        0xa8, 0x65, 0x48, 0xc9, 0x2c, 0xcc, 0x35, 0x48,
+        0x08, 0x05, 0x98, 0x7c, 0xb7, 0x0b, 0xe1, 0x7b
+    };
+    unsigned char key[sizeof(expected)];
+    BIO *bio = NULL;
+    char *trace = NULL, *password_hex = NULL, *key_hex = NULL;
+    int attached = 0, ret = 0;
+
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS5V2, bio)))
+        goto end;
+    attached = 1;
+    if (!TEST_true(PKCS5_PBKDF2_HMAC(password, sizeof(password) - 1,
+            salt, sizeof(salt) - 1, 1, EVP_sha256(), sizeof(key), key))
+        || !TEST_mem_eq(key, sizeof(key), expected, sizeof(expected))
+        || !TEST_ptr(trace = get_trace_output(bio))
+        || !TEST_ptr(password_hex = OPENSSL_buf2hexstr(
+                         (const unsigned char *)password, sizeof(password) - 1))
+        || !TEST_ptr(key_hex = OPENSSL_buf2hexstr(expected, sizeof(expected))))
+        goto end;
+    ret = TEST_ptr_null(strstr(trace, password));
+    ret &= TEST_ptr_null(strstr(trace, password_hex));
+    ret &= TEST_ptr_null(strstr(trace, key_hex));
+end:
+    if (attached)
+        ret = TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS5V2, NULL))
+            && ret;
+    else
+        BIO_free(bio);
+    OPENSSL_free(trace);
+    OPENSSL_free(password_hex);
+    OPENSSL_free(key_hex);
+    return ret;
+}
+
+/** @brief Check that PKCS#12 key-generation traces exclude secrets. */
+static int test_pkcs12_keygen_trace(void)
+{
+    static const char password[] = "smeg";
+    /* SHA-1, ID 1, iteration 1, from evppbe_pkcs12.txt. */
+    static const unsigned char unipass[] = {
+        0x00, 0x73, 0x00, 0x6d, 0x00, 0x65, 0x00, 0x67, 0x00, 0x00
+    };
+    static const unsigned char expected[] = {
+        0x8a, 0xaa, 0xe6, 0x29, 0x7b, 0x6c, 0xb0, 0x46,
+        0x42, 0xab, 0x5b, 0x07, 0x78, 0x51, 0x28, 0x4e,
+        0xb7, 0x12, 0x8f, 0x1a, 0x2a, 0x7f, 0xbc, 0xa3
+    };
+    unsigned char salt[] = { 0x0a, 0x58, 0xcf, 0x64, 0x53, 0x0d, 0x82, 0x3f };
+    unsigned char key[sizeof(expected)];
+    BIO *bio = NULL;
+    char *trace = NULL, *password_hex = NULL, *key_hex = NULL;
+    int attached = 0, ret = 0;
+
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS12_KEYGEN, bio)))
+        goto end;
+    attached = 1;
+    if (!TEST_true(PKCS12_key_gen_utf8_ex(password, sizeof(password) - 1,
+            salt, sizeof(salt), PKCS12_KEY_ID, 1, sizeof(key), key,
+            EVP_sha1(), NULL, NULL))
+        || !TEST_mem_eq(key, sizeof(key), expected, sizeof(expected))
+        || !TEST_ptr(trace = get_trace_output(bio))
+        || !TEST_ptr(password_hex = OPENSSL_buf2hexstr(unipass, sizeof(unipass)))
+        || !TEST_ptr(key_hex = OPENSSL_buf2hexstr(expected, sizeof(expected))))
+        goto end;
+    ret = TEST_ptr_null(strstr(trace, password));
+    ret &= TEST_ptr_null(strstr(trace, password_hex));
+    ret &= TEST_ptr_null(strstr(trace, key_hex));
+end:
+    if (attached)
+        ret = TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS12_KEYGEN, NULL))
+            && ret;
+    else
+        BIO_free(bio);
+    OPENSSL_free(trace);
+    OPENSSL_free(password_hex);
+    OPENSSL_free(key_hex);
+    return ret;
+}
+
+/** @brief Check that PKCS#12 decryption traces exclude decrypted content. */
+static int test_pkcs12_decrypt_trace(void)
+{
+    static const char password[] = "trace-test-password";
+    /* The sentinel and its DER header fit within one BIO_dump() row. */
+    static const unsigned char plaintext[] = "Tr4ceSecret!";
+    unsigned char salt[] = "trace-test-salt";
+    unsigned char iv[16] = { 0 };
+    ASN1_OCTET_STRING *input = NULL, *encrypted = NULL, *decrypted = NULL;
+    X509_ALGOR *algor = NULL;
+    BIO *bio = NULL;
+    char *trace = NULL, *plaintext_hex = NULL;
+    int attached = 0, ret = 0;
+
+    if (!TEST_ptr(input = ASN1_OCTET_STRING_new())
+        || !TEST_true(ASN1_OCTET_STRING_set(input, plaintext, sizeof(plaintext) - 1))
+        || !TEST_ptr(algor = PKCS5_pbe2_set_iv(EVP_aes_256_cbc(), 1,
+                         salt, sizeof(salt) - 1, iv, NID_hmacWithSHA256))
+        || !TEST_ptr(encrypted = PKCS12_item_i2d_encrypt(algor,
+                         ASN1_ITEM_rptr(ASN1_OCTET_STRING), password,
+                         sizeof(password) - 1, input, 1))
+        || !TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS12_DECRYPT, bio)))
+        goto end;
+    attached = 1;
+    if (!TEST_ptr(decrypted = PKCS12_item_decrypt_d2i(algor,
+                      ASN1_ITEM_rptr(ASN1_OCTET_STRING), password,
+                      sizeof(password) - 1, encrypted, 1))
+        || !TEST_mem_eq(ASN1_STRING_get0_data(decrypted), ASN1_STRING_get_length(decrypted),
+            plaintext, sizeof(plaintext) - 1)
+        || !TEST_ptr(trace = get_trace_output(bio))
+        || !TEST_ptr(plaintext_hex = OPENSSL_buf2hexstr(plaintext, sizeof(plaintext) - 1)))
+        goto end;
+    ret = TEST_ptr_null(strstr(trace, (const char *)plaintext));
+    ret &= TEST_ptr_null(strstr(trace, plaintext_hex));
+    ret &= TEST_ptr_null(strstr(trace, "54 72 34 63 65 53"));
+end:
+    if (attached)
+        ret = TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_PKCS12_DECRYPT, NULL))
+            && ret;
+    else
+        BIO_free(bio);
+    OPENSSL_free(trace);
+    OPENSSL_free(plaintext_hex);
+    ASN1_OCTET_STRING_free(input);
+    ASN1_OCTET_STRING_free(encrypted);
+    ASN1_OCTET_STRING_free(decrypted);
+    X509_ALGOR_free(algor);
+    return ret;
+}
 #endif
 
 OPT_TEST_DECLARE_USAGE("\n")
@@ -200,6 +357,9 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_TRACE
     ADD_TEST(test_trace_channel);
     ADD_TEST(test_trace_callback);
+    ADD_TEST(test_pkcs5_trace);
+    ADD_TEST(test_pkcs12_keygen_trace);
+    ADD_TEST(test_pkcs12_decrypt_trace);
 #endif
     return 1;
 }

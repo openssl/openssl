@@ -138,6 +138,10 @@ registered very early with L<atexit(3)>.
 =item B<OSSL_TRACE_CATEGORY_TLS>
 
 Traces the TLS/SSL protocol.
+Ordinary trace output excludes key material and decrypted record contents.
+Builds that explicitly define the internal C<OSSL_ECH_SUPERVERBOSE> diagnostic
+option can expose decrypted ECH handshake contents.
+For explicit TLS key logging, see L<SSL_CTX_set_keylog_callback(3)>.
 
 =item B<OSSL_TRACE_CATEGORY_TLS_CIPHER>
 
@@ -150,14 +154,17 @@ Traces details about the provider configuration.
 =item B<OSSL_TRACE_CATEGORY_PKCS5V2>
 
 Traces PKCS#5 v2 key generation.
+Passwords and derived keys are not included.
 
 =item B<OSSL_TRACE_CATEGORY_PKCS12_KEYGEN>
 
 Traces PKCS#12 key generation.
+Passwords and derived keys are not included.
 
 =item B<OSSL_TRACE_CATEGORY_PKCS12_DECRYPT>
 
 Traces PKCS#12 decryption.
+Decrypted contents are not included.
 
 =item B<OSSL_TRACE_CATEGORY_X509V3_POLICY>
 
@@ -324,7 +331,7 @@ OpenSSL 4.0.  For details please see L<ossl-guide-migration(7)>
 
 =head1 COPYRIGHT
 
-Copyright 2019-2023 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2019-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy

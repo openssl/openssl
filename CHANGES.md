@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Removed passwords, derived keys, TLS key material, and decrypted contents
+   from ordinary trace output. ECH superverbose diagnostics now require an
+   explicit `OSSL_ECH_SUPERVERBOSE` build definition. Intentional TLS key
+   logging through `SSL_CTX_set_keylog_callback()` is unchanged.
+
+   *Nikolaos*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
