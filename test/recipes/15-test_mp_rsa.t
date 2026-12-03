@@ -42,7 +42,7 @@ ok(run(test(["rsa_mp_test"])), "running rsa multi prime test");
 ok(run(app(['openssl', 'pkey', '-noout', '-check', '-in',
             data_file('rsamplcm.pem')])), "checking lcm in key check");
 
-ok(!run(app([ 'openssl', 'pkey',
+ok(!run(app([ 'openssl', 'pkey', '-inform', 'DER',
              '-in', data_file("rsamp_invalid_version.der"), '-noout'])),
                "Invalid Version");
 
