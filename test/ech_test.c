@@ -1528,6 +1528,99 @@ static int test_ech_hrr(int idx)
     return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_HRR);
 }
 
+/* pem_kp2 with the config_id of pem_kp1 (0x6c) */
+static const char pem_kp2_cid[] = "-----BEGIN PRIVATE KEY-----\n"
+                                  "MC4CAQAwBQYDK2VuBCIEIEjRn9R/gwDu11v6bLKaf0AGoe5Etl2g6nU1GdQLTHNe\n"
+                                  "-----END PRIVATE KEY-----\n"
+                                  "-----BEGIN ECHCONFIG-----\n"
+                                  "AEf+DQBDbAAgACCr9pErR7E/gNeoni+0YpDZaMd7XN+hFnCN+H0Xnm1EHQAEAAEAAQAUZnJvbnQuc2VydmVyLmV4YW1wbGUAAA==\n"
+                                  "-----END ECHCONFIG-----\n";
+static const char ec_kp2_cid[] = "AEf+DQBDbAAgACCr9pErR7E/gNeoni+0YpDZaMd7XN+hFnCN+H0Xnm1EHQAEAAEAAQAUZnJvbnQuc2VydmVyLmV4YW1wbGUAAA==";
+/* the ECHConfigList of pem_kp3, with the config_id of pem_kp1 (0x6c) */
+static const char ec_kp3_cid[] = "AET+DQBAbAAgACAUpnXhRlufbhe61F02+NR7xVA3200ujwOp2JLivunoQAAEAAEAAQARZjEuc2VydmVyLmV4YW1wbGUAAA==";
+
+/*
+ * The server tries every ECHConfig whose config_id matches until one
+ * decrypts (RFC 9849, section 7.1). The server has pem_kp1 and then
+ * pem_kp2_cid, which have the same config_id.
+ * idx 0: the client uses the second one
+ * idx 1: as idx 0, with a HelloRetryRequest
+ * idx 2: the client uses the first one
+ * idx 3: the client uses a key with that config_id that the server doesn't
+ *        have, so ECH is rejected
+ */
+static int ech_same_config_id_test(int idx)
+{
+    int res = 0, ents = 0;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *cinner = NULL, *couter = NULL, *sinner = NULL, *souter = NULL;
+    const char *ecl = ec_kp2_cid;
+    OSSL_ECHSTORE *es = NULL;
+    BIO *in1 = NULL, *in2 = NULL;
+
+    if (idx == 2)
+        ecl = ec_kp1;
+    else if (idx == 3)
+        ecl = ec_kp3_cid;
+    if (!TEST_ptr(in1 = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_write(in1, pem_kp1, (int)strlen(pem_kp1)), 0)
+        || !TEST_ptr(in2 = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_write(in2, pem_kp2_cid, (int)strlen(pem_kp2_cid)),
+            0)
+        || !TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es, in1, OSSL_ECH_FOR_RETRY))
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es, in2, OSSL_ECH_FOR_RETRY))
+        || !TEST_true(OSSL_ECHSTORE_num_entries(es, &ents))
+        || !TEST_int_eq(ents, 2)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(SSL_set1_ech_config_list(clientssl,
+            (const unsigned char *)ecl, strlen(ecl))))
+        goto end;
+    if (idx == 1 && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        goto end;
+    if (idx == 3) {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(SSL_ech_get1_status(serverssl, &sinner, &souter),
+                SSL_ECH_STATUS_GREASE))
+            goto end;
+        res = 1;
+        goto end;
+    }
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_ech_get1_status(serverssl, &sinner, &souter),
+            SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    /* override cert verification */
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    if (!TEST_int_eq(SSL_ech_get1_status(clientssl, &cinner, &couter),
+            SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    OSSL_ECHSTORE_free(es);
+    BIO_free_all(in1);
+    BIO_free_all(in2);
+    return res;
+}
+
 /* ECH with no inner SNI for the given suite */
 static int test_ech_no_inner(int idx)
 {
@@ -2731,6 +2824,7 @@ int setup_tests(void)
         * OSSL_NELEM(aead_str_list);
     ADD_ALL_TESTS(test_ech_suites, suite_combos);
     ADD_ALL_TESTS(test_ech_hrr, suite_combos);
+    ADD_ALL_TESTS(ech_same_config_id_test, 4);
     ADD_ALL_TESTS(test_ech_early, suite_combos);
     ADD_ALL_TESTS(ech_custom_test, suite_combos);
     ADD_ALL_TESTS(ech_custom_hrr_test, suite_combos);

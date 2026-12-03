@@ -2048,7 +2048,16 @@ int ossl_ech_early_decrypt(SSL_CONNECTION *s, PACKET *outerpkt, PACKET *newpkt)
     es = s->ext.ech.es;
     num = (es == NULL || es->entries == NULL ? 0
                                              : sk_OSSL_ECHSTORE_ENTRY_num(es->entries));
-    for (cfgind = 0; cfgind != num && foundcfg == 0; cfgind++) {
+    /*
+     * RFC 9849, section 7.1: every ECHConfig whose config_id matches is a
+     * candidate; one that does not support the cipher suite is skipped, and
+     * if decryption fails, the server continues to the next candidate.
+     */
+    for (cfgind = 0; cfgind != num && clear == NULL && !ossl_statem_in_error(s);
+        cfgind++) {
+        unsigned int suite_id;
+        int suite_ok = 0;
+
         ee = sk_OSSL_ECHSTORE_ENTRY_value(es->entries, cfgind);
         OSSL_TRACE_BEGIN(TLS)
         {
@@ -2057,23 +2066,19 @@ int ossl_ech_early_decrypt(SSL_CONNECTION *s, PACKET *outerpkt, PACKET *newpkt)
                 extval->config_id, cfgind, ee->config_id);
         }
         OSSL_TRACE_END(TLS);
-        if (extval->config_id == ee->config_id) {
-            unsigned int suite_id;
-
-            /* check aead and kdf match a loaded suite for the config_id */
-            for (suite_id = 0; suite_id != ee->nsuites && foundcfg == 0; suite_id++) {
-                if (ee->suites[suite_id].kdf_id == extval->kdf_id
-                    && ee->suites[suite_id].aead_id == extval->aead_id) {
-                    foundcfg = 1;
-                }
-            }
+        if (extval->config_id != ee->config_id)
+            continue;
+        /* check aead and kdf match a loaded suite for the config_id */
+        for (suite_id = 0; suite_id != ee->nsuites && !suite_ok; suite_id++) {
+            if (ee->suites[suite_id].kdf_id == extval->kdf_id
+                && ee->suites[suite_id].aead_id == extval->aead_id)
+                suite_ok = 1;
         }
-    }
-    if (foundcfg == 1) {
+        if (suite_ok == 0)
+            continue;
+        foundcfg = 1;
         clear = hpke_decrypt_encch(s, ee, extval, aad_len, aad,
             forhrr, &clearlen);
-        if (clear == NULL)
-            s->ext.ech.grease = OSSL_ECH_IS_GREASE;
     }
     /* if still needed, trial decryptions */
     if (clear == NULL && (s->options & SSL_OP_ECH_TRIALDECRYPT)) {
