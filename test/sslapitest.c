@@ -10253,6 +10253,141 @@ end:
 
     return testresult;
 }
+
+#ifndef OPENSSL_NO_TLS1_2
+/* Same extension as serverinfo_custom_tls13, with different data */
+static const unsigned char serverinfo_switch_new[] = {
+    0x00, 0x00, (TLS13CONTEXT >> 8) & 0xff, TLS13CONTEXT & 0xff,
+    0x00, (char)TLSEXT_TYPE_signed_certificate_timestamp,
+    0x00, 0x03,
+    0x07, 0x08, 0x09
+};
+
+struct serverinfo_switch_st {
+    SSL_CTX *newctx;
+    int calls;
+    int switches;
+    unsigned char received[3];
+    size_t receivedlen;
+};
+
+static int serverinfo_switch_parse_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char *in, size_t inlen, X509 *x,
+    size_t chainidx, int *al, void *parse_arg)
+{
+    struct serverinfo_switch_st *data = parse_arg;
+
+    if (inlen > sizeof(data->received))
+        return 0;
+    memcpy(data->received, in, inlen);
+    data->receivedlen = inlen;
+    return 1;
+}
+
+/* Switch SSL_CTX on the second handshake only, i.e. the renegotiation */
+static int serverinfo_switch_sni_cb(SSL *s, int *al, void *arg)
+{
+    struct serverinfo_switch_st *data = arg;
+
+    if (++data->calls != 2)
+        return SSL_TLSEXT_ERR_OK;
+    if (SSL_set_SSL_CTX(s, data->newctx) == NULL) {
+        *al = SSL_AD_INTERNAL_ERROR;
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    data->switches++;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/*
+ * SSL_set_SSL_CTX() frees the CERT that s3.tmp.cert points into. A resumed
+ * handshake does not choose a certificate again, so a renegotiation that
+ * resumes the session after the switch must use the certificate slot of the
+ * new context, not the old pointer. The serverinfo is not ignored on
+ * resumption, so the server looks it up when it builds the ServerHello, and
+ * the client must get the new context's data.
+ */
+static int test_serverinfo_ctx_switch_resumed_reneg(void)
+{
+    SSL_CTX *sctx = NULL, *newsctx = NULL, *cctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    struct serverinfo_switch_st cbdata;
+    size_t readbytes;
+    char buf[80];
+    int i, testresult = 0;
+
+    memset(&cbdata, 0, sizeof(cbdata));
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            TLS1_2_VERSION, TLS1_2_VERSION, &newsctx, NULL, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_2_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_use_serverinfo_ex(sctx, SSL_SERVERINFOV2,
+            serverinfo_custom_tls13, serverinfo_custom_tls13_len))
+        || !TEST_true(SSL_CTX_use_serverinfo_ex(newsctx, SSL_SERVERINFOV2,
+            serverinfo_switch_new, sizeof(serverinfo_switch_new)))
+        || !TEST_true(SSL_CTX_add_custom_ext(cctx,
+            TLSEXT_TYPE_signed_certificate_timestamp, TLS13CONTEXT,
+            NULL, NULL, NULL, serverinfo_switch_parse_cb, &cbdata)))
+        goto end;
+
+    cbdata.newctx = newsctx;
+    if (!TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
+            serverinfo_switch_sni_cb))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, &cbdata))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_false(SSL_session_reused(serverssl))
+        || !TEST_mem_eq(cbdata.received, cbdata.receivedlen,
+            &serverinfo_custom_tls13[serverinfo_custom_tls13_len - 3], 3))
+        goto end;
+
+    cbdata.receivedlen = 0;
+    if (!TEST_true(SSL_renegotiate_abbreviated(clientssl))
+        || !TEST_true(SSL_renegotiate_pending(clientssl)))
+        goto end;
+
+    for (i = 0; i < 3; i++) {
+        if (SSL_read_ex(clientssl, buf, sizeof(buf), &readbytes) > 0) {
+            if (!TEST_size_t_eq(readbytes, 0))
+                goto end;
+        } else if (!TEST_int_eq(SSL_get_error(clientssl, 0),
+                       SSL_ERROR_WANT_READ)) {
+            goto end;
+        }
+        if (SSL_read_ex(serverssl, buf, sizeof(buf), &readbytes) > 0) {
+            if (!TEST_size_t_eq(readbytes, 0))
+                goto end;
+        } else if (!TEST_int_eq(SSL_get_error(serverssl, 0),
+                       SSL_ERROR_WANT_READ)) {
+            goto end;
+        }
+    }
+
+    if (!TEST_false(SSL_renegotiate_pending(clientssl))
+        || !TEST_true(SSL_session_reused(serverssl))
+        || !TEST_int_eq(cbdata.switches, 1)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(serverssl), newsctx)
+        || !TEST_mem_eq(cbdata.received, cbdata.receivedlen,
+            &serverinfo_switch_new[sizeof(serverinfo_switch_new) - 3], 3))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(newsctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif
 #endif
 
 /*
@@ -20967,6 +21102,9 @@ int setup_tests(void)
 #if (!defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3)) \
     || (!defined(OPENSSL_NO_DTLS1_2) && !defined(OSSL_NO_USABLE_DTLS1_3))
     ADD_ALL_TESTS(test_serverinfo_custom, 8);
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_TEST(test_serverinfo_ctx_switch_resumed_reneg);
+#endif
 #endif
     ADD_ALL_TESTS(test_version, 6);
     ADD_TEST(test_ssl_ctx_is_server);
