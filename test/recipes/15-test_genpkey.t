@@ -22,7 +22,7 @@ push @algs, qw(EC) unless disabled("ec");
 push @algs, qw(X25519 X448) unless disabled("ecx");
 push @algs, qw(SM2) unless disabled("sm2");
 
-plan tests => scalar(@algs) + 4;
+plan tests => scalar(@algs) + 5;
 
 foreach (@algs) {
     my $alg = $_;
@@ -131,3 +131,32 @@ subtest "genpkey verbose mode" => sub {
        "-quiet does not report the key generation");
     unlink($stderr_file) if -f $stderr_file;
 };
+
+SKIP: {
+    skip "EC is not supported by this OpenSSL build", 1 if disabled("ec");
+
+    subtest "genpkey preserves unused output files" => sub {
+        plan tests => 5;
+
+        my $params = "genpkey_params.pem";
+        my $pubkey = "genpkey_unused.pub";
+        my @cmd = ('openssl', 'genpkey', '-genparam', '-algorithm', 'EC',
+                   '-pkeyopt', 'ec_paramgen_curve:P-256',
+                   '-out', $params, '-outpubkey', $pubkey);
+
+        unlink($pubkey) if -e $pubkey;
+
+        ok(run(app([@cmd])), "Generate EC parameters");
+        ok(!-e $pubkey, "No unused public key file is created");
+
+        open(my $fh, '>', $pubkey) or die "Cannot write $pubkey: $!";
+        print $fh "original content\n";
+        close($fh);
+
+        ok(run(app([@cmd])), "Generate EC parameters again");
+        ok(slurp_file($pubkey) eq "original content\n",
+           "Existing public key file is preserved");
+        ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
+                    '-check'])), "Validate the generated parameters");
+    };
+}

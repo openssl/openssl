@@ -51,7 +51,7 @@ const OPTIONS genpkey_options[] = {
     OPT_CONFIG_OPTION,
 
     OPT_SECTION("Output"),
-    { "out", OPT_OUT, '>', "Output (private key) file" },
+    { "out", OPT_OUT, '>', "Output (private key or parameter) file" },
     { "outpubkey", OPT_OUTPUBKEY, '>', "Output public key file" },
     { "outform", OPT_OUTFORM, 'F', "output format (DER or PEM)" },
     { "encopt", OPT_ENCOPT, 's', "Private key encoder parameter" },
@@ -318,17 +318,18 @@ end:
     if (ret != 0) {
         ERR_print_errors(bio_err);
     } else {
-        if (mem_outpubkey != NULL) {
+        /* Avoid creating or truncating files unnecessarily. */
+        if (mem_outpubkey != NULL && BIO_ctrl_pending(mem_outpubkey) > 0) {
             rv = mem_bio_to_file(mem_outpubkey, outpubkeyfile, outformat, private);
             if (!rv)
                 BIO_printf(bio_err, "Error writing to outpubkey: '%s'. Error: %s\n",
                     outpubkeyfile, strerror(errno));
         }
-        if (mem_out != NULL) {
+        if (mem_out != NULL && BIO_ctrl_pending(mem_out) > 0) {
             rv = mem_bio_to_file(mem_out, outfile, outformat, private);
             if (!rv)
                 BIO_printf(bio_err, "Error writing to outfile: '%s'. Error: %s\n",
-                    outfile, strerror(errno));
+                    outfile == NULL ? "<stdout>" : outfile, strerror(errno));
         }
     }
     sk_OPENSSL_STRING_free(encopt);

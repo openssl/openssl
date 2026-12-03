@@ -44,8 +44,9 @@ Print out a usage message.
 
 =item B<-out> I<filename>
 
-Output the private key to the specified file. If this argument is not
-specified then standard output is used.
+Output the private key, generated parameters or text representation
+to the specified file. If this argument is not specified then standard
+output is used.
 
 =item B<-outpubkey> I<filename>
 
