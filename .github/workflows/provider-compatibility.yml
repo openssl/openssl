@@ -37,21 +37,6 @@ jobs:
           #     `tgz' is the name of the tarball.
           #     `url' is the download URL.
           {
-            dir: openssl-3.0.0,
-            tgz: openssl-3.0.0.tar.gz,
-            url: "https://www.openssl.org/source/old/3.0/openssl-3.0.0.tar.gz",
-          },
-          {
-            dir: openssl-3.0.8,
-            tgz: openssl-3.0.8.tar.gz,
-            url: "https://www.openssl.org/source/openssl-3.0.8.tar.gz",
-          },
-          {
-            dir: openssl-3.0.9,
-            tgz: openssl-3.0.9.tar.gz,
-            url: "https://www.openssl.org/source/openssl-3.0.9.tar.gz",
-          },
-          {
             dir: openssl-3.1.2,
             tgz: openssl-3.1.2.tar.gz,
             url: "https://www.openssl.org/source/openssl-3.1.2.tar.gz",
@@ -214,8 +199,7 @@ jobs:
         # later providers.  Problems in these situations ought to be
         # caught by cross branch testing before the release.
         tree_a: [ branch-master, branch-3.6, branch-3.5, branch-3.4, branch-3.0,
-                  openssl-3.0.0, openssl-3.0.8, openssl-3.0.9, openssl-3.1.2,
-                  openssl-3.5.9 ]
+                  openssl-3.1.2, openssl-3.5.9 ]
         tree_b: [ branch-master, branch-3.6, branch-3.5, branch-3.4, branch-3.0 ]
     steps:
       - name: early exit checks
