@@ -31,6 +31,7 @@ typedef enum OPTION_choice {
     OPT_PKEYOPT,
     OPT_GENPARAM,
     OPT_TEXT,
+    OPT_TEXT_PUB,
     OPT_CIPHER,
     OPT_VERBOSE,
     OPT_QUIET,
@@ -60,6 +61,7 @@ const OPTIONS genpkey_options[] = {
     { "pass", OPT_PASS, 's', "Output file pass phrase source" },
     { "genparam", OPT_GENPARAM, '-', "Generate parameters, not key" },
     { "text", OPT_TEXT, '-', "Print the private key in text" },
+    { "text_pub", OPT_TEXT_PUB, '-', "Print only public key components in text" },
     { "", OPT_CIPHER, '-', "Cipher to use to encrypt the key" },
 
     OPT_PROV_OPTIONS,
@@ -132,7 +134,7 @@ int genpkey_main(int argc, char **argv)
     const char *ciphername = NULL, *paramfile = NULL, *algname = NULL;
     EVP_CIPHER *cipher = NULL;
     OPTION_CHOICE o;
-    int outformat = FORMAT_PEM, text = 0;
+    int outformat = FORMAT_PEM, text = 0, text_pub = 0;
     int noout = 0, ret = 1, rv, do_param = 0;
     int private = 0, i;
     STACK_OF(OPENSSL_STRING) *encopt = NULL;
@@ -201,6 +203,10 @@ int genpkey_main(int argc, char **argv)
             break;
         case OPT_TEXT:
             text = 1;
+            break;
+        case OPT_TEXT_PUB:
+            text = 1;
+            text_pub = 1;
             break;
         case OPT_CIPHER:
             ciphername = opt_unknown();
@@ -308,9 +314,12 @@ int genpkey_main(int argc, char **argv)
         ret = 1;
     }
 
+    /* Prefer public key text output when -text_pub is specified. */
     if (text) {
         if (do_param)
             rv = EVP_PKEY_print_params(mem_out, pkey, 0, NULL);
+        else if (text_pub)
+            rv = EVP_PKEY_print_public(mem_out, pkey, 0, NULL);
         else
             rv = EVP_PKEY_print_private(mem_out, pkey, 0, NULL);
 

@@ -170,7 +170,7 @@ subtest "genpkey key output options" => sub {
         unless disabled("ec");
 
     plan skip_all => "No supported key algorithms" unless @cases;
-    plan tests => 18 * scalar(@cases);
+    plan tests => 26 * scalar(@cases);
 
     foreach my $case (@cases) {
         my ($alg, $opt, $private) = @$case;
@@ -227,6 +227,38 @@ subtest "genpkey key output options" => sub {
         ok($text =~ qr/Private-Key:/ && $text =~ $private
                && $text !~ qr/-----BEGIN /,
            "$alg: Only private key text is printed");
+
+        ok(run(app([@cmd, '-text_pub'], stdout => $file)),
+           "$alg: Generate key with -text_pub");
+
+        $text = slurp_file($file);
+
+        ok($text =~ qr/-----BEGIN PRIVATE KEY-----/
+               && $text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
+               && $text !~ $private,
+           "$alg: Private key PEM and public key text are printed");
+
+        ok(run(app([@cmd, '-noout', '-text_pub', '-outpubkey', '-'],
+                   stdout => $file)),
+           "$alg: Generate key with -noout, -text_pub and -outpubkey");
+
+        $text = slurp_file($file);
+
+        ok($text =~ qr/-----BEGIN PUBLIC KEY-----/ && $text =~ qr/Public-Key:/
+               && $text !~ qr/-----BEGIN PRIVATE KEY-----|Private-Key:/
+               && $text !~ $private,
+           "$alg: Only public key PEM and text are printed");
+
+        foreach my $opts (['-text', '-text_pub'], ['-text_pub', '-text']) {
+            ok(run(app([@cmd, '-noout', @$opts], stdout => $file)),
+               "$alg: Generate key with -noout and @$opts");
+
+            $text = slurp_file($file);
+
+            ok($text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
+                   && $text !~ $private && $text !~ qr/-----BEGIN /,
+               "$alg: -text_pub takes precedence over -text (@$opts)");
+        }
     }
 };
 
@@ -234,7 +266,7 @@ SKIP: {
     skip "EC is not supported by this OpenSSL build", 1 if disabled("ec");
 
     subtest "genpkey -noout preserves parameter output" => sub {
-        plan tests => 2;
+        plan tests => 5;
 
         my $params = "genpkey_noout_params.pem";
         my @cmd = ('openssl', 'genpkey', '-genparam', '-algorithm', 'EC',
@@ -245,5 +277,17 @@ SKIP: {
         ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
                     '-check'])),
            "Validate the generated parameters");
+
+        ok(run(app([@cmd, '-text_pub', '-out', $params])),
+           "Generate EC parameters with -noout and -text_pub");
+        ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
+                    '-check'])),
+           "Validate the generated parameters with text output");
+
+        my $text = slurp_file($params);
+
+        ok($text =~ qr/-----BEGIN EC PARAMETERS-----/
+               && $text =~ qr/ASN1 OID: prime256v1/,
+           "Both encoded parameters and parameter text are printed");
     };
 }
