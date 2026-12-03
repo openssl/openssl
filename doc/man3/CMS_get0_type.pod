@@ -2,7 +2,8 @@
 
 =head1 NAME
 
-CMS_get0_type, CMS_set1_eContentType, CMS_get0_eContentType, CMS_get0_content - get and set CMS content types and content
+CMS_get0_type, CMS_set1_eContentType, CMS_get0_eContentType, CMS_get0_content,
+CMS_get0_content_enc_alg - get and set CMS content types and content
 
 =head1 SYNOPSIS
 
@@ -12,6 +13,7 @@ CMS_get0_type, CMS_set1_eContentType, CMS_get0_eContentType, CMS_get0_content - 
  int CMS_set1_eContentType(CMS_ContentInfo *cms, const ASN1_OBJECT *oid);
  const ASN1_OBJECT *CMS_get0_eContentType(CMS_ContentInfo *cms);
  ASN1_OCTET_STRING **CMS_get0_content(CMS_ContentInfo *cms);
+ const X509_ALGOR *CMS_get0_content_enc_alg(const CMS_ContentInfo *cms);
 
 =head1 DESCRIPTION
 
@@ -32,10 +34,20 @@ content type.
 CMS_get0_content() returns a pointer to the B<ASN1_OCTET_STRING> pointer
 containing the embedded content.
 
+CMS_get0_content_enc_alg() returns the content-encryption algorithm identifier
+(the B<contentEncryptionAlgorithm> field of the B<EncryptedContentInfo>) of a
+CMS_ContentInfo structure, for example AES-256-CBC or AES-128-GCM. It is
+supported for the content types B<NID_pkcs7_enveloped> (EnvelopedData),
+B<NID_id_smime_ct_authEnvelopedData> (AuthEnvelopedData) and
+B<NID_pkcs7_encrypted> (EncryptedData). It allows an application to inspect
+which symmetric cipher protects the content without decrypting it. The
+algorithm OID and parameters can be obtained with X509_ALGOR_get0().
+
 =head1 NOTES
 
-As the B<0> implies CMS_get0_type(), CMS_get0_eContentType() and
-CMS_get0_content() return internal pointers which should B<not> be freed up.
+As the B<0> implies CMS_get0_type(), CMS_get0_eContentType(),
+CMS_get0_content() and CMS_get0_content_enc_alg() return internal pointers
+which should B<not> be freed up.
 CMS_set1_eContentType() copies the supplied OID and it B<should> be freed up
 after use.
 
@@ -64,16 +76,24 @@ embedded content as it is normally set by higher level functions.
 
 CMS_get0_type() and CMS_get0_eContentType() return an ASN1_OBJECT structure.
 
+CMS_get0_content_enc_alg() returns a pointer to an B<X509_ALGOR> structure,
+or NULL if the content type of I<cms> does not carry a content-encryption
+algorithm or the structure has no content.
+
 CMS_set1_eContentType() returns 1 for success or 0 if an error occurred.  The
 error can be obtained from ERR_get_error(3).
 
 =head1 SEE ALSO
 
-L<ERR_get_error(3)>
+L<ERR_get_error(3)>, L<X509_ALGOR_get0(3)>
+
+=head1 HISTORY
+
+CMS_get0_content_enc_alg() was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
-Copyright 2008-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2008-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
