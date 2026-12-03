@@ -192,7 +192,7 @@ and does not decode padding bytes (B<=>) to 6 zero bits.
 =head1 BUGS
 
 If B<n> is out of range for EVP_EncodeBlock(), the function assumes that B<t>
-has the space to write a NUL terminator. If it does not, undefined behavior
+has the space to write a NUL terminator. If it does not, undefined behaviour
 can happen.
 
 An out-of-range length is indistinguishable from the successful encoding of an
