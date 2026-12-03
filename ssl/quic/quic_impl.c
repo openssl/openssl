@@ -2028,6 +2028,14 @@ static int quic_do_handshake(QCTX *ctx)
         /* The handshake is now done. */
         return 1;
 
+    /*
+     * The application may be driving handshake progress which does not depend
+     * on network input (for example retrying after a certificate verification
+     * callback requested a retry). Make sure the next tick services this
+     * channel rather than only channels with network input or expired timers.
+     */
+    ossl_quic_channel_mark_active(qc->ch);
+
     if (!qctx_blocking(ctx)) {
         /* Try to advance the reactor. */
         qctx_maybe_autotick(ctx);
