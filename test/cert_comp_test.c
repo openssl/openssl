@@ -16,6 +16,7 @@
 #endif
 
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include "internal/nelem.h"
 #include "internal/ssl_unwrap.h"
 #include "helpers/ssltestlib.h"
@@ -244,6 +245,180 @@ end:
 
     return testresult;
 }
+
+#ifndef OPENSSL_NO_ML_DSA
+/* Build a self-signed certificate for pkey with a long subjectAltName list. */
+static int mk_test_cert(EVP_PKEY *pkey, X509 **px)
+{
+    int ret = 0;
+    X509 *x = NULL;
+    X509_NAME *name = NULL;
+    X509_EXTENSION *ext = NULL;
+    char san[40 * 32];
+    size_t len = 0;
+    int i;
+
+    for (i = 0; i < 40; i++)
+        len += (size_t)BIO_snprintf(san + len, sizeof(san) - len,
+            "%sDNS:host%02d.example.test", i == 0 ? "" : ",", i);
+
+    if (!TEST_ptr(x = X509_new_ex(NULL, NULL))
+        || !TEST_true(X509_set_version(x, X509_VERSION_3))
+        || !TEST_true(ASN1_INTEGER_set(X509_get_serialNumber(x), 1))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(x), 0))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(x), 86400))
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+            (unsigned char *)"localhost", -1, -1, 0))
+        || !TEST_true(X509_set_subject_name(x, name))
+        || !TEST_true(X509_set_issuer_name(x, name))
+        || !TEST_ptr(ext = X509V3_EXT_conf_nid(NULL, NULL,
+                         NID_subject_alt_name, san))
+        || !TEST_true(X509_add_ext(x, ext, -1))
+        || !TEST_true(X509_set_pubkey(x, pkey))
+        || !TEST_true(X509_sign(x, pkey, NULL)))
+        goto end;
+
+    ret = 1;
+end:
+    X509_EXTENSION_free(ext);
+    X509_NAME_free(name);
+    if (ret)
+        *px = x;
+    else
+        X509_free(x);
+    return ret;
+}
+
+/*
+ * Certificates of provider-supplied signature algorithms (such as ML-DSA)
+ * are stored in slots at or after SSL_PKEY_NUM.
+ * Verify that SSL_CTX_compress_certs() and SSL_compress_certs() compress them.
+ *
+ * test 0: SSL_CTX_compress_certs() with ML-DSA only
+ * test 1: SSL_CTX_compress_certs() with dual certs (ECDSA + ML-DSA)
+ * test 2: SSL_compress_certs() on an SSL connection with ML-DSA only
+ * test 3: SSL_compress_certs() on an SSL connection with dual certs (ECDSA + ML-DSA)
+ */
+static int test_mldsa_cert_comp(int test)
+{
+    int testresult = 0;
+    int comp_alg = TLSEXT_comp_cert_none;
+    EVP_PKEY *ec_pkey = NULL, *mldsa_pkey = NULL;
+    X509 *ec_x = NULL, *mldsa_x = NULL;
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    SSL_CONNECTION *sc = NULL;
+    size_t mldsa_idx = 0;
+#ifndef OPENSSL_NO_EC
+    size_t ec_idx = 0;
+    int has_ec = (test == 1 || test == 3);
+#else
+    int has_ec = 0;
+
+    if (test == 1 || test == 3)
+        return TEST_skip("EC is disabled");
+#endif
+
+#ifndef OPENSSL_NO_BROTLI
+    comp_alg = TLSEXT_comp_cert_brotli;
+#endif
+#ifndef OPENSSL_NO_ZLIB
+    comp_alg = TLSEXT_comp_cert_zlib;
+#endif
+#ifndef OPENSSL_NO_ZSTD
+    comp_alg = TLSEXT_comp_cert_zstd;
+#endif
+
+    if (comp_alg == TLSEXT_comp_cert_none)
+        return TEST_skip("No certificate compression algorithm enabled");
+
+    mldsa_pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-44");
+    if (mldsa_pkey == NULL)
+        return TEST_skip("ML-DSA-44 is not available");
+
+    if (!mk_test_cert(mldsa_pkey, &mldsa_x))
+        goto end;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(TLS_server_method())))
+        goto end;
+
+    if (has_ec) {
+#ifndef OPENSSL_NO_EC
+        if (!TEST_ptr(ec_pkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+            || !mk_test_cert(ec_pkey, &ec_x)
+            || !TEST_true(SSL_CTX_use_certificate(ctx, ec_x))
+            || !TEST_true(SSL_CTX_use_PrivateKey(ctx, ec_pkey)))
+            goto end;
+#endif
+    }
+
+    if (!TEST_true(SSL_CTX_use_certificate(ctx, mldsa_x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(ctx, mldsa_pkey)))
+        goto end;
+
+    if (!TEST_ptr(ssl_cert_lookup_by_pkey(mldsa_pkey, &mldsa_idx, ctx)))
+        goto end;
+
+    /* Verify ML-DSA is in a provider-supplied slot (>= SSL_PKEY_NUM) */
+    if (!TEST_size_t_ge(mldsa_idx, SSL_PKEY_NUM))
+        goto end;
+
+    if (has_ec) {
+#ifndef OPENSSL_NO_EC
+        if (!TEST_ptr(ssl_cert_lookup_by_pkey(ec_pkey, &ec_idx, ctx)))
+            goto end;
+        if (!TEST_size_t_lt(ec_idx, SSL_PKEY_NUM))
+            goto end;
+#endif
+    }
+
+    if (test == 0 || test == 1) {
+        if (!TEST_true(SSL_CTX_compress_certs(ctx, comp_alg)))
+            goto end;
+
+        if (!TEST_ptr(ctx->cert->pkeys[mldsa_idx].comp_cert[comp_alg]))
+            goto end;
+
+        if (has_ec) {
+#ifndef OPENSSL_NO_EC
+            if (!TEST_ptr(ctx->cert->pkeys[ec_idx].comp_cert[comp_alg]))
+                goto end;
+#endif
+        }
+    } else {
+        if (!TEST_ptr(ssl = SSL_new(ctx)))
+            goto end;
+
+        if (!TEST_true(SSL_compress_certs(ssl, comp_alg)))
+            goto end;
+
+        sc = SSL_CONNECTION_FROM_SSL(ssl);
+        if (!TEST_ptr(sc) || !TEST_ptr(sc->cert))
+            goto end;
+
+        if (!TEST_ptr(sc->cert->pkeys[mldsa_idx].comp_cert[comp_alg]))
+            goto end;
+
+        if (has_ec) {
+#ifndef OPENSSL_NO_EC
+            if (!TEST_ptr(sc->cert->pkeys[ec_idx].comp_cert[comp_alg]))
+                goto end;
+#endif
+        }
+    }
+
+    testresult = 1;
+end:
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    X509_free(ec_x);
+    X509_free(mldsa_x);
+    EVP_PKEY_free(ec_pkey);
+    EVP_PKEY_free(mldsa_pkey);
+    return testresult;
+}
+#endif
 #endif
 
 OPT_TEST_DECLARE_USAGE("certdir\n")
@@ -268,6 +443,9 @@ int setup_tests(void)
         goto err;
 
     ADD_ALL_TESTS(test_ssl_cert_comp, 4);
+#ifndef OPENSSL_NO_ML_DSA
+    ADD_ALL_TESTS(test_mldsa_cert_comp, 4);
+#endif
     return 1;
 
 err:
