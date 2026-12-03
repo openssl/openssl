@@ -285,6 +285,113 @@ static int test_encrypt_decrypt_aes_256_gcm(void)
     return test_encrypt_decrypt(EVP_aes_256_gcm());
 }
 
+/*
+ * Check that CMS_get0_content_enc_alg() returns the expected cipher OID for
+ * every content type carrying an EncryptedContentInfo, both on a freshly
+ * created structure and after a DER encode/decode round trip.
+ */
+static int check_content_enc_alg(const CMS_ContentInfo *cms, int ctype_nid,
+    int cipher_nid)
+{
+    const X509_ALGOR *calg;
+    const ASN1_OBJECT *aobj = NULL;
+
+    if (!TEST_int_eq(OBJ_obj2nid(CMS_get0_type(cms)), ctype_nid)
+        || !TEST_ptr(calg = CMS_get0_content_enc_alg(cms)))
+        return 0;
+    X509_ALGOR_get0(&aobj, NULL, NULL, calg);
+    return TEST_int_eq(OBJ_obj2nid(aobj), cipher_nid);
+}
+
+static int test_CMS_get0_content_enc_alg(int idx)
+{
+    const char *msg = "Hello world";
+    BIO *msgbio = BIO_new_mem_buf(msg, (int)strlen(msg));
+    STACK_OF(X509) *certstack = sk_X509_new_null();
+    uint8_t key[16] = { 0 };
+    CMS_ContentInfo *cms = NULL, *decoded = NULL;
+    const EVP_CIPHER *cipher = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    int derlen, ctype_nid = NID_undef;
+    int ret = 0;
+
+    if (!TEST_ptr(msgbio) || !TEST_ptr(certstack)
+        || !TEST_int_gt(sk_X509_push(certstack, cert), 0))
+        goto end;
+
+    switch (idx) {
+    case 0:
+        cipher = EVP_aes_128_cbc();
+        ctype_nid = NID_pkcs7_enveloped;
+        cms = CMS_encrypt(certstack, msgbio, cipher, CMS_BINARY);
+        break;
+    case 1:
+        cipher = EVP_aes_256_gcm();
+        ctype_nid = NID_id_smime_ct_authEnvelopedData;
+        cms = CMS_encrypt(certstack, msgbio, cipher, CMS_BINARY);
+        break;
+    case 2:
+        cipher = EVP_aes_128_cbc();
+        ctype_nid = NID_pkcs7_encrypted;
+        cms = CMS_EncryptedData_encrypt(msgbio, cipher, key, sizeof(key),
+            CMS_BINARY);
+        break;
+    default:
+        goto end;
+    }
+    if (!TEST_ptr(cms)
+        || !check_content_enc_alg(cms, ctype_nid, EVP_CIPHER_get_nid(cipher)))
+        goto end;
+
+    derlen = i2d_CMS_ContentInfo(cms, &der);
+    p = der;
+    if (!TEST_int_gt(derlen, 0)
+        || !TEST_ptr(decoded = d2i_CMS_ContentInfo(NULL, &p, derlen))
+        || !check_content_enc_alg(decoded, ctype_nid,
+            EVP_CIPHER_get_nid(cipher)))
+        goto end;
+
+    ret = 1;
+end:
+    OPENSSL_free(der);
+    CMS_ContentInfo_free(decoded);
+    CMS_ContentInfo_free(cms);
+    sk_X509_free(certstack);
+    BIO_free(msgbio);
+    return ret;
+}
+
+static int test_CMS_get0_content_enc_alg_unsupported(void)
+{
+    const char *msg = "Hello world";
+    BIO *msgbio = BIO_new_mem_buf(msg, (int)strlen(msg));
+    CMS_ContentInfo *cms = NULL;
+    int ret = 0;
+
+    /* SignedData has no content-encryption algorithm */
+    if (!TEST_ptr(msgbio)
+        || !TEST_ptr(cms = CMS_sign(cert, privkey, NULL, msgbio, CMS_BINARY))
+        || !TEST_ptr_null(CMS_get0_content_enc_alg(cms))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            CMS_R_UNSUPPORTED_CONTENT_TYPE))
+        goto end;
+    CMS_ContentInfo_free(cms);
+
+    /* Neither has plain Data */
+    if (!TEST_ptr(cms = CMS_data_create(msgbio, CMS_BINARY))
+        || !TEST_ptr_null(CMS_get0_content_enc_alg(cms))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            CMS_R_UNSUPPORTED_CONTENT_TYPE))
+        goto end;
+
+    ret = 1;
+end:
+    CMS_ContentInfo_free(cms);
+    BIO_free(msgbio);
+    return ret && TEST_int_eq(ERR_peek_error(), 0);
+}
+
 static int smimecap_has_nid(STACK_OF(X509_ALGOR) *smcap, int nid)
 {
     int i;
@@ -2045,6 +2152,8 @@ int setup_tests(void)
     ADD_TEST(test_encrypt_decrypt_aes_128_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_192_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_256_gcm);
+    ADD_ALL_TESTS(test_CMS_get0_content_enc_alg, 3);
+    ADD_TEST(test_CMS_get0_content_enc_alg_unsupported);
     ADD_TEST(test_non_aead_on_auth_envelope_enc);
     ADD_TEST(test_non_aead_on_auth_envelope_dec);
     ADD_TEST(test_short_mac_on_auth_envelope_data);
