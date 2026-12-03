@@ -187,6 +187,87 @@ end:
 }
 #endif
 
+static int test_trace_string_full(void)
+{
+    unsigned char in200[200];
+    unsigned char expected200[201];
+    unsigned char in81[OSSL_TRACE_STRING_MAX + 1];
+    BIO *bio = NULL;
+    char *p_buf = NULL;
+    long len = 0;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem())))
+        goto end;
+
+    /* Exactly OSSL_TRACE_STRING_MAX + 1 bytes without trailing '\n' */
+    memset(in81, 'A', sizeof(in81));
+    if (!TEST_int_eq(OSSL_trace_string(bio, 0, 1, in81, sizeof(in81)),
+            (int)sizeof(in81) + 1))
+        goto end;
+    len = BIO_get_mem_data(bio, &p_buf);
+    if (!TEST_long_eq(len, (long)(sizeof(in81) + 1))
+        || !TEST_mem_eq(p_buf, sizeof(in81), in81, sizeof(in81))
+        || !TEST_char_eq(p_buf[sizeof(in81)], '\n'))
+        goto end;
+
+    (void)BIO_reset(bio);
+
+    /* Large buffer (> OSSL_TRACE_STRING_MAX) with control chars & embedded '\n' */
+    for (i = 0; i < sizeof(in200); i++) {
+        if (i == 50)
+            in200[i] = '\n';
+        else if (i % 17 == 0)
+            in200[i] = '\x01';
+        else if (i % 23 == 0)
+            in200[i] = '\0';
+        else
+            in200[i] = 'a' + (unsigned char)(i % 26);
+
+        expected200[i] = (in200[i] != '\n' && (in200[i] < 0x20 || in200[i] == 0x7f))
+            ? ' '
+            : in200[i];
+    }
+    expected200[sizeof(in200)] = '\n';
+
+    if (!TEST_int_eq(OSSL_trace_string(bio, 0, 1, in200, sizeof(in200)),
+            (int)sizeof(expected200)))
+        goto end;
+    len = BIO_get_mem_data(bio, &p_buf);
+    if (!TEST_long_eq(len, (long)sizeof(expected200))
+        || !TEST_mem_eq(p_buf, sizeof(expected200), expected200,
+            sizeof(expected200)))
+        goto end;
+
+    (void)BIO_reset(bio);
+
+    /* Large buffer already ending in '\n' must not add another '\n' */
+    in200[sizeof(in200) - 1] = '\n';
+    expected200[sizeof(in200) - 1] = '\n';
+    if (!TEST_int_eq(OSSL_trace_string(bio, 0, 1, in200, sizeof(in200)),
+            (int)sizeof(in200)))
+        goto end;
+    len = BIO_get_mem_data(bio, &p_buf);
+    if (!TEST_long_eq(len, (long)sizeof(in200))
+        || !TEST_mem_eq(p_buf, sizeof(in200), expected200, sizeof(in200)))
+        goto end;
+
+    (void)BIO_reset(bio);
+
+    /* Empty input with text == 0 emits a single newline */
+    if (!TEST_int_eq(OSSL_trace_string(bio, 0, 1, in200, 0), 1))
+        goto end;
+    len = BIO_get_mem_data(bio, &p_buf);
+    if (!TEST_long_eq(len, 1) || !TEST_char_eq(p_buf[0], '\n'))
+        goto end;
+
+    ret = 1;
+end:
+    BIO_free(bio);
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("\n")
 
 int setup_tests(void)
@@ -197,6 +278,7 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_trace_categories);
+    ADD_TEST(test_trace_string_full);
 #ifndef OPENSSL_NO_TRACE
     ADD_TEST(test_trace_channel);
     ADD_TEST(test_trace_callback);
