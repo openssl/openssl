@@ -18,6 +18,7 @@
 #include <openssl/core_names.h>
 #include <openssl/obj_mac.h>
 #include "prov/securitycheck.h"
+#include "crypto/rsa.h"
 
 int ossl_fips_config_securitycheck_enabled(OSSL_LIB_CTX *libctx)
 {
@@ -37,12 +38,23 @@ int ossl_fips_ind_rsa_key_check(OSSL_FIPS_IND *ind, int id,
     OSSL_LIB_CTX *libctx,
     const RSA *rsa, const char *desc, int protect)
 {
+    const BIGNUM *e = NULL;
     int key_approved = ossl_rsa_check_key_size(rsa, protect);
 
     if (!key_approved) {
         if (!ossl_FIPS_IND_on_unapproved(ind, id, libctx, desc, "Key size",
                 ossl_fips_config_securitycheck_enabled)) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH,
+                "operation: %s", desc);
+            return 0;
+        }
+    }
+
+    RSA_get0_key(rsa, NULL, &e, NULL);
+    if (e == NULL || !ossl_rsa_check_public_exponent(e)) {
+        if (!ossl_FIPS_IND_on_unapproved(ind, id, libctx, desc,
+                "Public exponent", ossl_fips_config_securitycheck_enabled)) {
+            ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_KEY,
                 "operation: %s", desc);
             return 0;
         }
