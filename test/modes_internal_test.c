@@ -899,7 +899,9 @@ static int test_gcm128(int idx)
 }
 
 #if defined(AESNI_CAPABLE) && defined(AES_GCM_ASM)
-static int test_aesni_gcm_bulk(int idx)
+int ossl_aesni_gcm_vaes256_compiled(void);
+
+static int test_aesni_gcm_bulk_inner(int idx, int require_vaes256)
 {
     static const size_t lengths[] = {
         0, 1, 15, 16, 17, 95, 96, 97, 287, 288, 289,
@@ -907,16 +909,20 @@ static int test_aesni_gcm_bulk(int idx)
         1023, 1024, 1025, 2047, 2048, 2049, 4095, 4096, 4097,
         4223, 4224, 4225, 4351, 4352, 4353, 8191, 8192, 8193
     };
+    static const size_t path_lengths[] = {
+        511, 512, 513, 4095, 4096, 4097, 4224, 4225
+    };
     unsigned char rawkey[32], input[8195], actual[8195], expected[8195];
     unsigned char counter[16];
     GCM128_CONTEXT ctx, reference;
     AES_KEY key, refkey;
     size_t i, j, bulk, n;
+    size_t count = require_vaes256 ? OSSL_NELEM(path_lengths) : OSSL_NELEM(lengths);
     unsigned int value;
     int encrypt, inplace, wrap;
 
     if (!AESNI_CAPABLE)
-        return 1;
+        return TEST_skip("AES-NI is not available");
     for (i = 0; i < sizeof(rawkey); ++i)
         rawkey[i] = (unsigned char)(i * 17 + idx);
     for (i = 0; i < sizeof(input); ++i)
@@ -926,12 +932,12 @@ static int test_aesni_gcm_bulk(int idx)
         return 0;
     CRYPTO_gcm128_init(&ctx, &key, (block128_f)aesni_encrypt);
     if (ctx.funcs.ghash != gcm_ghash_avx)
-        return 1;
+        return TEST_skip("AVX GHASH is not available");
     CRYPTO_gcm128_init(&reference, &refkey, (block128_f)AES_encrypt);
     ossl_gcm_init_4bit(reference.Htable, reference.H.u);
 
-    for (j = 0; j < OSSL_NELEM(lengths); ++j) {
-        n = lengths[j];
+    for (j = 0; j < count; ++j) {
+        n = require_vaes256 ? path_lengths[j] : lengths[j];
         for (encrypt = 0; encrypt <= 1; ++encrypt) {
             for (inplace = 0; inplace <= 1; ++inplace) {
                 for (wrap = 0; wrap <= 1; ++wrap) {
@@ -952,8 +958,20 @@ static int test_aesni_gcm_bulk(int idx)
                               actual + 1, n, &key, ctx.Yi.c, ctx.Xi.u)
                         : aesni_gcm_decrypt(inplace ? actual + 1 : input + 1,
                               actual + 1, n, &key, ctx.Yi.c, ctx.Xi.u);
+                    if (n == 512 && bulk == 0
+                        && !ossl_aesni_gcm_vaes256_compiled())
+                        return TEST_skip("AES-NI GCM bulk is unavailable");
                     if (!TEST_size_t_le(bulk, n)
                         || !TEST_size_t_eq(bulk % 16, 0))
+                        return 0;
+                    if (require_vaes256
+                        && !TEST_size_t_eq(bulk, n < 512 ? (n / 96) * 96
+                            : n & ~(size_t)(idx == 2 && n >= 4096 ? 255 : 127)))
+                        return 0;
+                    if (!require_vaes256 && ossl_aesni_gcm_vaes256_compiled()
+                        && (OPENSSL_ia32cap_P[3] & 0x200U) == 0
+                        && !TEST_size_t_eq(bulk,
+                            n < (encrypt ? 288 : 96) ? 0 : (n / 96) * 96))
                         return 0;
                     if (bulk != 0) {
                         aesni_ctr32_encrypt_blocks(input + 1, expected + 1,
@@ -975,6 +993,22 @@ static int test_aesni_gcm_bulk(int idx)
     }
     return 1;
 }
+
+static int test_aesni_gcm_bulk(int idx)
+{
+    return test_aesni_gcm_bulk_inner(idx, 0);
+}
+
+static int test_aesni_gcm_vaes256(int idx)
+{
+    if (!ossl_aesni_gcm_vaes256_compiled())
+        return TEST_skip("VAES256 GCM was not compiled");
+    if ((OPENSSL_ia32cap_P[1] & 0x12000002U) != 0x12000002U
+        || (OPENSSL_ia32cap_P[2] & 0x20U) == 0
+        || (OPENSSL_ia32cap_P[3] & 0x600U) != 0x600U)
+        return TEST_skip("VAES256 GCM CPU capabilities are unavailable");
+    return test_aesni_gcm_bulk_inner(idx, 1);
+}
 #endif
 
 int setup_tests(void)
@@ -984,6 +1018,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_gcm128, OSSL_NELEM(gcm128_vectors));
 #if defined(AESNI_CAPABLE) && defined(AES_GCM_ASM)
     ADD_ALL_TESTS(test_aesni_gcm_bulk, 3);
+    ADD_ALL_TESTS(test_aesni_gcm_vaes256, 3);
 #endif
     return 1;
 }
