@@ -731,6 +731,9 @@ size_t evp_rand_get_seed(EVP_RAND_CTX *ctx,
 void evp_rand_clear_seed(EVP_RAND_CTX *ctx,
     unsigned char *buffer, size_t b_len);
 int evp_signature_get_number(const EVP_SIGNATURE *signature);
+EVP_SIGNATURE *evp_signature_fetch_by_obj(OSSL_LIB_CTX *libctx,
+    const ASN1_OBJECT *obj, const char *propq);
+const char **evp_signature_query_key_types(const EVP_SIGNATURE *signature);
 
 int evp_pkey_decrypt_alloc(EVP_PKEY_CTX *ctx, unsigned char **outp,
     size_t *outlenp, size_t expected_outlen,
