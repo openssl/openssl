@@ -519,6 +519,94 @@ int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *signature, const char *name)
         && evp_is_a(signature->prov, signature->name_id, NULL, name);
 }
 
+EVP_SIGNATURE_CTX *EVP_SIGNATURE_CTX_new(EVP_SIGNATURE *signature)
+{
+    EVP_SIGNATURE_CTX *ctx;
+
+    if (signature == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (signature->newctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        return NULL;
+    }
+    if ((ctx = OPENSSL_zalloc(sizeof(*ctx))) == NULL)
+        return NULL;
+    ctx->algctx = signature->newctx(ossl_provider_ctx(signature->prov), NULL);
+    if (ctx->algctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        goto err;
+    }
+    if (!EVP_SIGNATURE_up_ref(signature))
+        goto err;
+    ctx->signature = signature;
+    return ctx;
+
+ err:
+    if (ctx->algctx != NULL)
+        signature->freectx(ctx->algctx);
+    OPENSSL_free(ctx);
+    return NULL;
+}
+
+void EVP_SIGNATURE_CTX_free(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL)
+        return;
+    if (ctx->algctx != NULL && ctx->signature != NULL)
+        ctx->signature->freectx(ctx->algctx);
+    EVP_SIGNATURE_free(ctx->signature);
+    OPENSSL_free(ctx);
+}
+
+int EVP_SIGNATURE_CTX_set_params(EVP_SIGNATURE_CTX *ctx,
+    const OSSL_PARAM params[])
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return -1;
+    }
+    if (ctx->signature->set_ctx_params == NULL)
+        return -2;
+    return ctx->signature->set_ctx_params(ctx->algctx, params);
+}
+
+int EVP_SIGNATURE_CTX_get_params(EVP_SIGNATURE_CTX *ctx, OSSL_PARAM params[])
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return -1;
+    }
+    if (ctx->signature->get_ctx_params == NULL)
+        return -2;
+    return ctx->signature->get_ctx_params(ctx->algctx, params);
+}
+
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_gettable_params(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (ctx->signature->gettable_ctx_params == NULL)
+        return NULL;
+    return ctx->signature->gettable_ctx_params(ctx->algctx,
+        ossl_provider_ctx(ctx->signature->prov));
+}
+
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_settable_params(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (ctx->signature->settable_ctx_params == NULL)
+        return NULL;
+    return ctx->signature->settable_ctx_params(ctx->algctx,
+        ossl_provider_ctx(ctx->signature->prov));
+}
+
 int EVP_SIGNATURE_has_message_update(const EVP_SIGNATURE *signature)
 {
     return signature->verify_message_update != NULL

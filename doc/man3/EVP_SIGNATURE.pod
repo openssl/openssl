@@ -3,19 +3,24 @@
 =head1 NAME
 
 EVP_SIGNATURE,
+EVP_SIGNATURE_CTX,
 EVP_SIGNATURE_fetch, EVP_SIGNATURE_free, EVP_SIGNATURE_up_ref,
 EVP_SIGNATURE_is_a, EVP_SIGNATURE_get0_provider,
 EVP_SIGNATURE_do_all_provided, EVP_SIGNATURE_names_do_all,
 EVP_SIGNATURE_get0_name, EVP_SIGNATURE_get0_description,
 EVP_SIGNATURE_gettable_ctx_params, EVP_SIGNATURE_settable_ctx_params,
-EVP_SIGNATURE_has_message_update
-- Functions to manage EVP_SIGNATURE algorithm objects
+EVP_SIGNATURE_has_message_update,
+EVP_SIGNATURE_CTX_new, EVP_SIGNATURE_CTX_free,
+EVP_SIGNATURE_CTX_set_params, EVP_SIGNATURE_CTX_get_params,
+EVP_SIGNATURE_CTX_get_gettable_params, EVP_SIGNATURE_CTX_get_settable_params
+- Functions to manage EVP_SIGNATURE algorithm objects and contexts
 
 =head1 SYNOPSIS
 
  #include <openssl/evp.h>
 
  typedef struct evp_signature_st EVP_SIGNATURE;
+ typedef struct evp_signature_ctx_st EVP_SIGNATURE_CTX;
 
  EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *ctx, const char *algorithm,
                                     const char *properties);
@@ -36,6 +41,15 @@ EVP_SIGNATURE_has_message_update
  const OSSL_PARAM *EVP_SIGNATURE_gettable_ctx_params(const EVP_SIGNATURE *sig);
  const OSSL_PARAM *EVP_SIGNATURE_settable_ctx_params(const EVP_SIGNATURE *sig);
  int EVP_SIGNATURE_has_message_update(const EVP_SIGNATURE *sig);
+
+ EVP_SIGNATURE_CTX *EVP_SIGNATURE_CTX_new(EVP_SIGNATURE *signature);
+ void EVP_SIGNATURE_CTX_free(EVP_SIGNATURE_CTX *ctx);
+ int EVP_SIGNATURE_CTX_set_params(EVP_SIGNATURE_CTX *ctx,
+                                  const OSSL_PARAM params[]);
+ int EVP_SIGNATURE_CTX_get_params(EVP_SIGNATURE_CTX *ctx,
+                                  OSSL_PARAM params[]);
+ const OSSL_PARAM *EVP_SIGNATURE_CTX_get_gettable_params(EVP_SIGNATURE_CTX *ctx);
+ const OSSL_PARAM *EVP_SIGNATURE_CTX_get_settable_params(EVP_SIGNATURE_CTX *ctx);
 
 =head1 DESCRIPTION
 
@@ -88,6 +102,23 @@ L<EVP_PKEY_CTX_get_params(3)> and L<EVP_PKEY_CTX_set_params(3)>.
 EVP_SIGNATURE_has_message_update() checks whether EVP_PKEY_sign_message_update()
 and EVP_PKEY_verify_message_update() are both supported.
 
+EVP_SIGNATURE_CTX_new() creates a params-only context for I<signature>: a
+provider side context with no key and no operation state, on which
+parameters can be set and retrieved without holding a key.  See
+L<provider-signature(7)/Keyless (Params-Only) Contexts> for the provider
+side of this contract.
+
+EVP_SIGNATURE_CTX_free() frees I<ctx>.
+
+EVP_SIGNATURE_CTX_set_params() and EVP_SIGNATURE_CTX_get_params() set and
+retrieve parameters on I<ctx>, passing them to the I<signature>
+implementation's OSSL_FUNC_signature_set_ctx_params() and
+OSSL_FUNC_signature_get_ctx_params() functions.
+
+EVP_SIGNATURE_CTX_get_gettable_params() and
+EVP_SIGNATURE_CTX_get_settable_params() return a constant L<OSSL_PARAM(3)>
+array describing the parameters that can be retrieved or set on I<ctx>.
+
 =head1 RETURN VALUES
 
 EVP_SIGNATURE_fetch() returns a pointer to an B<EVP_SIGNATURE> for success
@@ -104,6 +135,18 @@ return a constant L<OSSL_PARAM(3)> array or NULL on error.
 EVP_SIGNATURE_has_message_update() returns 1 if EVP_PKEY_sign_message_update()
 and EVP_PKEY_verify_message_update() are both supported, 0 otherwise.
 
+EVP_SIGNATURE_CTX_new() returns a pointer to an B<EVP_SIGNATURE_CTX> for
+success or B<NULL> for failure.
+
+EVP_SIGNATURE_CTX_set_params() and EVP_SIGNATURE_CTX_get_params() return 1
+for success, 0 or a negative value for failure; -2 is returned when the
+I<signature> implementation doesn't support setting or getting context
+parameters.
+
+EVP_SIGNATURE_CTX_get_gettable_params() and
+EVP_SIGNATURE_CTX_get_settable_params() return a constant L<OSSL_PARAM(3)>
+array or NULL on error.
+
 =head1 SEE ALSO
 
 L<crypto(7)/ALGORITHM FETCHING>, L<OSSL_PROVIDER(3)>
@@ -112,6 +155,8 @@ L<crypto(7)/ALGORITHM FETCHING>, L<OSSL_PROVIDER(3)>
 
 Most functions described here were added in OpenSSL 3.0, except for
 EVP_PKEY_verify_message_update(), which was added in OpenSSL 4.0.
+
+EVP_SIGNATURE_CTX and its functions were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
