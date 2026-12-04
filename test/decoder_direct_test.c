@@ -289,7 +289,7 @@ static int direct_custom_oid(void)
             der = direct_test_container(kind != 0, &derlen);
             if (kind == 2) {
                 p = der;
-                if (!TEST_ptr(p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, derlen))
+                if (!TEST_ptr(p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, (long)derlen))
                     || !TEST_ptr(encrypted = PKCS8_encrypt_ex(-1, EVP_aes_256_cbc(),
                                      (const char *)password, sizeof(password) - 1,
                                      NULL, 0, 1, p8, libctx, NULL))
@@ -301,9 +301,9 @@ static int direct_custom_oid(void)
             if (!TEST_ptr(out = BIO_new(BIO_s_mem())))
                 goto end;
             if (pem) {
-                if (!TEST_int_gt(PEM_write_bio(out, label, "", der, derlen), 0))
+                if (!TEST_int_gt(PEM_write_bio(out, label, "", der, (long)derlen), 0))
                     goto end;
-            } else if (!TEST_int_eq(BIO_write(out, der, derlen), (int)derlen)) {
+            } else if (!TEST_int_eq(BIO_write(out, der, (int)derlen), (int)derlen)) {
                 goto end;
             }
             if (!TEST_long_gt(len = BIO_get_mem_data(out, &bytes), 0)
@@ -352,7 +352,7 @@ static int direct_custom_oid(void)
 
         p = der;
         direct_test_reset_decoder_contexts();
-        if (!TEST_int_eq(ossl_decoder_try_read_pkcs8_der_direct(&got, &p, derlen,
+        if (!TEST_int_eq(ossl_decoder_try_read_pkcs8_der_direct(&got, &p, (long)derlen,
                              keytypes[type], libctx, NULL),
                 1)
             || !TEST_ptr_eq(p, der + derlen)
@@ -362,7 +362,7 @@ static int direct_custom_oid(void)
         previous_key = got;
         p = der;
         direct_test_reset_decoder_contexts();
-        if (!TEST_int_eq(ossl_decoder_try_read_pkcs8_der_direct(&got, &p, derlen,
+        if (!TEST_int_eq(ossl_decoder_try_read_pkcs8_der_direct(&got, &p, (long)derlen,
                              "RSA", libctx, NULL),
                 OSSL_DECODER_DIRECT_FALLBACK)
             || !TEST_ptr_eq(got, previous_key)
@@ -373,7 +373,7 @@ static int direct_custom_oid(void)
         got = NULL;
     }
     p = der;
-    if (!TEST_ptr(p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, derlen)))
+    if (!TEST_ptr(p8 = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, (long)derlen)))
         goto end;
     direct_test_reset_decoder_contexts();
     if (!TEST_ptr(got = EVP_PKCS82PKEY_ex(p8, libctx, NULL))
@@ -385,7 +385,7 @@ static int direct_custom_oid(void)
     der = direct_test_container(0, &derlen);
     p = der;
     direct_test_reset_decoder_contexts();
-    if (!TEST_ptr(spki = d2i_X509_PUBKEY(NULL, &p, derlen))
+    if (!TEST_ptr(spki = d2i_X509_PUBKEY(NULL, &p, (long)derlen))
         || !TEST_ptr(got = X509_PUBKEY_get(spki))
         || !TEST_ptr_eq(EVP_PKEY_get0_provider(got), prov)
         || !TEST_uint_eq(direct_test_decoder_contexts(), 1))
