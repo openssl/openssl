@@ -2393,12 +2393,20 @@ int SSL_get_async_status(SSL *s, int *status)
     return 1;
 }
 
+/* Classify a failure by the library that raised it. */
+static int ssl_error_state_from_error(unsigned long error)
+{
+    if (error == 0 || ERR_GET_LIB(error) == ERR_LIB_SYS)
+        return ERROR_STATE_SYSCALL;
+    return ERROR_STATE_SSL;
+}
+
 /*
  * Reset the statem error_state to ERROR_STATE_NOERROR to avoid the
  * error sticking.
  * Designed to be called at the beginning of any function that
  * is expected to be followed by a call to SSL_get_error().
- * It returns 0 if the state machine is in the MSG_FLOW_ERROR state,
+ * It returns 0 if the connection has a terminal error,
  * in this case the calling function can and should return immediately.
  */
 static int ssl_reset_error_state(SSL_CONNECTION *sc)
@@ -2406,6 +2414,17 @@ static int ssl_reset_error_state(SSL_CONNECTION *sc)
     if (sc == NULL)
         return 1;
 
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+    if (SSL_CONNECTION_IS_DTLS(sc)) {
+        unsigned long error = ossl_dtls_conn_apply_shared_failure(sc);
+
+        /* Buffered reads and writes must also observe shared transport failure. */
+        if (error != 0) {
+            sc->statem.error_state = ssl_error_state_from_error(error);
+            return 0;
+        }
+    }
+#endif
     if (sc->statem.state == MSG_FLOW_ERROR) {
         sc->statem.error_state = ERROR_STATE_SSL;
         return 0;
@@ -2431,11 +2450,23 @@ static void ssl_update_error_state(SSL_CONNECTION *sc)
 
     if (sc->statem.state == MSG_FLOW_ERROR
         && sc->statem.error_state == ERROR_STATE_NOERROR) {
-        l = ERR_peek_error();
-        if (l == 0 || ERR_GET_LIB(l) == ERR_LIB_SYS)
-            sc->statem.error_state = ERROR_STATE_SYSCALL;
-        else
-            sc->statem.error_state = ERROR_STATE_SSL;
+        /*
+         * A retained transport failure decides the category, so that an
+         * unrelated older entry on the queue cannot. It only counts if it is
+         * also the newest entry: the listener may have failed after this
+         * connection failed for a reason of its own.
+         */
+        l = 0;
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+        if (SSL_CONNECTION_IS_DTLS(sc)) {
+            l = ossl_dtls_conn_shared_error(sc);
+            if (l != ERR_peek_last_error())
+                l = 0;
+        }
+#endif
+        if (l == 0)
+            l = ERR_peek_error();
+        sc->statem.error_state = ssl_error_state_from_error(l);
     }
 }
 
@@ -3255,6 +3286,16 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert)
     }
 
     if (ssl_reset_error_state(sc) == 0) {
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+        /*
+         * A failure of the listener's shared transport has put its diagnostic
+         * on the error queue and set the error state to match. No alert can
+         * follow it, including the retry of one that could not be finished
+         * earlier, and nothing may be stacked on or cleared from the queue.
+         */
+        if (SSL_CONNECTION_IS_DTLS(sc) && ossl_dtls_conn_shared_error(sc) != 0)
+            return -1;
+#endif
         /*
          * The connection has already failed. Only a retry of an alert that
          * an earlier call to this function could not finish writing may
@@ -3341,6 +3382,27 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert)
             dtls1_stop_timer(sc);
         sc->s3.app_fatal_alert = 1;
         ossl_statem_send_fatal(sc, alert);
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+        /*
+         * The first attempt to write the alert may have found the listener's
+         * shared transport failed. The connection has failed with it, so the
+         * alert is dropped and not written by another attempt below.
+         */
+        if (SSL_CONNECTION_IS_DTLS(sc)) {
+            unsigned long error = ossl_dtls_conn_shared_error(sc);
+
+            if (error != 0) {
+                if (ERR_peek_last_error() != error)
+                    ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+                ossl_dtls_restore_shared_errno(error);
+                sc->s3.alert_dispatch = SSL_ALERT_DISPATCH_NONE;
+                sc->s3.app_fatal_alert = 0;
+                sc->rwstate = SSL_NOTHING;
+                ssl_update_error_state(sc);
+                return -1;
+            }
+        }
+#endif
     }
 
     ret = ssl_dispatch_fatal_alert(s, sc);
