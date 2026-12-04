@@ -123,6 +123,37 @@ static int item_verify(const ASN1_ITEM *it, const X509_ALGOR *alg,
         goto err;
     }
 
+    /*
+     * The specifications for some signature algorithms require the
+     * AlgorithmIdentifier parameters to be absent (ML-DSA: RFC 9881,
+     * SLH-DSA: RFC 9909, Ed25519/Ed448: RFC 8410). Reject the signature
+     * when parameters are present for these algorithms.
+     */
+    if (pknid == NID_ED25519 || pknid == NID_ED448
+        || pknid == NID_ML_DSA_44 || pknid == NID_ML_DSA_65
+        || pknid == NID_ML_DSA_87
+        || pknid == NID_SLH_DSA_SHA2_128s
+        || pknid == NID_SLH_DSA_SHA2_128f
+        || pknid == NID_SLH_DSA_SHA2_192s
+        || pknid == NID_SLH_DSA_SHA2_192f
+        || pknid == NID_SLH_DSA_SHA2_256s
+        || pknid == NID_SLH_DSA_SHA2_256f
+        || pknid == NID_SLH_DSA_SHAKE_128s
+        || pknid == NID_SLH_DSA_SHAKE_128f
+        || pknid == NID_SLH_DSA_SHAKE_192s
+        || pknid == NID_SLH_DSA_SHAKE_192f
+        || pknid == NID_SLH_DSA_SHAKE_256s
+        || pknid == NID_SLH_DSA_SHAKE_256f) {
+        int ptype;
+
+        X509_ALGOR_get0(NULL, &ptype, NULL, alg);
+        if (ptype != V_ASN1_UNDEF) {
+            ERR_raise_data(ERR_LIB_ASN1, ASN1_R_INVALID_VALUE,
+                           "parameters present for nid=%d", pknid);
+            goto err;
+        }
+    }
+
     if (mdnid == NID_undef && evp_pkey_is_legacy(pkey)) {
         if (pkey->ameth == NULL || pkey->ameth->item_verify == NULL) {
             ERR_raise(ERR_LIB_ASN1, ASN1_R_UNKNOWN_SIGNATURE_ALGORITHM);
