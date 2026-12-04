@@ -15,6 +15,9 @@
 #include <openssl/comp.h>
 #include <openssl/ssl.h>
 #include "internal/e_os.h"
+#ifndef OPENSSL_NO_SOCK
+#include "internal/sockets.h"
+#endif
 #include "internal/packet.h"
 #include "internal/ssl3_cbc.h"
 #include "internal/dtls_record_rx.h"
@@ -282,6 +285,43 @@ int tls_release_read_buffer(OSSL_RECORD_LAYER *rl)
     return 1;
 }
 
+int ossl_dtls_zero_read_is_eof(BIO *bio)
+{
+#ifndef OPENSSL_NO_SOCK
+    BIO *sockbio;
+    int fd, socktype;
+    socklen_t socktype_len = sizeof(socktype);
+
+#ifndef OPENSSL_NO_SCTP
+    /* A zero-length SCTP read means association shutdown. */
+    if (BIO_find_type(bio, BIO_TYPE_DGRAM_SCTP) != NULL)
+        return 1;
+#endif
+
+    /* A socket or fd BIO may wrap a UDP socket, as SSL_set_fd() does. */
+    sockbio = BIO_find_type(bio, BIO_TYPE_SOCKET);
+#ifndef OPENSSL_SYS_WINDOWS
+    if (sockbio == NULL)
+        sockbio = BIO_find_type(bio, BIO_TYPE_FD);
+#endif
+    if (sockbio != NULL) {
+        fd = BIO_get_fd(sockbio, NULL);
+        return fd < 0
+            || getsockopt(fd, SOL_SOCKET, SO_TYPE,
+                   (void *)&socktype, &socktype_len)
+            != 0
+            || socktype_len != sizeof(socktype)
+            || socktype != SOCK_DGRAM;
+    }
+#endif
+
+    /* BIO_eof() would also report the EOF inferred by the read converter. */
+    return BIO_ctrl(bio, BIO_CTRL_EOF, 0, NULL) != 0;
+}
+
+/* Limit of consecutive zero reads, which a shut down socket never ends */
+#define MAX_ZERO_READS 4
+
 /*
  * Return values are as per SSL_read()
  */
@@ -298,6 +338,7 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
      * packets where they were
      */
     size_t len, left, align = 0;
+    int zero_reads = 0;
     unsigned char *pkt;
     TLS_BUFFER *rb;
 
@@ -447,6 +488,14 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
                     rl->prev = NULL;
                     continue;
                 }
+                ret = OSSL_RECORD_RETURN_RETRY;
+            } else if (ret == 0 && rl->isdtls
+                && !ossl_dtls_zero_read_is_eof(bio)) {
+                /* Discard an empty datagram and read the next one. */
+                if (++zero_reads < MAX_ZERO_READS)
+                    continue;
+                BIO_clear_retry_flags(bio);
+                BIO_set_retry_read(bio);
                 ret = OSSL_RECORD_RETURN_RETRY;
             } else if (BIO_eof(bio)) {
                 ret = OSSL_RECORD_RETURN_EOF;
