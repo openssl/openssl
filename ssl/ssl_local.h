@@ -3206,6 +3206,18 @@ void dtls1_clear_sent_buffer(SSL_CONNECTION *s, int keep_unacked_msgs);
 void dtls1_acknowledge_sent_buffer(SSL_CONNECTION *s, uint64_t before_epoch);
 __owur OSSL_TIME dtls1_default_timeout(void);
 __owur int dtls1_get_timeout(const SSL_CONNECTION *s, OSSL_TIME *timeleft);
+
+/**
+ * @brief Check if the DTLS retransmit timer is running.
+ * If not, timeout handling has nothing to do.
+ * @param s the DTLS connection
+ * @returns 1 if running, 0 otherwise
+ */
+static ossl_inline int dtls1_is_timer_running(const SSL_CONNECTION *s)
+{
+    return !ossl_time_is_zero(s->d1->next_timeout);
+}
+
 __owur int dtls1_check_timeout_num(SSL_CONNECTION *s);
 __owur int dtls1_handle_timeout(SSL_CONNECTION *s);
 void dtls1_start_timer(SSL_CONNECTION *s);
