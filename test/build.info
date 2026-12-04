@@ -1257,8 +1257,12 @@ IF[{- !$disabled{tests} -}]
 
     IF[{- !$disabled{'ml-kem'} -}]
       PROGRAMS{noinst}=ml_kem_internal_test
-      SOURCE[ml_kem_internal_test]=ml_kem_internal_test.c
-      INCLUDE[ml_kem_internal_test]=../include ../apps/include
+      # The AVX-512 dispatch call counters are compiled only into the test's
+      # own copy of ml_kem.c, which takes precedence over the one in libcrypto.a.
+      # crypto/ml_kem/build.info adds the same arch defines as for libcrypto.
+      SOURCE[ml_kem_internal_test]=ml_kem_internal_test.c ../crypto/ml_kem/ml_kem.c
+      INCLUDE[ml_kem_internal_test]=../include ../apps/include ../crypto/ml_kem
+      DEFINE[ml_kem_internal_test]=ML_KEM_AVX512_TEST_COUNTERS
       DEPEND[ml_kem_internal_test]=../libcrypto.a libtestutil.a
 
       PROGRAMS{noinst}=ml_kem_evp_extra_test

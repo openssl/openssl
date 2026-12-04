@@ -6,8 +6,10 @@
 # in the file LICENSE in the source distribution or at
 # https://www.openssl.org/source/license.html
 
-# Erase the temporary broadcast key schedule used by the AES VAES
-# intrinsic implementations and clear their caller-clobbered register state.
+# Erase the working state of the AVX-512 intrinsic implementations: zero a
+# caller-supplied array of 64-byte blocks and clear the caller-clobbered
+# register state.  The AES VAES code uses it for its temporary broadcast key
+# schedule and the ML-KEM AVX-512 kernels for their working polynomial.
 
 $output = $#ARGV >= 0 && $ARGV[$#ARGV] =~ m|\.\w+$| ? pop : undef;
 $flavour = $#ARGV >= 0 && $ARGV[0] !~ m|\.| ? shift : undef;
@@ -60,17 +62,17 @@ open OUT, "| \"$^X\" \"$xlate\" $flavour \"$output\""
     or die "can't call $xlate: $!";
 *STDOUT = *OUT;
 
-$key_schedule = $win64 ? "%rcx" : "%rdi";
-$num_keys = $win64 ? "%rdx" : "%rsi";
+$blocks = $win64 ? "%rcx" : "%rdi";
+$num_blocks = $win64 ? "%rdx" : "%rsi";
 
 $code = <<___;
 .text
 
-.globl  ossl_aes_vaes_cleanup_eligible
-.hidden ossl_aes_vaes_cleanup_eligible
-.type   ossl_aes_vaes_cleanup_eligible,\@abi-omnipotent
+.globl  ossl_avx512_cleanup_eligible
+.hidden ossl_avx512_cleanup_eligible
+.type   ossl_avx512_cleanup_eligible,\@abi-omnipotent
 .align  16
-ossl_aes_vaes_cleanup_eligible:
+ossl_avx512_cleanup_eligible:
 .cfi_startproc
     endbranch
 ___
@@ -80,32 +82,33 @@ if ($avx512vaes) {
     mov \$1,%eax
     ret
 .cfi_endproc
-.size ossl_aes_vaes_cleanup_eligible,.-ossl_aes_vaes_cleanup_eligible
+.size ossl_avx512_cleanup_eligible,.-ossl_avx512_cleanup_eligible
 
-# void ossl_aes_vaes_cleanup(void *key_schedule, size_t num_keys);
+# void ossl_avx512_cleanup(void *blocks, size_t num_blocks);
 #
-# num_keys counts 64-byte broadcast round keys. The caller invokes this only
-# after VAES use, so AVX-512 instructions are already safe to execute.
+# num_blocks counts the 64-byte blocks to zero at blocks, which may be NULL
+# when num_blocks is 0. The caller invokes this only after AVX-512 use, so
+# AVX-512 instructions are already safe to execute.
 # On Win64, the caller's epilogue restores the ABI-preserved low 128 bits of
 # XMM6-XMM15 if it used them. Their volatile upper lanes are cleared here.
-.globl  ossl_aes_vaes_cleanup
-.hidden ossl_aes_vaes_cleanup
-.type   ossl_aes_vaes_cleanup,\@abi-omnipotent
+.globl  ossl_avx512_cleanup
+.hidden ossl_avx512_cleanup
+.type   ossl_avx512_cleanup,\@abi-omnipotent
 .align  32
-ossl_aes_vaes_cleanup:
+ossl_avx512_cleanup:
 .cfi_startproc
     endbranch
     vpxord %zmm0,%zmm0,%zmm0
-    test $num_keys,$num_keys
-    jz .Lvaes_clear_registers
+    test $num_blocks,$num_blocks
+    jz .Lavx512_clear_registers
 
-.Lvaes_clear_keys:
-    vmovdqu64 %zmm0,($key_schedule)
-    add \$64,$key_schedule
-    dec $num_keys
-    jnz .Lvaes_clear_keys
+.Lavx512_clear_blocks:
+    vmovdqu64 %zmm0,($blocks)
+    add \$64,$blocks
+    dec $num_blocks
+    jnz .Lavx512_clear_blocks
 
-.Lvaes_clear_registers:
+.Lavx512_clear_registers:
 ___
 
     if ($win64) {
@@ -157,25 +160,25 @@ ___
     $code .= <<___;
     ret
 .cfi_endproc
-.size ossl_aes_vaes_cleanup,.-ossl_aes_vaes_cleanup
+.size ossl_avx512_cleanup,.-ossl_avx512_cleanup
 ___
 } else {
     $code .= <<___;
     xor %eax,%eax
     ret
 .cfi_endproc
-.size ossl_aes_vaes_cleanup_eligible,.-ossl_aes_vaes_cleanup_eligible
+.size ossl_avx512_cleanup_eligible,.-ossl_avx512_cleanup_eligible
 
-.globl  ossl_aes_vaes_cleanup
-.hidden ossl_aes_vaes_cleanup
-.type   ossl_aes_vaes_cleanup,\@abi-omnipotent
-ossl_aes_vaes_cleanup:
+.globl  ossl_avx512_cleanup
+.hidden ossl_avx512_cleanup
+.type   ossl_avx512_cleanup,\@abi-omnipotent
+ossl_avx512_cleanup:
 .cfi_startproc
     endbranch
     .byte 0x0f,0x0b                # ud2
     ret
 .cfi_endproc
-.size ossl_aes_vaes_cleanup,.-ossl_aes_vaes_cleanup
+.size ossl_avx512_cleanup,.-ossl_avx512_cleanup
 ___
 }
 
