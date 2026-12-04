@@ -13,6 +13,7 @@
 #include <openssl/aes.h>
 #include "prov/ciphercommon.h"
 #include "crypto/aes_platform.h"
+#include "cipher_aes.h"
 
 #define BLOCK_SIZE 16
 #define NONCE_SIZE 12
@@ -34,7 +35,7 @@ typedef struct prov_cipher_hw_aes_gcm_siv_st {
 
 /* Arranged for alignment purposes */
 typedef struct prov_aes_gcm_siv_ctx_st {
-    EVP_CIPHER_CTX *ecb_ctx;
+    PROV_AES_CTX msg_enc_ctx;
     const PROV_CIPHER_HW_AES_GCM_SIV *hw; /* maybe not used, yet? */
     uint8_t *aad; /* Allocated, rounded up to 16 bytes, from user */
     OSSL_LIB_CTX *libctx;
