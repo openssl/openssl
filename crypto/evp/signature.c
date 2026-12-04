@@ -513,6 +513,42 @@ EVP_SIGNATURE *evp_signature_fetch_from_prov(OSSL_PROVIDER *prov,
         evp_signature_free);
 }
 
+#ifndef FIPS_MODULE /* OBJ_obj2txt() is unavailable in the FIPS module */
+/*
+ * Fetch a signature algorithm by OID, in numeric text form preferably,
+ * in recorded name form as a fallback; this covers provider signature
+ * algorithms that have no recorded NID.
+ */
+EVP_SIGNATURE *ossl_evp_signature_fetch_by_obj(OSSL_LIB_CTX *libctx,
+    const ASN1_OBJECT *obj, const char *propq)
+{
+    char oidtxt[80];
+    EVP_SIGNATURE *sigalg = NULL;
+
+    if (OBJ_obj2txt(oidtxt, sizeof(oidtxt), obj, 1) <= 0)
+        return NULL;
+
+    ERR_set_mark();
+    sigalg = EVP_SIGNATURE_fetch(libctx, oidtxt, propq);
+    if (sigalg == NULL
+        && OBJ_obj2txt(oidtxt, sizeof(oidtxt), obj, 0) > 0)
+        sigalg = EVP_SIGNATURE_fetch(libctx, oidtxt, propq);
+    if (sigalg == NULL)
+        ERR_clear_last_mark();
+    else
+        ERR_pop_to_mark();
+    return sigalg;
+}
+#endif
+
+const char **ossl_evp_signature_query_key_types(
+    const EVP_SIGNATURE *signature)
+{
+    if (signature->query_key_types == NULL)
+        return NULL;
+    return signature->query_key_types();
+}
+
 int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *signature, const char *name)
 {
     return signature != NULL

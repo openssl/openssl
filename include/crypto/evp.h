@@ -743,6 +743,31 @@ int evp_signature_get_number(const EVP_SIGNATURE *signature);
  */
 EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_new(EVP_SIGNATURE *signature,
     const char *propq);
+/**
+ * @brief Fetch a signature algorithm by OID.
+ *
+ * The OID is converted to numeric text form preferably, with its recorded
+ * name form as a fallback; this covers provider signature algorithms that
+ * have no recorded NID.
+ *
+ * @param libctx the library context to fetch from, NULL for the default
+ * @param obj the algorithm OID
+ * @param propq the property query to fetch with, may be NULL
+ * @returns the fetched EVP_SIGNATURE, or NULL if none was found
+ */
+EVP_SIGNATURE *ossl_evp_signature_fetch_by_obj(OSSL_LIB_CTX *libctx,
+    const ASN1_OBJECT *obj, const char *propq);
+/**
+ * @brief Query the key types a signature implementation accepts.
+ *
+ * Calls the implementation's OSSL_FUNC_signature_query_key_types function.
+ *
+ * @param signature the fetched signature implementation
+ * @returns a NULL-terminated array of key type names, or NULL if the
+ * implementation does not provide this query
+ */
+const char **ossl_evp_signature_query_key_types(
+    const EVP_SIGNATURE *signature);
 
 int evp_pkey_decrypt_alloc(EVP_PKEY_CTX *ctx, unsigned char **outp,
     size_t *outlenp, size_t expected_outlen,
