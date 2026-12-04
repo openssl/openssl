@@ -22,7 +22,7 @@ push @algs, qw(EC) unless disabled("ec");
 push @algs, qw(X25519 X448) unless disabled("ecx");
 push @algs, qw(SM2) unless disabled("sm2");
 
-plan tests => scalar(@algs) + 4;
+plan tests => scalar(@algs) + 7;
 
 foreach (@algs) {
     my $alg = $_;
@@ -131,3 +131,163 @@ subtest "genpkey verbose mode" => sub {
        "-quiet does not report the key generation");
     unlink($stderr_file) if -f $stderr_file;
 };
+
+SKIP: {
+    skip "EC is not supported by this OpenSSL build", 1 if disabled("ec");
+
+    subtest "genpkey preserves unused output files" => sub {
+        plan tests => 5;
+
+        my $params = "genpkey_params.pem";
+        my $pubkey = "genpkey_unused.pub";
+        my @cmd = ('openssl', 'genpkey', '-genparam', '-algorithm', 'EC',
+                   '-pkeyopt', 'ec_paramgen_curve:P-256',
+                   '-out', $params, '-outpubkey', $pubkey);
+
+        unlink($pubkey) if -e $pubkey;
+
+        ok(run(app([@cmd])), "Generate EC parameters");
+        ok(!-e $pubkey, "No unused public key file is created");
+
+        open(my $fh, '>', $pubkey) or die "Cannot write $pubkey: $!";
+        print $fh "original content\n";
+        close($fh);
+
+        ok(run(app([@cmd])), "Generate EC parameters again");
+        ok(slurp_file($pubkey) eq "original content\n",
+           "Existing public key file is preserved");
+        ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
+                    '-check'])), "Validate the generated parameters");
+    };
+}
+
+subtest "genpkey key output options" => sub {
+    my @cases = ();
+
+    push @cases, ['RSA', 'rsa_keygen_bits:2048', qr/^privateExponent:/m]
+        unless disabled("rsa");
+    push @cases, ['EC', 'ec_paramgen_curve:P-256', qr/^priv:/m]
+        unless disabled("ec");
+
+    plan skip_all => "No supported key algorithms" unless @cases;
+    plan tests => 26 * scalar(@cases);
+
+    foreach my $case (@cases) {
+        my ($alg, $opt, $private) = @$case;
+        my @cmd = ('openssl', 'genpkey', '-algorithm', $alg, '-pkeyopt', $opt);
+        my $file = "genpkey_$alg.out";
+
+        # With -noout, an unused output file must not be created.
+        unlink($file) if -e $file;
+
+        ok(run(app([@cmd, '-noout', '-out', $file])),
+           "$alg: Generate key with -noout and -out");
+        ok(!-e $file, "$alg: No output file is created");
+
+        # An existing output file must not be overwritten either.
+        open(my $fh, '>', $file) or die "Cannot write $file: $!";
+        print $fh "original content\n";
+        close($fh);
+
+        ok(run(app([@cmd, '-noout', '-out', $file])),
+           "$alg: Generate key with -noout and an existing output file");
+        ok(slurp_file($file) eq "original content\n",
+           "$alg: Existing output file is preserved");
+
+        foreach my $format ("PEM", "DER") {
+            my $pubkey = "genpkey_${alg}_$format.pub";
+
+            ok(run(app([@cmd, '-outform', $format, '-noout'],
+                       stdout => $file)),
+               "$alg: Generate key with -noout ($format)");
+            ok(-z $file, "$alg: No private key output ($format)");
+
+            ok(run(app([@cmd, '-outform', $format, '-noout',
+                        '-outpubkey', $pubkey], stdout => $file)),
+               "$alg: Generate key with -noout and -outpubkey ($format)");
+            ok(-z $file,
+               "$alg: No private key output with -outpubkey ($format)");
+            ok(run(app(['openssl', 'pkey', '-pubin', '-in', $pubkey,
+                        '-inform', $format, '-noout', '-pubcheck'])),
+               "$alg: Validate public key ($format)");
+        }
+
+        ok(run(app([@cmd, '-outform', 'DER', '-noout', '-outpubkey', '-'],
+                   stdout => $file)),
+           "$alg: Output DER public key to stdout");
+        ok(run(app(['openssl', 'pkey', '-pubin', '-in', $file,
+                    '-inform', 'DER', '-noout', '-pubcheck'])),
+           "$alg: Validate DER public key from stdout");
+
+        ok(run(app([@cmd, '-noout', '-text'], stdout => $file)),
+           "$alg: Generate key with -noout and -text");
+
+        my $text = slurp_file($file);
+
+        ok($text =~ qr/Private-Key:/ && $text =~ $private
+               && $text !~ qr/-----BEGIN /,
+           "$alg: Only private key text is printed");
+
+        ok(run(app([@cmd, '-text_pub'], stdout => $file)),
+           "$alg: Generate key with -text_pub");
+
+        $text = slurp_file($file);
+
+        ok($text =~ qr/-----BEGIN PRIVATE KEY-----/
+               && $text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
+               && $text !~ $private,
+           "$alg: Private key PEM and public key text are printed");
+
+        ok(run(app([@cmd, '-noout', '-text_pub', '-outpubkey', '-'],
+                   stdout => $file)),
+           "$alg: Generate key with -noout, -text_pub and -outpubkey");
+
+        $text = slurp_file($file);
+
+        ok($text =~ qr/-----BEGIN PUBLIC KEY-----/ && $text =~ qr/Public-Key:/
+               && $text !~ qr/-----BEGIN PRIVATE KEY-----|Private-Key:/
+               && $text !~ $private,
+           "$alg: Only public key PEM and text are printed");
+
+        foreach my $opts (['-text', '-text_pub'], ['-text_pub', '-text']) {
+            ok(run(app([@cmd, '-noout', @$opts], stdout => $file)),
+               "$alg: Generate key with -noout and @$opts");
+
+            $text = slurp_file($file);
+
+            ok($text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
+                   && $text !~ $private && $text !~ qr/-----BEGIN /,
+               "$alg: -text_pub takes precedence over -text (@$opts)");
+        }
+    }
+};
+
+SKIP: {
+    skip "EC is not supported by this OpenSSL build", 1 if disabled("ec");
+
+    subtest "genpkey -noout preserves parameter output" => sub {
+        plan tests => 5;
+
+        my $params = "genpkey_noout_params.pem";
+        my @cmd = ('openssl', 'genpkey', '-genparam', '-algorithm', 'EC',
+                   '-pkeyopt', 'ec_paramgen_curve:P-256', '-noout');
+
+        ok(run(app([@cmd, '-out', $params])),
+           "Generate EC parameters with -noout");
+        ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
+                    '-check'])),
+           "Validate the generated parameters");
+
+        ok(run(app([@cmd, '-text_pub', '-out', $params])),
+           "Generate EC parameters with -noout and -text_pub");
+        ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
+                    '-check'])),
+           "Validate the generated parameters with text output");
+
+        my $text = slurp_file($params);
+
+        ok($text =~ qr/-----BEGIN EC PARAMETERS-----/
+               && $text =~ qr/ASN1 OID: prime256v1/,
+           "Both encoded parameters and parameter text are printed");
+    };
+}

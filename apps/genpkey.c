@@ -23,6 +23,7 @@ typedef enum OPTION_choice {
     OPT_COMMON,
     OPT_OUTFORM,
     OPT_ENCOPT,
+    OPT_NOOUT,
     OPT_OUT,
     OPT_PASS,
     OPT_PARAMFILE,
@@ -30,6 +31,7 @@ typedef enum OPTION_choice {
     OPT_PKEYOPT,
     OPT_GENPARAM,
     OPT_TEXT,
+    OPT_TEXT_PUB,
     OPT_CIPHER,
     OPT_VERBOSE,
     OPT_QUIET,
@@ -51,13 +53,15 @@ const OPTIONS genpkey_options[] = {
     OPT_CONFIG_OPTION,
 
     OPT_SECTION("Output"),
-    { "out", OPT_OUT, '>', "Output (private key) file" },
+    { "noout", OPT_NOOUT, '-', "Do not output the private key in encoded form" },
+    { "out", OPT_OUT, '>', "Output (private key or parameter) file" },
     { "outpubkey", OPT_OUTPUBKEY, '>', "Output public key file" },
     { "outform", OPT_OUTFORM, 'F', "output format (DER or PEM)" },
     { "encopt", OPT_ENCOPT, 's', "Private key encoder parameter" },
     { "pass", OPT_PASS, 's', "Output file pass phrase source" },
     { "genparam", OPT_GENPARAM, '-', "Generate parameters, not key" },
     { "text", OPT_TEXT, '-', "Print the private key in text" },
+    { "text_pub", OPT_TEXT_PUB, '-', "Print only public key components in text" },
     { "", OPT_CIPHER, '-', "Cipher to use to encrypt the key" },
 
     OPT_PROV_OPTIONS,
@@ -130,7 +134,8 @@ int genpkey_main(int argc, char **argv)
     const char *ciphername = NULL, *paramfile = NULL, *algname = NULL;
     EVP_CIPHER *cipher = NULL;
     OPTION_CHOICE o;
-    int outformat = FORMAT_PEM, text = 0, ret = 1, rv, do_param = 0;
+    int outformat = FORMAT_PEM, text = 0, text_pub = 0;
+    int noout = 0, ret = 1, rv, do_param = 0;
     int private = 0, i;
     STACK_OF(OPENSSL_STRING) *encopt = NULL;
     OSSL_LIB_CTX *libctx = app_get0_libctx();
@@ -162,6 +167,9 @@ int genpkey_main(int argc, char **argv)
                 encopt = sk_OPENSSL_STRING_new_null();
             if (!sk_OPENSSL_STRING_push(encopt, opt_arg()))
                 goto end;
+            break;
+        case OPT_NOOUT:
+            noout = 1;
             break;
         case OPT_OUT:
             outfile = opt_arg();
@@ -195,6 +203,10 @@ int genpkey_main(int argc, char **argv)
             break;
         case OPT_TEXT:
             text = 1;
+            break;
+        case OPT_TEXT_PUB:
+            text = 1;
+            text_pub = 1;
             break;
         case OPT_CIPHER:
             ciphername = opt_unknown();
@@ -277,16 +289,17 @@ int genpkey_main(int argc, char **argv)
     if (pkey == NULL)
         goto end;
 
+    /* Suppress private key encoding without affecting public key output. */
     if (do_param) {
         rv = PEM_write_bio_Parameters(mem_out, pkey);
     } else if (outformat == FORMAT_PEM) {
         assert(private);
-        rv = encode_private_key(mem_out, "PEM", pkey, encopt, cipher, pass);
+        rv = noout || encode_private_key(mem_out, "PEM", pkey, encopt, cipher, pass);
         if (rv > 0 && mem_outpubkey != NULL)
             rv = PEM_write_bio_PUBKEY(mem_outpubkey, pkey);
     } else if (outformat == FORMAT_ASN1) {
         assert(private);
-        rv = encode_private_key(mem_out, "DER", pkey, encopt, cipher, pass);
+        rv = noout || encode_private_key(mem_out, "DER", pkey, encopt, cipher, pass);
         if (rv > 0 && mem_outpubkey != NULL)
             rv = i2d_PUBKEY_bio(mem_outpubkey, pkey);
     } else {
@@ -301,9 +314,12 @@ int genpkey_main(int argc, char **argv)
         ret = 1;
     }
 
+    /* Prefer public key text output when -text_pub is specified. */
     if (text) {
         if (do_param)
             rv = EVP_PKEY_print_params(mem_out, pkey, 0, NULL);
+        else if (text_pub)
+            rv = EVP_PKEY_print_public(mem_out, pkey, 0, NULL);
         else
             rv = EVP_PKEY_print_private(mem_out, pkey, 0, NULL);
 
@@ -318,17 +334,18 @@ end:
     if (ret != 0) {
         ERR_print_errors(bio_err);
     } else {
-        if (mem_outpubkey != NULL) {
+        /* Avoid creating or truncating files unnecessarily. */
+        if (mem_outpubkey != NULL && BIO_ctrl_pending(mem_outpubkey) > 0) {
             rv = mem_bio_to_file(mem_outpubkey, outpubkeyfile, outformat, private);
             if (!rv)
                 BIO_printf(bio_err, "Error writing to outpubkey: '%s'. Error: %s\n",
                     outpubkeyfile, strerror(errno));
         }
-        if (mem_out != NULL) {
+        if (mem_out != NULL && BIO_ctrl_pending(mem_out) > 0) {
             rv = mem_bio_to_file(mem_out, outfile, outformat, private);
             if (!rv)
                 BIO_printf(bio_err, "Error writing to outfile: '%s'. Error: %s\n",
-                    outfile, strerror(errno));
+                    outfile == NULL ? "<stdout>" : outfile, strerror(errno));
         }
     }
     sk_OPENSSL_STRING_free(encopt);
