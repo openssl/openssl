@@ -19,13 +19,17 @@
 #include "ec_local.h"
 #include "internal/refcount.h"
 #include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/core_names.h>
 #include <openssl/self_test.h>
 #include "prov/providercommon.h"
 #include "prov/ecx.h"
 #include "crypto/bn.h"
 
+#ifdef FIPS_MODULE
 static int ecdsa_keygen_pairwise_test(EC_KEY *eckey, OSSL_CALLBACK *cb,
     void *cbarg);
+#endif
 
 #ifndef FIPS_MODULE
 EC_KEY *EC_KEY_new(void)
@@ -221,11 +225,11 @@ int ossl_ec_key_gen(EC_KEY *eckey)
  *     libctx A context containing an optional self test callback.
  *     eckey An EC key object that contains domain params. The generated keypair
  *           is stored in this object.
- *     pairwise_test Set to non zero to perform a pairwise test. If the test
- *                   fails then the keypair is not generated,
+ * In the FIPS module a pairwise consistency test is always performed on the
+ * generated keypair. If the test fails then the keypair is not generated.
  * Returns 1 if the keypair was generated or 0 otherwise.
  */
-static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
+static int ec_generate_key(EC_KEY *eckey)
 {
     int ok = 0;
     BIGNUM *priv_key = NULL;
@@ -299,18 +303,16 @@ static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
 
     eckey->dirty_cnt++;
 
-#ifdef FIPS_MODULE
-    pairwise_test = 1;
-#endif /* FIPS_MODULE */
-
     ok = 1;
-    if (pairwise_test) {
+#ifdef FIPS_MODULE
+    {
         OSSL_CALLBACK *cb = NULL;
         void *cbarg = NULL;
 
         OSSL_SELF_TEST_get_callback(eckey->libctx, &cb, &cbarg);
         ok = ecdsa_keygen_pairwise_test(eckey, cb, cbarg);
     }
+#endif /* FIPS_MODULE */
 err:
     /* Step (9): If there is an error return an invalid keypair. */
     if (!ok) {
@@ -365,7 +367,7 @@ err:
 
 int ossl_ec_key_simple_generate_key(EC_KEY *eckey)
 {
-    return ec_generate_key(eckey, 0);
+    return ec_generate_key(eckey);
 }
 
 int ossl_ec_key_simple_generate_public_key(EC_KEY *eckey)
@@ -1015,9 +1017,16 @@ int EC_KEY_can_sign(const EC_KEY *eckey)
     return 1;
 }
 
+#ifdef FIPS_MODULE
 /*
- * FIPS 140-2 IG 9.9 AS09.33
- * Perform a sign/verify operation.
+ * FIPS 140-3 IG 10.3.A Additional Comment 1 / ISO/IEC 19790:2012 7.10.3.3
+ * Perform a sign/verify pairwise consistency test on the generated keypair.
+ *
+ * The test is a complete FIPS 186-5 signature operation: a fixed message is
+ * hashed with SHA-256 and the resulting digest is signed and verified, which
+ * is the same sequence the ECDSA signature implementation performs. Signing
+ * a raw buffer with the ECDSA primitive alone would use the signature
+ * generation component outside the context of a FIPS 186-5 signature.
  *
  * NOTE: When generating keys for key-agreement schemes - FIPS 140-2 IG 9.9
  * states that no additional pairwise tests are required (apart from the tests
@@ -1027,9 +1036,11 @@ int EC_KEY_can_sign(const EC_KEY *eckey)
 static int ecdsa_keygen_pairwise_test(EC_KEY *eckey, OSSL_CALLBACK *cb,
     void *cbarg)
 {
+    static const unsigned char msg[] = "ECDSA pairwise consistency test";
     int ret = 0;
-    unsigned char dgst[16] = { 0 };
-    int dgst_len = (int)sizeof(dgst);
+    unsigned char dgst[EVP_MAX_MD_SIZE];
+    unsigned int dgst_len = 0;
+    EVP_MD *md = NULL;
     ECDSA_SIG *sig = NULL;
     OSSL_SELF_TEST *st = NULL;
 
@@ -1040,13 +1051,18 @@ static int ecdsa_keygen_pairwise_test(EC_KEY *eckey, OSSL_CALLBACK *cb,
     OSSL_SELF_TEST_onbegin(st, OSSL_SELF_TEST_TYPE_PCT,
         OSSL_SELF_TEST_DESC_PCT_ECDSA);
 
-    sig = ECDSA_do_sign(dgst, dgst_len, eckey);
+    md = EVP_MD_fetch(eckey->libctx, OSSL_DIGEST_NAME_SHA2_256, eckey->propq);
+    if (md == NULL
+        || !EVP_Digest(msg, sizeof(msg) - 1, dgst, &dgst_len, md, NULL))
+        goto err;
+
+    sig = ECDSA_do_sign(dgst, (int)dgst_len, eckey);
     if (sig == NULL)
         goto err;
 
     OSSL_SELF_TEST_oncorrupt_byte(st, dgst);
 
-    if (ECDSA_do_verify(dgst, dgst_len, sig, eckey) != 1)
+    if (ECDSA_do_verify(dgst, (int)dgst_len, sig, eckey) != 1)
         goto err;
 
     ret = 1;
@@ -1054,5 +1070,7 @@ err:
     OSSL_SELF_TEST_onend(st, ret);
     OSSL_SELF_TEST_free(st);
     ECDSA_SIG_free(sig);
+    EVP_MD_free(md);
     return ret;
 }
+#endif /* FIPS_MODULE */
