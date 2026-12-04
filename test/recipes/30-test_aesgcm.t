@@ -11,12 +11,16 @@ use OpenSSL::Test qw/:DEFAULT/;
 use OpenSSL::Test::Utils;
 
 setup("test_aesgcm");
-plan skip_all => "AES-GCM is disabled" if disabled("aes") || disabled("gcm");
 plan tests => 5;
 
 ok(run(test(["aesgcmtest"])), "AES-GCM with default dispatch");
 
-{
+SKIP: {
+    config("target"); # Load the target configuration.
+    skip "x86 assembly is not enabled", 4
+        if disabled("asm")
+        || ($configdata::target{asm_arch} // "") !~ /^x86(?:_64)?$/;
+
     # Only mask detected capabilities; never enable an unsupported instruction.
     local $ENV{OPENSSL_ia32cap} = ":~0x10000:~0x0:~0x0:~0x0";
     ok(run(test(["aesgcmtest"])), "AES-GCM without AVX-512F");

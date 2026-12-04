@@ -45,8 +45,26 @@
 $output = $#ARGV >= 0 && $ARGV[$#ARGV] =~ m|\.\w+$| ? pop : undef;
 $flavour = $#ARGV >= 0 && $ARGV[0] !~ m|\.| ? shift : undef;
 
+# Build flags follow the flavour. Preserve target and assembler selection for
+# both probes and the translator, without passing perlasm-only arguments to CC.
+my @asmflags;
+for (my $i = 0; $i < @ARGV; ++$i) {
+    if ($ARGV[$i] =~ /^(?:-arch|--?target|-B|--?gcc-toolchain|-Xassembler)$/) {
+        push @asmflags, $ARGV[$i], $ARGV[++$i] if $i + 1 < @ARGV;
+    } elsif ($ARGV[$i] =~ /^(?:-m(?:32|64|x32)|-f?(?:no-)?integrated-as|(?:--?target|--?gcc-toolchain)=.+|-B.+|-Wa,.+)$/) {
+        push @asmflags, $ARGV[$i];
+    }
+}
+# Native NASM/MASM builds use neither CC's assembler nor POSIX shell quoting.
+local $ENV{CC} = $^O eq "MSWin32" ? $ENV{CC} : join(" ", $ENV{CC}, map {
+    my $flag = $_;
+    $flag =~ s/'/'\\''/g;
+    "'$flag'";
+} @asmflags);
+
 $win64=0; $win64=1 if ($flavour =~ /[nm]asm|mingw64/ || $output =~ /\.asm$/);
 $vaes256 = 0;
+my $gas_detected = 0;
 
 $0 =~ m/(.*[\/\\])[^\/\\]+$/; $dir=$1;
 ( $xlate="${dir}x86_64-xlate.pl" and -f $xlate ) or
@@ -55,6 +73,7 @@ die "can't locate x86_64-xlate.pl";
 
 if (`$ENV{CC} -Wa,-v -c -o /dev/null -x assembler /dev/null 2>&1`
 		=~ /GNU assembler version ([0-9]+)\.([0-9]+)/) {
+	$gas_detected = 1;
 	my $ver = $1 + $2/100.0; # 3.1->3.01, 3.10->3.10
 	$avx = ($ver >= 2.20) + ($ver >= 2.22);
 	$vaes256 = ($ver >= 2.30);
@@ -71,27 +90,24 @@ if (!$avx && $win64 && ($flavour =~ /masm/ || $ENV{ASM} =~ /ml64/) &&
 	$avx = ($1>=10) + ($1>=11);
 }
 
-if (!$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*based on LLVM) ([0-9]+\.[0-9]+)/) {
+if (!$gas_detected && !$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*based on LLVM) ([0-9]+\.[0-9]+)/) {
 	$avx = ($2>=3.0) + ($2>3.0);
 }
 
-if (!$vaes256 && `$ENV{CC} -v 2>&1`
-	=~ /(Apple)?\s*((?:clang|LLVM) version|.*based on LLVM) ([0-9]+)\.([0-9]+)\.([0-9]+)?/) {
-	my $ver = $3 + $4/100.0 + ($5 || 0)/10000.0;
-	$vaes256 = $1 ? ($ver >= 10.0001) : ($ver >= 7);
-}
 if ($win64 && ($flavour =~ /nasm/ || $ENV{ASM} =~ /nasm/)) {
 	$vaes256 = (`nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/
 		&& ($1 > 2 || ($1 == 2 && ($2 >= 14 || ($2 == 13 && $3 >= 3)))));
 } elsif ($win64 && ($flavour =~ /masm/ || $ENV{ASM} =~ /ml64/)) {
 	$vaes256 = 0;
-}
-
-if (!$avx && `$ENV{CC} -x c /dev/null -dM -E|grep __clang_major__`
-	=~ /#define __clang_major__.([0-9]+)/) {
-	if ($1) {
-		$avx = ($1>=11); #icx started with clang 11
-	}
+} elsif ($^O eq "MSWin32") {
+	# Without explicit NASM/MASM selection, do not assume CC is the assembler.
+	$vaes256 = 0;
+} elsif (!$gas_detected) {
+	# Test the driver's actual assembler, including icx's integrated assembler.
+	# A detected gas version, even one too old for VAES, is authoritative.
+	$vaes256 = (`printf '%s\\n' 'vaesenc %ymm0,%ymm0,%ymm0' 'vpclmulqdq \$0,%ymm0,%ymm0,%ymm0' 'vbroadcasti128 (%rax),%ymm0' | $ENV{CC} -c -o /dev/null -x assembler - 2>/dev/null && echo ok`
+		=~ /ok/);
+	$avx = 2 if $vaes256;
 }
 
 open OUT,"| \"$^X\" \"$xlate\" $flavour \"$output\""
@@ -102,21 +118,32 @@ if ($avx>1) {{{
 
 # The VAES variant shares the public entry points, Htable and unwind frame.
 # Only its paired powers and salts are repacked in the per-call local frame.
+# RAX must remain the entry stack pointer: it is both the DWARF CFA base and
+# the Windows gcm_se_handler frame base. R10 is the processed-byte return
+# value ($ret in the legacy body); no VAES helper may use either as scratch.
+#
+# Local frame: H8..H1 at 0..127, their salts at 128..191, H16..H9 at
+# 192..319, and their salts at 320..383. All vector slots are 32 bytes.
+my $vaes256_frame = 384;
+
 sub vaes256_dispatch {
     my ($direction) = @_;
     return "" unless $vaes256;
+    my $avx_aes_pclmul = sprintf("0x%x", (1 << 28) | (1 << 25) | (1 << 1));
+    my $avx2 = sprintf("0x%x", 1 << 5);
+    my $vaes_vpclmul = sprintf("0x%x", (1 << 9) | (1 << 10));
     return <<___;
 	cmp	\$512,%rdx
 	jb	.Lvaes256_${direction}_legacy
 	mov	OPENSSL_ia32cap_P+4(%rip),%r11d
-	and	\$0x12000002,%r11d
-	cmp	\$0x12000002,%r11d
+	and	\$$avx_aes_pclmul,%r11d
+	cmp	\$$avx_aes_pclmul,%r11d
 	jne	.Lvaes256_${direction}_legacy
-	testl	\$0x20,OPENSSL_ia32cap_P+8(%rip)
+	testl	\$$avx2,OPENSSL_ia32cap_P+8(%rip)
 	jz	.Lvaes256_${direction}_legacy
 	mov	OPENSSL_ia32cap_P+12(%rip),%r11d
-	and	\$0x600,%r11d
-	cmp	\$0x600,%r11d
+	and	\$$vaes_vpclmul,%r11d
+	cmp	\$$vaes_vpclmul,%r11d
 	je	.Lvaes256_${direction}
 .Lvaes256_${direction}_legacy:
 ___
@@ -243,181 +270,6 @@ ___
 ___
 }
 
-sub vaes256_encrypt_v4 {
-    # Keep the previous ciphertext in ymm5/0/2/14 while encrypting its successor.
-    return <<'___';
-.Lvaes256_enc_v4:
-	vmovdqa	%ymm3,%ymm14
-	vmovdqa	%ymm5,%ymm3
-	vmovdqa	%ymm0,%ymm5
-	vmovdqa	%ymm1,%ymm0
-	vmovdqa	%ymm4,%ymm8
-	vmovdqa	%xmm13,%xmm1
-	lea	128(%rcx),%rbp
-.align	32
-.Lvaes256_enc_v4_loop:
-	vmovdqa	%ymm0,%ymm10
-	vpaddd	.Lvaes256_two(%rip),%ymm8,%ymm9
-	vpaddd	.Lvaes256_four(%rip),%ymm8,%ymm4
-	vpshufb	%ymm3,%ymm8,%ymm11
-	add	$128,%rsi
-	vpaddd	.Lvaes256_six(%rip),%ymm8,%ymm6
-	vbroadcasti128	(%rcx),%ymm7
-	vpshufb	%ymm3,%ymm5,%ymm5
-	vmovdqa	%xmm1,%xmm1
-	vbroadcasti128	16(%rcx),%ymm0
-	vpshufb	%ymm3,%ymm9,%ymm9
-	vpshufb	%ymm3,%ymm4,%ymm4
-	vpxor	%ymm5,%ymm1,%ymm1
-	vpxor	%ymm11,%ymm7,%ymm11
-	vpxor	%ymm9,%ymm7,%ymm9
-	vpxor	%ymm4,%ymm7,%ymm4
-	add	$128,%rdi
-	vpshufb	%ymm3,%ymm6,%ymm6
-	vpshufd	$0x4e,%ymm1,%ymm5
-	vmovdqa	128(%rsp),%ymm13
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vpxor	%ymm6,%ymm7,%ymm7
-	vpxor	%ymm5,%ymm1,%ymm5
-	vmovdqa	32(%rsp),%ymm12
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vpshufb	%ymm3,%ymm2,%ymm2
-	vpshufb	%ymm3,%ymm14,%ymm14
-	vpaddd	.Lvaes256_eight(%rip),%ymm8,%ymm8
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vbroadcasti128	32(%rcx),%ymm0
-	vpclmulqdq	$0x00,%ymm13,%ymm5,%ymm5
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vbroadcasti128	48(%rcx),%ymm0
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vbroadcasti128	64(%rcx),%ymm0
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vmovdqa	(%rsp),%ymm0
-	vpclmulqdq	$0x00,%ymm0,%ymm1,%ymm6
-	vpclmulqdq	$0x11,%ymm0,%ymm1,%ymm1
-	vbroadcasti128	80(%rcx),%ymm0
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vbroadcasti128	96(%rcx),%ymm0
-	vaesenc	%ymm0,%ymm11,%ymm11
-	vaesenc	%ymm0,%ymm9,%ymm9
-	vaesenc	%ymm0,%ymm4,%ymm4
-	vaesenc	%ymm0,%ymm7,%ymm7
-	vpshufb	%ymm3,%ymm10,%ymm0
-	vpshufd	$0x4e,%ymm0,%ymm10
-	vpxor	%ymm10,%ymm0,%ymm10
-	vpclmulqdq	$0x10,%ymm13,%ymm10,%ymm10
-	vpclmulqdq	$0x00,%ymm12,%ymm0,%ymm13
-	vpclmulqdq	$0x11,%ymm12,%ymm0,%ymm0
-	vbroadcasti128	112(%rcx),%ymm12
-	vaesenc	%ymm12,%ymm4,%ymm4
-	vpxor	%ymm10,%ymm5,%ymm5
-	vpxor	%ymm13,%ymm6,%ymm6
-	vpxor	%ymm0,%ymm1,%ymm0
-	vaesenc	%ymm12,%ymm11,%ymm1
-	vmovdqa	%ymm0,%ymm10
-	vmovdqa	64(%rsp),%ymm11
-	vaesenc	%ymm12,%ymm9,%ymm0
-	vmovdqa	160(%rsp),%ymm9
-	vaesenc	%ymm12,%ymm7,%ymm12
-	vbroadcasti128	(%rbp),%ymm7
-	vpclmulqdq	$0x00,%ymm11,%ymm2,%ymm13
-	vaesenc	%ymm7,%ymm4,%ymm4
-	vaesenc	%ymm7,%ymm1,%ymm1
-	vaesenc	%ymm7,%ymm0,%ymm0
-	vaesenc	%ymm7,%ymm12,%ymm12
-	vpshufd	$0x4e,%ymm2,%ymm7
-	vpxor	%ymm7,%ymm2,%ymm7
-	vpxor	%ymm13,%ymm6,%ymm6
-	vpclmulqdq	$0x00,%ymm9,%ymm7,%ymm7
-	vpclmulqdq	$0x11,%ymm11,%ymm2,%ymm2
-	vpshufd	$0x4e,%ymm14,%ymm11
-	vpxor	%ymm11,%ymm14,%ymm11
-	vpclmulqdq	$0x10,%ymm9,%ymm11,%ymm9
-	vpxor	%ymm7,%ymm5,%ymm5
-	vbroadcasti128	16(%rbp),%ymm7
-	vpxor	%ymm2,%ymm10,%ymm2
-	vbroadcasti128	32(%rbp),%ymm10
-	vmovdqa	.Lpoly(%rip),%xmm13
-	vaesenc	%ymm7,%ymm1,%ymm1
-	vaesenc	%ymm7,%ymm0,%ymm0
-	vaesenc	%ymm7,%ymm4,%ymm4
-	vaesenc	%ymm7,%ymm12,%ymm7
-	vpxor	%ymm9,%ymm5,%ymm5
-	vbroadcasti128	48(%rbp),%ymm9
-	vaesenc	%ymm10,%ymm1,%ymm1
-	vaesenc	%ymm10,%ymm0,%ymm0
-	vaesenc	%ymm10,%ymm4,%ymm4
-	vaesenc	%ymm10,%ymm7,%ymm7
-	vmovdqa	96(%rsp),%ymm10
-	vpclmulqdq	$0x00,%ymm10,%ymm14,%ymm11
-	vpclmulqdq	$0x11,%ymm10,%ymm14,%ymm14
-	vaesenc	%ymm9,%ymm0,%ymm0
-	vaesenc	%ymm9,%ymm4,%ymm4
-	vpxor	%ymm11,%ymm6,%ymm6
-	vpxor	%ymm14,%ymm2,%ymm14
-	vaesenc	%ymm9,%ymm1,%ymm2
-	vaesenc	%ymm9,%ymm7,%ymm9
-	vpxor	%ymm14,%ymm6,%ymm1
-	vpxor	%ymm5,%ymm1,%ymm5
-	vpslldq	$8,%ymm5,%ymm1
-	vpsrldq	$8,%ymm5,%ymm5
-	vpxor	%ymm1,%ymm6,%ymm1
-	vpxor	%ymm5,%ymm14,%ymm5
-	vextracti128	$1,%ymm1,%xmm7
-	vpxor	%xmm1,%xmm7,%xmm7
-	vextracti128	$1,%ymm5,%xmm1
-	vpxor	%xmm5,%xmm1,%xmm1
-	vbroadcasti128	64(%rbp),%ymm5
-	vpclmulqdq	$0x10,%xmm13,%xmm7,%xmm6
-	vpshufd	$0x4e,%xmm7,%xmm7
-	vpxor	%xmm7,%xmm6,%xmm6
-	vaesenc	%ymm5,%ymm2,%ymm2
-	vpclmulqdq	$0x10,%xmm13,%xmm6,%xmm7
-	vpshufd	$0x4e,%xmm6,%xmm6
-	vaesenc	%ymm5,%ymm0,%ymm0
-	vpxor	%xmm6,%xmm7,%xmm7
-	vbroadcasti128	80(%rbp),%ymm6
-	vaesenc	%ymm5,%ymm4,%ymm4
-	vpxor	%xmm7,%xmm1,%xmm1
-	vbroadcasti128	96(%rbp),%ymm7
-	vaesenc	%ymm5,%ymm9,%ymm5
-	vaesenc	%ymm6,%ymm2,%ymm2
-	vaesenc	%ymm6,%ymm0,%ymm0
-	vaesenc	%ymm6,%ymm4,%ymm4
-	vaesenc	%ymm6,%ymm5,%ymm6
-	vaesenclast	%ymm7,%ymm2,%ymm2
-	vaesenclast	%ymm7,%ymm0,%ymm0
-	vpxor	-128(%rdi),%ymm2,%ymm5
-	vaesenclast	%ymm7,%ymm6,%ymm14
-	vpxor	-96(%rdi),%ymm0,%ymm0
-	vaesenclast	%ymm7,%ymm4,%ymm2
-	vpxor	-32(%rdi),%ymm14,%ymm14
-	vpxor	-64(%rdi),%ymm2,%ymm2
-	vmovdqu	%ymm5,-128(%rsi)
-	vmovdqu	%ymm0,-96(%rsi)
-	vmovdqu	%ymm2,-64(%rsi)
-	vmovdqu	%ymm14,-32(%rsi)
-	sub	$128,%rdx
-	jnz	.Lvaes256_enc_v4_loop
-	vmovdqa	%ymm3,%ymm5
-	vmovdqa	%ymm8,%ymm4
-	vmovdqa	%xmm1,%xmm13
-___
-}
-
 sub vaes256_wide_powers {
     # Montgomery multiplication preserves the twist: H^8 times H^1..H^8.
     # Keep the additional powers local instead of extending the caller's Htable.
@@ -457,6 +309,7 @@ ___
         my $a = 192 + 64 * $pair;
         my $b = $a + 32;
         my $salt = 320 + 32 * $pair;
+        die "VAES256 local frame overflow" if $salt + 32 > $vaes256_frame;
         $text .= <<___;
 	vmovdqa	$a(%rsp),%ymm0
 	vmovdqa	$b(%rsp),%ymm1
@@ -631,7 +484,7 @@ sub vaes256_body {
 	jmp	.Lvaes256_${direction}_done
 .align	32
 .Lvaes256_${direction}:
-	sub	\$416,%rsp
+	sub	\$$vaes256_frame,%rsp
 	and	\$-32,%rsp
 	mov	240(%rcx),%ebx
 	mov	%ebx,%ebp
@@ -694,7 +547,6 @@ ___
         $text .= vaes256_counters("${direction}_prime");
         $text .= vaes256_round($_) for (1..9);
         $text .= vaes256_store();
-        $text .= "\tcmp\t\$13,%ebx\n\tje\t.Lvaes256_enc_v4\n";
     }
     $text .= ".align\t32\n.Lvaes256_${direction}_loop:\n";
     $text .= $encrypt ? "\tlea\t-128(%rsi),%r11\n"
@@ -709,9 +561,6 @@ ___
     $text .= vaes256_store();
     $text .= "\tjnz\t.Lvaes256_${direction}_loop\n";
     if ($encrypt) {
-        $text .= "\tjmp\t.Lvaes256_enc_drain\n";
-        $text .= vaes256_encrypt_v4();
-        $text .= ".Lvaes256_enc_drain:\n";
         $text .= "\tlea\t-128(%rsi),%r11\n";
         $text .= vaes256_multiply($_) for (0..3);
         $text .= vaes256_reduce(0);
@@ -728,7 +577,7 @@ ___
 	vpxor	%ymm0,%ymm0,%ymm0
 ___
     $text .= "\tvmovdqa\t%ymm0,$_". "(%rsp)\n"
-        for (map { 32 * $_ } (0..11));
+        for (map { 32 * $_ } (0..$vaes256_frame / 32 - 1));
     return $text . ".Lvaes256_${direction}_done:\n";
 }
 
@@ -1787,6 +1636,21 @@ aesni_gcm_decrypt:
 .size	aesni_gcm_decrypt,.-aesni_gcm_decrypt
 ___
 }}}
+
+my $vaes256_compiled = ($avx > 1 && $vaes256) ? 1 : 0;
+$code .= <<___;
+.text
+.globl	ossl_aesni_gcm_vaes256_compiled
+.type	ossl_aesni_gcm_vaes256_compiled,\@abi-omnipotent
+.align	16
+ossl_aesni_gcm_vaes256_compiled:
+.cfi_startproc
+	endbranch
+	mov	\$$vaes256_compiled,%eax
+	ret
+.cfi_endproc
+.size	ossl_aesni_gcm_vaes256_compiled,.-ossl_aesni_gcm_vaes256_compiled
+___
 
 $code =~ s/\`([^\`]*)\`/eval($1)/gem;
 
