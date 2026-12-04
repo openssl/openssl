@@ -26,11 +26,15 @@ provider-base
 
  OPENSSL_CORE_CTX *core_get_libctx(const OSSL_CORE_HANDLE *handle);
  void core_new_error(const OSSL_CORE_HANDLE *handle);
+ void core_new_error_handle(const OSSL_CORE_HANDLE, ERR_HANDLE **hdl);
  void core_set_error_debug(const OSSL_CORE_HANDLE *handle,
+                           const char *file, int line, const char *func);
+ void core_set_error_debug_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl,
                            const char *file, int line, const char *func);
  void core_vset_error(const OSSL_CORE_HANDLE *handle,
                       uint32_t reason, const char *fmt, va_list args);
-
+ void core_vset_error_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl,
+                      uint32_t reason, const char *fmt, va_list args);
  int core_obj_add_sigid(const OSSL_CORE_HANDLE *prov, const char  *sign_name,
                         const char *digest_name, const char *pkey_name);
  int core_obj_create(const OSSL_CORE_HANDLE *handle, const char *oid,
@@ -148,58 +152,65 @@ macros in L<openssl-core_dispatch.h(7)>, as follows:
 For I<in> (the L<OSSL_DISPATCH(3)> array passed from F<libcrypto> to the
 provider):
 
- core_gettable_params           OSSL_FUNC_CORE_GETTABLE_PARAMS
- core_get_params                OSSL_FUNC_CORE_GET_PARAMS
- core_thread_start              OSSL_FUNC_CORE_THREAD_START
- core_get_libctx                OSSL_FUNC_CORE_GET_LIBCTX
- core_new_error                 OSSL_FUNC_CORE_NEW_ERROR
- core_set_error_debug           OSSL_FUNC_CORE_SET_ERROR_DEBUG
- core_vset_error                OSSL_FUNC_CORE_VSET_ERROR
- core_set_error_mark            OSSL_FUNC_CORE_SET_ERROR_MARK
- core_clear_last_error_mark     OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK
- core_pop_error_to_mark         OSSL_FUNC_CORE_POP_ERROR_TO_MARK
- core_count_to_mark             OSSL_FUNC_CORE_COUNT_TO_MARK
- core_obj_add_sigid             OSSL_FUNC_CORE_OBJ_ADD_SIGID
- core_obj_create                OSSL_FUNC_CORE_OBJ_CREATE
- CRYPTO_malloc                  OSSL_FUNC_CRYPTO_MALLOC
- CRYPTO_zalloc                  OSSL_FUNC_CRYPTO_ZALLOC
- CRYPTO_free                    OSSL_FUNC_CRYPTO_FREE
- CRYPTO_clear_free              OSSL_FUNC_CRYPTO_CLEAR_FREE
- CRYPTO_realloc                 OSSL_FUNC_CRYPTO_REALLOC
- CRYPTO_clear_realloc           OSSL_FUNC_CRYPTO_CLEAR_REALLOC
- CRYPTO_secure_malloc           OSSL_FUNC_CRYPTO_SECURE_MALLOC
- CRYPTO_secure_zalloc           OSSL_FUNC_CRYPTO_SECURE_ZALLOC
- CRYPTO_secure_free             OSSL_FUNC_CRYPTO_SECURE_FREE
- CRYPTO_secure_clear_free       OSSL_FUNC_CRYPTO_SECURE_CLEAR_FREE
- CRYPTO_secure_allocated        OSSL_FUNC_CRYPTO_SECURE_ALLOCATED
- BIO_new_file                   OSSL_FUNC_BIO_NEW_FILE
- BIO_new_mem_buf                OSSL_FUNC_BIO_NEW_MEMBUF
- BIO_read_ex                    OSSL_FUNC_BIO_READ_EX
- BIO_write_ex                   OSSL_FUNC_BIO_WRITE_EX
- BIO_up_ref                     OSSL_FUNC_BIO_UP_REF
- BIO_free                       OSSL_FUNC_BIO_FREE
- BIO_vprintf                    OSSL_FUNC_BIO_VPRINTF
- BIO_vsnprintf                  OSSL_FUNC_BIO_VSNPRINTF
- BIO_puts                       OSSL_FUNC_BIO_PUTS
- BIO_gets                       OSSL_FUNC_BIO_GETS
- BIO_ctrl                       OSSL_FUNC_BIO_CTRL
- OPENSSL_cleanse                OSSL_FUNC_OPENSSL_CLEANSE
- OSSL_SELF_TEST_set_callback    OSSL_FUNC_SELF_TEST_CB
- ossl_rand_get_entropy          OSSL_FUNC_GET_ENTROPY
- ossl_rand_get_user_entropy     OSSL_FUNC_GET_USER_ENTROPY
- ossl_rand_cleanup_entropy      OSSL_FUNC_CLEANUP_ENTROPY
- ossl_rand_cleanup_user_entropy OSSL_FUNC_CLEANUP_USER_ENTROPY
- ossl_rand_get_nonce            OSSL_FUNC_GET_NONCE
- ossl_rand_get_user_nonce       OSSL_FUNC_GET_USER_NONCE
- ossl_rand_cleanup_nonce        OSSL_FUNC_CLEANUP_NONCE
- ossl_rand_cleanup_user_nonce   OSSL_FUNC_CLEANUP_USER_NONCE
- provider_register_child_cb     OSSL_FUNC_PROVIDER_REGISTER_CHILD_CB
- provider_deregister_child_cb   OSSL_FUNC_PROVIDER_DEREGISTER_CHILD_CB
- provider_name                  OSSL_FUNC_PROVIDER_NAME
- provider_get0_provider_ctx     OSSL_FUNC_PROVIDER_GET0_PROVIDER_CTX
- provider_get0_dispatch         OSSL_FUNC_PROVIDER_GET0_DISPATCH
- provider_up_ref                OSSL_FUNC_PROVIDER_UP_REF
- provider_free                  OSSL_FUNC_PROVIDER_FREE
+ core_gettable_params              OSSL_FUNC_CORE_GETTABLE_PARAMS
+ core_get_params                   OSSL_FUNC_CORE_GET_PARAMS
+ core_thread_start                 OSSL_FUNC_CORE_THREAD_START
+ core_get_libctx                   OSSL_FUNC_CORE_GET_LIBCTX
+ core_new_error                    OSSL_FUNC_CORE_NEW_ERROR
+ core_new_error_handle             OSSL_FUNC_CORE_NEW_ERROR_HANDLE
+ core_set_error_debug              OSSL_FUNC_CORE_SET_ERROR_DEBUG
+ core_set_error_debug_handle       OSSL_FUNC_CORE_SET_ERROR_DEBUG_HANDLE
+ core_vset_error                   OSSL_FUNC_CORE_VSET_ERROR
+ core_vset_error_handle            OSSL_FUNC_CORE_VSET_ERROR_HANDLE
+ core_set_error_mark               OSSL_FUNC_CORE_SET_ERROR_MARK
+ core_set_error_mark_handle        OSSL_FUNC_CORE_SET_ERROR_MARK_HANDLE
+ core_clear_last_error_mark        OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK
+ core_clear_last_error_mark_handle OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK_HANDLE
+ core_pop_error_to_mark            OSSL_FUNC_CORE_POP_ERROR_TO_MARK
+ core_pop_error_to_mark_handle     OSSL_FUNC_CORE_POP_ERROR_TO_MARK_HANDLE
+ core_count_to_mark                OSSL_FUNC_CORE_COUNT_TO_MARK
+ core_count_to_mark_handle         OSSL_FUNC_CORE_COUNT_TO_MARK_HANDLE
+ core_obj_add_sigid                OSSL_FUNC_CORE_OBJ_ADD_SIGID
+ core_obj_create                   OSSL_FUNC_CORE_OBJ_CREATE
+ CRYPTO_malloc                     OSSL_FUNC_CRYPTO_MALLOC
+ CRYPTO_zalloc                     OSSL_FUNC_CRYPTO_ZALLOC
+ CRYPTO_free                       OSSL_FUNC_CRYPTO_FREE
+ CRYPTO_clear_free                 OSSL_FUNC_CRYPTO_CLEAR_FREE
+ CRYPTO_realloc                    OSSL_FUNC_CRYPTO_REALLOC
+ CRYPTO_clear_realloc              OSSL_FUNC_CRYPTO_CLEAR_REALLOC
+ CRYPTO_secure_malloc              OSSL_FUNC_CRYPTO_SECURE_MALLOC
+ CRYPTO_secure_zalloc              OSSL_FUNC_CRYPTO_SECURE_ZALLOC
+ CRYPTO_secure_free                OSSL_FUNC_CRYPTO_SECURE_FREE
+ CRYPTO_secure_clear_free          OSSL_FUNC_CRYPTO_SECURE_CLEAR_FREE
+ CRYPTO_secure_allocated           OSSL_FUNC_CRYPTO_SECURE_ALLOCATED
+ BIO_new_file                      OSSL_FUNC_BIO_NEW_FILE
+ BIO_new_mem_buf                   OSSL_FUNC_BIO_NEW_MEMBUF
+ BIO_read_ex                       OSSL_FUNC_BIO_READ_EX
+ BIO_write_ex                      OSSL_FUNC_BIO_WRITE_EX
+ BIO_up_ref                        OSSL_FUNC_BIO_UP_REF
+ BIO_free                          OSSL_FUNC_BIO_FREE
+ BIO_vprintf                       OSSL_FUNC_BIO_VPRINTF
+ BIO_vsnprintf                     OSSL_FUNC_BIO_VSNPRINTF
+ BIO_puts                          OSSL_FUNC_BIO_PUTS
+ BIO_gets                          OSSL_FUNC_BIO_GETS
+ BIO_ctrl                          OSSL_FUNC_BIO_CTRL
+ OPENSSL_cleanse                   OSSL_FUNC_OPENSSL_CLEANSE
+ OSSL_SELF_TEST_set_callback       OSSL_FUNC_SELF_TEST_CB
+ ossl_rand_get_entropy             OSSL_FUNC_GET_ENTROPY
+ ossl_rand_get_user_entropy        OSSL_FUNC_GET_USER_ENTROPY
+ ossl_rand_cleanup_entropy         OSSL_FUNC_CLEANUP_ENTROPY
+ ossl_rand_cleanup_user_entropy    OSSL_FUNC_CLEANUP_USER_ENTROPY
+ ossl_rand_get_nonce               OSSL_FUNC_GET_NONCE
+ ossl_rand_get_user_nonce          OSSL_FUNC_GET_USER_NONCE
+ ossl_rand_cleanup_nonce           OSSL_FUNC_CLEANUP_NONCE
+ ossl_rand_cleanup_user_nonce      OSSL_FUNC_CLEANUP_USER_NONCE
+ provider_register_child_cb        OSSL_FUNC_PROVIDER_REGISTER_CHILD_CB
+ provider_deregister_child_cb      OSSL_FUNC_PROVIDER_DEREGISTER_CHILD_CB
+ provider_name                     OSSL_FUNC_PROVIDER_NAME
+ provider_get0_provider_ctx        OSSL_FUNC_PROVIDER_GET0_PROVIDER_CTX
+ provider_get0_dispatch            OSSL_FUNC_PROVIDER_GET0_DISPATCH
+ provider_up_ref                   OSSL_FUNC_PROVIDER_UP_REF
+ provider_free                     OSSL_FUNC_PROVIDER_FREE
 
 For I<*out> (the L<OSSL_DISPATCH(3)> array passed from the provider to
 F<libcrypto>):
@@ -244,6 +255,12 @@ core_new_error(), core_set_error_debug() and core_vset_error() are
 building blocks for reporting an error back to the core, with
 reference to the I<handle>.
 
+core_new_error_handle(), core_set_error_debug_handle() and core_vset_error_handle()
+function exactly like core_new_error(), core_set_error_debug() and core_vset_error(), but
+accept an extra parameter B<ERR_HANDLE **hdl> which is used for transparently passing internal state
+between these calls to accelerate processing in performance sensitive paths.  See
+L<ERR_HANDLE_new(3)> for details on the initialization and use of B<ERR_HANDLE>.
+
 =over 4
 
 =item core_new_error()
@@ -251,6 +268,16 @@ reference to the I<handle>.
 allocates a new thread specific error record.
 
 This corresponds to the OpenSSL function L<ERR_new(3)>.
+
+=item core_new_error_handle()
+
+Functions exactly like core_new_error, but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_new(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_new(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_new(3)> in that
+eventuality.
 
 =item core_set_error_debug()
 
@@ -260,6 +287,16 @@ The debugging information includes the name of the file I<file>, the
 line I<line> and the function name I<func> where the error occurred.
 
 This corresponds to the OpenSSL function L<ERR_set_debug(3)>.
+
+=item core_set_error_debug_handle()
+
+Functions exactly like core_set_error_debug_handle(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_set_debug(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_set_debug(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_set_debug(3)> in that
+eventuality.
 
 =item core_vset_error()
 
@@ -275,17 +312,47 @@ error occurred or was reported.
 
 This corresponds to the OpenSSL function L<ERR_vset_error(3)>.
 
+=item core_vset_error_handle()
+
+Functions exactly like core_vset_error_handle(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_vset_error(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_vset_error(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_vset_error(3)> in that
+eventuality.
+
 =item core_set_error_mark()
 
 sets a mark on the current topmost error record if there is one.
 
 This corresponds to the OpenSSL function L<ERR_set_mark(3)>.
 
+=item core_set_error_mark_handle()
+
+Functions exactly like core_set_error_mark(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_set_mark(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_set_mark(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_set_mark(3)> in that
+eventuality.
+
 =item core_clear_last_error_mark()
 
 removes the last mark added if there is one.
 
 This corresponds to the OpenSSL function L<ERR_clear_last_mark(3)>.
+
+=item core_clear_last_error_mark_handle()
+
+Functions exactly like core_clear_last_error_mark(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_clear_last_mark(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_clear_last_mark(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_clear_last_mark(3)> in that
+eventuality.
 
 =item core_pop_error_to_mark()
 
@@ -294,6 +361,16 @@ If there is no mark, the whole stack is removed.
 
 This corresponds to the OpenSSL function L<ERR_pop_to_mark(3)>.
 
+=item core_pop_error_to_mark_handle()
+
+Functions exactly like core_pop_error_to_mark(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_pop_to_mark(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_pop_to_mark(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_pop_to_mark(3)> in that
+eventuality.
+
 =item core_count_to_mark()
 
 returns the number of entries on the error stack above the most recently
@@ -301,6 +378,16 @@ marked entry, not including that entry. If there is no mark in the error stack,
 the number of entries in the error stack is returned.
 
 This corresponds to the OpenSSL function L<ERR_count_to_mark(3)>.
+
+=item core_count_to_mark_handle()
+
+Functions exactly like core_count_to_mark(), but allows for transparent state passing via the
+B<ERR_HANDLE **hdl> parameter.  As above, this corresponds to the L<ERR_HANDLE_count_to_mark(3)> function.
+
+Note that, when implementing L<ERR_HANDLE_count_to_mark(3)> in a provider, the use of an older libcrypto library
+with a new provider may mean that the core_new_error_handle dispatch function will not be provided.  As such,
+implementors should check the dispatch function pointer for being NULL, and fall back to using L<ERR_count_to_mark(3)> in that
+eventuality.
 
 =back
 
@@ -1014,6 +1101,10 @@ B<OSSL_CAPABILITY_TLS_SIGALG_MIN_DTLS>
 and
 B<OSSL_CAPABILITY_TLS_SIGALG_MAX_DTLS>
 were added in OpenSSL 3.5.
+
+The dispatch functions for core_new_error_handle(), core_set_error_debug_handle(),
+core_vset_error_handle(), core_set_error_mark_handle(), core_clear_last_error_mark_handle(),
+core_pop_error_to_mark_handle() and core_count_to_mark_handle() were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

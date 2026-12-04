@@ -351,13 +351,14 @@ static CRYPTO_ONCE zstd_once = CRYPTO_ONCE_STATIC_INIT;
 DEFINE_RUN_ONCE_STATIC(ossl_comp_zstd_init)
 {
 #ifdef ZSTD_SHARED
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 #if defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_WIN32)
 #define LIBZSTD "LIBZSTD"
 #else
 #define LIBZSTD "zstd"
 #endif
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     zstd_dso = DSO_load(NULL, LIBZSTD, NULL, 0);
     if (zstd_dso != NULL) {
         p_createCStream = (createCStream_ft)DSO_bind_func(zstd_dso, "ZSTD_createCStream");
@@ -384,12 +385,12 @@ DEFINE_RUN_ONCE_STATIC(ossl_comp_zstd_init)
         || p_freeDStream == NULL || p_decompressStream == NULL || p_decompress == NULL
         || p_isError == NULL || p_getErrorName == NULL || p_DStreamInSize == NULL
         || p_CStreamInSize == NULL) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         ossl_comp_zstd_cleanup();
         return 0;
     }
     /* Do not leave errors behind on success. */
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 #endif
     return 1;
 }
