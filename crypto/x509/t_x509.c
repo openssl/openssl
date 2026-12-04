@@ -56,7 +56,6 @@ int X509_print_ex(BIO *bp, const X509 *x, unsigned long nmflags, unsigned long c
     int ret = 0;
     char mlch = ' ';
     int nmindent = 0, printok = 0;
-    EVP_PKEY *pkey = NULL;
 
     if ((nmflags & XN_FLAG_SEP_MASK) == XN_FLAG_SEP_MULTILINE) {
         mlch = '\n';
@@ -112,17 +111,7 @@ int X509_print_ex(BIO *bp, const X509 *x, unsigned long nmflags, unsigned long c
             goto err;
     }
     if (!(cflag & X509_FLAG_NO_VALIDITY)) {
-        if (BIO_write(bp, "        Validity\n", 17) <= 0)
-            goto err;
-        if (BIO_write(bp, "            Not Before: ", 24) <= 0)
-            goto err;
-        if (ossl_asn1_time_print_ex(bp, X509_get0_notBefore(x), ASN1_DTFLGS_RFC822) == 0)
-            goto err;
-        if (BIO_write(bp, "\n            Not After : ", 25) <= 0)
-            goto err;
-        if (ossl_asn1_time_print_ex(bp, X509_get0_notAfter(x), ASN1_DTFLGS_RFC822) == 0)
-            goto err;
-        if (BIO_write(bp, "\n", 1) <= 0)
+        if (!ossl_x509_print_validity(bp, 8, X509_get0_notBefore(x), X509_get0_notAfter(x)))
             goto err;
     }
     if (!(cflag & X509_FLAG_NO_SUBJECT)) {
@@ -134,25 +123,8 @@ int X509_print_ex(BIO *bp, const X509 *x, unsigned long nmflags, unsigned long c
             goto err;
     }
     if (!(cflag & X509_FLAG_NO_PUBKEY)) {
-        const X509_PUBKEY *xpkey = X509_get_X509_PUBKEY(x);
-        ASN1_OBJECT *xpoid;
-        X509_PUBKEY_get0_param(&xpoid, NULL, NULL, NULL, xpkey);
-        if (BIO_write(bp, "        Subject Public Key Info:\n", 33) <= 0)
+        if (!ossl_x509_print_pubkey(bp, 8, X509_get_X509_PUBKEY(x)))
             goto err;
-        if (BIO_printf(bp, "%12sPublic Key Algorithm: ", "") <= 0)
-            goto err;
-        if (i2a_ASN1_OBJECT(bp, xpoid) <= 0)
-            goto err;
-        if (BIO_puts(bp, "\n") <= 0)
-            goto err;
-
-        pkey = X509_get0_pubkey(x);
-        if (pkey == NULL) {
-            BIO_printf(bp, "%12sUnable to load Public Key\n", "");
-            ERR_print_errors(bp);
-        } else {
-            EVP_PKEY_print_public(bp, pkey, 16, NULL);
-        }
     }
 
     if (!(cflag & X509_FLAG_NO_IDS)) {
@@ -564,4 +536,46 @@ int ossl_serial_number_print(BIO *out, const ASN1_INTEGER *bs, int indent)
             return -1;
     }
     return 0;
+}
+
+static int print_time(BIO *bp, int indent, const char *title, const ASN1_TIME *tm)
+{
+    if (tm == NULL)
+        return 1;
+    return BIO_printf(bp, "%*s%s", indent, "", title) > 0
+        /* on parse failure, "Bad time value" is printed */
+        && ossl_asn1_time_print_ex(bp, tm, ASN1_DTFLGS_RFC822) != 0
+        && BIO_puts(bp, "\n") > 0;
+}
+
+int ossl_x509_print_validity(BIO *bp, int indent, const ASN1_TIME *notBefore, const ASN1_TIME *notAfter)
+{
+    return BIO_printf(bp, "%*sValidity\n", indent, "") > 0
+        && print_time(bp, indent + 4, "Not Before: ", notBefore)
+        && print_time(bp, indent + 4, "Not After : ", notAfter);
+}
+
+int ossl_x509_print_pubkey(BIO *bp, int indent, const X509_PUBKEY *xpkey)
+{
+    ASN1_OBJECT *koid;
+    const unsigned char *pk;
+    int pklen;
+    EVP_PKEY *pkey;
+
+    if (BIO_printf(bp, "%*sSubject Public Key Info:\n", indent, "") <= 0
+        || !X509_PUBKEY_get0_param(&koid, &pk, &pklen, NULL, xpkey)
+        || BIO_printf(bp, "%*sPublic Key Algorithm: ", indent + 4, "") <= 0
+        || i2a_ASN1_OBJECT(bp, koid) <= 0
+        || BIO_puts(bp, "\n") <= 0)
+        return 0;
+
+    if (pklen == 0) /* e.g., in CRMF template for central key generation */
+        return BIO_printf(bp, "%*s(no public key value)\n", indent + 4, "") > 0;
+    if ((pkey = X509_PUBKEY_get0(xpkey)) == NULL) {
+        if (BIO_printf(bp, "%*sUnable to load Public Key\n", indent + 4, "") <= 0)
+            return 0;
+        ERR_print_errors(bp);
+        return 1;
+    }
+    return EVP_PKEY_print_public(bp, pkey, indent + 8, NULL) > 0;
 }

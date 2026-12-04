@@ -18,6 +18,7 @@
 #include <openssl/dsa.h>
 
 #include <crypto/asn1.h>
+#include "crypto/x509.h" /* for ossl_x509_print_pubkey() */
 
 #ifndef OPENSSL_NO_STDIO
 int X509_REQ_print_fp(FILE *fp, const X509_REQ *x)
@@ -40,7 +41,6 @@ int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigne
 {
     long l;
     int i;
-    EVP_PKEY *pkey;
     STACK_OF(X509_EXTENSION) *exts = NULL;
     char mlch = ' ';
     int nmindent = 0, printok = 0;
@@ -80,28 +80,8 @@ int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigne
             goto err;
     }
     if (!(cflag & X509_FLAG_NO_PUBKEY)) {
-        X509_PUBKEY *xpkey;
-        ASN1_OBJECT *koid;
-        if (BIO_write(bp, "        Subject Public Key Info:\n", 33) <= 0)
+        if (!ossl_x509_print_pubkey(bp, 8, X509_REQ_get_X509_PUBKEY(x)))
             goto err;
-        if (BIO_printf(bp, "%12sPublic Key Algorithm: ", "") <= 0)
-            goto err;
-        xpkey = X509_REQ_get_X509_PUBKEY(x);
-        X509_PUBKEY_get0_param(&koid, NULL, NULL, NULL, xpkey);
-        if (i2a_ASN1_OBJECT(bp, koid) <= 0)
-            goto err;
-        if (BIO_puts(bp, "\n") <= 0)
-            goto err;
-
-        pkey = X509_REQ_get0_pubkey(x);
-        if (pkey == NULL) {
-            if (BIO_printf(bp, "%12sUnable to load Public Key\n", "") <= 0)
-                goto err;
-            ERR_print_errors(bp);
-        } else {
-            if (EVP_PKEY_print_public(bp, pkey, 16, NULL) <= 0)
-                goto err;
-        }
     }
 
     if (!(cflag & X509_FLAG_NO_ATTRIBUTES)) {

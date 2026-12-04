@@ -1,5 +1,5 @@
 /*
- * Copyright 2007-2023 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2007-2026 The OpenSSL Project Authors. All Rights Reserved.
  * Copyright Nokia 2007-2019
  * Copyright Siemens AG 2015-2019
  *
@@ -261,6 +261,59 @@ static int test_cmp_create_kur(void)
     }
     EXECUTE_TEST(execute_certreq_create_test, tear_down);
     return result;
+}
+
+static int certreq_logged = 0;
+static const char *expected_certreq_log = NULL;
+
+static int certreq_log_cb(const char *func, const char *file, int line,
+    OSSL_CMP_severity level, const char *msg)
+{
+    if (level == OSSL_CMP_LOG_TRACE
+        && strstr(msg, "Certificate request to be sent in") != NULL
+        && strstr(msg, expected_certreq_log) != NULL)
+        certreq_logged++;
+    return 1;
+}
+
+/* check that certificate requests are logged only at verbosity level TRACE */
+static int test_cmp_create_certreq_log(int idx)
+{
+    static const int types[] = {
+        OSSL_CMP_PKIBODY_IR, OSSL_CMP_PKIBODY_KUR, OSSL_CMP_PKIBODY_P10CR
+    };
+    int type = types[idx / 2], verbosity = idx % 2 == 0 ? OSSL_CMP_LOG_DEBUG : OSSL_CMP_LOG_TRACE;
+    OSSL_CMP_CTX *ctx = NULL;
+    OSSL_CMP_MSG *msg = NULL;
+    X509_REQ *p10cr = NULL;
+    int res = 0;
+
+    certreq_logged = 0;
+    expected_certreq_log = type == OSSL_CMP_PKIBODY_P10CR
+        ? "Certificate Request:\n"
+        : "Certificate Request Message:\n";
+    if (!TEST_ptr(ctx = OSSL_CMP_CTX_new(libctx, NULL))
+        || !TEST_true(SET_OPT_UNPROTECTED_SEND(ctx, 1))
+        || !TEST_true(OSSL_CMP_CTX_set_log_cb(ctx, certreq_log_cb))
+        || !TEST_true(OSSL_CMP_CTX_set_log_verbosity(ctx, verbosity))
+        || !TEST_true(OSSL_CMP_CTX_set1_referenceValue(ctx, ref, sizeof(ref)))
+        || !TEST_true(set1_newPkey(ctx, newkey)))
+        goto end;
+    if (type == OSSL_CMP_PKIBODY_KUR && !TEST_true(OSSL_CMP_CTX_set1_oldCert(ctx, cert)))
+        goto end;
+    if (type == OSSL_CMP_PKIBODY_P10CR
+        && (!TEST_ptr(p10cr = load_csr_der(pkcs10_f, libctx))
+            || !TEST_true(OSSL_CMP_CTX_set1_p10CSR(ctx, p10cr))))
+        goto end;
+    if (!TEST_ptr(msg = ossl_cmp_certreq_new(ctx, type, NULL)))
+        goto end;
+    res = TEST_int_eq(certreq_logged, verbosity == OSSL_CMP_LOG_TRACE);
+
+end:
+    OSSL_CMP_MSG_free(msg);
+    X509_REQ_free(p10cr);
+    OSSL_CMP_CTX_free(ctx);
+    return res;
 }
 
 static int test_cmp_create_kur_without_oldcert(void)
@@ -576,6 +629,7 @@ int setup_tests(void)
     ADD_TEST(test_cmp_create_cr_without_key);
     ADD_TEST(test_cmp_create_p10cr);
     ADD_TEST(test_cmp_create_p10cr_null);
+    ADD_ALL_TESTS(test_cmp_create_certreq_log, 6);
     ADD_TEST(test_cmp_create_pollreq);
     ADD_TEST(test_cmp_create_rr);
     ADD_TEST(test_cmp_create_rp);

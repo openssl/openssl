@@ -386,6 +386,9 @@ Alternatively, L<OSSL_CMP_log_open(3)> may be used to direct logging to STDOUT.
 
 OSSL_CMP_CTX_set_log_verbosity() is a macro setting the
 OSSL_CMP_OPT_LOG_VERBOSITY context option to the given level.
+If the level is B<OSSL_CMP_LOG_TRACE>, the contents of the certificate request
+(CRMF message or PKCS#10 CSR) contained in any outgoing B<ir>, B<cr>, B<kur>,
+or B<p10cr> message are output via the log callback, for debugging purposes.
 
 OSSL_CMP_CTX_print_errors() outputs any entries in the OpenSSL error queue. It
 is similar to L<ERR_print_errors_cb(3)> but uses the CMP log callback function
@@ -901,6 +904,9 @@ Support for central key generation, requested via B<OSSL_CRMF_POPO_NONE>,
 was added in OpenSSL 3.5.
 
 The B<OSSL_CMP_OPT_NONMATCHED_ERROR_NONCES> option was added in OpenSSL 4.1.
+
+Logging the contents of outgoing certificate requests
+at log verbosity level B<OSSL_CMP_LOG_TRACE> was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

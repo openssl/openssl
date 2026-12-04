@@ -197,6 +197,12 @@ OpenSSL 4.2
 
    *Nihal Kotte*
 
+ * The CMP client now outputs the contents of outgoing certificate requests
+   (CRMF messages or PKCS#10 CSRs) via the CMP log callback
+   when the log verbosity is `OSSL_CMP_LOG_TRACE` (e.g., `-verbosity 8`).
+
+   *David von Oheimb*
+
  * Added AVX-512 and VAES optimizations for AES-CTR mode. Performance for
    large inputs (1024 bytes or more) improved by 2.9x to 3.9x.
    <!-- https://github.com/openssl/openssl/pull/30755 -->

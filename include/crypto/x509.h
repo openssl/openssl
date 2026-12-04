@@ -551,6 +551,27 @@ int ossl_print_attribute_value(BIO *out,
     int indent);
 
 int ossl_serial_number_print(BIO *out, const ASN1_INTEGER *bs, int indent);
+/**
+ * @brief Print a validity period as done by X509_print_ex().
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the "Validity" line,
+ *            where the time lines are indented by 4 more
+ * @param[in] notBefore the start of the validity period, or NULL to omit it
+ * @param[in] notAfter the end of the validity period, or NULL to omit it
+ * @returns 1 on success, 0 on BIO write error
+ */
+int ossl_x509_print_validity(BIO *bp, int indent, const ASN1_TIME *notBefore, const ASN1_TIME *notAfter);
+/**
+ * @brief Print subject public key info as done by X509_print_ex().
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the header line,
+ *            where the algorithm line is indented by 4 more
+ *            and the key details by 8 more
+ * @param[in] xpkey the public key to print
+ * @returns 1 on success (also if the key cannot be decoded, which is noted
+ *          in the output, followed by any errors), 0 on error
+ */
+int ossl_x509_print_pubkey(BIO *bp, int indent, const X509_PUBKEY *xpkey);
 int ossl_bio_print_hex(BIO *out, unsigned char *buf, int len);
 int ossl_x509_compare_asn1_time(const X509_VERIFY_PARAM *vpm,
     const ASN1_TIME *time, int *comparison);

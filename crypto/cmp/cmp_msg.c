@@ -12,6 +12,7 @@
 /* CMP functions for PKIMessage construction */
 
 #include "cmp_local.h"
+#include "internal/crmf.h" /* for ossl_crmf_msg_print() */
 
 #include <internal/cms.h> /* for ossl_cms_sign_encrypt() */
 
@@ -395,6 +396,41 @@ end:
     return crm;
 }
 
+/*
+ * For debugging purposes, print the contents of the certificate request
+ * (in PKCS#10 or CRMF format) contained in the given message
+ * via the log callback of the ctx if log verbosity is OSSL_CMP_LOG_TRACE.
+ * Does not use ossl_cmp_print_log() because its buffer size is limited.
+ */
+static void log_certreq(const OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg)
+{
+    int type = OSSL_CMP_MSG_get_bodytype(msg);
+    BIO *bio;
+    char *str = NULL;
+    long len;
+    int ok;
+
+    if (ctx->log_cb == NULL || ctx->log_verbosity < OSSL_CMP_LOG_TRACE)
+        return;
+    if ((bio = BIO_new(BIO_s_mem())) == NULL)
+        return;
+
+    ok = BIO_printf(bio, "Certificate request to be sent in %s:\n", ossl_cmp_bodytype_to_string(type)) > 0;
+    if (ok)
+        ok = type == OSSL_CMP_PKIBODY_P10CR
+            ? X509_REQ_print_ex(bio, msg->body->value.p10cr, XN_FLAG_ONELINE & ~XN_FLAG_SPC_EQ, 0)
+            /* value.ir is same for cr and kur */
+            : ossl_crmf_msg_print(bio, sk_OSSL_CRMF_MSG_value(msg->body->value.ir, 0));
+
+    if (ok && BIO_write(bio, "", 1) == 1 /* terminate string */
+        && (len = BIO_get_mem_data(bio, &str)) > 1) {
+        if (str[len - 2] == '\n')
+            str[len - 2] = '\0'; /* strip trailing newline */
+        (void)ctx->log_cb(OPENSSL_FUNC, OPENSSL_FILE, OPENSSL_LINE, OSSL_CMP_LOG_TRACE, str);
+    }
+    BIO_free(bio);
+}
+
 OSSL_CMP_MSG *ossl_cmp_certreq_new(OSSL_CMP_CTX *ctx, int type,
     const OSSL_CRMF_MSG *crm)
 {
@@ -450,6 +486,7 @@ OSSL_CMP_MSG *ossl_cmp_certreq_new(OSSL_CMP_CTX *ctx, int type,
             goto err;
         local_crm = NULL;
     }
+    log_certreq(ctx, msg);
 
     if (!ossl_cmp_msg_protect(ctx, msg))
         goto err;
