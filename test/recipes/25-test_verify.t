@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 230;
+plan tests => 240;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -849,3 +849,179 @@ ok(vfy_root("-CAstore", "file://".$abs_cert), "CAstore file:///path");
 ok(vfy_root("-CAstore", "file:".$abs_cert), "CAstore file:/path"); # we allow dropping the "//" before an empty authority part
 ok(vfy_root("-CAstore", "file://localhost".$abs_cert), "CAstore file://localhost/path");
 ok(!vfy_root("-CAstore", "file://otherhost".$abs_cert), "CAstore file://otherhost/path");
+
+# Helpers to patch the AlgorithmIdentifier parameters of a certificate
+# (used by the RFC 9881 / RFC 9909 / RFC 8410 test below).
+sub tlv_len {
+    my ($n) = @_;
+    return chr($n) if $n < 0x80;
+    my $b = pack("N", $n);
+    $b =~ s/^\x00+//;
+    return chr(0x80 | length($b)) . $b;
+}
+
+sub tlv {
+    my ($tag, $val) = @_;
+    return chr($tag) . tlv_len(length($val)) . $val;
+}
+
+sub parse_tlv {
+    my ($data, $off) = @_;
+    my $tag = ord(substr($data, $off, 1));
+    my $lb = ord(substr($data, $off + 1, 1));
+    my $pos = $off + 2;
+    my $len;
+    if ($lb < 0x80) {
+        $len = $lb;
+    } else {
+        my $nb = $lb & 0x7f;
+        $len = 0;
+        for (my $i = 0; $i < $nb; $i++) {
+            $len = ($len << 8) + ord(substr($data, $pos + $i, 1));
+        }
+        $pos += $nb;
+    }
+    return ($tag, substr($data, $pos, $len), $pos + $len);
+}
+
+sub tlv_children {
+    my ($seq) = @_;
+    my @out;
+    my $pos = 0;
+    while ($pos < length($seq)) {
+        my ($t, $v, $n) = parse_tlv($seq, $pos);
+        push @out, [ $t, $v ];
+        $pos = $n;
+    }
+    return @out;
+}
+
+sub slurp_file {
+    my ($file) = @_;
+    open my $fh, "<", $file or return undef;
+    binmode $fh;
+    local $/;
+    my $data = <$fh>;
+    close $fh;
+    return $data;
+}
+
+sub write_file {
+    my ($file, $data) = @_;
+    open my $fh, ">", $file or return 0;
+    binmode $fh;
+    print $fh $data;
+    close $fh;
+    return 1;
+}
+
+# Generate a CA and a leaf certificate for $alg ($prefix names the files).
+# Returns 1 on success.
+sub make_ca_and_leaf {
+    my ($alg, $prefix) = @_;
+    my $ca_key = "${prefix}-ca-key.pem";
+    my $ca_cert = "${prefix}-ca-cert.pem";
+    my $key = "${prefix}-key.pem";
+    my $csr = "${prefix}.csr";
+    my $cert = "${prefix}-cert.pem";
+    my $ext = "${prefix}.ext";
+
+    write_file($ext, "basicConstraints=critical,CA:FALSE\n"
+                   . "keyUsage=critical,digitalSignature\n"
+                   . "extendedKeyUsage=serverAuth\n"
+                   . "subjectAltName=DNS:localhost\n") or return 0;
+    run(app(["openssl", "req", "-x509", "-newkey", $alg,
+             "-nodes", "-keyout", $ca_key, "-out", $ca_cert,
+             "-days", "1", "-subj", "/CN=Test $alg CA",
+             "-addext", "basicConstraints=critical,CA:TRUE",
+             "-addext", "keyUsage=critical,keyCertSign"])) or return 0;
+    run(app(["openssl", "req", "-new", "-newkey", $alg,
+             "-nodes", "-keyout", $key, "-out", $csr,
+             "-subj", "/CN=localhost"])) or return 0;
+    run(app(["openssl", "x509", "-req", "-in", $csr,
+             "-CA", $ca_cert, "-CAkey", $ca_key,
+             "-CAcreateserial", "-out", $cert,
+             "-days", "1", "-extfile", $ext])) or return 0;
+    return 1;
+}
+
+# Re-issue the leaf certificate for $prefix with $param_tlv appended to
+# the AlgorithmIdentifier parameters of both TBSCertificate.signature
+# and the outer signatureAlgorithm, re-signing the TBS with the CA key.
+# The tampered certificate is written to "${prefix}-tampered-${suffix}-cert.pem".
+# Returns 1 on success.
+sub make_tampered_cert {
+    my ($prefix, $param_tlv, $suffix) = @_;
+    my $ca_key = "${prefix}-ca-key.pem";
+    my $cert = "${prefix}-cert.pem";
+    my $der = "${prefix}-cert.der";
+    my $tampered_der = "${prefix}-tampered-${suffix}.der";
+    my $tampered_cert = "${prefix}-tampered-${suffix}-cert.pem";
+    my $tbs_bin = "${prefix}-tbs.bin";
+    my $sig_bin = "${prefix}-sig.bin";
+
+    run(app(["openssl", "x509", "-in", $cert,
+             "-outform", "DER", "-out", $der])) or return 0;
+    my $der_data = slurp_file($der) or return 0;
+    my (undef, $cert_value) = parse_tlv($der_data, 0);
+    my @cert_kids = tlv_children($cert_value);
+    my @tbs_kids = tlv_children($cert_kids[0][1]);
+    my $base = $tbs_kids[0][0] == 0xA0 ? 1 : 0;
+    my $sigalg_idx = $base + 1;
+    my @sigalg_kids = tlv_children($tbs_kids[$sigalg_idx][1]);
+    push @sigalg_kids, [ ord(substr($param_tlv, 0, 1)),
+                          substr($param_tlv, 2) ];
+    my $sigalg = tlv(0x30,
+                     join("", map { tlv($_->[0], $_->[1]) } @sigalg_kids));
+    my $tbs_value = "";
+    for (my $i = 0; $i < @tbs_kids; $i++) {
+        $tbs_value .= $i == $sigalg_idx
+            ? $sigalg : tlv($tbs_kids[$i][0], $tbs_kids[$i][1]);
+    }
+    my $tbs = tlv(0x30, $tbs_value);
+    write_file($tbs_bin, $tbs) or return 0;
+    run(app(["openssl", "pkeyutl", "-sign", "-inkey", $ca_key,
+             "-rawin", "-in", $tbs_bin, "-out", $sig_bin])) or return 0;
+    my $sig = slurp_file($sig_bin) or return 0;
+    my $tampered = tlv(0x30, $tbs . $sigalg . tlv(0x03, "\x00" . $sig));
+    write_file($tampered_der, $tampered) or return 0;
+    run(app(["openssl", "x509", "-inform", "DER", "-in", $tampered_der,
+             "-out", $tampered_cert])) or return 0;
+    return 1;
+}
+
+# Signature algorithms whose specifications require AlgorithmIdentifier
+# parameters to be absent must be rejected when parameters are present
+# (ML-DSA: RFC 9881, SLH-DSA: RFC 9909, Ed25519/Ed448: RFC 8410);
+# see openssl/openssl#34197.
+SKIP: {
+    skip "ML-DSA is not supported by this OpenSSL build", 10
+        if disabled("ml-dsa") || disabled("ecx");
+
+    ok(make_ca_and_leaf("ML-DSA-65", "ml-dsa-65"),
+       "generate ML-DSA-65 CA and leaf");
+    ok(make_tampered_cert("ml-dsa-65", tlv(0x05, ""), "null"),
+       "generate ML-DSA-65 cert with NULL signature parameters");
+    ok(make_tampered_cert("ml-dsa-65", tlv(0x04, "\x12\x34"), "octet"),
+       "generate ML-DSA-65 cert with OCTET STRING signature parameters");
+    ok(verify("ml-dsa-65-cert", "", [], [],
+              "-CAfile", "ml-dsa-65-ca-cert.pem"),
+       "accept valid ML-DSA-65 cert");
+    ok(!verify("ml-dsa-65-tampered-null-cert", "", [], [],
+               "-CAfile", "ml-dsa-65-ca-cert.pem"),
+       "reject ML-DSA-65 cert with NULL signature parameters (RFC 9881)");
+    ok(!verify("ml-dsa-65-tampered-octet-cert", "", [], [],
+               "-CAfile", "ml-dsa-65-ca-cert.pem"),
+       "reject ML-DSA-65 cert with OCTET STRING signature parameters (RFC 9881)");
+
+    ok(make_ca_and_leaf("ED25519", "ed25519"),
+       "generate Ed25519 CA and leaf");
+    ok(make_tampered_cert("ed25519", tlv(0x04, "\x12\x34"), "octet"),
+       "generate Ed25519 cert with OCTET STRING signature parameters");
+    ok(verify("ed25519-cert", "", [], [],
+              "-CAfile", "ed25519-ca-cert.pem"),
+       "accept valid Ed25519 cert");
+    ok(!verify("ed25519-tampered-octet-cert", "", [], [],
+               "-CAfile", "ed25519-ca-cert.pem"),
+       "reject Ed25519 cert with OCTET STRING signature parameters (RFC 8410)");
+}
