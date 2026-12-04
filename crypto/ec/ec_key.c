@@ -24,8 +24,10 @@
 #include "prov/ecx.h"
 #include "crypto/bn.h"
 
+#ifdef FIPS_MODULE
 static int ecdsa_keygen_pairwise_test(EC_KEY *eckey, OSSL_CALLBACK *cb,
     void *cbarg);
+#endif
 
 #ifndef FIPS_MODULE
 EC_KEY *EC_KEY_new(void)
@@ -221,11 +223,11 @@ int ossl_ec_key_gen(EC_KEY *eckey)
  *     libctx A context containing an optional self test callback.
  *     eckey An EC key object that contains domain params. The generated keypair
  *           is stored in this object.
- *     pairwise_test Set to non zero to perform a pairwise test. If the test
- *                   fails then the keypair is not generated,
+ * In the FIPS module a pairwise consistency test is always performed on the
+ * generated keypair. If the test fails then the keypair is not generated.
  * Returns 1 if the keypair was generated or 0 otherwise.
  */
-static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
+static int ec_generate_key(EC_KEY *eckey)
 {
     int ok = 0;
     BIGNUM *priv_key = NULL;
@@ -299,18 +301,16 @@ static int ec_generate_key(EC_KEY *eckey, int pairwise_test)
 
     eckey->dirty_cnt++;
 
-#ifdef FIPS_MODULE
-    pairwise_test = 1;
-#endif /* FIPS_MODULE */
-
     ok = 1;
-    if (pairwise_test) {
+#ifdef FIPS_MODULE
+    {
         OSSL_CALLBACK *cb = NULL;
         void *cbarg = NULL;
 
         OSSL_SELF_TEST_get_callback(eckey->libctx, &cb, &cbarg);
         ok = ecdsa_keygen_pairwise_test(eckey, cb, cbarg);
     }
+#endif /* FIPS_MODULE */
 err:
     /* Step (9): If there is an error return an invalid keypair. */
     if (!ok) {
@@ -365,7 +365,7 @@ err:
 
 int ossl_ec_key_simple_generate_key(EC_KEY *eckey)
 {
-    return ec_generate_key(eckey, 0);
+    return ec_generate_key(eckey);
 }
 
 int ossl_ec_key_simple_generate_public_key(EC_KEY *eckey)
@@ -1015,9 +1015,14 @@ int EC_KEY_can_sign(const EC_KEY *eckey)
     return 1;
 }
 
+#ifdef FIPS_MODULE
 /*
- * FIPS 140-2 IG 9.9 AS09.33
- * Perform a sign/verify operation.
+ * FIPS 140-3 IG 10.3.A Additional Comment 1 / ISO/IEC 19790:2012 7.10.3.3
+ * Perform a sign/verify pairwise consistency test on the generated keypair.
+ *
+ * The signed data is the precomputed SHA-256 digest of the message
+ * "ECDSA pairwise consistency test", so that the input to the ECDSA
+ * primitive is the output of an approved hash function.
  *
  * NOTE: When generating keys for key-agreement schemes - FIPS 140-2 IG 9.9
  * states that no additional pairwise tests are required (apart from the tests
@@ -1028,7 +1033,12 @@ static int ecdsa_keygen_pairwise_test(EC_KEY *eckey, OSSL_CALLBACK *cb,
     void *cbarg)
 {
     int ret = 0;
-    unsigned char dgst[16] = { 0 };
+    unsigned char dgst[32] = {
+        0x7a, 0xd3, 0x03, 0x7f, 0x9d, 0x6b, 0x9e, 0xae,
+        0xd4, 0x71, 0x17, 0x11, 0x53, 0xe9, 0xf5, 0xd0,
+        0x35, 0x9d, 0xac, 0x7d, 0x54, 0x90, 0x31, 0x2b,
+        0x53, 0x87, 0x88, 0x66, 0x52, 0x72, 0x87, 0x3d
+    };
     int dgst_len = (int)sizeof(dgst);
     ECDSA_SIG *sig = NULL;
     OSSL_SELF_TEST *st = NULL;
@@ -1056,3 +1066,4 @@ err:
     ECDSA_SIG_free(sig);
     return ret;
 }
+#endif /* FIPS_MODULE */
