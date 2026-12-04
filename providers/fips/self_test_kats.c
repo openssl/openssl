@@ -1118,6 +1118,282 @@ err:
     return 0;
 }
 
+/* Fill buf with the counting pattern 0x00, 0x01, ..., 0xff, 0x00, ... */
+static void stitched_pattern(unsigned char *buf, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len; i++)
+        buf[i] = (unsigned char)i;
+}
+
+/* Compare the SHA-256 digest of out with the expected digest */
+static int stitched_check_digest(OSSL_SELF_TEST *st, OSSL_LIB_CTX *libctx,
+    const unsigned char *out, size_t out_len, const ST_BUFFER *expected)
+{
+    EVP_MD *md = EVP_MD_fetch(libctx, "SHA256", NULL);
+    unsigned char digest[EVP_MAX_MD_SIZE];
+    unsigned int digest_len = 0;
+    int ret;
+
+    ret = md != NULL && EVP_Digest(out, out_len, digest, &digest_len, md, NULL);
+    EVP_MD_free(md);
+    if (!ret)
+        return 0;
+    OSSL_SELF_TEST_oncorrupt_byte(st, digest);
+    return digest_len == expected->len
+        && memcmp(digest, expected->buf, digest_len) == 0;
+}
+
+/* Set the MAC key and, if aad is not NULL, a writable copy of the TLS AAD */
+static int stitched_set_keys(EVP_CIPHER_CTX *ctx,
+    const ST_KAT_STITCHED_CIPHER *s, const unsigned char *aad)
+{
+    unsigned char aad_copy[EVP_AEAD_TLS1_AAD_LEN];
+    OSSL_PARAM params[3];
+    size_t n = 0;
+
+    params[n++] = OSSL_PARAM_construct_octet_string(
+        OSSL_CIPHER_PARAM_AEAD_MAC_KEY, (void *)s->mac_key.buf, s->mac_key.len);
+    if (aad != NULL) {
+        memcpy(aad_copy, aad, sizeof(aad_copy));
+        params[n++] = OSSL_PARAM_construct_octet_string(
+            OSSL_CIPHER_PARAM_AEAD_TLS1_AAD, aad_copy, sizeof(aad_copy));
+    }
+    params[n] = OSSL_PARAM_construct_end();
+    return EVP_CIPHER_CTX_set_params(ctx, params);
+}
+
+/*
+ * Encrypt one TLS 1.1+ MAC-then-encrypt record: the explicit IV block
+ * followed by s->len bytes of payload.
+ */
+static int stitched_tls(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
+    OSSL_LIB_CTX *libctx, EVP_CIPHER *cipher, EVP_CIPHER_CTX *ctx)
+{
+    const ST_KAT_STITCHED_CIPHER *s = &t->u.stitched;
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN];
+    unsigned char *in = NULL, *ct = NULL;
+    size_t rec_len = s->random.len + s->len, pad = 0, total;
+    OSSL_PARAM params[2];
+    int len, ret = 0;
+
+    memcpy(aad, s->record.buf, s->record.len);
+    aad[EVP_AEAD_TLS1_AAD_LEN - 2] = (unsigned char)(rec_len >> 8);
+    aad[EVP_AEAD_TLS1_AAD_LEN - 1] = (unsigned char)rec_len;
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD,
+        &pad);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!EVP_CipherInit_ex2(ctx, cipher, s->key.buf, s->iv.buf, 1, NULL)
+        || !stitched_set_keys(ctx, s, aad)
+        || !EVP_CIPHER_CTX_get_params(ctx, params))
+        goto err;
+
+    total = rec_len + pad;
+    in = OPENSSL_zalloc(total);
+    ct = OPENSSL_malloc(total);
+    if (in == NULL || ct == NULL)
+        goto err;
+    memcpy(in, s->random.buf, s->random.len);
+    stitched_pattern(in + s->random.len, s->len);
+
+    ret = EVP_CipherUpdate(ctx, ct, &len, in, (int)total)
+        && (size_t)len == total
+        && stitched_check_digest(st, libctx, ct, total, &t->expected);
+err:
+    OPENSSL_free(in);
+    OPENSSL_free(ct);
+    return ret;
+}
+
+/* Encrypt s->len bytes and check the ciphertext and the tag */
+static int stitched_etm(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
+    OSSL_LIB_CTX *libctx, EVP_CIPHER *cipher, EVP_CIPHER_CTX *ctx)
+{
+    const ST_KAT_STITCHED_CIPHER *s = &t->u.stitched;
+    unsigned char tag[EVP_MAX_MD_SIZE];
+    unsigned char *in = NULL, *ct = NULL;
+    OSSL_PARAM params[2];
+    int len, ret = 0;
+
+    if (!ossl_assert(s->tag.len <= sizeof(tag))) {
+        ERR_raise(ERR_LIB_PROV, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+    in = OPENSSL_malloc(s->len);
+    ct = OPENSSL_malloc(s->len);
+    if (in == NULL || ct == NULL)
+        goto err;
+    stitched_pattern(in, s->len);
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, s->tag.len);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!EVP_CipherInit_ex2(ctx, cipher, s->key.buf, s->iv.buf, 1, NULL)
+        || !stitched_set_keys(ctx, s, NULL)
+        || !EVP_CipherUpdate(ctx, ct, &len, in, (int)s->len)
+        || (size_t)len != s->len
+        || !stitched_check_digest(st, libctx, ct, s->len, &t->expected)
+        || !EVP_CIPHER_CTX_get_params(ctx, params))
+        goto err;
+    OSSL_SELF_TEST_oncorrupt_byte(st, tag);
+    ret = memcmp(tag, s->tag.buf, s->tag.len) == 0;
+err:
+    OPENSSL_free(in);
+    OPENSSL_free(ct);
+    return ret;
+}
+
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+/*
+ * Replace the public DRBG of this thread with a TEST-RAND that returns the
+ * bytes of random, so that the record IVs are constants.
+ */
+static int stitched_set_public_rand(OSSL_LIB_CTX *libctx,
+    const ST_BUFFER *random)
+{
+    EVP_RAND *rand;
+    EVP_RAND_CTX *rctx = NULL;
+    unsigned int strength = 256;
+    OSSL_PARAM params[3];
+
+    rand = EVP_RAND_fetch(libctx, "TEST-RAND", NULL);
+    if (rand == NULL)
+        goto err;
+    rctx = EVP_RAND_CTX_new(rand, NULL);
+    EVP_RAND_free(rand);
+    if (rctx == NULL)
+        goto err;
+    params[0] = OSSL_PARAM_construct_uint(OSSL_RAND_PARAM_STRENGTH, &strength);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_RAND_PARAM_TEST_ENTROPY,
+        (void *)random->buf, random->len);
+    params[2] = OSSL_PARAM_construct_end();
+    if (!EVP_RAND_CTX_set_params(rctx, params)
+        || !EVP_RAND_instantiate(rctx, strength, 0, NULL, 0, params)
+        || RAND_set0_public(libctx, rctx) <= 0)
+        goto err;
+    return 1;
+err:
+    EVP_RAND_CTX_free(rctx);
+    return 0;
+}
+
+/*
+ * Encrypt s->len bytes as s->interleave TLS records with the multi-block
+ * interface, as the TLS record layer does.
+ */
+static int stitched_multiblock(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
+    OSSL_LIB_CTX *libctx, EVP_CIPHER *cipher, EVP_CIPHER_CTX *ctx)
+{
+    const ST_KAT_STITCHED_CIPHER *s = &t->u.stitched;
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    unsigned char *in = NULL, *out = NULL;
+    unsigned int interleave = s->interleave;
+    size_t packlen = 0, enc_len = 0;
+    OSSL_PARAM params[4];
+    int rand_set = 0, ret = 0;
+
+    in = OPENSSL_malloc(s->len);
+    if (in == NULL)
+        goto err;
+    stitched_pattern(in, s->len);
+    memcpy(aad, s->record.buf, s->record.len);
+
+    if (!EVP_CipherInit_ex2(ctx, cipher, s->key.buf, s->iv.buf, 1, NULL)
+        || !stitched_set_keys(ctx, s, NULL))
+        goto err;
+
+    /* The size of the AAD parameter is the length of the input */
+    params[0] = OSSL_PARAM_construct_octet_string(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad, s->len);
+    params[1] = OSSL_PARAM_construct_uint(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE, &interleave);
+    params[2] = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_set_params(ctx, params))
+        goto err;
+    params[0] = OSSL_PARAM_construct_size_t(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD_PACKLEN, &packlen);
+    if (!EVP_CIPHER_CTX_get_params(ctx, params)
+        || interleave != s->interleave
+        || !ossl_assert(s->random.len >= 16 * (size_t)interleave))
+        goto err;
+
+    out = OPENSSL_malloc(packlen);
+    if (out == NULL || !stitched_set_public_rand(libctx, &s->random))
+        goto err;
+    rand_set = 1;
+
+    params[0] = OSSL_PARAM_construct_octet_string(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC, out, s->len);
+    params[1] = OSSL_PARAM_construct_octet_string(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_IN, in, s->len);
+    params[2] = OSSL_PARAM_construct_uint(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE, &interleave);
+    params[3] = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_set_params(ctx, params))
+        goto err;
+    params[0] = OSSL_PARAM_construct_size_t(
+        OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_LEN, &enc_len);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_get_params(ctx, params)
+        || enc_len != packlen)
+        goto err;
+
+    ret = stitched_check_digest(st, libctx, out, enc_len, &t->expected);
+err:
+    /* Drop the TEST-RAND; a new public DRBG is made when next needed */
+    if (rand_set && RAND_set0_public(libctx, NULL) <= 0)
+        ret = 0;
+    OPENSSL_free(in);
+    OPENSSL_free(out);
+    return ret;
+}
+#endif /* !defined(OPENSSL_NO_MULTIBLOCK) */
+
+/*
+ * Test a stitched AES-CBC-HMAC cipher. The test does not apply on a CPU
+ * where the module does not offer the cipher.
+ */
+static int self_test_stitched_cipher(const ST_DEFINITION *t,
+    OSSL_SELF_TEST *st, OSSL_LIB_CTX *libctx)
+{
+    const ST_KAT_STITCHED_CIPHER *s = &t->u.stitched;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int ret = 0;
+
+    if (!s->capable())
+        return 1;
+
+    OSSL_SELF_TEST_onbegin(st, OSSL_SELF_TEST_TYPE_KAT_CIPHER, t->desc);
+
+    cipher = EVP_CIPHER_fetch(libctx, t->algorithm, NULL);
+    ctx = EVP_CIPHER_CTX_new();
+    if (cipher == NULL || ctx == NULL)
+        goto err;
+
+    switch (s->mode) {
+    case STITCHED_MODE_TLS:
+        ret = stitched_tls(t, st, libctx, cipher, ctx);
+        break;
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+    case STITCHED_MODE_MULTIBLOCK:
+        ret = stitched_multiblock(t, st, libctx, cipher, ctx);
+        break;
+#endif /* !defined(OPENSSL_NO_MULTIBLOCK) */
+    case STITCHED_MODE_ETM:
+        ret = stitched_etm(t, st, libctx, cipher, ctx);
+        break;
+    default:
+        break;
+    }
+err:
+    EVP_CIPHER_free(cipher);
+    EVP_CIPHER_CTX_free(ctx);
+    OSSL_SELF_TEST_onend(st, ret);
+    return ret;
+}
+
 static int SELF_TEST_kats_single(OSSL_SELF_TEST *st, OSSL_LIB_CTX *libctx,
     self_test_id_t id)
 {
@@ -1159,6 +1435,9 @@ static int SELF_TEST_kats_single(OSSL_SELF_TEST *st, OSSL_LIB_CTX *libctx,
         break;
     case SELF_TEST_KAT_MAC:
         ret = self_test_mac(&st_all_tests[id], st, libctx);
+        break;
+    case SELF_TEST_KAT_STITCHED_CIPHER:
+        ret = self_test_stitched_cipher(&st_all_tests[id], st, libctx);
         break;
     default:
         ret = 0;
