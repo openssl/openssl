@@ -1991,7 +1991,11 @@ end:
     return res;
 }
 
-/* Test roundtrip with GREASE'd ECH, then again with retry-config */
+/*
+ * Test roundtrip with GREASE'd ECH (idx 0-2) or with a real ECH attempt that
+ * fails (idx 3, and idx 4 where the server has more ECHConfigs), then again
+ * with real ECH
+ */
 static int ech_grease_test(int idx)
 {
     int res = 0, clientstatus, serverstatus;
@@ -2010,7 +2014,7 @@ static int ech_grease_test(int idx)
         || !TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
         || !TEST_true(OSSL_ECHSTORE_read_pem(es, in, OSSL_ECH_FOR_RETRY)))
         goto end;
-    if (idx == 2) {
+    if (idx == 2 || idx == 4) {
         /*
          * In our third test iteration set various other ECH configs, to make
          * for a bigger retry-config. (It's ok that we set the same key pair
@@ -2064,7 +2068,7 @@ static int ech_grease_test(int idx)
     if (idx == 2 && !TEST_true(SSL_ech_set1_grease_suite(clientssl, "x25519,hkdf-sha384,aes-256-gcm")))
         goto end;
     /* for 4th test, set a real but wrong ECHConfig which'll override GREASE setting */
-    if (idx == 3) {
+    if (idx >= 3) {
         if (!TEST_true(SSL_set1_ech_config_list(clientssl, (unsigned char *)ec_kp1,
                 ec_kp1len)))
             goto end;
@@ -2090,23 +2094,34 @@ static int ech_grease_test(int idx)
     if (verbose)
         TEST_info("ech_grease_test: client status %d, %s, %s",
             clientstatus, cinner, couter);
-    if (idx != 3 && !TEST_int_eq(clientstatus, SSL_ECH_STATUS_GREASE_ECH))
+    if (idx < 3 && !TEST_int_eq(clientstatus, SSL_ECH_STATUS_GREASE_ECH))
         goto end;
-    if (idx == 3 && !TEST_int_eq(clientstatus, SSL_ECH_STATUS_FAILED_ECH))
+    if (idx >= 3 && !TEST_int_eq(clientstatus, SSL_ECH_STATUS_FAILED_ECH))
         goto end;
     if (!TEST_true(SSL_ech_get1_retry_config(clientssl, &retryconfig,
             &retryconfiglen)))
         goto end;
+    if (idx < 3) {
+        /*
+         * After GREASE, retry_configs are not saved (RFC 9849, section
+         * 6.2.1), so we use the server's ECHConfigList from here on
+         */
+        if (!TEST_ptr_null(retryconfig)
+            || !TEST_size_t_eq(retryconfiglen, 0)
+            || !TEST_ptr(retryconfig = OPENSSL_memdup(ec_kp2, ec_kp2len)))
+            goto end;
+        retryconfiglen = ec_kp2len;
+    }
     if (!TEST_ptr(retryconfig))
         goto end;
     if (!TEST_int_ne((int)retryconfiglen, 0))
         goto end;
     if (verbose)
         TEST_info("ech_grease_test: retryconfglen: %zu\n", retryconfiglen);
-    /* we kow the sizes to expect as the configs are hard-coded above */
-    if (idx == 2 && !TEST_size_t_eq(retryconfiglen, 141))
+    /* we know the sizes to expect as the configs are hard-coded above */
+    if (idx == 4 && !TEST_size_t_eq(retryconfiglen, 141))
         goto end;
-    if (idx < 2 && !TEST_size_t_eq(retryconfiglen, 73))
+    if (idx == 3 && !TEST_size_t_eq(retryconfiglen, 73))
         goto end;
     /* cleanup */
     OPENSSL_free(sinner);
@@ -2826,7 +2841,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
     ADD_ALL_TESTS(ech_in_out_test, 14);
     ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
-    ADD_ALL_TESTS(ech_grease_test, 4);
+    ADD_ALL_TESTS(ech_grease_test, 5);
     ADD_ALL_TESTS(test_ech_no_inner, suite_combos);
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);

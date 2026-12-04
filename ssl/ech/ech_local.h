@@ -254,6 +254,7 @@ typedef struct ossl_ech_conn_st {
     size_t sent_len;
     unsigned char *returned; /* binary ECHConfigList retry-configs value */
     size_t returned_len;
+    int grease_retry_seen; /* set if we GREASEd and got retry-configs */
     unsigned char *pub; /* client ephemeral public kept by server in case HRR */
     size_t pub_len;
     OSSL_HPKE_CTX *hpke_ctx; /* HPKE context, needed for HRR */

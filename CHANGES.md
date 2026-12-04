@@ -33,6 +33,14 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * An ECH client that sent GREASE ECH no longer saves the retry configs that
+   the server returns, as [RFC 9849] section 6.2.1 requires, so
+   `SSL_ech_get1_retry_config()` then returns success with no value.
+   `SSL_ech_get1_status()` still returns `SSL_ECH_STATUS_GREASE_ECH` when
+   the server sent retry configs.
+
+   *kinchpik*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

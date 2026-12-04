@@ -181,7 +181,7 @@ int SSL_ech_get1_status(SSL *ssl, char **inner_sni, char **outer_sni)
     *outer_sni = NULL;
     *inner_sni = NULL;
     if (s->ext.ech.grease == OSSL_ECH_IS_GREASE) {
-        if (s->ext.ech.returned != NULL)
+        if (s->ext.ech.grease_retry_seen == 1)
             return SSL_ECH_STATUS_GREASE_ECH;
         return SSL_ECH_STATUS_GREASE;
     }
