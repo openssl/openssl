@@ -281,6 +281,21 @@ A signature algorithm must also implement some mechanism for generating,
 loading or importing keys via the key management (OSSL_OP_KEYMGMT) operation.
 See L<provider-keymgmt(7)> for further details.
 
+=head2 Keyless (Params-Only) Contexts
+
+A context created with OSSL_FUNC_signature_newctx() carries no key and no
+operation state.  Implementations are expected to let parameters be set
+and retrieved on such a context with OSSL_FUNC_signature_set_ctx_params()
+and OSSL_FUNC_signature_get_ctx_params(), without any operation init
+being called first; L<EVP_SIGNATURE_CTX_new(3)> relies on this to offer
+params-only contexts for exploring a signature algorithm's parameters
+without holding a key.
+
+Implementations of composite signature algorithms (such as RSA-SHA256)
+should preset the parameters implied by the algorithm in
+OSSL_FUNC_signature_newctx(), so they are visible on a params-only
+context.
+
 =head2 Context Management Functions
 
 OSSL_FUNC_signature_newctx() should create and return a pointer to a provider side

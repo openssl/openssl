@@ -735,6 +735,18 @@ size_t evp_rand_get_seed(EVP_RAND_CTX *ctx,
 void evp_rand_clear_seed(EVP_RAND_CTX *ctx,
     unsigned char *buffer, size_t b_len);
 int evp_signature_get_number(const EVP_SIGNATURE *signature);
+/**
+ * @brief Create a signature context with provider fetch properties.
+ *
+ * Internal variant of EVP_SIGNATURE_CTX_new(), used for keyed operations
+ * and consumers that already have a property query.
+ *
+ * @param signature the fetched signature implementation
+ * @param propq the property query for provider internal fetches, may be NULL
+ * @returns a new signature context, or NULL on failure
+ */
+EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_new(EVP_SIGNATURE *signature,
+    const char *propq);
 
 int evp_pkey_decrypt_alloc(EVP_PKEY_CTX *ctx, unsigned char **outp,
     size_t *outlenp, size_t expected_outlen,

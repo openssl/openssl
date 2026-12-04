@@ -184,6 +184,21 @@ struct evp_keyexch_st {
     OSSL_FUNC_keyexch_derive_skey_fn *derive_skey;
 } /* EVP_KEYEXCH */;
 
+/*
+ * A signature algorithm context: the fetched signature method plus the
+ * provider side context created with OSSL_FUNC_signature_newctx().
+ * Standalone contexts are params-only; EVP_PKEY_CTX uses the same
+ * container for signature operations.
+ */
+struct evp_signature_ctx_st {
+    EVP_SIGNATURE *signature; /* owned */
+    /*
+     * Opaque ctx returned from a providers signature algorithm
+     * implementation OSSL_FUNC_signature_newctx()
+     */
+    void *algctx;
+};
+
 struct evp_signature_st {
     int name_id;
     int no_store;

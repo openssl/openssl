@@ -37,6 +37,12 @@ OpenSSL 4.2
 
    *Dr Paul Dale*
 
+ * Added `EVP_SIGNATURE_CTX` and its functions, offering params-only
+   signature contexts: parameters of a fetched `EVP_SIGNATURE` can be
+   set and retrieved without holding a key.
+
+   *Richard Levitte*
+
  * Added TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
    *Filip Skokan*
