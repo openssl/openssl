@@ -19,6 +19,7 @@
 #include <openssl/evp.h>
 #include "crypto/decoder.h"
 #include "testutil.h"
+#include "decoder_direct_testprov.h"
 
 /** @brief ASN.1 length high bit; a zero length-octet count denotes indefinite form. */
 #define TEST_ASN1_LONG_FORM 0x80
@@ -30,19 +31,6 @@ static const unsigned char password[] = "benchmark-passphrase";
 static OSSL_LIB_CTX *testctx;
 static OSSL_PROVIDER *testprov;
 static int fips;
-/**
- * @brief Initialise the builtin mock codec provider used by routing tests.
- */
-OSSL_provider_init_fn direct_test_provider_init;
-/**
- * @brief Reset the mock decoder context allocation counter.
- */
-void direct_test_reset_decoder_contexts(void);
-/** @brief Read the mock decoder context allocation counter. */
-unsigned int direct_test_decoder_contexts(void);
-/** @brief Return immutable PKCS#8 (private != 0) or SPKI fixture bytes and length. */
-const unsigned char *direct_test_container(int private, size_t *len);
-
 /** @brief Compare exported private-key parameters from two provider keys. */
 static int private_equal(EVP_PKEY *a, EVP_PKEY *b)
 {
@@ -688,7 +676,7 @@ static int noncanonical_der(EVP_PKEY *key)
     EVP_PKEY *got = NULL;
     unsigned char *der, *noncanonical = NULL;
     const unsigned char *p;
-    long len;
+    long len = 0;
     int ok = 0;
 
     if (!TEST_ptr(out = BIO_new(BIO_s_mem()))

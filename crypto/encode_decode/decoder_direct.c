@@ -539,7 +539,7 @@ static int inspect(const unsigned char *der,
         ERR_pop_to_mark();
     else
         ERR_clear_error();
-    return inspect_d2i(der, envelope->end - der, envelope->kind, container);
+    return inspect_d2i(der, (long)(envelope->end - der), envelope->kind, container);
 }
 
 /** @brief BIO_gets() result for a source without line-reading support. */
@@ -566,7 +566,7 @@ typedef struct {
 static int pem_gets(BIO *bio, char *buf, int size)
 {
     PEM_READER *reader = BIO_get_data(bio);
-    int ret;
+    int ret = 0;
 
     if (size <= 1 || reader->remaining == 0)
         return 0;
@@ -734,7 +734,7 @@ int ossl_decoder_try_read_pkcs8_der_direct(EVP_PKEY **out, const unsigned char *
     /* The input may contain concatenated DER objects. Inspect and decode only
      * the first container, advancing the caller's cursor only on success.
      */
-    total = envelope.end - *in;
+    total = (long)(envelope.end - *in);
     ret = 0;
     if (!inspect(*in, &envelope, &container))
         goto end;

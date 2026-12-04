@@ -18,6 +18,7 @@
 #include <openssl/core_object.h>
 #include <openssl/params.h>
 #include <openssl/crypto.h>
+#include "decoder_direct_testprov.h"
 
 typedef struct {
     OSSL_FUNC_BIO_read_ex_fn *read;
@@ -257,7 +258,6 @@ static const OSSL_DISPATCH provider_fns[] = {
     FN(PROVIDER_QUERY_OPERATION, query), FN(PROVIDER_TEARDOWN, free_object), { 0, NULL }
 };
 
-OSSL_provider_init_fn direct_test_provider_init;
 /** @brief Initialise the mock provider using the core BIO callbacks. */
 int direct_test_provider_init(ossl_unused const OSSL_CORE_HANDLE *handle,
     const OSSL_DISPATCH *in, const OSSL_DISPATCH **out, void **provctx)
