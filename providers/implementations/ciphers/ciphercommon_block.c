@@ -94,10 +94,22 @@ static int ssl3_cbc_copy_mac(size_t *reclen,
 
     if (!ossl_assert(mac != NULL && alloced != NULL))
         return 0;
+#if !defined(__s390__) && !defined(__s390x__)
+    if (*mac != NULL) {
+        out = *mac;
+        *alloced = 0;
+    } else {
+        *mac = out = OPENSSL_malloc(mac_size);
+        if (*mac == NULL)
+            return 0;
+        *alloced = 1;
+    }
+#else
     *mac = out = OPENSSL_malloc(mac_size);
     if (*mac == NULL)
         return 0;
     *alloced = 1;
+#endif
 
 #if defined(CBC_MAC_ROTATE_IN_PLACE)
     rotated_mac = rotated_mac_buf + ((0 - (size_t)rotated_mac_buf) & 63);
