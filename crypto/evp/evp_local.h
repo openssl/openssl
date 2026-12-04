@@ -199,6 +199,8 @@ struct evp_signature_ctx_st {
     void *algctx;
 };
 
+EVP_SIGNATURE_CTX *evp_signature_ctx_dup(const EVP_SIGNATURE_CTX *sigctx);
+
 struct evp_signature_st {
     int name_id;
     int no_store;
