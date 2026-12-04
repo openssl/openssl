@@ -629,6 +629,16 @@ unsigned long ossl_dtls_conn_shared_error(const SSL_CONNECTION *s)
 }
 
 /*
+ * The reason of a retained system error is the errno value of the failure, and
+ * the caller's errno was changed by other calls since then.
+ */
+void ossl_dtls_restore_shared_errno(unsigned long error)
+{
+    if (ERR_GET_LIB(error) == ERR_LIB_SYS)
+        set_sys_error(ERR_GET_REASON(error));
+}
+
+/*
  * If the listener has retained a fatal receive error, make it fatal for this
  * connection too: raise the shared diagnostic and enter the error state.
  * Returns the retained error, or 0 if the transport has not failed.
@@ -641,6 +651,7 @@ unsigned long ossl_dtls_conn_apply_shared_failure(SSL_CONNECTION *s)
         ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
         ossl_statem_send_fatal(s, SSL_AD_NO_ALERT);
         s->rwstate = SSL_NOTHING;
+        ossl_dtls_restore_shared_errno(error);
     }
 
     return error;
@@ -2762,6 +2773,7 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
         ossl_dtls_listener_set_fatal(dl);
         if (ERR_peek_last_error() != error)
             ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
         return -1;
     }
 
@@ -2829,10 +2841,12 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
     if (dl->fatal || error != 0) {
         dl->fatal = 1;
         ossl_crypto_mutex_unlock(dl->mutex);
-        if (error != 0)
+        if (error != 0) {
             ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
-        else
+            ossl_dtls_restore_shared_errno(error);
+        } else {
             ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        }
         return NULL;
     }
 
@@ -3626,6 +3640,7 @@ err:
     if (error != 0) {
         if (ERR_peek_last_error() != error)
             ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
     } else {
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
     }

@@ -1177,6 +1177,7 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
     error = ossl_dgram_demux_get_error(s->d1->rx->demux);
     if (error != 0) {
         ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
         return -1;
     }
 
@@ -1215,6 +1216,7 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
         if (error != 0) {
             if (ERR_peek_last_error() != error)
                 ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+            ossl_dtls_restore_shared_errno(error);
             return -1;
         }
 
