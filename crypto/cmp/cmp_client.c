@@ -209,11 +209,14 @@ static int send_receive_check(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req,
      * is fine here. When not yet polling, delayed delivery may be initiated
      * by the server returning an error message with 'waiting' status (or a
      * response message of expected type ip/cp/kup with 'waiting' status).
+     * To prevent nested polling, this is not accepted as response to an error
+     * message sent while polling, as indicated by ctx->first_senderNonce.
      */
     if (bt == expected_type
         || (expected_type == OSSL_CMP_PKIBODY_POLLREP
                 ? bt != OSSL_CMP_PKIBODY_ERROR
-                : ossl_cmp_is_error_with_waiting(*rep)))
+                : ctx->first_senderNonce == NULL
+                    && ossl_cmp_is_error_with_waiting(*rep)))
         return 1;
 
     /* received message type is not one of the expected ones (e.g., error) */

@@ -632,6 +632,54 @@ static int test_try_certreq_poll_abort(void)
     return result;
 }
 
+static int num_reqs;
+
+/*
+ * Answer an error message sent by the client with an error message having
+ * 'waiting' status, as if the server wanted to start polling (again).
+ */
+static OSSL_CMP_MSG *transfer_error_waiting(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req)
+{
+    OSSL_CMP_SRV_CTX *srv_ctx = OSSL_CMP_CTX_get_transfer_cb_arg(ctx);
+    OSSL_CMP_CTX *srv_cmp_ctx = OSSL_CMP_SRV_CTX_get0_cmp_ctx(srv_ctx);
+    OSSL_CMP_PKISI *si;
+    OSSL_CMP_MSG *rsp;
+
+    num_reqs++;
+    if (OSSL_CMP_MSG_get_bodytype(req) != OSSL_CMP_PKIBODY_ERROR)
+        return ossl_cmp_mock_server_perform(ctx, req);
+
+    if (!ossl_cmp_ctx_set1_recipNonce(srv_cmp_ctx, req->header->senderNonce)
+        || (si = OSSL_CMP_STATUSINFO_new(OSSL_CMP_PKISTATUS_waiting, 0, NULL)) == NULL)
+        return NULL;
+    rsp = ossl_cmp_error_new(srv_cmp_ctx, si, 0, NULL, 0);
+    OSSL_CMP_PKISI_free(si);
+    return rsp;
+}
+
+/* server must not be able to start (nested) polling when client aborts it */
+static int execute_try_certreq_poll_abort_waiting_test(CMP_SES_TEST_FIXTURE *fixture)
+{
+    OSSL_CMP_CTX *ctx = fixture->cmp_ctx;
+    int check_after;
+
+    num_reqs = 0;
+    ossl_cmp_mock_srv_set_pollCount(fixture->srv_ctx, 3);
+    ossl_cmp_mock_srv_set_checkAfterTime(fixture->srv_ctx, 0);
+    return TEST_true(OSSL_CMP_CTX_set_transfer_cb(ctx, transfer_error_waiting))
+        && TEST_int_eq(-1, OSSL_CMP_try_certreq(ctx, OSSL_CMP_PKIBODY_CR, NULL, &check_after))
+        && TEST_int_eq(0, OSSL_CMP_try_certreq(ctx, -1 /* abort, sending error */, NULL, NULL))
+        && TEST_int_eq(num_reqs, 3) /* cr, pollReq, error; in particular no further pollReq */
+        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CMP_R_UNEXPECTED_PKISTATUS);
+}
+
+static int test_try_certreq_poll_abort_waiting(void)
+{
+    SETUP_TEST_FIXTURE(CMP_SES_TEST_FIXTURE, set_up);
+    EXECUTE_TEST(execute_try_certreq_poll_abort_waiting_test, tear_down);
+    return result;
+}
+
 static int test_exec_GENM_ses_poll_ok(void)
 {
     return test_exec_REQ_ses_poll(OSSL_CMP_PKIBODY_GENM, checkAfter, 2, 0,
@@ -786,6 +834,7 @@ int setup_tests(void)
     ADD_TEST(test_exec_P10CR_ses_reject);
     ADD_TEST(test_try_certreq_poll);
     ADD_TEST(test_try_certreq_poll_abort);
+    ADD_TEST(test_try_certreq_poll_abort_waiting);
     ADD_TEST(test_exec_GENM_ses_ok);
     ADD_TEST(test_exec_GENM_ses_transfer_error);
     ADD_TEST(test_exec_GENM_ses_total_timeout);
