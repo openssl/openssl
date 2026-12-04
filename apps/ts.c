@@ -440,6 +440,8 @@ static int query_command(const char *data, const char *digest, const EVP_MD *md,
         if (!i2d_TS_REQ_bio(out_bio, query))
             goto end;
     }
+    if (BIO_flush(out_bio) <= 0)
+        goto end;
 
     ret = 1;
 
@@ -657,6 +659,8 @@ static int reply_command(CONF *conf, const char *section,
                 goto end;
         }
     }
+    if (BIO_flush(out_bio) <= 0)
+        goto end;
 
     ret = 1;
 
