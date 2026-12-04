@@ -78,8 +78,24 @@ typedef struct {
     unsigned int alt_version;
     /* PKCS#1 v1.5 decryption mode */
     unsigned int implicit_rejection;
+    /* Reusable scratch buffer */
+    unsigned char *tbuf;
+    size_t tbuf_len;
     OSSL_FIPS_IND_DECLARE
 } PROV_RSA_CTX;
+
+static unsigned char *rsa_get_tbuf(PROV_RSA_CTX *prsactx, size_t size)
+{
+    if (prsactx->tbuf_len < size) {
+        unsigned char *tmp = OPENSSL_realloc(prsactx->tbuf, size);
+
+        if (tmp == NULL)
+            return NULL;
+        prsactx->tbuf = tmp;
+        prsactx->tbuf_len = size;
+    }
+    return prsactx->tbuf;
+}
 
 static void *rsa_newctx(void *provctx)
 {
@@ -198,12 +214,11 @@ static int rsa_encrypt(void *vprsactx, unsigned char *out, size_t *outlen,
         int rsasize = RSA_size(prsactx->rsa);
         unsigned char *tbuf;
 
-        if ((tbuf = OPENSSL_malloc(rsasize)) == NULL)
+        if ((tbuf = rsa_get_tbuf(prsactx, rsasize)) == NULL)
             return 0;
         if (prsactx->oaep_md == NULL) {
             prsactx->oaep_md = EVP_MD_fetch(prsactx->libctx, "SHA-1", NULL);
             if (prsactx->oaep_md == NULL) {
-                OPENSSL_free(tbuf);
                 ERR_raise(ERR_LIB_PROV, ERR_R_INTERNAL_ERROR);
                 return 0;
             }
@@ -216,12 +231,12 @@ static int rsa_encrypt(void *vprsactx, unsigned char *out, size_t *outlen,
             prsactx->mgf1_md);
 
         if (!ret) {
-            OPENSSL_free(tbuf);
+            OPENSSL_cleanse(tbuf, rsasize);
             return 0;
         }
         ret = RSA_public_encrypt(rsasize, tbuf, out, prsactx->rsa,
             RSA_NO_PADDING);
-        OPENSSL_free(tbuf);
+        OPENSSL_cleanse(tbuf, rsasize);
     } else {
         ret = RSA_public_encrypt((int)inlen, in, out, prsactx->rsa,
             prsactx->pad_mode);
@@ -273,7 +288,7 @@ static int rsa_decrypt(void *vprsactx, unsigned char *out, size_t *outlen,
         || prsactx->pad_mode == RSA_PKCS1_WITH_TLS_PADDING) {
         unsigned char *tbuf;
 
-        if ((tbuf = OPENSSL_malloc(len)) == NULL)
+        if ((tbuf = rsa_get_tbuf(prsactx, len)) == NULL)
             return 0;
         ret = RSA_private_decrypt((int)inlen, in, tbuf, prsactx->rsa,
             RSA_NO_PADDING);
@@ -282,7 +297,7 @@ static int rsa_decrypt(void *vprsactx, unsigned char *out, size_t *outlen,
          * error occurred (non-constant time)
          */
         if (ret != (int)len) {
-            OPENSSL_free(tbuf);
+            OPENSSL_cleanse(tbuf, len);
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_DECRYPT);
             return 0;
         }
@@ -290,7 +305,7 @@ static int rsa_decrypt(void *vprsactx, unsigned char *out, size_t *outlen,
             if (prsactx->oaep_md == NULL) {
                 prsactx->oaep_md = EVP_MD_fetch(prsactx->libctx, "SHA-1", NULL);
                 if (prsactx->oaep_md == NULL) {
-                    OPENSSL_free(tbuf);
+                    OPENSSL_cleanse(tbuf, len);
                     ERR_raise(ERR_LIB_PROV, ERR_R_INTERNAL_ERROR);
                     return 0;
                 }
@@ -305,14 +320,14 @@ static int rsa_decrypt(void *vprsactx, unsigned char *out, size_t *outlen,
             /* RSA_PKCS1_WITH_TLS_PADDING */
             if (prsactx->client_version <= 0) {
                 ERR_raise(ERR_LIB_PROV, PROV_R_BAD_TLS_CLIENT_VERSION);
-                OPENSSL_free(tbuf);
+                OPENSSL_cleanse(tbuf, len);
                 return 0;
             }
             ret = ossl_rsa_padding_check_PKCS1_type_2_TLS(
                 prsactx->libctx, out, outsize, tbuf, len,
                 prsactx->client_version, prsactx->alt_version);
         }
-        OPENSSL_free(tbuf);
+        OPENSSL_cleanse(tbuf, len);
     } else {
         if ((prsactx->implicit_rejection == 0) && (prsactx->pad_mode == RSA_PKCS1_PADDING))
             pad_mode = RSA_PKCS1_NO_IMPLICIT_REJECT_PADDING;
@@ -334,6 +349,7 @@ static void rsa_freectx(void *vprsactx)
     EVP_MD_free(prsactx->oaep_md);
     EVP_MD_free(prsactx->mgf1_md);
     OPENSSL_free(prsactx->oaep_label);
+    OPENSSL_clear_free(prsactx->tbuf, prsactx->tbuf_len);
 
     OPENSSL_free(prsactx);
 }
@@ -351,6 +367,8 @@ static void *rsa_dupctx(void *vprsactx)
         return NULL;
 
     *dstctx = *srcctx;
+    dstctx->tbuf = NULL;
+    dstctx->tbuf_len = 0;
     if (dstctx->rsa != NULL && !RSA_up_ref(dstctx->rsa)) {
         OPENSSL_free(dstctx);
         return NULL;
