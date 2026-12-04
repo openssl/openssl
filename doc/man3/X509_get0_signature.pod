@@ -6,6 +6,7 @@ X509_get0_signature, X509_REQ_set0_signature, X509_REQ_set1_signature_algo,
 X509_get_signature_nid, X509_get0_tbs_sigalg, X509_REQ_get0_signature,
 X509_REQ_get_signature_nid, X509_CRL_get0_signature, X509_CRL_get_signature_nid,
 X509_CRL_get0_tbs_sigalg, X509_get_signature_info,
+X509_get_signature_info_ex,
 X509_SIG_INFO_get, X509_SIG_INFO_set,
 X509_ACERT_get0_signature, X509_ACERT_get0_info_sigalg,
 X509_ACERT_get_signature_nid - signature information
@@ -37,6 +38,9 @@ X509_ACERT_get_signature_nid - signature information
 
  int X509_get_signature_info(const X509 *x, int *mdnid, int *pknid, int *secbits,
                              uint32_t *flags);
+ int X509_get_signature_info_ex(const X509 *x, OSSL_LIB_CTX *libctx,
+                                const char *propq, EVP_SIGNATURE **sig,
+                                char ***keytypes, OSSL_PARAM **params);
 
  int X509_SIG_INFO_get(const X509_SIG_INFO *siginf, int *mdnid, int *pknid,
                       int *secbits, uint32_t *flags);
@@ -74,6 +78,34 @@ the public key algorithm to B<*pknid>, the effective security bits to
 B<*secbits> and flag details to B<*flags>. Any of the parameters can
 be set to B<NULL> if the information is not required.
 
+X509_get_signature_info_ex() retrieves information about the signature
+algorithm of certificate B<x>, expressed through a fetched B<EVP_SIGNATURE>.
+B<libctx> and B<propq> are used for the fetch (B<NULL> for the defaults).
+The remaining parameters may each be B<NULL>, indicating no interest:
+
+=over 4
+
+=item *
+
+B<*sig> is set to the fetched signature algorithm, owned by the caller;
+free with EVP_SIGNATURE_free().
+
+=item *
+
+B<*keytypes> is set to a duplicated B<NULL>-terminated array of the key
+types the signature implementation accepts, allocated as one memory block;
+free with a single OPENSSL_free().  It is set to B<NULL> when the
+implementation doesn't say.
+
+=item *
+
+B<*params> is set to a duplicated set of signature parameters,
+interpreted from the signature AlgorithmIdentifier of B<x> through a
+params-only signature context (see L<EVP_SIGNATURE_CTX_new(3)>); free
+with OSSL_PARAM_free().
+
+=back
+
 X509_SIG_INFO_get() and X509_SIG_INFO_set() get and set information
 about a signature in an B<X509_SIG_INFO> structure. They are only
 used by implementations of algorithms which need to set custom
@@ -108,6 +140,9 @@ X509_CRL_get0_signature() do not return values.
 X509_get_signature_info() returns 1 if the signature information
 returned is valid or 0 if the information is not available (e.g.
 unknown algorithms or malformed parameters).
+
+X509_get_signature_info_ex() returns 1 on success, or 0 if the signature
+algorithm is unknown or a requested output could not be produced.
 
 X509_REQ_set1_signature_algo() returns 0 on success; or 1 on an
 error (e.g. null ALGO pointer). X509_REQ_set0_signature does
@@ -150,6 +185,8 @@ The X509_ACERT_get0_signature(), X509_ACERT_get0_info_sigalg() and
 X509_ACERT_get_signature_nid() functions were added in OpenSSL 3.4.
 
 The X509_CRL_get0_tbs_sigalg() function was added in OpenSSL 3.6.
+
+The X509_get_signature_info_ex() function was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <openssl/crypto.h>
+#include <openssl/core_names.h>
 #include <openssl/bio.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -1077,6 +1078,41 @@ err:
     return ret;
 }
 
+static int test_x509_get_signature_info_ex(void)
+{
+    X509 *x = load_cert_from_file(ee_cert);
+    EVP_SIGNATURE *sig = NULL;
+    char **keytypes = NULL;
+    OSSL_PARAM *params = NULL, *p;
+    int ret = 0;
+
+    /* ee-cert.pem is signed with sha256WithRSAEncryption */
+    if (!TEST_ptr(x)
+        || !TEST_false(X509_get_signature_info_ex(NULL, NULL, NULL, NULL,
+            NULL, NULL))
+        || !TEST_true(X509_get_signature_info_ex(x, NULL, NULL, NULL, NULL,
+            NULL))
+        || !TEST_true(X509_get_signature_info_ex(x, NULL, NULL, &sig,
+            &keytypes, &params))
+        || !TEST_ptr(sig)
+        || !TEST_true(EVP_SIGNATURE_is_a(sig, "RSA-SHA2-256"))
+        || !TEST_ptr(keytypes)
+        || !TEST_str_eq(keytypes[0], "RSA")
+        || !TEST_ptr_null(keytypes[1])
+        || !TEST_ptr(params)
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_PAD_MODE))
+        || !TEST_str_eq(p->data, OSSL_PKEY_RSA_PAD_MODE_PKCSV15))
+        goto end;
+    ret = 1;
+end:
+    OSSL_PARAM_free(params);
+    OPENSSL_free(keytypes);
+    EVP_SIGNATURE_free(sig);
+    X509_free(x);
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("certs-dir\n")
 
 int setup_tests(void)
@@ -1115,6 +1151,7 @@ int setup_tests(void)
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
     ADD_ALL_TESTS(test_pathlen_chain, OSSL_NELEM(pathlen_chains));
+    ADD_TEST(test_x509_get_signature_info_ex);
     return 1;
 err:
     cleanup_tests();
