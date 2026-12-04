@@ -686,9 +686,9 @@ size_t ossl_ech_calc_padding(SSL_CONNECTION *s, OSSL_ECHSTORE_ENTRY *ee,
 int ossl_ech_aad_and_encrypt(SSL_CONNECTION *s, WPACKET *pkt)
 {
     int rv = 0;
-    size_t cipherlen = 0, aad_len = 0, mypub_len = 0, clear_len = 0;
+    size_t cipherlen = 0, aad_len = 0, clear_len = 0;
     size_t encoded_inner_len = 0;
-    unsigned char *clear = NULL, *aad = NULL, *mypub = NULL;
+    unsigned char *clear = NULL, *aad = NULL;
     unsigned char *encoded_inner = NULL, *cipher_loc = NULL;
 
     if (s == NULL)
@@ -745,7 +745,6 @@ int ossl_ech_aad_and_encrypt(SSL_CONNECTION *s, WPACKET *pkt)
     }
 #ifdef OSSL_ECH_SUPERVERBOSE
     ossl_ech_pbuf("EAAE: cipher", cipher_loc, cipherlen);
-    ossl_ech_pbuf("EAAE: hpke mypub", mypub, mypub_len);
     /* re-use aad_len for tracing */
     WPACKET_get_total_written(pkt, &aad_len);
     ossl_ech_pbuf("EAAE pkt aftr", WPACKET_get_curr(pkt) - aad_len, aad_len);

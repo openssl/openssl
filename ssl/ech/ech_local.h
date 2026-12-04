@@ -25,15 +25,11 @@
 #include <internal/statem.h>
 
 /*
- * Define this to get loads more lines of tracing which is
- * very useful for interop.
- * This needs tracing enabled at build time, e.g.:
- *          $ ./config enable-ssl-trace enable-trace
- * This added tracing will finally (mostly) disappear once the ECH RFC
- * has issued, but is very useful for interop testing so some of it might
- * be retained.
+ * Define OSSL_ECH_SUPERVERBOSE at build time for additional interop tracing:
+ *     $ ./config enable-ssl-trace enable-trace -DOSSL_ECH_SUPERVERBOSE
+ * This exposes decrypted ClientHello contents, including the private server
+ * name, and must remain disabled by default.
  */
-#define OSSL_ECH_SUPERVERBOSE
 
 /* values for s->ext.ech.grease */
 #define OSSL_ECH_GREASE_UNKNOWN -1 /* when we're not yet sure */

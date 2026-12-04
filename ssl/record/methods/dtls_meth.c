@@ -236,8 +236,7 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
     ERR_clear_last_mark();
     OSSL_TRACE_BEGIN(TLS)
     {
-        BIO_printf(trc_out, "dec %zd\n", rr->length);
-        BIO_dump_indent(trc_out, rr->data, (int)rr->length, 4);
+        BIO_printf(trc_out, "dec %zu\n", rr->length);
     }
     OSSL_TRACE_END(TLS);
 

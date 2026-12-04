@@ -2764,7 +2764,7 @@ EXT_RETURN tls_construct_ctos_ech(SSL_CONNECTION *s, WPACKET *pkt,
     OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
     unsigned char config_id_to_use = 0x00, info[OSSL_ECH_MAX_INFO_LEN];
     unsigned char *encoded = NULL, *mypub = NULL;
-    size_t cipherlen = 0, aad_len = 0, lenclen = 0, mypub_len = 0;
+    size_t cipherlen = 0, lenclen = 0, mypub_len = 0;
     size_t info_len = OSSL_ECH_MAX_INFO_LEN, clear_len = 0, encoded_len = 0;
     /* whether or not we've been asked to GREASE, one way or another */
     int grease_opt_set = (s->ext.ech.attempted != 1
@@ -2932,9 +2932,13 @@ EXT_RETURN tls_construct_ctos_ech(SSL_CONNECTION *s, WPACKET *pkt,
         }
     }
 #ifdef OSSL_ECH_SUPERVERBOSE
-    ossl_ech_pbuf("EAAE: mypub", mypub, mypub_len);
-    WPACKET_get_total_written(pkt, &aad_len); /* use aad_len for tracing */
-    ossl_ech_pbuf("EAAE pkt b4", WPACKET_get_curr(pkt) - aad_len, aad_len);
+    {
+        size_t aad_len = 0;
+
+        ossl_ech_pbuf("EAAE: mypub", mypub, mypub_len);
+        WPACKET_get_total_written(pkt, &aad_len);
+        ossl_ech_pbuf("EAAE pkt b4", WPACKET_get_curr(pkt) - aad_len, aad_len);
+    }
 #endif
     cipherlen = OSSL_HPKE_get_ciphertext_size(hpke_suite, clear_len);
     if (cipherlen <= clear_len || cipherlen > OSSL_ECH_MAX_PAYLOAD_LEN) {

@@ -2077,13 +2077,7 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
 #endif
             s->ext.ech.success = 0;
         } else { /* match, ECH worked */
-            OSSL_TRACE_BEGIN(TLS)
-            {
-                BIO_printf(trc_out, "ECH accept check ok\n");
-                BIO_printf(trc_out, "ECH set session hostname to %s\n",
-                    s->ext.hostname ? s->ext.hostname : "NULL");
-            }
-            OSSL_TRACE_END(TLS);
+            OSSL_TRACE(TLS, "ECH accept check ok\n");
             s->ext.ech.success = 1;
         }
         if (!hrr && s->ext.ech.success == 1) {
