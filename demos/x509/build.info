@@ -1,0 +1,5 @@
+PROGRAMS{noinst} = x509_sig_params
+
+INCLUDE[x509_sig_params]=../../include
+SOURCE[x509_sig_params]=x509_sig_params.c
+DEPEND[x509_sig_params]=../../libcrypto
