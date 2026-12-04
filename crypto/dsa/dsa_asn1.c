@@ -34,6 +34,10 @@ static int dsa_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         DSA_free((DSA *)*pval);
         *pval = NULL;
         return 2;
+    } else if (operation == ASN1_OP_D2I_POST) {
+        DSA *dsa = (DSA *)*pval;
+
+        return ossl_dsa_secret_check_priv(dsa->priv_key, dsa->params.q);
     }
     return 1;
 }
