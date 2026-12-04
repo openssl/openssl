@@ -1375,6 +1375,7 @@ static void deferred_test_error(int category)
 
     switch (category) {
     case SELF_TEST_KAT_CIPHER:
+    case SELF_TEST_KAT_STITCHED_CIPHER:
         category_name = OSSL_SELF_TEST_TYPE_KAT_CIPHER;
         break;
     case SELF_TEST_KAT_ASYM_CIPHER:
