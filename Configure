@@ -2053,6 +2053,9 @@ if ($builder eq "unified") {
     # exist, or if they are generated, that the generator exists.
     my %check_exist = ();
     my %check_generate = ();
+    # Generators present in the source tree, those require a different path
+    # resolution to properly key includes/depends/defines entries for them.
+    my %generators = ();
 
     my %ordinals = ();
     while (@build_dirs) {
@@ -2503,6 +2506,8 @@ EOF
             # If the generator is itself generated, it's in the build tree
             if ($generate{$gen} || ! -f $generator[0]) {
                 $generator[0] = cleanfile($buildd, $gen, $blddir);
+            } else {
+                $generators{$generator[0]} = 1;
             }
             $check_generate{$ddest}->{$generator[0]}++;
 
@@ -2526,9 +2531,9 @@ EOF
             } else {
                 $ddest = cleanfile($sourced, $dest, $blddir, 1);
 
-                # If the destination doesn't exist in source, it can only be
-                # a generated file in the build tree.
-                if ($ddest eq $src_configdata || ! -f $ddest) {
+                # If the destination is not an in-source-tree generator,
+                # it is a generated file in the build tree.
+                if ($ddest eq $src_configdata || ! exists $generators{$ddest}) {
                     $ddest = cleanfile($buildd, $dest, $blddir);
                 }
             }
@@ -2588,9 +2593,9 @@ EOF
             my $dest = $_;
             my $ddest = cleanfile($sourced, $_, $blddir, 1);
 
-            # If the destination doesn't exist in source, it can only be
-            # a generated file in the build tree.
-            if ($ddest eq $src_configdata || ! -f $ddest) {
+            # If the destination is not an in-source-tree generator,
+            # it is a generated file in the build tree.
+            if ($ddest eq $src_configdata || ! exists $generators{$ddest}) {
                 $ddest = cleanfile($buildd, $_, $blddir);
             }
             foreach (@{$includes{$dest}}) {
@@ -2609,9 +2614,9 @@ EOF
             if ($dest ne "") {
                 $ddest = cleanfile($sourced, $dest, $blddir, 1);
 
-                # If the destination doesn't exist in source, it can only
-                # be a generated file in the build tree.
-                if (! -f $ddest) {
+                # If the destination is not an in-source-tree generator,
+                # it is a generated file in the build tree.
+                if (! exists $generators{$ddest}) {
                     $ddest = cleanfile($buildd, $dest, $blddir);
                 }
             }
