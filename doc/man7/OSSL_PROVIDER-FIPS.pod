@@ -483,6 +483,12 @@ Key generation tests used with the "Pairwise_Consistency_Test" type.
 
 =item "TDES" (B<OSSL_SELF_TEST_DESC_CIPHER_TDES>)
 
+=item "AES_CBC_HMAC_SHA" (B<OSSL_SELF_TEST_DESC_CIPHER_AES_CBC_HMAC_SHA>)
+
+=item "AES_CBC_HMAC_SHA_Multiblock" (B<OSSL_SELF_TEST_DESC_CIPHER_AES_CBC_HMAC_SHA_MB>)
+
+=item "AES_CBC_HMAC_SHA_ETM" (B<OSSL_SELF_TEST_DESC_CIPHER_AES_CBC_HMAC_SHA_ETM>)
+
 Symmetric cipher tests used with the "KAT_Cipher" type.
 
 =item "SHA1" (B<OSSL_SELF_TEST_DESC_MD_SHA1>)
