@@ -94,12 +94,19 @@ char *OPENSSL_uni2asc(const unsigned char *uni, int unilen)
 unsigned char *OPENSSL_utf82uni(const char *asc, int asclen,
     unsigned char **uni, int *unilen)
 {
-    int ulen, i, j;
+    int ulen, i, j, err = 0;
     unsigned char *unitmp, *ret;
     uint32_t utf32chr = 0;
 
-    if (asclen == -1)
-        asclen = (int)strlen(asc);
+    if (asclen == -1) {
+        size_t len = strlen(asc);
+
+        if (len > INT_MAX)
+            return NULL;
+        asclen = (int)len;
+    }
+    if (asclen < 0)
+        return NULL;
 
     for (ulen = 0, i = 0; i < asclen; i += j) {
         j = ossl_utf8_getc_internal((const unsigned char *)asc + i, asclen - i,
@@ -128,12 +135,16 @@ unsigned char *OPENSSL_utf82uni(const char *asc, int asclen,
             return NULL;
 
         if (utf32chr >= 0x10000) /* pair of UTF-16 characters */
-            ulen += 2 * 2;
+            ulen = safe_add_int(ulen, 2 * 2, &err);
         else /* or just one */
-            ulen += 2;
+            ulen = safe_add_int(ulen, 2, &err);
+        if (err)
+            return NULL;
     }
 
-    ulen += 2; /* for trailing UTF16 zero */
+    ulen = safe_add_int(ulen, 2, &err); /* for trailing UTF16 zero */
+    if (err)
+        return NULL;
 
     if ((ret = OPENSSL_malloc(ulen)) == NULL)
         return NULL;
