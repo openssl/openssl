@@ -23,7 +23,8 @@ has told us the following:
  - on Linux distributions based on Debian, the package `perl` will
    install the core Perl modules as well, so you will be fine.
  - on Linux distributions based on RPMs, you will need to install
-   `perl-core` rather than just `perl`.
+   `perl-core` rather than just `perl`, except on openSUSE, where the
+   `perl` package already includes the core Perl modules.
 
 You MUST have at least Perl version 5.26.0 installed.  This minimum
 requirement aligns with the oldest Perl versions shipped as the system
@@ -95,6 +96,16 @@ descriptions below, `Text::Template` will serve as an example.
    Perl modules in Debian based distributions use package names like
    the name of the module in question, with "lib" prepended and
    "-perl" appended.
+
+   On openSUSE, it would go like this:
+
+       $ zypper search text-template
+       ...
+       perl-Text-Template - Expand template text with embedded Perl
+       $ sudo zypper install perl-Text-Template
+
+   Perl modules in openSUSE use package names like `perl-` followed by
+   the module name with `::` replaced by `-`.
 
 2. Install using CPAN.  This is very easy, but usually requires root
    access:

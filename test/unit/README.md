@@ -44,6 +44,7 @@ on the system:
 
 ```console
 $ sudo apt-get install libcmocka-dev          # Debian/Ubuntu
+$ sudo zypper install libcmocka-devel         # openSUSE
 $ ./config enable-unit-tests
 $ make
 ```
