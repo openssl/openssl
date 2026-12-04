@@ -919,6 +919,25 @@ static int rsa_sign(void *vprsactx, unsigned char *sig, size_t *siglen,
     return rsa_sign_directly(prsactx, sig, siglen, sigsize, tbs, tbslen);
 }
 
+#ifdef FIPS_MODULE
+/* Legacy RSA verification modulus sizes (FIPS 140-3 IG C.F) */
+static int rsa_verify_key_size_allowed(PROV_RSA_CTX *ctx, const char *desc)
+{
+    int sz = RSA_bits(ctx->rsa);
+
+    /* Below 2048 bits, only 1024 and the X9.31 sizes are allowed */
+    if (sz == 1024 || sz >= 2048 || ctx->pad_mode == RSA_X931_PADDING)
+        return 1;
+    if (!OSSL_FIPS_IND_ON_UNAPPROVED(ctx, OSSL_FIPS_IND_SETTABLE0,
+            ctx->libctx, desc, "Key size",
+            FIPS_CONFIG_SECURITY_CHECKS)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 static int rsa_verify_recover_init(void *vprsactx, void *vrsa,
     const OSSL_PARAM params[])
 {
@@ -952,6 +971,11 @@ static int rsa_verify_recover(void *vprsactx,
         *routlen = RSA_size(prsactx->rsa);
         return 1;
     }
+
+#ifdef FIPS_MODULE
+    if (!rsa_verify_key_size_allowed(prsactx, "RSA Verify Recover"))
+        return 0;
+#endif
 
     if (prsactx->md != NULL) {
         switch (prsactx->pad_mode) {
@@ -1064,6 +1088,10 @@ static int rsa_verify_directly(PROV_RSA_CTX *prsactx,
 
     if (!ossl_prov_is_running())
         return 0;
+#ifdef FIPS_MODULE
+    if (!rsa_verify_key_size_allowed(prsactx, "RSA Verify"))
+        return 0;
+#endif
     if (prsactx->md != NULL) {
         switch (prsactx->pad_mode) {
         case RSA_PKCS1_PADDING:
