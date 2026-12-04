@@ -2216,6 +2216,479 @@ err:
     return testresult;
 }
 
+/*
+ * The key, the nonce, the AAD and the plaintext of NIST SP 800-38C, Appendix
+ * C, Example 2, with the key and the nonce extended for the ciphers and the
+ * nonce lengths that need more bytes. The ciphertext and the tag of that
+ * example are the ones of AES-128-CCM with a nonce of 8 and a tag of 6 bytes.
+ */
+static const unsigned char aead_pak_key[EVP_MAX_KEY_LENGTH] = {
+    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+    0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+    0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+    0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67,
+    0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
+    0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
+    0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f
+};
+static const unsigned char aead_pak_iv[EVP_MAX_IV_LENGTH] = {
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+};
+static const unsigned char aead_pak_aad[16] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+};
+static const unsigned char aead_pak_pt[16] = {
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+    0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f
+};
+static const unsigned char aead_pak_aes_ccm_ct[16] = {
+    0xd2, 0xa1, 0xf0, 0xe0, 0x51, 0xea, 0x5f, 0x62,
+    0x08, 0x1a, 0x77, 0x92, 0x07, 0x3d, 0x59, 0x3d
+};
+static const unsigned char aead_pak_aes_ccm_tag[6] = {
+    0x1f, 0xc6, 0x4f, 0xbf, 0xac, 0xcd
+};
+
+/* A nonce and a tag length to set */
+typedef struct {
+    int ivlen;
+    int taglen;
+} AEAD_PAK_LENS;
+
+/* The ciphers that take a tag length before the tag is retrieved or set */
+static int aead_pak_has_taglen(const AEAD_DATA *info)
+{
+    return info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_OCB_MODE
+        || EVP_CIPHER_is_a(info->ciph, "ChaCha20-Poly1305");
+}
+
+/*
+ * Two sets of lengths other than the default ones. A length that a cipher
+ * does not let the caller choose is the default one in both sets.
+ */
+static void aead_pak_lens(const AEAD_DATA *info, AEAD_PAK_LENS lens[2])
+{
+    lens[0].ivlen = lens[1].ivlen = info->ivlen;
+    lens[0].taglen = lens[1].taglen = info->taglen;
+
+    switch (info->mode) {
+    case EVP_CIPH_GCM_MODE:
+        /* The tag length is the length of the tag retrieved or set */
+        lens[0].ivlen = 16;
+        lens[0].taglen = 12;
+        lens[1].ivlen = 8;
+        lens[1].taglen = 8;
+        break;
+    case EVP_CIPH_CCM_MODE:
+        lens[0].ivlen = 8;
+        lens[0].taglen = 6;
+        lens[1].ivlen = 13;
+        lens[1].taglen = 16;
+        break;
+    case EVP_CIPH_OCB_MODE:
+        lens[0].ivlen = 15;
+        lens[0].taglen = 8;
+        lens[1].ivlen = 7;
+        lens[1].taglen = 12;
+        break;
+    default:
+        if (aead_pak_has_taglen(info)) {
+            lens[0].taglen = 8;
+            lens[1].taglen = 12;
+        }
+        break;
+    }
+}
+
+/* Set the nonce length and, for the ciphers that have one, the tag length */
+static int aead_pak_set_lens(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const AEAD_PAK_LENS *lens)
+{
+    if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                         lens->ivlen, NULL),
+            0))
+        return 0;
+    if (aead_pak_has_taglen(info)
+        && !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                            lens->taglen, NULL),
+            0))
+        return 0;
+    return 1;
+}
+
+/* Set the nonce, no cipher is given one if it does not use any */
+static int aead_pak_set_iv(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const unsigned char *iv)
+{
+    return TEST_true(EVP_CipherInit_ex2(ctx, NULL, NULL,
+        info->ivlen > 0 ? iv : NULL, -1, NULL));
+}
+
+/*
+ * Pass one message through a context that has its key and nonce set. Only
+ * CCM has the message length passed separately, and it can only be given the
+ * AAD if that is done.
+ */
+static int aead_pak_message(EVP_CIPHER_CTX *ctx, int pass_len, int pass_aad,
+    const unsigned char *in, unsigned char *out)
+{
+    int len = sizeof(aead_pak_pt), outl = 0, tmpl = 0;
+
+    if (pass_len && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, NULL, len)))
+        return 0;
+    if (pass_aad
+        && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad))))
+        return 0;
+    return TEST_true(EVP_CipherUpdate(ctx, out, &outl, in, len))
+        && TEST_true(EVP_CipherFinal_ex(ctx, out + outl, &tmpl))
+        && TEST_int_eq(outl + tmpl, len);
+}
+
+/* Encrypt with the nonce and the tag lengths set before the key */
+static int aead_pak_reference(const AEAD_DATA *info, const AEAD_PAK_LENS *lens,
+    int pass_aad, unsigned char *ct, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret;
+
+    ret = TEST_ptr(ctx)
+        && TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, NULL, NULL, NULL))
+        && aead_pak_set_lens(ctx, info, lens)
+        && TEST_true(EVP_EncryptInit_ex2(ctx, NULL, aead_pak_key,
+            info->ivlen > 0 ? aead_pak_iv : NULL, NULL))
+        && aead_pak_message(ctx, info->mode == EVP_CIPH_CCM_MODE, pass_aad,
+            aead_pak_pt, ct)
+        && TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                           lens->taglen, tag),
+            0);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+/*
+ * The nonce and the tag lengths can be set after the key. They have to be
+ * used for the messages that follow, without setting the key again, and the
+ * result has to be the one of a context that had them set before the key.
+ * A cipher with a fixed length is given that length. GCM has no tag length
+ * to set, it is the length of the tag that is retrieved or set.
+ */
+static int test_evp_aead_params_after_key(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    int pass_len = info->mode == EVP_CIPH_CCM_MODE;
+    AEAD_PAK_LENS lens[2];
+    unsigned char ref_ct[2][sizeof(aead_pak_pt)];
+    unsigned char ref_tag[2][EVPTEST_TAG_LEN_MAX];
+    unsigned char out[sizeof(aead_pak_pt)], tag[EVPTEST_TAG_LEN_MAX];
+    unsigned char iv[sizeof(aead_pak_iv)];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int i, testresult = 0;
+
+    aead_pak_lens(info, lens);
+    if (!TEST_int_le(info->keylen, (int)sizeof(aead_pak_key))
+        || !aead_pak_reference(info, &lens[0], 1, ref_ct[0], ref_tag[0])
+        || !aead_pak_reference(info, &lens[1], 1, ref_ct[1], ref_tag[1])) {
+        TEST_info("%s: lengths set before the key", info->name);
+        goto err;
+    }
+    if (EVP_CIPHER_is_a(info->ciph, "AES-128-CCM")
+        && (!TEST_mem_eq(ref_ct[0], sizeof(ref_ct[0]),
+                aead_pak_aes_ccm_ct, sizeof(aead_pak_aes_ccm_ct))
+            || !TEST_mem_eq(ref_tag[0], lens[0].taglen,
+                aead_pak_aes_ccm_tag, sizeof(aead_pak_aes_ccm_tag)))) {
+        TEST_info("%s: known answer", info->name);
+        goto err;
+    }
+
+    /* Both lengths are set after the key */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL))
+        || !aead_pak_set_lens(ctx, info, &lens[0])
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            lens[0].taglen, tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, lens[0].taglen, ref_tag[0], lens[0].taglen)) {
+        TEST_info("%s: encrypt, lengths set after the key", info->name);
+        goto err;
+    }
+
+    /* All the bytes of the nonce are used, not just the default number */
+    if (info->ivlen > 0) {
+        memcpy(iv, aead_pak_iv, sizeof(iv));
+        iv[lens[0].ivlen - 1] ^= 0x01;
+        if (!aead_pak_set_iv(ctx, info, iv)
+            || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+            || !TEST_mem_ne(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))) {
+            TEST_info("%s: encrypt, last byte of the nonce", info->name);
+            goto err;
+        }
+    }
+
+    /* Both lengths are changed for the next message, the key is kept */
+    if (!aead_pak_set_lens(ctx, info, &lens[1])
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            lens[1].taglen, tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[1], sizeof(ref_ct[1]))
+        || !TEST_mem_eq(tag, lens[1].taglen, ref_tag[1], lens[1].taglen)) {
+        TEST_info("%s: encrypt, lengths changed with the key kept",
+            info->name);
+        goto err;
+    }
+
+    /*
+     * Decryption, with the lengths set after the key, and then changed for
+     * the next message with the key kept.
+     */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL)))
+        goto err;
+    for (i = 0; i < 2; i++) {
+        if (!aead_pak_set_lens(ctx, info, &lens[i])
+            || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                lens[i].taglen, ref_tag[i]),
+                0)
+            || !aead_pak_message(ctx, pass_len, 1, ref_ct[i], out)
+            || !TEST_mem_eq(out, sizeof(out),
+                aead_pak_pt, sizeof(aead_pak_pt))) {
+            TEST_info("%s: decrypt, lengths %s", info->name,
+                i == 0 ? "set after the key" : "changed with the key kept");
+            goto err;
+        }
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * A nonce length that is changed after a message was started cannot be used
+ * for that message, only for the next one. The ciphers with a nonce of a
+ * fixed length have nothing to change.
+ */
+static int test_evp_aead_ivlen_in_message(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    int pass_len = info->mode == EVP_CIPH_CCM_MODE;
+    AEAD_PAK_LENS lens[2];
+    unsigned char ref_ct[sizeof(aead_pak_pt)], ref_tag[EVPTEST_TAG_LEN_MAX];
+    unsigned char out[sizeof(aead_pak_pt)], tag[EVPTEST_TAG_LEN_MAX];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int enc, outl = 0, testresult = 0;
+
+    aead_pak_lens(info, lens);
+    if (lens[0].ivlen == info->ivlen)
+        return 1;
+
+    /* Only the nonce length is changed, the tag length is the default one */
+    lens[0].taglen = info->taglen;
+    if (!aead_pak_reference(info, &lens[0], 1, ref_ct, ref_tag)
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())) {
+        TEST_info("%s: nonce length set before the key", info->name);
+        goto err;
+    }
+
+    for (enc = 1; enc >= 0; enc--) {
+        /* The message is started with a nonce of the default length */
+        if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+            || !TEST_true(EVP_CipherInit_ex2(ctx, info->ciph, aead_pak_key,
+                aead_pak_iv, enc, NULL))
+            || (pass_len
+                && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, NULL,
+                    sizeof(aead_pak_pt))))
+            || !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, aead_pak_aad,
+                sizeof(aead_pak_aad)))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                                lens[0].ivlen, NULL),
+                0)
+            || !TEST_false(EVP_CipherUpdate(ctx, out, &outl, aead_pak_pt,
+                sizeof(aead_pak_pt)))) {
+            TEST_info("%s: %s, nonce length changed in a message", info->name,
+                enc ? "encrypt" : "decrypt");
+            goto err;
+        }
+
+        /* The next message has a nonce of the new length */
+        if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+            || (!enc
+                && !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                    info->taglen, ref_tag),
+                    0))
+            || !aead_pak_message(ctx, pass_len, 1,
+                enc ? aead_pak_pt : ref_ct, out)
+            || !TEST_mem_eq(out, sizeof(out),
+                enc ? ref_ct : aead_pak_pt, sizeof(out))
+            || (enc
+                && (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx,
+                                     EVP_CTRL_AEAD_GET_TAG, info->taglen, tag),
+                        0)
+                    || !TEST_mem_eq(tag, info->taglen,
+                        ref_tag, info->taglen)))) {
+            TEST_info("%s: %s, message after the nonce length was changed",
+                info->name, enc ? "encrypt" : "decrypt");
+            goto err;
+        }
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * CCM is the only mode that is told the length of a message before the
+ * message itself. A nonce or a tag length that is changed after that cannot
+ * be used for the message, only for the next one.
+ */
+static int test_evp_ccm_params_after_len(int idx)
+{
+    static const AEAD_PAK_LENS lens_12_12 = { 12, 12 };
+    static const AEAD_PAK_LENS lens_12_16 = { 12, 16 };
+    static const AEAD_PAK_LENS lens_13_16 = { 13, 16 };
+    const AEAD_DATA *info = &aead_list[idx];
+    unsigned char ref_ct[3][sizeof(aead_pak_pt)], ref_tag[3][16];
+    unsigned char out[sizeof(aead_pak_pt)], tag[16];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int outl = 0, testresult = 0;
+
+    if (info->mode != EVP_CIPH_CCM_MODE)
+        return 1;
+
+    if (!aead_pak_reference(info, &lens_12_12, 0, ref_ct[0], ref_tag[0])
+        || !aead_pak_reference(info, &lens_12_16, 0, ref_ct[1], ref_tag[1])
+        || !aead_pak_reference(info, &lens_13_16, 1, ref_ct[2], ref_tag[2])) {
+        TEST_info("%s: lengths set before the key", info->name);
+        goto err;
+    }
+
+    /*
+     * The nonce length is changed after the length of a message was passed.
+     * That message cannot be continued, the next one uses the new nonce.
+     */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, aead_pak_key,
+            aead_pak_iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12,
+                            NULL),
+            0)
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt)))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 0, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, 12, ref_tag[0], 12)) {
+        TEST_info("%s: nonce length changed in a message", info->name);
+        goto err;
+    }
+
+    /* A message that fails on a wrong length does not affect the next one */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt) - 1))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 1, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, 12, ref_tag[0], 12)) {
+        TEST_info("%s: message of a wrong length", info->name);
+        goto err;
+    }
+
+    /*
+     * The tag length is changed after the length of a message was passed.
+     * That message cannot be continued, the next one uses the new tag length.
+     */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                            NULL),
+            0)
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt)))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 1, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[1], sizeof(ref_ct[1]))
+        || !TEST_mem_eq(tag, 16, ref_tag[1], 16)) {
+        TEST_info("%s: tag length changed in a message", info->name);
+        goto err;
+    }
+
+    /*
+     * Decryption with the tag value set after the AAD. Its length is not the
+     * default one, so it is set before the length of the message is passed.
+     */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL))
+        || !aead_pak_set_lens(ctx, info, &lens_13_16)
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                            ref_tag[2]),
+            0)
+        || !aead_pak_message(ctx, 0, 0, ref_ct[2], out)
+        || !TEST_mem_eq(out, sizeof(out), aead_pak_pt, sizeof(aead_pak_pt))) {
+        TEST_info("%s: tag value set after the AAD", info->name);
+        goto err;
+    }
+
+    /* A tag value of another length at that point makes the message fail */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 6,
+                            ref_tag[2]),
+            0))
+        goto err;
+    ERR_clear_error();
+    if (!TEST_false(EVP_DecryptUpdate(ctx, out, &outl, ref_ct[2],
+            sizeof(aead_pak_pt)))
+        || !TEST_err_r(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH)
+        || !TEST_false(EVP_DecryptFinal_ex(ctx, out, &outl))) {
+        TEST_info("%s: tag of another length set after the AAD", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2247,6 +2720,9 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+    ADD_ALL_TESTS(test_evp_aead_params_after_key, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_ivlen_in_message, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_ccm_params_after_len, OSSL_NELEM(aead_list));
     return 1;
 }
 
