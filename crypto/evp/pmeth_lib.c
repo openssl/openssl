@@ -54,7 +54,7 @@ int evp_pkey_ctx_state(const EVP_PKEY_CTX *ctx)
     if ((EVP_PKEY_CTX_IS_DERIVE_OP(ctx)
             && ctx->op.kex.algctx != NULL)
         || (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)
-            && ctx->op.sig.algctx != NULL)
+            && ctx->op.sig.sigctx != NULL)
         || (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(ctx)
             && ctx->op.ciph.algctx != NULL)
         || (EVP_PKEY_CTX_IS_GEN_OP(ctx)
@@ -205,11 +205,8 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_new_from_pkey(OSSL_LIB_CTX *libctx, EVP_PKEY *pkey,
 void evp_pkey_ctx_free_old_ops(EVP_PKEY_CTX *ctx)
 {
     if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)) {
-        if (ctx->op.sig.algctx != NULL && ctx->op.sig.signature != NULL)
-            ctx->op.sig.signature->freectx(ctx->op.sig.algctx);
-        EVP_SIGNATURE_free(ctx->op.sig.signature);
-        ctx->op.sig.algctx = NULL;
-        ctx->op.sig.signature = NULL;
+        EVP_SIGNATURE_CTX_free(ctx->op.sig.sigctx);
+        ctx->op.sig.sigctx = NULL;
     } else if (EVP_PKEY_CTX_IS_DERIVE_OP(ctx)) {
         if (ctx->op.kex.algctx != NULL && ctx->op.kex.exchange != NULL) {
             OSSL_USDT_release_context(ctx->op.kex.algctx);
@@ -323,24 +320,11 @@ EVP_PKEY_CTX *EVP_PKEY_CTX_dup(const EVP_PKEY_CTX *pctx)
             return rctx;
         }
     } else if (EVP_PKEY_CTX_IS_SIGNATURE_OP(pctx)) {
-        if (pctx->op.sig.signature != NULL) {
-            rctx->op.sig.signature = pctx->op.sig.signature;
-            if (!EVP_SIGNATURE_up_ref(rctx->op.sig.signature))
+        if (pctx->op.sig.sigctx != NULL) {
+            rctx->op.sig.sigctx = ossl_evp_signature_ctx_dup(
+                pctx->op.sig.sigctx);
+            if (rctx->op.sig.sigctx == NULL)
                 goto err;
-        }
-        if (pctx->op.sig.algctx != NULL) {
-            if (!ossl_assert(pctx->op.sig.signature != NULL))
-                goto err;
-
-            if (pctx->op.sig.signature->dupctx != NULL)
-                rctx->op.sig.algctx
-                    = pctx->op.sig.signature->dupctx(pctx->op.sig.algctx);
-
-            if (rctx->op.sig.algctx == NULL) {
-                EVP_SIGNATURE_free(rctx->op.sig.signature);
-                rctx->op.sig.signature = NULL;
-                goto err;
-            }
             return rctx;
         }
     } else if (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(pctx)) {
@@ -437,9 +421,9 @@ int EVP_PKEY_CTX_set_params(EVP_PKEY_CTX *ctx, const OSSL_PARAM *params)
             return ctx->op.kex.exchange->set_ctx_params(ctx->op.kex.algctx,
                 params);
         if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)
-            && ctx->op.sig.signature != NULL
-            && ctx->op.sig.signature->set_ctx_params != NULL)
-            return ctx->op.sig.signature->set_ctx_params(ctx->op.sig.algctx,
+            && ctx->op.sig.sigctx != NULL
+            && ctx->op.sig.sigctx->signature->set_ctx_params != NULL)
+            return ctx->op.sig.sigctx->signature->set_ctx_params(ctx->op.sig.sigctx->algctx,
                 params);
         if (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(ctx)
             && ctx->op.ciph.cipher != NULL
@@ -477,9 +461,9 @@ int EVP_PKEY_CTX_get_params(EVP_PKEY_CTX *ctx, OSSL_PARAM *params)
             return ctx->op.kex.exchange->get_ctx_params(ctx->op.kex.algctx,
                 params);
         if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)
-            && ctx->op.sig.signature != NULL
-            && ctx->op.sig.signature->get_ctx_params != NULL)
-            return ctx->op.sig.signature->get_ctx_params(ctx->op.sig.algctx,
+            && ctx->op.sig.sigctx != NULL
+            && ctx->op.sig.sigctx->signature->get_ctx_params != NULL)
+            return ctx->op.sig.sigctx->signature->get_ctx_params(ctx->op.sig.sigctx->algctx,
                 params);
         if (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(ctx)
             && ctx->op.ciph.cipher != NULL
@@ -522,11 +506,11 @@ const OSSL_PARAM *EVP_PKEY_CTX_gettable_params(const EVP_PKEY_CTX *ctx)
             provctx);
     }
     if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)
-        && ctx->op.sig.signature != NULL
-        && ctx->op.sig.signature->gettable_ctx_params != NULL) {
+        && ctx->op.sig.sigctx != NULL
+        && ctx->op.sig.sigctx->signature->gettable_ctx_params != NULL) {
         provctx = ossl_provider_ctx(
-            EVP_SIGNATURE_get0_provider(ctx->op.sig.signature));
-        return ctx->op.sig.signature->gettable_ctx_params(ctx->op.sig.algctx,
+            EVP_SIGNATURE_get0_provider(ctx->op.sig.sigctx->signature));
+        return ctx->op.sig.sigctx->signature->gettable_ctx_params(ctx->op.sig.sigctx->algctx,
             provctx);
     }
     if (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(ctx)
@@ -566,11 +550,11 @@ const OSSL_PARAM *EVP_PKEY_CTX_settable_params(const EVP_PKEY_CTX *ctx)
             provctx);
     }
     if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)
-        && ctx->op.sig.signature != NULL
-        && ctx->op.sig.signature->settable_ctx_params != NULL) {
+        && ctx->op.sig.sigctx != NULL
+        && ctx->op.sig.sigctx->signature->settable_ctx_params != NULL) {
         provctx = ossl_provider_ctx(
-            EVP_SIGNATURE_get0_provider(ctx->op.sig.signature));
-        return ctx->op.sig.signature->settable_ctx_params(ctx->op.sig.algctx,
+            EVP_SIGNATURE_get0_provider(ctx->op.sig.sigctx->signature));
+        return ctx->op.sig.sigctx->signature->settable_ctx_params(ctx->op.sig.sigctx->algctx,
             provctx);
     }
     if (EVP_PKEY_CTX_IS_ASYM_CIPHER_OP(ctx)
@@ -673,7 +657,7 @@ int EVP_PKEY_CTX_get_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD **md)
         return -2;
     }
 
-    if (ctx->op.sig.algctx == NULL)
+    if (ctx->op.sig.sigctx == NULL)
         return EVP_PKEY_CTX_ctrl(ctx, -1, EVP_PKEY_OP_TYPE_SIG,
             EVP_PKEY_CTRL_GET_MD, 0, (void *)(md));
 
@@ -729,7 +713,7 @@ static int evp_pkey_ctx_set_md(EVP_PKEY_CTX *ctx, const EVP_MD *md,
 
 int EVP_PKEY_CTX_set_signature_md(EVP_PKEY_CTX *ctx, const EVP_MD *md)
 {
-    return evp_pkey_ctx_set_md(ctx, md, ctx->op.sig.algctx == NULL,
+    return evp_pkey_ctx_set_md(ctx, md, ctx->op.sig.sigctx == NULL,
         OSSL_SIGNATURE_PARAM_digest,
         EVP_PKEY_OP_TYPE_SIG, EVP_PKEY_CTRL_MD);
 }
@@ -1286,8 +1270,8 @@ const char *EVP_PKEY_CTX_get0_propq(const EVP_PKEY_CTX *ctx)
 const OSSL_PROVIDER *EVP_PKEY_CTX_get0_provider(const EVP_PKEY_CTX *ctx)
 {
     if (EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx)) {
-        if (ctx->op.sig.signature != NULL)
-            return EVP_SIGNATURE_get0_provider(ctx->op.sig.signature);
+        if (ctx->op.sig.sigctx != NULL)
+            return EVP_SIGNATURE_get0_provider(ctx->op.sig.sigctx->signature);
     } else if (EVP_PKEY_CTX_IS_DERIVE_OP(ctx)) {
         if (ctx->op.kex.exchange != NULL)
             return EVP_KEYEXCH_get0_provider(ctx->op.kex.exchange);

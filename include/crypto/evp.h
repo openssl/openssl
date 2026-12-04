@@ -66,12 +66,8 @@ struct evp_pkey_ctx_st {
         } kex;
 
         struct {
-            EVP_SIGNATURE *signature;
-            /*
-             * Opaque ctx returned from a providers signature algorithm
-             * implementation OSSL_FUNC_signature_newctx()
-             */
-            void *algctx;
+            /* Signature method and provider side context, see evp_local.h */
+            EVP_SIGNATURE_CTX *sigctx;
         } sig;
 
         struct {

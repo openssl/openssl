@@ -199,6 +199,18 @@ struct evp_signature_ctx_st {
     void *algctx;
 };
 
+/**
+ * @brief Duplicate a signature context.
+ *
+ * Internal, used by EVP_PKEY_CTX_dup().  Fails when the signature
+ * implementation has no OSSL_FUNC_signature_dupctx function.
+ *
+ * @param sigctx the context to duplicate
+ * @returns the duplicate, or NULL on failure
+ */
+EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_dup(
+    const EVP_SIGNATURE_CTX *sigctx);
+
 struct evp_signature_st {
     int name_id;
     int no_store;

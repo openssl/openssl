@@ -138,7 +138,7 @@ static int evp_md_init_internal(EVP_MD_CTX *ctx, const EVP_MD *type,
 #if !defined(FIPS_MODULE)
     if (ctx->pctx != NULL
         && EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx->pctx)
-        && ctx->pctx->op.sig.algctx != NULL) {
+        && ctx->pctx->op.sig.sigctx != NULL) {
         /*
          * Prior to OpenSSL 3.0 calling EVP_DigestInit_ex() on an mdctx
          * previously initialised with EVP_DigestSignInit() would retain
@@ -254,7 +254,7 @@ int EVP_DigestUpdate(EVP_MD_CTX *ctx, const void *data, size_t count)
 
     if (ossl_unlikely(ctx->pctx != NULL)
         && EVP_PKEY_CTX_IS_SIGNATURE_OP(ctx->pctx)
-        && ctx->pctx->op.sig.algctx != NULL) {
+        && ctx->pctx->op.sig.sigctx != NULL) {
 #ifndef FIPS_MODULE
         /*
          * Prior to OpenSSL 3.0 EVP_DigestSignUpdate() and
@@ -605,9 +605,9 @@ int EVP_MD_CTX_set_params(EVP_MD_CTX *ctx, const OSSL_PARAM params[])
     if (ossl_unlikely(pctx != NULL)
         && (pctx->operation == EVP_PKEY_OP_VERIFYCTX
             || pctx->operation == EVP_PKEY_OP_SIGNCTX)
-        && pctx->op.sig.algctx != NULL
-        && pctx->op.sig.signature->set_ctx_md_params != NULL)
-        return pctx->op.sig.signature->set_ctx_md_params(pctx->op.sig.algctx,
+        && pctx->op.sig.sigctx != NULL
+        && pctx->op.sig.sigctx->signature->set_ctx_md_params != NULL)
+        return pctx->op.sig.sigctx->signature->set_ctx_md_params(pctx->op.sig.sigctx->algctx,
             params);
 
     if (ossl_likely(ctx->digest != NULL && ctx->digest->set_ctx_params != NULL))
@@ -640,10 +640,10 @@ const OSSL_PARAM *EVP_MD_CTX_settable_params(EVP_MD_CTX *ctx)
     if (pctx != NULL
         && (pctx->operation == EVP_PKEY_OP_VERIFYCTX
             || pctx->operation == EVP_PKEY_OP_SIGNCTX)
-        && pctx->op.sig.algctx != NULL
-        && pctx->op.sig.signature->settable_ctx_md_params != NULL)
-        return pctx->op.sig.signature->settable_ctx_md_params(
-            pctx->op.sig.algctx);
+        && pctx->op.sig.sigctx != NULL
+        && pctx->op.sig.sigctx->signature->settable_ctx_md_params != NULL)
+        return pctx->op.sig.sigctx->signature->settable_ctx_md_params(
+            pctx->op.sig.sigctx->algctx);
 
     if (ctx->digest != NULL && ctx->digest->settable_ctx_params != NULL) {
         alg = ossl_provider_ctx(EVP_MD_get0_provider(ctx->digest));
@@ -661,9 +661,9 @@ int EVP_MD_CTX_get_params(EVP_MD_CTX *ctx, OSSL_PARAM params[])
     if (pctx != NULL
         && (pctx->operation == EVP_PKEY_OP_VERIFYCTX
             || pctx->operation == EVP_PKEY_OP_SIGNCTX)
-        && pctx->op.sig.algctx != NULL
-        && pctx->op.sig.signature->get_ctx_md_params != NULL)
-        return pctx->op.sig.signature->get_ctx_md_params(pctx->op.sig.algctx,
+        && pctx->op.sig.sigctx != NULL
+        && pctx->op.sig.sigctx->signature->get_ctx_md_params != NULL)
+        return pctx->op.sig.sigctx->signature->get_ctx_md_params(pctx->op.sig.sigctx->algctx,
             params);
 
     if (ctx->digest != NULL && ctx->digest->get_ctx_params != NULL)
@@ -696,11 +696,10 @@ const OSSL_PARAM *EVP_MD_CTX_gettable_params(EVP_MD_CTX *ctx)
     if (ossl_unlikely(pctx != NULL)
         && (pctx->operation == EVP_PKEY_OP_VERIFYCTX
             || pctx->operation == EVP_PKEY_OP_SIGNCTX)
-        && pctx->op.sig.signature != NULL
-        && pctx->op.sig.signature->gettable_ctx_md_params != NULL
-        && pctx->op.sig.algctx != NULL)
-        return pctx->op.sig.signature->gettable_ctx_md_params(
-            pctx->op.sig.algctx);
+        && pctx->op.sig.sigctx != NULL
+        && pctx->op.sig.sigctx->signature->gettable_ctx_md_params != NULL)
+        return pctx->op.sig.sigctx->signature->gettable_ctx_md_params(
+            pctx->op.sig.sigctx->algctx);
 
     if (ossl_unlikely(ctx->digest != NULL
             && ctx->digest->gettable_ctx_params != NULL)) {
