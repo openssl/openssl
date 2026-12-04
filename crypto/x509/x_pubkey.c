@@ -14,6 +14,7 @@
 #include "internal/deprecated.h"
 
 #include <stdio.h>
+#include "crypto/decoder.h"
 #include "internal/cryptlib.h"
 #include <openssl/asn1t.h>
 #include <openssl/x509.h>
@@ -185,6 +186,7 @@ static int x509_pubkey_ex_d2i_ex(ASN1_VALUE **pval,
         const unsigned char *p;
         char txtoidname[OSSL_MAX_NAME_SIZE];
         size_t slen = publen;
+        int fast;
 
         /*
          * The decoders don't know how to handle anything other than Universal
@@ -198,6 +200,14 @@ static int x509_pubkey_ex_d2i_ex(ASN1_VALUE **pval,
             *tmpbuf = V_ASN1_CONSTRUCTED | V_ASN1_SEQUENCE;
         }
         p = in_saved;
+        fast = ossl_decoder_try_decode_direct(pubkey->libctx, pubkey->propq,
+            pubkey->algor, in_saved, publen, EVP_PKEY_PUBLIC_KEY,
+            "SubjectPublicKeyInfo", NULL, &pubkey->pkey);
+        if (fast != OSSL_DECODER_DIRECT_FALLBACK) {
+            ERR_pop_to_mark();
+            ret = 1;
+            goto end;
+        }
 
         /*
          * TPM 1.2 Endorsement Key certificates use NID_rsaesOaep in the

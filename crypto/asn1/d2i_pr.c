@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include "crypto/decoder.h"
 #include "internal/cryptlib.h"
 #include <openssl/bn.h>
 #include <openssl/evp.h>
@@ -161,8 +162,17 @@ EVP_PKEY *d2i_PrivateKey_ex(int keytype, EVP_PKEY **a, const unsigned char **pp,
     long length, OSSL_LIB_CTX *libctx,
     const char *propq)
 {
-    EVP_PKEY *ret;
+    EVP_PKEY *ret = NULL;
+    const char *hint = evp_pkey_type2name(keytype);
+    int fast = hint == NULL ? OSSL_DECODER_DIRECT_FALLBACK : ossl_decoder_try_read_pkcs8_der_direct(&ret, pp, length, hint, libctx, propq);
 
+    if (fast != OSSL_DECODER_DIRECT_FALLBACK) {
+        if (fast == 1 && a != NULL) {
+            EVP_PKEY_free(*a);
+            *a = ret;
+        }
+        return ret;
+    }
     ret = d2i_PrivateKey_decoder(keytype, a, pp, length, libctx, propq);
     /* try the legacy path if the decoder failed */
     if (ret == NULL)
@@ -236,8 +246,17 @@ EVP_PKEY *d2i_AutoPrivateKey_ex(EVP_PKEY **a, const unsigned char **pp,
     long length, OSSL_LIB_CTX *libctx,
     const char *propq)
 {
-    EVP_PKEY *ret;
+    EVP_PKEY *ret = NULL;
+    int fast = ossl_decoder_try_read_pkcs8_der_direct(&ret, pp, length,
+        NULL, libctx, propq);
 
+    if (fast != OSSL_DECODER_DIRECT_FALLBACK) {
+        if (fast == 1 && a != NULL) {
+            EVP_PKEY_free(*a);
+            *a = ret;
+        }
+        return ret;
+    }
     ret = d2i_PrivateKey_decoder(EVP_PKEY_NONE, a, pp, length, libctx, propq);
     /* try the legacy path if the decoder failed */
     if (ret == NULL)
