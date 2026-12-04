@@ -7581,6 +7581,7 @@ static int test_dtls_blocking_write(void)
     char buf[256];
     size_t written = 0, readbytes = 0;
     int i, ret = -1;
+    OSSL_TIME start;
 
     memset(&data, 0, sizeof(data));
 
@@ -7658,6 +7659,44 @@ static int test_dtls_blocking_write(void)
 
     if (!TEST_int_eq(ret, 1)
         || !TEST_mem_eq(buf, readbytes, "msg", 3))
+        goto end;
+
+    /*
+     * Read what the client sent after the handshake, then send close_notify.
+     * A wait for the silent client should last until its deadline, and the
+     * client's own close_notify should wake a wait before its deadline.
+     */
+    if (!TEST_true(SSL_set_blocking_mode(serverssl, 0)))
+        goto end;
+    do {
+        ret = SSL_read_ex(serverssl, buf, sizeof(buf), &readbytes);
+    } while (ret == 1);
+    if (!TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_true(SSL_set_blocking_mode(serverssl, 1)))
+        goto end;
+
+    SSL_shutdown(serverssl);
+    if (!TEST_int_ne(SSL_get_shutdown(serverssl) & SSL_SENT_SHUTDOWN, 0))
+        goto end;
+
+    start = ossl_time_now();
+    if (!TEST_true(ossl_dtls_block_until_ready(serverssl, SSL_POLL_EVENT_R,
+            ossl_time_add(start, ossl_ms2time(60)), 0)))
+        goto end;
+
+    if (!TEST_uint64_t_ge(ossl_time2us(ossl_time_subtract(ossl_time_now(), start)),
+            30000))
+        goto end;
+
+    SSL_shutdown(clientssl);
+
+    start = ossl_time_now();
+    if (!TEST_true(ossl_dtls_block_until_ready(serverssl, SSL_POLL_EVENT_R,
+            ossl_time_add(start, ossl_seconds2time(30)), 0)))
+        goto end;
+
+    if (!TEST_uint64_t_lt(ossl_time2seconds(ossl_time_subtract(ossl_time_now(), start)),
+            15))
         goto end;
 
     testresult = 1;
@@ -7836,10 +7875,13 @@ static int failing_recv_recvmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     if (data->silent)
         return 0;
 
-    if (data->system_error)
+    if (data->system_error) {
+        /* As a failing socket call would: errno holds the failure too. */
+        set_sys_error(EBADF);
         ERR_raise(ERR_LIB_SYS, EBADF);
-    else
+    } else {
         ERR_raise(ERR_LIB_BIO, BIO_R_TRANSFER_ERROR);
+    }
     return 0;
 }
 
@@ -7866,6 +7908,41 @@ static long observe_poll_waiters_cb(BIO *bio, int oper, const char *argp,
     return ret;
 }
 
+struct blocking_alert_data {
+    SSL *listener;
+    int sends;
+};
+
+/*
+ * Reject the first send as retryable, after having the listener find its
+ * receive failure, as another thread would while the writer waits. Later sends
+ * go through.
+ */
+static int blocking_alert_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
+    size_t num_msg, uint64_t flags, size_t *msgs_processed)
+{
+    struct blocking_alert_data *data = BIO_get_data(bio);
+    int ret;
+
+    BIO_clear_retry_flags(bio);
+    *msgs_processed = 0;
+
+    if (++data->sends == 1) {
+        ERR_set_mark();
+        SSL_free(SSL_accept_connection(data->listener,
+            SSL_ACCEPT_CONNECTION_NO_BLOCK));
+        ERR_pop_to_mark();
+        BIO_set_retry_write(bio);
+        ERR_raise(ERR_LIB_BIO, BIO_R_NON_FATAL);
+        return 0;
+    }
+
+    ret = BIO_sendmmsg(BIO_next(bio), msg, stride, num_msg, flags,
+        msgs_processed);
+    BIO_copy_next_retry(bio);
+    return ret;
+}
+
 enum recv_error_scenario {
     RECV_ERROR_NONBLOCKING,
     RECV_ERROR_BLOCKING,
@@ -7879,6 +7956,8 @@ enum recv_error_scenario {
     RECV_ERROR_ACCEPT_TICK,
     RECV_ERROR_ACCEPT_PENDING,
     RECV_ERROR_SILENT,
+    RECV_ERROR_BLOCKING_TRANSLATION,
+    RECV_ERROR_BLOCKING_ALERT,
     RECV_ERROR_NUM_SCENARIOS
 };
 
@@ -7920,6 +7999,10 @@ static void raise_unrelated_error(int system_error)
  *             diagnostic is the pump's own ERR_LIB_BIO internal error. The
  *             unrelated entry queued before the discovering read is a system
  *             error for idx 22 and a non-system error for idx 23.
+ * idx 24/25: blocking read whose own receive is transient, so the wait it
+ *             then performs discovers the failure while translating the poll.
+ * idx 26/27: a blocking fatal alert whose first write waits and finds the
+ *             failure, and so must not write the alert in a second attempt.
  * Each pair injects BIO_R_TRANSFER_ERROR / EBADF, respectively.
  * All scenarios check unmasked listener EL / connection EC polls.
  * Masked and mixed polls cover both the failed listener and connection,
@@ -7940,9 +8023,12 @@ static int test_dtls_listener_permanent_recv_error(int idx)
     BIO_ADDR *server_addr = NULL;
     BIO_METHOD *method = NULL;
     BIO *filter = NULL, *rbio;
+    BIO *send_filter = NULL, *wbio;
     BIO *observed_bio = NULL;
     struct poll_waiter_data waiter_data = { 0 };
     struct failing_recv_data data = { 0 };
+    BIO_METHOD *send_method = NULL;
+    struct blocking_alert_data send_data = { NULL, 0 };
     SSL_POLL_ITEM items[3];
     struct timeval timeout = { 0, 0 };
     struct timeval poll_timeout = { RECV_ERROR_POLL_TIMEOUT_SEC, 0 }, timer_left;
@@ -7953,10 +8039,12 @@ static int test_dtls_listener_permanent_recv_error(int idx)
     int server_fd = -1, client_fd[2] = { -1, -1 };
     int queued_client_fd = -1;
     int healthy_server_fd = -1, healthy_client_fd = -1;
-    int i, j, ret, ssl_error, testresult = 0;
+    int i, j, ret, ssl_error, read_errno, testresult = 0;
     enum recv_error_scenario scenario = idx / 2;
     int system_error = idx % 2;
-    int blocking = scenario == RECV_ERROR_BLOCKING || scenario == RECV_ERROR_DELAYED;
+    int blocking = scenario == RECV_ERROR_BLOCKING || scenario == RECV_ERROR_DELAYED
+        || scenario == RECV_ERROR_BLOCKING_TRANSLATION
+        || scenario == RECV_ERROR_BLOCKING_ALERT;
     int poll_translation = scenario == RECV_ERROR_POLL_TRANSLATION_NO_EVENTS
         || scenario == RECV_ERROR_POLL_TRANSLATION;
     int poll_checks = scenario == RECV_ERROR_NONBLOCKING || scenario == RECV_ERROR_NOTIFIER;
@@ -7970,7 +8058,10 @@ static int test_dtls_listener_permanent_recv_error(int idx)
 
     data.system_error = system_error;
     data.delayed = scenario == RECV_ERROR_DELAYED;
-    data.transient_remaining = scenario == RECV_ERROR_POLL_TRANSLATION ? 1 : 0;
+    data.transient_remaining = scenario == RECV_ERROR_POLL_TRANSLATION
+            || scenario == RECV_ERROR_BLOCKING_TRANSLATION
+        ? 1
+        : 0;
     data.pending_accept = scenario == RECV_ERROR_ACCEPT_PENDING;
     data.silent = scenario == RECV_ERROR_SILENT;
     if (data.silent) {
@@ -8104,6 +8195,26 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             goto end;
     }
 
+    if (scenario == RECV_ERROR_BLOCKING_ALERT) {
+        /* The first send is rejected, so the alert's first write has to wait. */
+        if (!TEST_ptr(send_method = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_FILTER,
+                          "Blocking alert send filter"))
+            || !TEST_true(BIO_meth_set_ctrl(send_method, failing_send_ctrl))
+            || !TEST_true(BIO_meth_set_sendmmsg(send_method,
+                blocking_alert_sendmmsg))
+            || !TEST_ptr(send_filter = BIO_new(send_method))
+            || !TEST_ptr(wbio = SSL_get_wbio(serverssl[0]))
+            || !TEST_true(BIO_up_ref(wbio)))
+            goto end;
+
+        send_data.listener = listener;
+        BIO_set_data(send_filter, &send_data);
+        BIO_set_init(send_filter, 1);
+        BIO_push(send_filter, wbio);
+        SSL_set0_wbio(serverssl[0], send_filter);
+        send_filter = NULL;
+    }
+
     if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
                       "Failing datagram receive filter"))
         || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
@@ -8194,11 +8305,32 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             goto end;
     }
 
+    if (scenario == RECV_ERROR_BLOCKING_ALERT) {
+        /*
+         * The listener's failure is found while the alert's first write waits,
+         * as another thread would. No second attempt may then write the alert.
+         */
+        ERR_clear_error();
+        ret = SSL_send_fatal_alert(serverssl[0], SSL_AD_INTERNAL_ERROR);
+        ssl_error = SSL_get_error(serverssl[0], ret);
+        error = ERR_peek_last_error();
+
+        if (!TEST_int_eq(ret, -1)
+            || !TEST_int_eq(ssl_error, expected_ssl_error)
+            || !TEST_int_eq(ERR_GET_LIB(error), expected_lib)
+            || !TEST_int_eq(ERR_GET_REASON(error), expected_reason)
+            || !TEST_int_eq(send_data.sends, 1))
+            goto end;
+    }
+
     /* An unrelated older entry must not decide the category of the failure. */
     ERR_clear_error();
     raise_unrelated_error(system_error);
     readbytes = 0;
+    /* The caller's errno is unrelated to the failure the read finds. */
+    set_sys_error(ENOENT);
     ret = SSL_read_ex(serverssl[0], buf, sizeof(buf), &readbytes);
+    read_errno = get_last_sys_error();
     ssl_error = SSL_get_error(serverssl[0], ret);
     saved_error = ERR_peek_last_error();
 
@@ -8208,12 +8340,34 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             || !TEST_false(data.escaped)))
         goto end;
 
+    /* The read's own receive was transient, so the wait's translation failed. */
+    if (scenario == RECV_ERROR_BLOCKING_TRANSLATION
+        && !TEST_int_eq(data.transient_remaining, 0))
+        goto end;
+
     if (!TEST_int_eq(ret, 0)
         || !TEST_int_eq(ssl_error, expected_ssl_error)
         || !TEST_int_eq(ERR_GET_LIB(saved_error), expected_lib)
         || !TEST_int_eq(ERR_GET_REASON(saved_error), expected_reason)
         || !TEST_false(BIO_should_retry(SSL_get_rbio(listener))))
         goto end;
+
+    /* SSL_ERROR_SYSCALL tells the caller to consult errno for the failure. */
+    if (expected_lib == ERR_LIB_SYS
+        && !TEST_int_eq(read_errno, expected_reason))
+        goto end;
+
+    /*
+     * A failure found while the wait translates its poll is not an error of the
+     * poll itself: nothing from the poll may be left on the queue.
+     */
+    if (scenario == RECV_ERROR_BLOCKING_TRANSLATION) {
+        while ((error = ERR_get_error()) != 0) {
+            if (!TEST_false(ERR_GET_LIB(error) == ERR_LIB_SSL
+                    && ERR_GET_REASON(error) == SSL_R_POLL_REQUEST_NOT_SUPPORTED))
+                goto end;
+        }
+    }
 
     /*
      * An alert cannot be sent on a failed shared transport. The retained
@@ -8579,6 +8733,7 @@ end:
         BIO_set_callback_arg(observed_bio, NULL);
     }
     BIO_free_all(filter);
+    BIO_free_all(send_filter);
     SSL_free(healthy_server);
     SSL_free(healthy_client);
     SSL_free(healthy_listener);
@@ -8600,6 +8755,7 @@ end:
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
     BIO_meth_free(method);
+    BIO_meth_free(send_method);
     ERR_clear_error();
     return testresult;
 }

@@ -847,15 +847,30 @@ int ossl_dtls_block_until_ready(SSL *ssl, uint64_t events, OSSL_TIME deadline,
 {
     SSL_POLL_ITEM item;
     size_t result_count = 0;
+    int ret;
 
     item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
     item.desc.value.ssl = ssl;
-    /* Internal waits must return to their caller on terminal transport failure. */
-    item.events = events | (IS_DTLS_LISTENER(ssl) ? SSL_POLL_EVENT_EL : SSL_POLL_EVENT_EC);
+    item.events = events;
     item.revents = 0;
 
-    return poll_block(&item, 1, sizeof(item), deadline, bound_by_event_timeout,
+    ERR_set_mark();
+    ret = poll_block(&item, 1, sizeof(item), deadline, bound_by_event_timeout,
         &result_count);
+
+    /*
+     * Translating the poll can discover that the shared transport has failed.
+     * The object then contributes nothing to wait on, which the poll reports as
+     * an error. That is not a failure of the wait: the caller finds the
+     * failure when it tests its own condition again.
+     */
+    if (ret == 0 && poll_dtls_has_failed(ssl)) {
+        ERR_pop_to_mark();
+        return 1;
+    }
+
+    ERR_clear_last_mark();
+    return ret;
 }
 #endif /* OPENSSL_NO_DTLS */
 #endif

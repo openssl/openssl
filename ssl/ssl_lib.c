@@ -3382,6 +3382,27 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert)
             dtls1_stop_timer(sc);
         sc->s3.app_fatal_alert = 1;
         ossl_statem_send_fatal(sc, alert);
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+        /*
+         * The first attempt to write the alert may have found the listener's
+         * shared transport failed. The connection has failed with it, so the
+         * alert is dropped and not written by another attempt below.
+         */
+        if (SSL_CONNECTION_IS_DTLS(sc)) {
+            unsigned long error = ossl_dtls_conn_shared_error(sc);
+
+            if (error != 0) {
+                if (ERR_peek_last_error() != error)
+                    ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+                ossl_dtls_restore_shared_errno(error);
+                sc->s3.alert_dispatch = SSL_ALERT_DISPATCH_NONE;
+                sc->s3.app_fatal_alert = 0;
+                sc->rwstate = SSL_NOTHING;
+                ssl_update_error_state(sc);
+                return -1;
+            }
+        }
+#endif
     }
 
     ret = ssl_dispatch_fatal_alert(s, sc);

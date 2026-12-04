@@ -544,11 +544,13 @@ int ossl_dgram_demux_pump(DGRAM_DEMUX *demux)
 
     if (ossl_list_urxe_head(&demux->urx_pending) == NULL) {
         /*
-         * Failing to allocate says nothing about the network, and may pass, so
-         * it must not fail every connection from now on.
+         * Failing to allocate says nothing about the network, and may pass. A
+         * demux which retains its failure must not fail every connection from
+         * now on for it. Any other keeps the result it always had.
          */
         if (!dgram_demux_ensure_free_urxe(demux, DEMUX_MAX_MSGS_PER_CALL)) {
-            ret = DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL;
+            ret = demux->retain_errors ? DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL
+                                       : DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
             goto end;
         }
 
