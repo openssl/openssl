@@ -38,6 +38,10 @@ OpenSSL 4.2
     functions, letting parameters of a fetched `EVP_SIGNATURE` be set and
     retrieved without holding a key.
 
+  * New API `X509_get_signature_info_ex()`, which retrieves a
+    certificate's signature algorithm as a fetched `EVP_SIGNATURE`, along
+    with the key types it accepts and its AlgorithmIdentifier parameters.
+
   * Added support for deriving several `EVP_SKEY` objects and IVs from a
     single KDF operation, as TLS requires. New API `EVP_KDF_derive_SKEYs()`,
     `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` have been added.
