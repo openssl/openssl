@@ -375,7 +375,11 @@ int ossl_cmp_print_log(OSSL_CMP_severity level, const OSSL_CMP_CTX *ctx,
     if (level_str == NULL)
         level_str = "(unset level string)";
 
-#ifndef OPENSSL_NO_TRACE
+    /* log via the log_cb also if CMP output via the trace API is enabled */
+    if (vsnprintf(hugebuf, sizeof(hugebuf), format, args) > 0)
+        res = ctx->log_cb(func, file, line, level, hugebuf);
+
+#ifndef OPENSSL_NO_TRACE /* note: typically the whole trace API is disabled */
     if (OSSL_TRACE_ENABLED(CMP)) {
         OSSL_TRACE_BEGIN(CMP)
         {
@@ -390,11 +394,6 @@ int ossl_cmp_print_log(OSSL_CMP_severity level, const OSSL_CMP_CTX *ctx,
             }
         }
         OSSL_TRACE_END(CMP);
-    }
-#else /* compensate for disabled trace API */
-    {
-        if (vsnprintf(hugebuf, sizeof(hugebuf), format, args) > 0)
-            res = ctx->log_cb(func, file, line, level, hugebuf);
     }
 #endif
     va_end(args);
