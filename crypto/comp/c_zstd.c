@@ -350,8 +350,8 @@ static COMP_METHOD zstd_oneshot_method = {
 static CRYPTO_ONCE zstd_once = CRYPTO_ONCE_STATIC_INIT;
 DEFINE_RUN_ONCE_STATIC(ossl_comp_zstd_init)
 {
-    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 #ifdef ZSTD_SHARED
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 #if defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_WIN32)
 #define LIBZSTD "LIBZSTD"
 #else
