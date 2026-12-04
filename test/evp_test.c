@@ -316,6 +316,7 @@ static const OSSL_PARAM settable_ctx_params[] = {
     OSSL_PARAM_int("encrypt-check", NULL),
     OSSL_PARAM_int("rsa-pss-saltlen-check", NULL),
     OSSL_PARAM_int("sign-x931-pad-check", NULL),
+    OSSL_PARAM_int("rsa-pkcs15-pad-disabled", NULL),
     OSSL_PARAM_END
 };
 
