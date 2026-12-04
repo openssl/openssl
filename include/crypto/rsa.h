@@ -109,6 +109,15 @@ int ossl_rsa_validate_public(const RSA *key);
 int ossl_rsa_validate_private(const RSA *key);
 int ossl_rsa_validate_pairwise(const RSA *key);
 
+/**
+ * @brief Check that an RSA public exponent is in range.
+ * In the FIPS module @p e must be odd with 2^16 < e < 2^256 (FIPS 186-5
+ * section 5.4); outside it @p e must be odd and greater than 1.
+ * @param e the public exponent
+ * @returns 1 if @p e is in range, 0 otherwise
+ */
+int ossl_rsa_check_public_exponent(const BIGNUM *e);
+
 int ossl_rsa_verify(int dtype, const unsigned char *m,
     unsigned int m_len, unsigned char *rm,
     size_t *prm_len, const unsigned char *sigbuf,
