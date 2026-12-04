@@ -5931,6 +5931,7 @@ OSSL_KDF_PARAM_ikev2kdf_spir            ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_info                     ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_iter                     ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_kbkdf_r                  ?	4_2_0	EXIST::VARIABLE:
+OSSL_KDF_PARAM_kbkdf_use_k0             ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_kbkdf_use_l              ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_kbkdf_use_separator      ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PARAM_key                      ?	4_2_0	EXIST::VARIABLE:

@@ -1,5 +1,5 @@
 #
-# Copyright 2021-2024 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2021-2026 The OpenSSL Project Authors. All Rights Reserved.
 #
 # Licensed under the Apache License 2.0 (the "License").  You may not use
 # this file except in compliance with the License.  You can obtain a copy
@@ -12,6 +12,110 @@
 # and continue until a blank line. Lines starting with a pound sign are ignored.
 
 Title = KBKDF tests
+
+# Locally computed AES-CMAC examples for SP 800-108r1-upd1 section 4.1.
+# Each strengthened block uses CMAC(K, counter || fixed || CMAC(K, fixed)).
+# The 24-byte output exercises two blocks and truncation.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.salt = salt:label
+Ctrl.hexinfo = hexinfo:ab00cd
+Ctrl.r = r:16
+Ctrl.use-k0 = use-k0:1
+Output = c27531c6fad8f7dfc2835c98d878047704cd352ae37c79f3
+
+# The same inputs with strengthening explicitly disabled.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.salt = salt:label
+Ctrl.hexinfo = hexinfo:ab00cd
+Ctrl.r = r:16
+Ctrl.use-k0 = use-k0:0
+Output = 07bcf0ab7885617592bb94445570df01e8b7c6f5f5102e92
+
+# Empty label and context with the default separator and length encoding.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.use-k0 = use-k0:1
+Output = c5f57158295913ceedff81345de3ce31
+
+# Both MAC computations must honor the optional fixed-input fields.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.salt = salt:label
+Ctrl.hexinfo = hexinfo:ab00cd
+Ctrl.r = r:8
+Ctrl.use-l = use-l:0
+Ctrl.use-separator = use-separator:0
+Ctrl.use-k0 = use-k0:1
+Output = c0a070770875c5cc53eaec6f88d5790055efb6c21a011f2d
+
+# Retain the separator while omitting the output length.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.salt = salt:label
+Ctrl.hexinfo = hexinfo:ab00cd
+Ctrl.r = r:8
+Ctrl.use-l = use-l:0
+Ctrl.use-separator = use-separator:1
+Ctrl.use-k0 = use-k0:1
+Output = 630403d08141856ed05d701508571d963d89f4a9e377f3a2
+
+# Retain the output length while omitting the separator.
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.salt = salt:label
+Ctrl.hexinfo = hexinfo:ab00cd
+Ctrl.r = r:8
+Ctrl.use-l = use-l:1
+Ctrl.use-separator = use-separator:0
+Ctrl.use-k0 = use-k0:1
+Output = aa1bb000ee45db96a9f6ea1ea7cfd410ca7a652175d615aa
+
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:HMAC
+Ctrl.digest = digest:SHA256
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.use-k0 = use-k0:1
+Output = 00000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
+
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:KMAC128
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.use-k0 = use-k0:1
+Output = 00000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
+
+FIPSversion = >=4.2.0
+KDF = KBKDF
+Ctrl.mac = mac:CMAC
+Ctrl.cipher = cipher:AES128
+Ctrl.mode = mode:FEEDBACK
+Ctrl.hexkey = hexkey:000102030405060708090a0b0c0d0e0f
+Ctrl.use-k0 = use-k0:1
+Output = 00000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
 
 # Test vectors taken from
 # https://csrc.nist.gov/CSRC/media/Projects/
