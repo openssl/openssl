@@ -317,6 +317,9 @@ static void *aes_cbc_hmac_sha1_newctx(void *provctx, size_t kbits,
     if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
             ST_ID_DIGEST_SHA1))
         return NULL;
+    if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
+            ST_ID_CIPHER_AES_128_CBC_HMAC_SHA1))
+        return NULL;
 #endif
 
     ctx = OPENSSL_zalloc(sizeof(*ctx));
@@ -373,6 +376,9 @@ static void *aes_cbc_hmac_sha256_newctx(void *provctx, size_t kbits,
         return NULL;
     if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
             ST_ID_DIGEST_SHA256))
+        return NULL;
+    if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
+            ST_ID_CIPHER_AES_128_CBC_HMAC_SHA256))
         return NULL;
 #endif
 

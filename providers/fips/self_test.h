@@ -57,6 +57,7 @@ enum st_test_category {
     SELF_TEST_KAT_KEM,
     SELF_TEST_KAT_ASYM_CIPHER,
     SELF_TEST_KAT_MAC,
+    SELF_TEST_KAT_STITCHED_CIPHER,
 };
 
 enum st_test_state {
@@ -92,6 +93,30 @@ typedef struct st_kat_cipher_st {
     ST_BUFFER aad;
     ST_BUFFER tag;
 } ST_KAT_CIPHER;
+
+/* Ways of driving a stitched AES-CBC-HMAC cipher */
+#define STITCHED_MODE_TLS 1 /* TLS 1.1+ MAC-then-encrypt record */
+#define STITCHED_MODE_MULTIBLOCK 2 /* TLS multi-block record encryption */
+#define STITCHED_MODE_ETM 3 /* encrypt-then-MAC */
+
+/**
+ * @struct st_kat_stitched_cipher_st
+ * @brief Parameters of a stitched AES-CBC-HMAC cipher KAT.
+ * The input is a counting byte pattern of @c len bytes; the expected
+ * output of the test definition is the SHA-256 digest of the ciphertext.
+ */
+typedef struct st_kat_stitched_cipher_st {
+    int (*capable)(void); /**< nonzero if the cipher is offered on this CPU */
+    int mode; /**< one of the STITCHED_MODE_ values */
+    ST_BUFFER key; /**< AES key */
+    ST_BUFFER iv; /**< CBC IV */
+    ST_BUFFER mac_key; /**< HMAC key */
+    ST_BUFFER record; /**< TLS sequence number, type and version */
+    ST_BUFFER random; /**< TLS explicit IV, or the multi-block IVs */
+    size_t len; /**< input length in bytes */
+    unsigned int interleave; /**< multi-block interleave: 4 or 8 */
+    ST_BUFFER tag; /**< expected encrypt-then-MAC tag */
+} ST_KAT_STITCHED_CIPHER;
 
 typedef struct st_kat_asym_cipher_st {
     int encrypt;
@@ -173,6 +198,7 @@ typedef struct self_test_st {
         ST_KAT_KAS kas;
         ST_KAT_DRBG drbg;
         ST_KAT_MAC mac;
+        ST_KAT_STITCHED_CIPHER stitched;
     } u;
     const self_test_id_t *depends_on;
 } ST_DEFINITION;
