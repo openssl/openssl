@@ -7,9 +7,12 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/proverr.h>
+#include <openssl/prov_ssl.h>
 #include <openssl/rand.h>
+#include <openssl/ssl3.h>
 #include <openssl/core_names.h>
 #include "testutil.h"
 #include "internal/nelem.h"
@@ -2250,6 +2253,92 @@ err:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+/*
+ * TLS composite ciphers that accept the multiblock parameters. They are
+ * not in aead_list: they only take TLS-formatted AAD through ctx params.
+ * The -ETM variants have no multiblock support and are left out.
+ */
+static const char *const multiblock_ciphers[] = {
+    "AES-128-CBC-HMAC-SHA1",
+    "AES-256-CBC-HMAC-SHA1",
+    "AES-128-CBC-HMAC-SHA256",
+    "AES-256-CBC-HMAC-SHA256",
+};
+
+/* the cipher must refuse |params| when it is set on an encrypt context */
+static int multiblock_params_rejected(int idx, const OSSL_PARAM *params)
+{
+    static const unsigned char key[32] = { 0 };
+    static const unsigned char iv[16] = { 0 };
+    const char *name = multiblock_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int ret = 0;
+
+    cipher = EVP_CIPHER_fetch(NULL, name, "provider=default");
+    if (cipher == NULL) {
+        /* only provided when the CPU has the stitched implementation */
+        ERR_clear_error();
+        return TEST_skip("%s is not available", name);
+    }
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params))) {
+        TEST_info("%s: multiblock params were accepted", name);
+        goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/* the multiblock AAD is one byte shorter than a TLS AAD, so it must be rejected */
+static int test_aes_cbc_hmac_sha_short_multiblock_aad(int idx)
+{
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    return multiblock_params_rejected(idx, params);
+}
+
+/*
+ * The record length in the multiblock AAD is one byte over the TLS
+ * plaintext limit, so the provider must reject it.
+ */
+static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
+{
+    static const unsigned int oversized_len = SSL3_RT_MAX_PLAIN_LENGTH + 1;
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    aad[9] = (unsigned char)(TLS1_2_VERSION >> 8);
+    aad[10] = (unsigned char)TLS1_2_VERSION;
+    aad[11] = (unsigned char)(oversized_len >> 8);
+    aad[12] = (unsigned char)oversized_len;
+
+    return multiblock_params_rejected(idx, params);
+}
+#endif
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2281,6 +2370,12 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_large_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+#endif
     return 1;
 }
 
