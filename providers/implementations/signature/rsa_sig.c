@@ -261,6 +261,7 @@ static void *rsa_newctx(void *provctx, const char *propq)
     /* Maximum up to digest length for sign, auto for verify */
     prsactx->saltlen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
     prsactx->min_saltlen = -1;
+    prsactx->pad_mode = RSA_PKCS1_PADDING;
     return prsactx;
 }
 
@@ -291,6 +292,10 @@ static int rsa_pss_compute_saltlen(PROV_RSA_CTX *ctx)
     if (saltlen == RSA_PSS_SALTLEN_MAX || saltlen == RSA_PSS_SALTLEN_AUTO) {
         int mdsize, rsasize;
 
+        if (ctx->rsa == NULL) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+            return -1;
+        }
         if ((mdsize = EVP_MD_get_size(ctx->md)) <= 0) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DIGEST);
             return -1;
@@ -1631,7 +1636,13 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
             err_extra_text = "OAEP padding not allowed for signing / verifying";
             goto bad_pad;
         case RSA_PKCS1_PSS_PADDING:
-            if ((prsactx->operation
+            /*
+             * Operation 0 means a params-only context, with no operation
+             * initialised yet; the same condition is enforced at the
+             * keyed operation init.
+             */
+            if (prsactx->operation != 0
+                && (prsactx->operation
                     & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG
                         | EVP_PKEY_OP_VERIFY | EVP_PKEY_OP_VERIFYMSG))
                 == 0) {
@@ -1648,7 +1659,7 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
         case RSA_X931_PADDING:
 #ifdef FIPS_MODULE
             /* X9.31 only allows sizes of 1024 + 256 * s (bits) */
-            if ((RSA_bits(prsactx->rsa) & 0xFF) != 0) {
+            if (prsactx->rsa != NULL && (RSA_bits(prsactx->rsa) & 0xFF) != 0) {
                 ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
                 return 0;
             }
@@ -1658,7 +1669,12 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
 #endif
             err_extra_text = "X.931 padding not allowed with RSA-PSS";
         cont:
-            if (RSA_test_flags(prsactx->rsa,
+            /*
+             * With no key, there are no key type restrictions to check
+             * against; PSS restrictions apply when there is one.
+             */
+            if (prsactx->rsa == NULL
+                || RSA_test_flags(prsactx->rsa,
                     RSA_FLAG_TYPE_MASK)
                 == RSA_FLAG_TYPE_RSA)
                 break;
@@ -1980,13 +1996,42 @@ static int rsa_sigalg_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
     return 1;
 }
 
+/*
+ * newctx for composite sigalgs (RSA-SHA256 and relatives): preset the
+ * parameters implied by the algorithm, so they are present from the
+ * start, on params-only contexts included.  See the "Keyless
+ * (Params-Only) Contexts" section of provider-signature(7).
+ */
+static void *rsa_newctx_sigalg(void *provctx, const char *propq,
+    const char *mdname)
+{
+    static const char desc[] = "RSA Sigalg newctx";
+    PROV_RSA_CTX *prsactx = rsa_newctx(provctx, propq);
+
+    if (prsactx == NULL)
+        return NULL;
+    if (!rsa_setup_md(prsactx, mdname, NULL, desc)) {
+        rsa_freectx(prsactx);
+        return NULL;
+    }
+    prsactx->pad_mode = RSA_PKCS1_PADDING;
+    return prsactx;
+}
+
 #define IMPL_RSA_SIGALG(md, MD)                                       \
+    static OSSL_FUNC_signature_newctx_fn rsa_##md##_newctx;           \
     static OSSL_FUNC_signature_sign_init_fn rsa_##md##_sign_init;     \
     static OSSL_FUNC_signature_sign_message_init_fn                   \
         rsa_##md##_sign_message_init;                                 \
     static OSSL_FUNC_signature_verify_init_fn rsa_##md##_verify_init; \
     static OSSL_FUNC_signature_verify_message_init_fn                 \
         rsa_##md##_verify_message_init;                               \
+                                                                      \
+    static void *                                                     \
+    rsa_##md##_newctx(void *provctx, const char *propq)               \
+    {                                                                 \
+        return rsa_newctx_sigalg(provctx, propq, MD);                 \
+    }                                                                 \
                                                                       \
     static int                                                        \
     rsa_##md##_sign_init(void *vprsactx, void *vrsa,                  \
@@ -2059,7 +2104,7 @@ static int rsa_sigalg_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
     }                                                                 \
                                                                       \
     const OSSL_DISPATCH ossl_rsa_##md##_signature_functions[] = {     \
-        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rsa_newctx },   \
+        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rsa_##md##_newctx },   \
         { OSSL_FUNC_SIGNATURE_SIGN_INIT,                              \
             (void (*)(void))rsa_##md##_sign_init },                   \
         { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rsa_sign },       \
