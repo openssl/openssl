@@ -256,8 +256,7 @@ static EVP_PKEY *pem_read_bio_key(BIO *bp, EVP_PKEY **x,
 
     ERR_set_mark();
     {
-        int fast = ossl_decoder_try_read_pem_direct(bp, selection, libctx, propq,
-            ossl_pw_pem_password, &pwdata, &ret);
+        int fast = ossl_decoder_try_read_pem_direct(bp, selection, libctx, propq, &ret);
 
         if (fast == 1) {
             if (x != NULL) {

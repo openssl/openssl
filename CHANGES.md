@@ -35,9 +35,9 @@ OpenSSL 4.2
 
  * Improved decoder performance for PKCS#8 and SubjectPublicKeyInfo keys
    by selecting provider decoders directly from the algorithm identifier,
-   avoiding decoder-chain construction for supported PEM and DER inputs.
-   Encrypted PKCS#8 PEM input is also supported. Other formats retain
-   the existing decoding path.
+   avoiding decoder-chain construction for supported plaintext PEM and DER
+   inputs. Encrypted PKCS#8 PEM and other formats retain the existing
+   decoding path.
 
    *Shane Lontis*
 

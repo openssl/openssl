@@ -186,7 +186,7 @@ static int direct_dispatch(OSSL_LIB_CTX *libctx, EVP_PKEY *key)
     old = NULL;
 
     for (pem = 0; pem < 2; pem++) {
-        for (kind = 0; kind < 3; kind++) {
+        for (kind = 0; kind < (pem ? 2 : 3); kind++) {
             const char *structure = kind == 0 ? "SubjectPublicKeyInfo"
                 : kind == 1                   ? "PrivateKeyInfo"
                                               : "EncryptedPrivateKeyInfo";
@@ -237,26 +237,6 @@ static int direct_dispatch(OSSL_LIB_CTX *libctx, EVP_PKEY *key)
             got = NULL;
             BIO_free(in);
             in = NULL;
-            if (pem && kind == 2 && EVP_PKEY_is_a(key, "RSA")) {
-                /* A wrong password must neither replace the caller's key nor
-                 * cause a second prompt through compatibility fallback. */
-                if (!TEST_true(EVP_PKEY_up_ref(key)))
-                    goto end;
-                got = key;
-                if (!TEST_ptr(in = BIO_new_mem_buf(bytes, len)))
-                    goto end;
-                pass = (struct hl_pass) { 0, 0, 1 };
-                if (!TEST_ptr_null(PEM_read_bio_PrivateKey_ex(in, &got,
-                        hl_password, &pass, libctx, NULL))
-                    || !TEST_ptr_eq(got, key)
-                    || !TEST_int_eq(pass.calls, 1))
-                    goto end;
-                ERR_clear_error();
-                EVP_PKEY_free(got);
-                got = NULL;
-                BIO_free(in);
-                in = NULL;
-            }
             BIO_free(out);
             out = NULL;
         }
@@ -313,7 +293,7 @@ static int direct_custom_oid(void)
         goto end;
     previous = OSSL_LIB_CTX_set0_default(libctx);
     for (pem = 0; pem < 2; pem++) {
-        for (kind = 0; kind < 3; kind++) {
+        for (kind = 0; kind < (pem ? 2 : 3); kind++) {
             const char *label = kind == 0 ? PEM_STRING_PUBLIC
                 : kind == 1               ? PEM_STRING_PKCS8INF
                                           : PEM_STRING_PKCS8;
@@ -475,6 +455,56 @@ end:
 }
 
 #ifndef OPENSSL_NO_RSA
+/** @brief Check encrypted PKCS#8 PEM fallback, ownership and password counts. */
+static int encrypted_pem_fallback(EVP_PKEY *key)
+{
+    BIO *out = NULL, *in = NULL;
+    EVP_PKEY *got = NULL;
+    struct hl_pass pass = { 0, 0, 0 };
+    char *bytes;
+    long len;
+    int ok = 0;
+
+    if (!TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_true(PEM_write_bio_PrivateKey_ex(out, key, EVP_aes_256_cbc(),
+            password, sizeof(password) - 1, NULL, NULL, testctx, NULL))
+        || !TEST_long_gt(len = BIO_get_mem_data(out, &bytes), 0)
+        || !TEST_ptr(in = BIO_new_mem_buf(bytes, len))
+        || !TEST_true(EVP_PKEY_up_ref(key)))
+        goto end;
+    got = key;
+    if (!TEST_int_eq(ossl_decoder_try_read_pem_direct(in, EVP_PKEY_KEYPAIR,
+                         testctx, NULL, &got),
+            OSSL_DECODER_DIRECT_FALLBACK)
+        || !TEST_ptr_eq(got, key)
+        || !TEST_ptr(PEM_read_bio_PrivateKey_ex(out, &got,
+            hl_password, &pass, testctx, NULL))
+        || !TEST_true(private_equal(key, got))
+        || !TEST_int_eq(pass.calls, 1))
+        goto end;
+    EVP_PKEY_free(got);
+    got = NULL;
+    BIO_free(in);
+    in = NULL;
+    if (!TEST_ptr(in = BIO_new_mem_buf(bytes, len))
+        || !TEST_true(EVP_PKEY_up_ref(key)))
+        goto end;
+    got = key;
+    pass = (struct hl_pass) { 0, 0, 1 };
+    if (!TEST_ptr_null(PEM_read_bio_PrivateKey_ex(in, &got,
+            hl_password, &pass, testctx, NULL))
+        || !TEST_ptr_eq(got, key)
+        || !TEST_int_eq(pass.calls, 1))
+        goto end;
+    ERR_clear_error();
+    ok = 1;
+end:
+    EVP_PKEY_free(got);
+    BIO_free(in);
+    BIO_free(out);
+    return ok;
+}
+
 /** @brief Check PEM selection, including skipped plaintext and encrypted private keys. */
 static int mixed_pem(EVP_PKEY *key)
 {
@@ -529,7 +559,7 @@ static int traditional_pem(EVP_PKEY *key, int encrypted)
         || !TEST_long_gt(len = BIO_get_mem_data(out, &bytes), 0)
         || !TEST_ptr(probe = BIO_new_mem_buf(bytes, (int)len))
         || !TEST_int_eq(ossl_decoder_try_read_pem_direct(probe, EVP_PKEY_KEYPAIR,
-                            testctx, NULL, hl_password, &pass, &got),
+                            testctx, NULL, &got),
             OSSL_DECODER_DIRECT_FALLBACK)
         || !TEST_ptr_null(got)
         || !TEST_int_eq(pass.calls, 0)
@@ -703,7 +733,6 @@ end:
 static int large_pkcs8(EVP_PKEY *key)
 {
     PKCS8_PRIV_KEY_INFO *p8 = NULL;
-    X509_SIG *encrypted = NULL;
     EVP_PKEY *got = NULL;
     unsigned char *attribute = NULL, *der = NULL;
     const unsigned char *p;
@@ -730,7 +759,7 @@ static int large_pkcs8(EVP_PKEY *key)
     if (!TEST_ptr(pem = BIO_new(BIO_s_mem()))
         || !TEST_true(PEM_write_bio_PKCS8_PRIV_KEY_INFO(pem, p8))
         || !TEST_int_eq(ossl_decoder_try_read_pem_direct(pem, EVP_PKEY_KEYPAIR,
-                            testctx, NULL, hl_password, &pass, &got),
+                            testctx, NULL, &got),
             OSSL_DECODER_DIRECT_FALLBACK)
         || !TEST_ptr_null(got)
         || !TEST_int_eq(pass.calls, 0)
@@ -740,22 +769,10 @@ static int large_pkcs8(EVP_PKEY *key)
         || !TEST_true(private_equal(key, got))
         || !TEST_int_eq(pass.calls, 0))
         goto end;
-    EVP_PKEY_free(got);
-    got = NULL;
-    if (!TEST_ptr(encrypted = PKCS8_encrypt_ex(NID_hmacWithSHA256, EVP_aes_256_cbc(),
-                      (const char *)password, sizeof(password) - 1, NULL, 0, 0,
-                      p8, testctx, NULL))
-        || !TEST_int_gt(BIO_reset(pem), 0)
-        || !TEST_true(PEM_write_bio_PKCS8(pem, encrypted))
-        || !TEST_ptr(got = PEM_read_bio_PrivateKey_ex(pem, NULL, hl_password, &pass, testctx, NULL))
-        || !TEST_true(private_equal(key, got))
-        || !TEST_int_eq(pass.calls, 1))
-        goto end;
     ok = 1;
 end:
     EVP_PKEY_free(got);
     PKCS8_PRIV_KEY_INFO_free(p8);
-    X509_SIG_free(encrypted);
     BIO_free(pem);
     OPENSSL_clear_free(attribute, TEST_LARGE_ATTRIBUTE_SIZE);
     OPENSSL_clear_free(der, len > 0 ? (size_t)len : 0);
@@ -809,7 +826,8 @@ static int test_algorithm(int index)
         goto end;
 #ifndef OPENSSL_NO_RSA
     if (strcmp(type, "RSA") == 0) {
-        if (!TEST_true(concatenated_der(key))
+        if (!TEST_true(encrypted_pem_fallback(key))
+            || !TEST_true(concatenated_der(key))
             || !TEST_true(mixed_pem(key))
             || !TEST_true(traditional_pem(key, 0)))
             goto end;

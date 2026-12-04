@@ -13,7 +13,6 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
-#include <openssl/pkcs12.h>
 #include <openssl/provider.h>
 #include "crypto/asn1.h"
 #include "crypto/asn1_dsa.h"
@@ -22,7 +21,6 @@
 #include "crypto/evp.h"
 #include "crypto/x509.h"
 #include "internal/bio.h"
-#include "internal/passphrase.h"
 #include "encoder_local.h"
 
 /**
@@ -266,8 +264,7 @@ static int read_tlv(const unsigned char **input, const unsigned char *end,
 /** @brief Container shapes recognised by the routing layer. */
 enum container_kind {
     CONTAINER_SPKI = 1, /**< SubjectPublicKeyInfo. */
-    CONTAINER_PKCS8, /**< Plaintext PrivateKeyInfo. */
-    CONTAINER_ENCRYPTED /**< EncryptedPrivateKeyInfo. */
+    CONTAINER_PKCS8 /**< Plaintext PrivateKeyInfo. */
 };
 
 /** @brief Input buffer boundaries shared by classification and algorithm inspection. */
@@ -284,8 +281,7 @@ enum container_storage {
     STORAGE_NONE, /**< No container data. */
     STORAGE_ALGORITHM_IDENTIFIER, /**< AlgorithmIdentifier stored directly. */
     STORAGE_PKCS8, /**< Allocated PrivateKeyInfo. */
-    STORAGE_SPKI, /**< Allocated SubjectPublicKeyInfo. */
-    STORAGE_ENCRYPTED /**< Allocated EncryptedPrivateKeyInfo. */
+    STORAGE_SPKI /**< Allocated SubjectPublicKeyInfo. */
 };
 
 /**
@@ -309,7 +305,6 @@ struct key_container {
         struct algorithm_identifier algorithm_identifier; /**< Algorithm OID and parameters. */
         PKCS8_PRIV_KEY_INFO *pkcs8; /**< Owned template-decoded private-key container. */
         X509_PUBKEY *spki; /**< Owned public-key container without key construction. */
-        X509_SIG *encrypted; /**< Owned encrypted PKCS#8 envelope. */
     } data; /**< Alternative representations of the current container. */
 };
 
@@ -327,9 +322,6 @@ static void key_container_clear(struct key_container *container)
     case STORAGE_SPKI:
         ossl_X509_PUBKEY_INTERNAL_free(container->data.spki);
         break;
-    case STORAGE_ENCRYPTED:
-        X509_SIG_free(container->data.encrypted);
-        break;
     case STORAGE_NONE:
     case STORAGE_ALGORITHM_IDENTIFIER:
         break;
@@ -339,7 +331,7 @@ static void key_container_clear(struct key_container *container)
 
 /**
  * @brief Frame and classify the first definite-length key container; traditional
- * keys are not handled and use compatibility fallback.
+ * and encrypted keys are not handled and use compatibility fallback.
  *
  * The recognised containers have these ASN.1 layouts:
  * @verbatim
@@ -348,18 +340,12 @@ static void key_container_clear(struct key_container *container)
  *              privateKey OCTET STRING, ... }
  * SubjectPublicKeyInfo:
  *   SEQUENCE { algorithm AlgorithmIdentifier, publicKey BIT STRING }
- * EncryptedPrivateKeyInfo:
- *   SEQUENCE { encryptionAlgorithm AlgorithmIdentifier,
- *              encryptedData OCTET STRING }
  * AlgorithmIdentifier:
  *   SEQUENCE { algorithm OBJECT IDENTIFIER, parameters OPTIONAL }
  * @endverbatim
  *
  * An INTEGER followed by an AlgorithmIdentifier SEQUENCE selects PKCS#8.
- * Otherwise, the tag following the AlgorithmIdentifier distinguishes SPKI
- * (BIT STRING) from encrypted PKCS#8 (OCTET STRING). In encrypted PKCS#8,
- * the algorithm identifies the encryption scheme; the key algorithm is in
- * the plaintext recovered by decryption.
+ * Otherwise, a BIT STRING following the AlgorithmIdentifier selects SPKI.
  *
  * The probe checks framing and the tags needed for classification. Algorithm
  * OIDs, parameters, version validity and key contents are checked during
@@ -399,14 +385,9 @@ static int probe(const unsigned char *der, long len,
         return envelope->kind == CONTAINER_PKCS8;
     if (envelope->kind == CONTAINER_PKCS8)
         return 1;
-    if (cursor == end)
+    if (cursor == end || *cursor != V_ASN1_BIT_STRING)
         return 0;
-    if (*cursor == V_ASN1_BIT_STRING)
-        envelope->kind = CONTAINER_SPKI;
-    else if (*cursor == V_ASN1_OCTET_STRING)
-        envelope->kind = CONTAINER_ENCRYPTED;
-    else
-        return 0;
+    envelope->kind = CONTAINER_SPKI;
     return 1;
 }
 
@@ -429,11 +410,6 @@ static int inspect_d2i(const unsigned char *der, long len,
     const X509_ALGOR *a = NULL;
     int n;
 
-    if (kind == CONTAINER_ENCRYPTED) {
-        container->storage = STORAGE_ENCRYPTED;
-        container->data.encrypted = d2i_X509_SIG(NULL, &p, len);
-        return container->data.encrypted != NULL && p == der + len;
-    }
     if (kind == CONTAINER_PKCS8) {
         int64_t version;
 
@@ -484,8 +460,7 @@ static int inspect_algorithm_identifier(const struct key_envelope *envelope,
     int private = envelope->kind == CONTAINER_PKCS8;
     int nid, param_type = V_ASN1_UNDEF;
 
-    if (algbody == NULL || envelope->kind == CONTAINER_ENCRYPTED
-        || (private && !envelope->simple_version))
+    if (algbody == NULL || (private && !envelope->simple_version))
         return 0;
     ap = algbody;
     if (!read_tlv(&ap, algend, V_ASN1_OBJECT, &oidbody, &oidend)
@@ -541,7 +516,7 @@ static int inspect_algorithm_identifier(const struct key_envelope *envelope,
 }
 
 /**
- * @brief Inspect a key envelope for its AlgorithmIdentifier or encryption data.
+ * @brief Inspect a key envelope for its AlgorithmIdentifier.
  *
  * Discard errors from simple inspection before attempting template inspection.
  *
@@ -666,25 +641,19 @@ static void free_pem_record(char *label, char *header, unsigned char *der,
 }
 
 int ossl_decoder_try_read_pem_direct(BIO *in, int selection,
-    OSSL_LIB_CTX *libctx, const char *propq,
-    pem_password_cb *cb, void *arg, EVP_PKEY **out)
+    OSSL_LIB_CTX *libctx, const char *propq, EVP_PKEY **out)
 {
-    const OSSL_PARAM empty[] = { OSSL_PARAM_END };
     PEM_READER reader = { in, INT_MAX, 0 };
     BIO *limited = NULL;
-    struct ossl_passphrase_data_st pwdata = { 0 };
     struct key_container container = { 0 };
     struct key_envelope envelope;
-    unsigned char *der = NULL, *plain = NULL;
-    char *label = NULL, *header = NULL, pass[1024];
-    const X509_ALGOR *pbe;
-    const ASN1_OCTET_STRING *octets;
+    unsigned char *der = NULL;
+    char *label = NULL, *header = NULL;
     EVP_PKEY *key = NULL;
     long derlen = 0;
-    size_t passlen = 0;
     int private = (selection & OSSL_KEYMGMT_SELECT_PRIVATE_KEY) != 0;
     unsigned int pem_flags = PEM_FLAG_EAY_COMPATIBLE | (private ? PEM_FLAG_SECURE : 0);
-    int expected, plainlen = 0, ret = OSSL_DECODER_DIRECT_FALLBACK, marked = ERR_set_mark();
+    int expected, ret = OSSL_DECODER_DIRECT_FALLBACK, marked = ERR_set_mark();
 
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0)
         goto end;
@@ -694,11 +663,6 @@ int ossl_decoder_try_read_pem_direct(BIO *in, int selection,
     }
     BIO_set_data(limited, &reader);
     BIO_set_init(limited, 1);
-    /* The high-level caller supplies its existing cached PEM callback. */
-    if (cb != NULL && !ossl_pw_set_pem_password_cb(&pwdata, cb, arg)) {
-        ret = 0;
-        goto end;
-    }
     for (;;) {
         if (!PEM_read_bio_ex(limited, &label, &header, &der, &derlen, pem_flags))
             goto end;
@@ -708,8 +672,6 @@ int ossl_decoder_try_read_pem_direct(BIO *in, int selection,
             expected = CONTAINER_SPKI;
         else if (strcmp(label, PEM_STRING_PKCS8INF) == 0)
             expected = CONTAINER_PKCS8;
-        else if (strcmp(label, PEM_STRING_PKCS8) == 0)
-            expected = CONTAINER_ENCRYPTED;
         else
             goto end;
         if (private == (expected != CONTAINER_SPKI))
@@ -725,25 +687,8 @@ int ossl_decoder_try_read_pem_direct(BIO *in, int selection,
         || envelope.end != der + derlen || envelope.kind != expected
         || !inspect(der, &envelope, &container))
         goto end;
-    ret = 0;
-    if (envelope.kind == CONTAINER_ENCRYPTED) {
-        if (container.data.encrypted == NULL || pwdata.type == 0
-            || !ossl_pw_get_passphrase(pass, sizeof(pass), &passlen, empty, 0, &pwdata)
-            || passlen > sizeof(pass))
-            goto end;
-        X509_SIG_get0(container.data.encrypted, &pbe, &octets);
-        if (!PKCS12_pbe_crypt_ex(pbe, pass, (int)passlen,
-                ASN1_STRING_get0_data(octets), ASN1_STRING_get_length(octets),
-                &plain, &plainlen, 0, libctx, propq))
-            goto end;
-        OPENSSL_cleanse(pass, sizeof(pass));
-        if (plainlen <= 0 || !probe(plain, plainlen, &envelope)
-            || envelope.end != plain + plainlen || envelope.kind != CONTAINER_PKCS8
-            || !inspect(plain, &envelope, &container))
-            goto end;
-    }
     ret = ossl_decoder_try_decode_direct(libctx, propq, container.alg,
-        plain != NULL ? plain : der, plain != NULL ? (size_t)plainlen : (size_t)derlen,
+        der, (size_t)derlen,
         private ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY,
         envelope.kind == CONTAINER_SPKI ? "SubjectPublicKeyInfo" : "PrivateKeyInfo",
         NULL, &key);
@@ -756,9 +701,6 @@ end:
     EVP_PKEY_free(key);
     key_container_clear(&container);
     BIO_free(limited);
-    ossl_pw_clear_passphrase_data(&pwdata);
-    OPENSSL_cleanse(pass, sizeof(pass));
-    OPENSSL_clear_free(plain, plainlen > 0 ? (size_t)plainlen : 0);
     free_pem_record(label, header, der, derlen > 0 ? (size_t)derlen : 0, private);
     if (ret == 1 || ret == OSSL_DECODER_DIRECT_FALLBACK) {
         if (marked)

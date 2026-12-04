@@ -86,28 +86,25 @@ int ossl_decoder_try_decode_direct(OSSL_LIB_CTX *libctx, const char *propq,
 int ossl_decoder_try_read_pkcs8_der_direct(EVP_PKEY **out, const unsigned char **in, long len,
     const char *keytype, OSSL_LIB_CTX *libctx, const char *propq);
 /**
- * @brief Route a PEM key record through container inspection and an exact decoder.
+ * @brief Route a plaintext PEM key through inspection and an exact decoder.
  *
  * Private-key selection uses secure PEM allocations; public-key selection uses
  * ordinary allocations. All DER records are cleared when freed, including
  * private-key records skipped by a public-key read.
- * Encrypted PKCS#8 is decrypted before selecting the plaintext key decoder.
+ * Encrypted and traditional PEM keys use the caller's compatibility path.
  * Failure leaves *out unchanged. The caller must rewind/replay input for
- * OSSL_DECODER_DIRECT_FALLBACK and cache passwords across retries.
+ * OSSL_DECODER_DIRECT_FALLBACK.
  * Success and fallback discard speculative errors while preserving earlier errors.
  *
  * @param in borrowed input BIO, which may advance on failure
  * @param selection requested key components; parameter-only requests use fallback
- * @param libctx library context for decoder, key management and PBE fetches
- * @param propq property query for provider and PBE fetches, or NULL
- * @param cb cached PEM password callback, or NULL if no password is available
- * @param arg borrowed callback argument
+ * @param libctx library context for decoder and key management fetches
+ * @param propq property query for provider fetches, or NULL
  * @param out key destination; success frees its old value and transfers the decoded key
  * @returns 1 on success, 0 on a terminal error, or OSSL_DECODER_DIRECT_FALLBACK
  * for compatibility fallback.
  */
 int ossl_decoder_try_read_pem_direct(BIO *in, int selection,
-    OSSL_LIB_CTX *libctx, const char *propq,
-    pem_password_cb *cb, void *arg, EVP_PKEY **out);
+    OSSL_LIB_CTX *libctx, const char *propq, EVP_PKEY **out);
 
 #endif
