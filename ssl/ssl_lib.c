@@ -6339,6 +6339,23 @@ SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx)
         memcpy(&sc->sid_ctx, &ctx->sid_ctx, sizeof(sc->sid_ctx));
     }
 
+    /*
+     * |s3.tmp.cert| points into the CERT about to be freed, and a resumed
+     * handshake does not select it again. Point it at the same slot of the
+     * replacement, as ssl_cert_dup() does for |key|. A provider slot index
+     * denotes a different algorithm in another context, so drop the
+     * selection for those, and when the replacement has no certificate there.
+     */
+    if (sc->s3.tmp.cert != NULL) {
+        size_t idx = (size_t)(sc->s3.tmp.cert - sc->cert->pkeys);
+
+        if (idx < SSL_PKEY_NUM && new_cert->pkeys[idx].x509 != NULL
+            && new_cert->pkeys[idx].privatekey != NULL)
+            sc->s3.tmp.cert = &new_cert->pkeys[idx];
+        else
+            sc->s3.tmp.cert = NULL;
+    }
+
     ssl_cert_free(sc->cert);
     sc->cert = new_cert;
     sc->ssl_pkey_num = new_cert->ssl_pkey_num;
