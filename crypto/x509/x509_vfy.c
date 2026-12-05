@@ -422,11 +422,37 @@ static int sk_X509_contains(STACK_OF(X509) *sk, X509 *cert)
  * better not set |check_signing_allowed|.
  * Maybe not touch X509_STORE_CTX_get1_issuer(), for API backward compatibility.
  */
+/*
+ * Without an authority key identifier, the issuer name is the only link from
+ * |x| to its issuer, so several certs can match it, e.g. an old and a new CA
+ * after a key rollover that kept the subject name.
+ */
+static int issuer_key_unidentified(const X509 *x)
+{
+    return x->akid == NULL
+        || (x->akid->keyid == NULL && x->akid->serial == NULL);
+}
+
+/* Check whether the public key of |issuer| verifies the signature on |x| */
+static int issuer_key_verifies(const X509 *x, X509 *issuer)
+{
+    EVP_PKEY *pkey = X509_get0_pubkey(issuer);
+    int ret;
+
+    if (pkey == NULL)
+        return 0;
+    ERR_set_mark();
+    ret = X509_verify((X509 *)x, pkey) > 0;
+    ERR_pop_to_mark();
+    return ret;
+}
+
 static X509 *get0_best_issuer_sk(X509_STORE_CTX *ctx, int check_signing_allowed,
     int no_dup, STACK_OF(X509) *sk, const X509 *x)
 {
     int i;
-    X509 *candidate, *issuer = NULL;
+    X509 *candidate, *issuer = NULL, *unverified = NULL;
+    int check_key = issuer_key_unidentified(x);
 
     for (i = 0; i < sk_X509_num(sk); i++) {
         candidate = sk_X509_value(sk, i);
@@ -439,6 +465,16 @@ static X509 *get0_best_issuer_sk(X509_STORE_CTX *ctx, int check_signing_allowed,
                 /* yet better not check key usage for trust anchors */
                 && ossl_x509_signing_allowed(candidate, x) != X509_V_OK)
                 continue;
+            /*
+             * If the issuer's key is not identified, skip candidates whose
+             * key does not verify the signature, but keep the first one in
+             * case no other candidate does, so that the usual error results.
+             */
+            if (check_key && !issuer_key_verifies(x, candidate)) {
+                if (unverified == NULL)
+                    unverified = candidate;
+                continue;
+            }
             if (ossl_x509_check_cert_time(ctx, candidate, -1))
                 return candidate;
             /*
@@ -452,7 +488,7 @@ static X509 *get0_best_issuer_sk(X509_STORE_CTX *ctx, int check_signing_allowed,
                 issuer = candidate;
         }
     }
-    return issuer;
+    return issuer != NULL ? issuer : unverified;
 }
 
 /*-
@@ -479,7 +515,9 @@ int X509_STORE_CTX_get1_issuer(X509 **issuer, X509_STORE_CTX *ctx, const X509 *x
         goto end;
 
     /* quick happy path: certificate matches and is currently valid */
-    if (ctx->check_issued(ctx, x, obj->data.x509)) {
+    if (ctx->check_issued(ctx, x, obj->data.x509)
+        && (!issuer_key_unidentified(x)
+            || issuer_key_verifies(x, obj->data.x509))) {
         if (ossl_x509_check_cert_time(ctx, obj->data.x509, -1)) {
             *issuer = obj->data.x509;
             /* |*issuer| has taken over the cert reference from |obj| */
