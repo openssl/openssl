@@ -3646,9 +3646,11 @@ int tls_process_initial_server_flight(SSL_CONNECTION *s)
     /*
      * Call the ocsp status callback if needed. The |ext.ocsp.resp| and
      * |ext.ocsp.resp_len| values will be set if we actually received a status
-     * message, or NULL and -1 otherwise
+     * message, or NULL and -1 otherwise. Not called on resumption or PSK
+     * handshakes where no Certificate is exchanged.
      */
-    if (s->ext.status_type != TLSEXT_STATUSTYPE_nothing
+    if (!s->hit
+        && s->ext.status_type != TLSEXT_STATUSTYPE_nothing
         && sctx->ext.status_cb != NULL) {
         int ret = sctx->ext.status_cb(SSL_CONNECTION_GET_USER_SSL(s),
             sctx->ext.status_arg);

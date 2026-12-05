@@ -3299,8 +3299,12 @@ static int ocsp_client_cb_single(SSL *s, void *arg)
         return 0;
 
     len = SSL_get_tlsext_status_ocsp_resp(s, &resp);
+    if (resp == NULL || len <= 0)
+        return 0;
     p = resp;
     rsp = d2i_OCSP_RESPONSE(NULL, &p, len);
+    if (rsp == NULL)
+        return 0;
     resp_status = OCSP_response_status(rsp);
     OCSP_RESPONSE_free(rsp);
     if (resp_status != OCSP_RESPONSE_STATUS_SUCCESSFUL)
@@ -3509,6 +3513,99 @@ end:
     X509_free(ocspcert);
     OSSL_LIB_CTX_set0_default(tmpctx);
     ocspcert = NULL;
+
+    return testresult;
+}
+
+/*
+ * Test that the client OCSP status callback is called on a full handshake but
+ * not on a resumed one (where no Certificate message is exchanged).
+ * Test 0: TLSv1.2
+ * Test 1: TLSv1.3
+ */
+static int test_tlsext_status_resumption(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    char *leaf_chain = test_mk_file_path(certsdir, "leaf-chain.pem");
+    char *skey = test_mk_file_path(certsdir, "leaf.key");
+    char *leaf = test_mk_file_path(certsdir, "leaf.pem");
+    int version = idx == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int testresult = 0;
+    OSSL_LIB_CTX *tmpctx = OSSL_LIB_CTX_set0_default(libctx);
+
+#ifdef OPENSSL_NO_TLS1_2
+    if (idx == 0) {
+        testresult = TEST_skip("TLSv1.2 is disabled in this build");
+        goto end;
+    }
+#endif
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (idx == 1) {
+        testresult = TEST_skip("No usable TLSv1.3 in this build");
+        goto end;
+    }
+#endif
+
+    if (!TEST_ptr(leaf_chain) || !TEST_ptr(skey) || !TEST_ptr(leaf)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), version, version,
+            &sctx, &cctx, leaf, skey))
+        || !TEST_int_gt(SSL_CTX_use_certificate_chain_file(sctx, leaf_chain),
+            0)
+        || !TEST_true(SSL_CTX_set_tlsext_status_type(cctx,
+            TLSEXT_STATUSTYPE_ocsp)))
+        goto end;
+
+    SSL_CTX_set_tlsext_status_cb(cctx, ocsp_client_cb_single);
+    SSL_CTX_set_tlsext_status_arg(cctx, &cdummyarg);
+    SSL_CTX_set_tlsext_status_cb(sctx, ocsp_server_cb_single);
+    SSL_CTX_set_tlsext_status_arg(sctx, &cdummyarg);
+    cdummyarg = 1;
+
+    /* Full handshake: the callbacks must be called */
+    ocsp_client_called = 0;
+    ocsp_server_called = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_false(SSL_session_reused(clientssl))
+        || !TEST_true(ocsp_client_called)
+        || !TEST_true(ocsp_server_called)
+        || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+        goto end;
+
+    shutdown_ssl_connection(serverssl, clientssl);
+    serverssl = clientssl = NULL;
+
+    /*
+     * Resumed handshake: no OCSP response is available, so the client
+     * callback (which rejects a missing response) must not be called.
+     */
+    ocsp_client_called = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, sess))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(clientssl))
+        || !TEST_false(ocsp_client_called))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_SESSION_free(sess);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(leaf_chain);
+    OPENSSL_free(skey);
+    OPENSSL_free(leaf);
+    OSSL_LIB_CTX_set0_default(tmpctx);
 
     return testresult;
 }
@@ -20722,6 +20819,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_OCSP
     ADD_TEST(test_tlsext_status_type);
+    ADD_ALL_TESTS(test_tlsext_status_resumption, 2);
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_tlsext_status_type_multi);
 #endif
