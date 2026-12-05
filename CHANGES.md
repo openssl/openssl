@@ -33,6 +33,29 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed a client authentication bypass in renegotiation after a GOST key
+   exchange.
+
+   Issue summary: A TLS server did not reset the internal flag that records
+   that a client used the key of its certificate for the GOST key exchange,
+   and therefore sends no `CertificateVerify` message, when a new handshake
+   started on the same connection.
+
+   Impact summary: After such a handshake, a client could renegotiate, present
+   any certificate that the server trusts, do the key exchange with an
+   ephemeral key and leave out the `CertificateVerify` message.  The server
+   accepted the certificate without proof that the client holds its private
+   key.  Only servers that negotiate a GOST key exchange with client
+   certificate authentication in TLS 1.2 or earlier and allow renegotiation
+   are affected.
+
+   Reported by: Areg Gasparyan.
+
+   ([CVE-2026-136763])
+   <!-- https://github.com/openssl/openssl/pull/34059 -->
+
+   *Areg Gasparyan*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
@@ -24731,6 +24754,7 @@ ndif
 [CVE-2026-84782]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84782
 [CVE-2026-84783]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84783
 [CVE-2026-84784]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84784
+[CVE-2026-136763]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-136763
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
