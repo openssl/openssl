@@ -233,9 +233,9 @@ L<draft-preussmattsson-tls-mlkem1024-x448-01|https://datatracker.ietf.org/doc/ht
 
 The general notation used in this document says that outputs are
 combined/processed in order of the names.
-B<X25519MLKEM768> however uses the reverse order since X25519 is not a FIPS
+B<X25519MLKEM768>, however, uses the reverse order since X25519 is not a FIPS
 approved algorithm.
-Even though X25519 is not FIPS approved the hybrid combination is still allowed
+Even though X25519 is not FIPS approved, the hybrid combination is still allowed,
 since MLKEM is FIPS approved.
 
 =back
