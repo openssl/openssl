@@ -58,6 +58,7 @@ EVP_PKEY_ASN1_METHOD                    datatype
 EVP_RAND                                datatype
 EVP_RAND_CTX                            datatype
 EVP_SIGNATURE                           datatype
+EVP_SIGNATURE_CTX                       datatype
 EVP_SKEYMGMT                            datatype
 EVP_SKEY                                datatype
 GEN_SESSION_CB                          datatype

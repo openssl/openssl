@@ -10,6 +10,11 @@ EVP_SIGNATURE-RSA
 Support for computing RSA signatures.
 See L<EVP_PKEY-RSA(7)> for information related to RSA keys.
 
+This implementation lets parameters be set and retrieved without a key,
+as described in L<provider-signature(7)/Keyless (Params-Only) Contexts>;
+the composite algorithms (RSA-SHA256 and relatives) preset their implied
+digest.
+
 =head2 Algorithm Names
 
 In this list, names are grouped together to signify that they are the same

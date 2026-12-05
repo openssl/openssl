@@ -127,6 +127,7 @@ typedef struct evp_rand_ctx_st EVP_RAND_CTX;
 typedef struct evp_keyexch_st EVP_KEYEXCH;
 
 typedef struct evp_signature_st EVP_SIGNATURE;
+typedef struct evp_signature_ctx_st EVP_SIGNATURE_CTX;
 
 typedef struct evp_skeymgmt_st EVP_SKEYMGMT;
 

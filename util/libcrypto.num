@@ -6245,3 +6245,10 @@ OSSL_KDF_PURPOSE_server_cipher_key      ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_iv              ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_key             ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_mac_key         ?	4_2_0	EXIST::VARIABLE:
+EVP_SIGNATURE_CTX_new                   ?	4_2_0	EXIST::FUNCTION:
+EVP_SIGNATURE_CTX_free                  ?	4_2_0	EXIST::FUNCTION:
+EVP_SIGNATURE_CTX_set_params            ?	4_2_0	EXIST::FUNCTION:
+EVP_SIGNATURE_CTX_get_params            ?	4_2_0	EXIST::FUNCTION:
+EVP_SIGNATURE_CTX_get_gettable_params   ?	4_2_0	EXIST::FUNCTION:
+EVP_SIGNATURE_CTX_get_settable_params   ?	4_2_0	EXIST::FUNCTION:
+X509_get_signature_info_ex              ?	4_2_0	EXIST::FUNCTION:

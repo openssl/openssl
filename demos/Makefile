@@ -13,7 +13,8 @@ MODULES = bio \
           pkey \
           signature \
           smime \
-          sslecho
+          sslecho \
+          x509
 
 all:
 	@set -e; for i in $(MODULES); do \
