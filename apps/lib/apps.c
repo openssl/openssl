@@ -3712,6 +3712,39 @@ int has_stdin_waiting(void)
 #endif
     return _kbhit();
 }
+
+int stdin_read_would_block(void)
+{
+#if defined(OPENSSL_SYS_WINDOWS)
+    HANDLE inhand = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD flags = 0, avail = 0;
+
+    if (inhand == INVALID_HANDLE_VALUE
+        || GetFileType(inhand) != FILE_TYPE_PIPE)
+        return 0;
+
+    /*
+     * Only a byte pipe can be judged by its byte count. A message pipe can
+     * hold an empty message, which PeekNamedPipe() reports as zero bytes
+     * just like an empty pipe, yet a read returns at once, and that is how
+     * EOF arrives if the writer has closed.
+     */
+    if (!GetNamedPipeInfo(inhand, &flags, NULL, NULL, NULL)
+        || (flags & PIPE_TYPE_MESSAGE) != 0)
+        return 0;
+
+    /*
+     * Unlike ReadFile(), PeekNamedPipe() does not wait for data to arrive.
+     * It fails once the writer has closed and the pipe is drained, and then
+     * a read returns at once.
+     */
+    if (!PeekNamedPipe(inhand, NULL, 0, NULL, &avail, NULL))
+        return 0;
+    return avail == 0;
+#else
+    return 0;
+#endif
+}
 #endif
 
 /*

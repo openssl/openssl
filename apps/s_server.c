@@ -3502,7 +3502,7 @@ static int sv_body(int s, int stype, int prot, unsigned char *context)
             timeout.tv_sec = 1;
             timeout.tv_usec = 0;
             i = select(width, (void *)&readfds, NULL, NULL, &timeout);
-            if (has_stdin_waiting())
+            if (has_stdin_waiting() && !stdin_read_would_block())
                 read_from_terminal = 1;
             if ((i < 0) || (!i && !read_from_terminal))
                 continue;

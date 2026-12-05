@@ -3334,7 +3334,17 @@ re_start:
                     tv.tv_usec = 0;
                     i = select(width, (void *)&readfds, (void *)&writefds,
                         NULL, &tv);
-                    if (!i && (!has_stdin_waiting() || !read_tty))
+                    /*
+                     * This poll does not read stdin, so a quiet pipe counts
+                     * as ready here.  -no-interactive never reads stdin, but
+                     * a timeout must not end a TLS handshake that is still
+                     * under way.  DTLS and QUIC are left as they were: with
+                     * -nbio nothing here notices when their handshake fails.
+                     */
+                    if (!i
+                        && ((nointeractive && !isdtls && !isquic
+                                && !SSL_is_init_finished(con))
+                            || !has_stdin_waiting()))
                         continue;
                 } else
                     i = select(width, (void *)&readfds, (void *)&writefds,
@@ -3516,7 +3526,7 @@ re_start:
 
 /* OPENSSL_SYS_MSDOS includes OPENSSL_SYS_WINDOWS */
 #if defined(OPENSSL_SYS_MSDOS)
-        else if (has_stdin_waiting())
+        else if (has_stdin_waiting() && !stdin_read_would_block())
 #else
         else if (FD_ISSET(fileno_stdin(), &readfds))
 #endif
