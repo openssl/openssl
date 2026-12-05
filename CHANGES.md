@@ -33,6 +33,14 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Improved decoder performance for PKCS#8 and SubjectPublicKeyInfo keys
+   by selecting provider decoders directly from the algorithm identifier,
+   avoiding decoder-chain construction for supported plaintext PEM and DER
+   inputs. Encrypted PKCS#8 PEM and other formats retain the existing
+   decoding path.
+
+   *Shane Lontis*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

@@ -3,3 +3,5 @@ SOURCE[../../libcrypto]=decoder_meth.c decoder_lib.c decoder_pkey.c
 
 SOURCE[../../libcrypto]=encoder_err.c
 SOURCE[../../libcrypto]=decoder_err.c
+
+SOURCE[../../libcrypto]=decoder_direct.c

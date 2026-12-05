@@ -1471,6 +1471,11 @@ IF[{- !$disabled{tests} -}]
     DEPEND[endecoder_legacy_test]=../libcrypto.a libtestutil.a
   ENDIF
 
+  PROGRAMS{noinst}=decoder_direct_test
+  SOURCE[decoder_direct_test]=decoder_direct_test.c decoder_direct_testprov.c
+  INCLUDE[decoder_direct_test]=.. ../include ../apps/include
+  DEPEND[decoder_direct_test]=../libcrypto.a libtestutil.a
+
   PROGRAMS{noinst}=decoder_propq_test
   SOURCE[decoder_propq_test]=decoder_propq_test.c
   INCLUDE[decoder_propq_test]=.. ../include ../apps/include
