@@ -1692,7 +1692,8 @@ static int init_srtp(SSL_CONNECTION *s, unsigned int context)
 
 static int final_sig_algs(SSL_CONNECTION *s, unsigned int context, int sent)
 {
-    if (!sent && SSL_CONNECTION_IS_VERSION13(s) && !s->hit) {
+    if (!sent && SSL_CONNECTION_IS_VERSION13(s) && !s->hit
+        && !s->ext.psk_deferred) {
         SSLfatal(s, TLS13_AD_MISSING_EXTENSION,
             SSL_R_MISSING_SIGALGS_EXTENSION);
         return 0;
@@ -1726,7 +1727,7 @@ int tls_hrr_cookie_required(const SSL_CONNECTION *s)
 /*
  * Is a DTLS 1.3 server still waiting for a valid HelloRetryRequest cookie?
  * See final_key_share(): a ClientHello processed in that state is answered by
- * a HelloRetryRequest or fails, so no credential needs to be selected for it.
+ * a HelloRetryRequest or fails.
  */
 int tls_hrr_cookie_pending(const SSL_CONNECTION *s)
 {
@@ -1848,8 +1849,6 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
                 return 1;
             }
         } else {
-            int psk_deferred;
-
             /* No suitable key_share */
             if (s->hello_retry_request == SSL_HRR_NONE && sent
                 && (!s->hit
@@ -1868,10 +1867,7 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
              * valid may still allow a PSK-only key exchange, so it gets the
              * cookie HelloRetryRequest below like a PSK that is found.
              */
-            psk_deferred = !s->hit && tls_hrr_cookie_pending(s)
-                && s->clienthello != NULL
-                && s->clienthello->pre_proc_exts[TLSEXT_IDX_psk].present;
-            if ((!s->hit && !psk_deferred)
+            if ((!s->hit && !s->ext.psk_deferred)
                 || (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE) == 0) {
                 /* Nothing left we can do - just fail */
                 SSLfatal(s, sent ? SSL_AD_HANDSHAKE_FAILURE : SSL_AD_MISSING_EXTENSION,
@@ -1914,6 +1910,8 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 static int init_psk_kex_modes(SSL_CONNECTION *s, unsigned int context)
 {
     s->ext.psk_kex_mode = TLSEXT_KEX_MODE_FLAG_NONE;
+    /* Runs for every ClientHello, also one without a pre_shared_key */
+    s->ext.psk_deferred = 0;
     return 1;
 }
 
