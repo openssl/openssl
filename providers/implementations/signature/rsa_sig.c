@@ -126,6 +126,8 @@ typedef struct {
     unsigned int flag_allow_update : 1;
     unsigned int flag_allow_final : 1;
     unsigned int flag_allow_oneshot : 1;
+    /* Set once initialisation completes; cleared on failure */
+    unsigned int flag_init_complete : 1;
 
     /* main digest */
     EVP_MD *md;
@@ -512,6 +514,10 @@ static int rsa_setup_mgf1_md(PROV_RSA_CTX *ctx, const char *mdname,
     return 1;
 }
 
+#ifdef FIPS_MODULE
+static int rsa_x931_padding_allowed(PROV_RSA_CTX *ctx);
+#endif
+
 static int
 rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
     OSSL_FUNC_signature_set_ctx_params_fn *set_ctx_params,
@@ -519,6 +525,7 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
     const char *desc)
 {
     int protect;
+    int reinit;
 
     if (!ossl_prov_is_running() || prsactx == NULL)
         return 0;
@@ -527,6 +534,9 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
         ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
         return 0;
     }
+
+    reinit = (vrsa == NULL && prsactx->flag_init_complete);
+    prsactx->flag_init_complete = 0;
 
     if (vrsa != NULL) {
         if (!RSA_up_ref(vrsa))
@@ -541,6 +551,13 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
     prsactx->flag_allow_update = 1;
     prsactx->flag_allow_final = 1;
     prsactx->flag_allow_oneshot = 1;
+
+    /*
+     * Re-initialisation without a key after a completed init: keep the
+     * padding mode and salt length set on the context by earlier calls.
+     */
+    if (reinit)
+        goto set_params;
 
     /* Maximize up to digest length for sign, auto for verify */
     prsactx->saltlen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
@@ -607,6 +624,7 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
         return 0;
     }
 
+set_params:
     OSSL_FIPS_IND_SET_APPROVED(prsactx)
     if (!set_ctx_params(prsactx, params))
         return 0;
@@ -615,7 +633,12 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
             OSSL_FIPS_IND_SETTABLE0, prsactx->libctx,
             prsactx->rsa, desc, protect))
         return 0;
+    if (reinit && prsactx->pad_mode == RSA_X931_PADDING
+        && OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_PAD_MODE) == NULL
+        && !rsa_x931_padding_allowed(prsactx))
+        return 0;
 #endif
+    prsactx->flag_init_complete = 1;
     return 1;
 }
 
@@ -1232,8 +1255,10 @@ static int rsa_digest_signverify_init(void *vprsactx, const char *mdname,
     if (mdname != NULL
         /* was rsa_setup_md already called in rsa_signverify_init()? */
         && (mdname[0] == '\0' || OPENSSL_strcasecmp(prsactx->mdname, mdname) != 0)
-        && !rsa_setup_md(prsactx, mdname, prsactx->propq, desc))
+        && !rsa_setup_md(prsactx, mdname, prsactx->propq, desc)) {
+        prsactx->flag_init_complete = 0;
         return 0;
+    }
 
     prsactx->flag_allow_md = 0;
 
@@ -1249,6 +1274,7 @@ static int rsa_digest_signverify_init(void *vprsactx, const char *mdname,
     return 1;
 
 error:
+    prsactx->flag_init_complete = 0;
     EVP_MD_CTX_free(prsactx->mdctx);
     prsactx->mdctx = NULL;
     return 0;
@@ -1915,11 +1941,14 @@ static int rsa_sigalg_signverify_init(void *vprsactx, void *vrsa,
     /* PSS is currently not supported as a sigalg */
     if (prsactx->pad_mode == RSA_PKCS1_PSS_PADDING) {
         ERR_raise(ERR_LIB_PROV, PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+        prsactx->flag_init_complete = 0;
         return 0;
     }
 
-    if (!rsa_setup_md(prsactx, mdname, NULL, desc))
+    if (!rsa_setup_md(prsactx, mdname, NULL, desc)) {
+        prsactx->flag_init_complete = 0;
         return 0;
+    }
 
     prsactx->pad_mode = pad_mode;
     prsactx->flag_sigalg = 1;
@@ -1937,6 +1966,7 @@ static int rsa_sigalg_signverify_init(void *vprsactx, void *vrsa,
     return 1;
 
 error:
+    prsactx->flag_init_complete = 0;
     EVP_MD_CTX_free(prsactx->mdctx);
     prsactx->mdctx = NULL;
     return 0;
