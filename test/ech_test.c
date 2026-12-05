@@ -1585,6 +1585,63 @@ static int ech_v12_test(int idx)
 }
 
 /*
+ * An ECH client and a server that doesn't do ECH, so ECH is rejected, and the
+ * client keeps its inner and outer names for SSL_ech_get1_status(). With a
+ * HelloRetryRequest the rejection is seen twice, in the HelloRetryRequest
+ * and in the ServerHello, and the client must fall back to the public name
+ * only once.
+ * idx 0: no HelloRetryRequest
+ * idx 1: with a HelloRetryRequest
+ * idx 2: with a HelloRetryRequest and no inner name
+ */
+static int ech_reject_hrr_names_test(int idx)
+{
+    int res = 0;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *cinner = NULL, *couter = NULL;
+    const char *inner = idx == 2 ? NULL : "server.example";
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set1_ech_config_list(clientssl,
+            (unsigned char *)ec_kp1, ec_kp1len)))
+        goto end;
+    if (inner != NULL
+        && !TEST_true(SSL_set_tlsext_host_name(clientssl, inner)))
+        goto end;
+    if (idx >= 1 && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        goto end;
+    /* ECH is rejected, so the client fails with ech_required at the end */
+    if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL)))
+        goto end;
+    SSL_ech_get1_status(clientssl, &cinner, &couter);
+    if (inner == NULL) {
+        if (!TEST_ptr_null(cinner))
+            goto end;
+    } else if (!TEST_str_eq(cinner, inner)) {
+        goto end;
+    }
+    /* the public name in ec_kp1 */
+    if (!TEST_str_eq(couter, "example.com"))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
+/*
  * Test roundtrip with SNI/ALPN variations.
  * Inner and outer names can be supplied to SSL_CTX or SSL
  * connection via ECH APIs, and inner can be supplied via
@@ -2824,6 +2881,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
+    ADD_ALL_TESTS(ech_reject_hrr_names_test, 3);
     ADD_ALL_TESTS(ech_in_out_test, 14);
     ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
     ADD_ALL_TESTS(ech_grease_test, 4);
