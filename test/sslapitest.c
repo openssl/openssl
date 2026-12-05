@@ -719,6 +719,221 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ML_DSA)
+/*
+ * A turducken certificate verifies through its outer issuer or an alternate
+ * issuer (draft-davidben-lamps-turducken-certs), whichever the verifier
+ * trusts, and the verified chain starts with the certificate that verified.
+ */
+static const struct {
+    const char *cert; /* the peer's certificate */
+    const char *trusted[2]; /* the verifier's trust anchors */
+    int set_max; /* call SSL_CTX_set_max_alternate_issuers() with max */
+    size_t max;
+    int client_cert; /* the server verifies a client certificate */
+    int verified; /* 0 fails, 1 verifies the outer, 2 an alternate */
+} turducken_tests[] = {
+    { "turducken-cert.pem", { "turducken-outer-ca.pem", NULL }, 0, 0, 0, 1 },
+    { "turducken-cert.pem", { "turducken-alternate-ca.pem", NULL }, 0, 0, 0,
+        2 },
+    { "turducken-cert.pem",
+        { "turducken-outer-ca.pem", "turducken-alternate-ca.pem" }, 0, 0, 0,
+        2 },
+    { "turducken-cert.pem", { "rootcert.pem", NULL }, 0, 0, 0, 0 },
+    { "turducken-cert.pem", { "turducken-alternate-ca.pem", NULL }, 0, 0, 1,
+        2 },
+    { "turducken-cert.pem", { "turducken-alternate-ca.pem", NULL }, 1, 0, 0,
+        0 },
+    { "turducken-third-cert.pem", { "turducken-alternate-ca.pem", NULL }, 0, 0,
+        0, 2 },
+    { "turducken-fourth-cert.pem", { "turducken-alternate-ca.pem", NULL }, 0,
+        0, 0, 0 },
+    { "turducken-fourth-cert.pem", { "turducken-alternate-ca.pem", NULL }, 1,
+        4, 0, 2 },
+};
+
+static int test_turducken(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *verifier_ctx;
+    SSL *serverssl = NULL, *clientssl = NULL, *verifier;
+    char *peer_cert = NULL, *peer_key = NULL, *alternate_ca = NULL;
+    char *trusted = NULL;
+    X509 *alternate_ca_cert = NULL, *leaf;
+    STACK_OF(X509) *chain;
+    size_t i;
+    int testresult = 0;
+
+    if (!TEST_ptr(peer_cert = test_mk_file_path(certsdir,
+                      turducken_tests[idx].cert))
+        || !TEST_ptr(peer_key = test_mk_file_path(certsdir,
+                         "turducken-key.pem"))
+        || !TEST_ptr(alternate_ca = test_mk_file_path(certsdir,
+                         "turducken-alternate-ca.pem"))
+        || !TEST_ptr(alternate_ca_cert = load_cert_pem(alternate_ca, libctx)))
+        goto end;
+
+    if (turducken_tests[idx].client_cert) {
+        if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+                TLS_client_method(), TLS1_VERSION, 0, &sctx, &cctx, cert,
+                privkey))
+            || !TEST_int_eq(SSL_CTX_use_certificate_file(cctx, peer_cert,
+                                SSL_FILETYPE_PEM),
+                1)
+            || !TEST_int_eq(SSL_CTX_use_PrivateKey_file(cctx, peer_key,
+                                SSL_FILETYPE_PEM),
+                1))
+            goto end;
+        verifier_ctx = sctx;
+        SSL_CTX_set_verify(sctx,
+            SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    } else {
+        if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+                TLS_client_method(), TLS1_VERSION, 0, &sctx, &cctx, peer_cert,
+                peer_key)))
+            goto end;
+        verifier_ctx = cctx;
+        SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+    }
+    if (turducken_tests[idx].set_max)
+        SSL_CTX_set_max_alternate_issuers(verifier_ctx,
+            turducken_tests[idx].max);
+    /* 2027-01-01T00:00:00Z, within the validity of every certificate. */
+    X509_VERIFY_PARAM_set_time(SSL_CTX_get0_param(verifier_ctx),
+        (time_t)1798761600);
+    for (i = 0; i < OSSL_NELEM(turducken_tests[idx].trusted); i++) {
+        if (turducken_tests[idx].trusted[i] == NULL)
+            continue;
+        if (!TEST_ptr(trusted = test_mk_file_path(certsdir,
+                          turducken_tests[idx].trusted[i]))
+            || !TEST_true(SSL_CTX_load_verify_locations(verifier_ctx, trusted,
+                NULL)))
+            goto end;
+        OPENSSL_free(trusted);
+        trusted = NULL;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    verifier = turducken_tests[idx].client_cert ? serverssl : clientssl;
+
+    if (turducken_tests[idx].verified == 0) {
+        /* A failure reports the error of the peer's certificate itself. */
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_long_eq(SSL_get_verify_result(verifier),
+                X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(chain = SSL_get0_verified_chain(verifier))
+        || !TEST_ptr(leaf = sk_X509_value(chain, 0)))
+        goto end;
+    if (turducken_tests[idx].verified == 1) {
+        if (!TEST_int_eq(X509_cmp(leaf, SSL_get0_peer_certificate(verifier)),
+                0))
+            goto end;
+    } else {
+        if (!TEST_int_ne(X509_cmp(leaf, SSL_get0_peer_certificate(verifier)),
+                0)
+            || !TEST_int_eq(X509_check_issued(alternate_ca_cert, leaf),
+                X509_V_OK))
+            goto end;
+    }
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    X509_free(alternate_ca_cert);
+    OPENSSL_free(peer_cert);
+    OPENSSL_free(peer_key);
+    OPENSSL_free(alternate_ca);
+    OPENSSL_free(trusted);
+    return testresult;
+}
+
+#if !defined(OPENSSL_NO_OCSP)
+static int turducken_status_cb_count;
+
+static int turducken_status_cb(SSL *s, void *arg)
+{
+    turducken_status_cb_count++;
+    return 1;
+}
+
+/*
+ * The client's OCSP status callback is called when the server's certificate
+ * verifies through its outer issuer, and not when it verifies through an
+ * alternate.  Even tests use TLS 1.2, odd tests TLS 1.3; tests 0 and 1 trust
+ * the outer issuer, tests 2 and 3 the alternate issuer.
+ */
+static int test_turducken_status_cb(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    char *peer_cert = NULL, *peer_key = NULL, *trusted = NULL;
+    int version = idx % 2 == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int alternate = idx >= 2;
+    int testresult = 0;
+
+#if defined(OPENSSL_NO_TLS1_2)
+    if (version == TLS1_2_VERSION)
+        return TEST_skip("TLS 1.2 is disabled");
+#endif /* defined(OPENSSL_NO_TLS1_2) */
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    if (version == TLS1_3_VERSION)
+        return TEST_skip("TLS 1.3 is not usable");
+#endif /* defined(OSSL_NO_USABLE_TLS1_3) */
+
+    if (!TEST_ptr(peer_cert = test_mk_file_path(certsdir,
+                      "turducken-cert.pem"))
+        || !TEST_ptr(peer_key = test_mk_file_path(certsdir,
+                         "turducken-key.pem"))
+        || !TEST_ptr(trusted = test_mk_file_path(certsdir,
+                         alternate ? "turducken-alternate-ca.pem"
+                                   : "turducken-outer-ca.pem"))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), version, version, &sctx, &cctx, peer_cert,
+            peer_key))
+        || !TEST_true(SSL_CTX_load_verify_locations(cctx, trusted, NULL))
+        || !TEST_true(SSL_CTX_set_tlsext_status_type(cctx,
+            TLSEXT_STATUSTYPE_ocsp))
+        || !TEST_true(SSL_CTX_set_tlsext_status_cb(cctx,
+            turducken_status_cb)))
+        goto end;
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+    /* 2027-01-01T00:00:00Z, within the validity of every certificate. */
+    X509_VERIFY_PARAM_set_time(SSL_CTX_get0_param(cctx), (time_t)1798761600);
+
+    turducken_status_cb_count = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(turducken_status_cb_count, alternate ? 0 : 1))
+        goto end;
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(peer_cert);
+    OPENSSL_free(peer_key);
+    OPENSSL_free(trusted);
+    return testresult;
+}
+#endif /* !defined(OPENSSL_NO_OCSP) */
+#endif /* !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ML_DSA) */
+
 static int server_retry_state;
 
 static int server_verify_retry_cb(X509_STORE_CTX *ctx, void *arg)
@@ -20831,6 +21046,12 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_keylog_no_master_key, 2);
 #endif
     ADD_TEST(test_client_cert_verify_cb);
+#if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ML_DSA)
+    ADD_ALL_TESTS(test_turducken, OSSL_NELEM(turducken_tests));
+#if !defined(OPENSSL_NO_OCSP)
+    ADD_ALL_TESTS(test_turducken_status_cb, 4);
+#endif /* !defined(OPENSSL_NO_OCSP) */
+#endif
     ADD_TEST(test_server_cert_verify_cb);
     ADD_TEST(test_server_rpk_verify_cb);
 #ifndef OPENSSL_NO_TLS1_2
