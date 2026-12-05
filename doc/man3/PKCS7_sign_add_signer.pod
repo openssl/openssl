@@ -24,7 +24,12 @@ with the flag B<PKCS7_PARTIAL> set or in the case or re-signing a valid PKCS#7
 signed data structure.
 
 If the I<md> parameter is NULL then the default digest for the public
-key algorithm will be used.
+key algorithm will be used. For signature schemes without a separate digest
+the default is the same as for CMS: SHAKE256 for ML-DSA (RFC 9882), and for
+SLH-DSA the digest matching the parameter set (RFC 9814). Ed25519 always uses
+SHA-512, as required by RFC 8419, regardless of I<md>. Ed448 is not supported,
+because RFC 8419 requires id-shake256-len as its message digest. These schemes sign the signed attributes directly, so
+B<PKCS7_NOATTR> cannot be used with them.
 
 Unless the B<PKCS7_REUSE_DIGEST> flag is set the returned B<PKCS7> structure
 is not complete and must be finalized either by streaming (if applicable) or

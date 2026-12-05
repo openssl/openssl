@@ -13,6 +13,7 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
+#include <openssl/core_names.h>
 #include "internal/cryptlib.h"
 #include "internal/sizes.h"
 #include "crypto/evp.h"
@@ -95,47 +96,78 @@ static ASN1_OCTET_STRING *pkcs7_get1_data(PKCS7 *p7, int streaming)
     return os;
 }
 
-static int pkcs7_bio_add_digest(BIO **pbio, X509_ALGOR *alg,
-    const PKCS7_CTX *ctx)
+/* Create a digest BIO for the digest algorithm identified by alg */
+static BIO *pkcs7_bio_new_digest(const X509_ALGOR *alg, const PKCS7_CTX *ctx)
 {
-    BIO *btmp;
+    BIO *btmp = NULL;
     char name[OSSL_MAX_NAME_SIZE];
     EVP_MD *md = NULL;
-
-    if ((btmp = BIO_new(BIO_f_md())) == NULL) {
-        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-        goto err;
-    }
+    size_t xof_len = 0;
 
     OBJ_obj2txt(name, sizeof(name), alg->algorithm, 0);
 
     md = EVP_MD_fetch(ossl_pkcs7_ctx_get0_libctx(ctx), name,
         ossl_pkcs7_ctx_get0_propq(ctx));
-
     if (md == NULL) {
         ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
+        return NULL;
+    }
+
+    if ((btmp = BIO_new(BIO_f_md())) == NULL || BIO_set_md(btmp, md) <= 0) {
+        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
         goto err;
     }
 
-    if (BIO_set_md(btmp, md) <= 0) {
-        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-        EVP_MD_free(md);
-        goto err;
+    /*
+     * RFC 8702 section 3: as CMS message digests, SHAKE128 and SHAKE256
+     * produce 256 and 512 bits of output respectively.
+     */
+    if (EVP_MD_xof(md)) {
+        if (EVP_MD_is_a(md, SN_shake128))
+            xof_len = 32;
+        else if (EVP_MD_is_a(md, SN_shake256))
+            xof_len = 64;
+        if (xof_len > 0) {
+            EVP_MD_CTX *mdctx = NULL;
+            OSSL_PARAM params[2];
+
+            if (BIO_get_md_ctx(btmp, &mdctx) <= 0 || mdctx == NULL) {
+                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+                goto err;
+            }
+            params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN,
+                &xof_len);
+            params[1] = OSSL_PARAM_construct_end();
+            if (!EVP_MD_CTX_set_params(mdctx, params)) {
+                ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
+                goto err;
+            }
+        }
     }
     EVP_MD_free(md);
-    if (*pbio == NULL)
-        *pbio = btmp;
-    else if (!BIO_push(*pbio, btmp)) {
-        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-        goto err;
-    }
-    btmp = NULL;
-
-    return 1;
+    return btmp;
 
 err:
+    EVP_MD_free(md);
     BIO_free(btmp);
-    return 0;
+    return NULL;
+}
+
+static int pkcs7_bio_add_digest(BIO **pbio, X509_ALGOR *alg,
+    const PKCS7_CTX *ctx)
+{
+    BIO *btmp = pkcs7_bio_new_digest(alg, ctx);
+
+    if (btmp == NULL)
+        return 0;
+    if (*pbio == NULL) {
+        *pbio = btmp;
+    } else if (!BIO_push(*pbio, btmp)) {
+        ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+        BIO_free(btmp);
+        return 0;
+    }
+    return 1;
 }
 
 static int pkcs7_encode_rinfo(PKCS7_RECIP_INFO *ri,
@@ -440,7 +472,6 @@ BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
     BIO *out = NULL, *btmp = NULL, *etmp = NULL, *bio = NULL;
     X509_ALGOR *xa;
     ASN1_OCTET_STRING *data_body = NULL;
-    EVP_MD *md = NULL;
     EVP_CIPHER *cipher = NULL;
     EVP_CIPHER_CTX *evp_ctx = NULL;
     X509_ALGOR *enc_alg = NULL;
@@ -534,26 +565,8 @@ BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
     if (md_sk != NULL) {
         for (i = 0; i < sk_X509_ALGOR_num(md_sk); i++) {
             xa = sk_X509_ALGOR_value(md_sk, i);
-            if ((btmp = BIO_new(BIO_f_md())) == NULL) {
-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
+            if ((btmp = pkcs7_bio_new_digest(xa, p7_ctx)) == NULL)
                 goto err;
-            }
-
-            OBJ_obj2txt(name, sizeof(name), xa->algorithm, 0);
-
-            md = EVP_MD_fetch(libctx, name, propq);
-
-            if (md == NULL) {
-                ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
-                goto err;
-            }
-
-            if (BIO_set_md(btmp, md) <= 0) {
-                EVP_MD_free(md);
-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-                goto err;
-            }
-            EVP_MD_free(md);
             if (out == NULL)
                 out = btmp;
             else
@@ -880,6 +893,13 @@ int PKCS7_dataFinal(PKCS7 *p7, BIO *bio)
                 unsigned char *abuf = NULL;
                 unsigned int abuflen = EVP_PKEY_get_size(si->pkey);
 
+                if (ossl_pkcs7_signature_nomd(si->pkey)) {
+                    ERR_raise_data(ERR_LIB_PKCS7,
+                        PKCS7_R_OPERATION_NOT_SUPPORTED_ON_THIS_TYPE,
+                        "%s signing requires signed attributes",
+                        EVP_PKEY_get0_type_name(si->pkey));
+                    goto err;
+                }
                 if (abuflen == 0 || (abuf = OPENSSL_malloc(abuflen)) == NULL)
                     goto err;
 
@@ -940,23 +960,28 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
 {
     EVP_MD_CTX *mctx;
     EVP_PKEY_CTX *pctx = NULL;
-    unsigned char *abuf = NULL;
-    int alen;
+    unsigned char *abuf = NULL, *sig = NULL;
+    int alen, ret = 0;
     size_t siglen;
     const EVP_MD *md = NULL;
+    const char *mdname = NULL;
     const PKCS7_CTX *ctx = si->ctx;
+    int nomd = ossl_pkcs7_signature_nomd(si->pkey);
 
-    md = EVP_get_digestbyobj(si->digest_alg->algorithm);
-    if (md == NULL)
-        return 0;
+    if (!nomd) {
+        md = EVP_get_digestbyobj(si->digest_alg->algorithm);
+        if (md == NULL)
+            return 0;
+        mdname = EVP_MD_get0_name(md);
+    }
 
     mctx = EVP_MD_CTX_new();
     if (mctx == NULL) {
         ERR_raise(ERR_LIB_PKCS7, ERR_R_EVP_LIB);
-        goto err;
+        return 0;
     }
 
-    if (EVP_DigestSignInit_ex(mctx, &pctx, EVP_MD_get0_name(md),
+    if (EVP_DigestSignInit_ex(mctx, &pctx, mdname,
             ossl_pkcs7_ctx_get0_libctx(ctx),
             ossl_pkcs7_ctx_get0_propq(ctx), si->pkey,
             NULL)
@@ -967,28 +992,35 @@ int PKCS7_SIGNER_INFO_sign(PKCS7_SIGNER_INFO *si)
         ASN1_ITEM_rptr(PKCS7_ATTR_SIGN));
     if (alen < 0 || abuf == NULL)
         goto err;
-    if (EVP_DigestSignUpdate(mctx, abuf, alen) <= 0)
-        goto err;
-    OPENSSL_free(abuf);
-    abuf = NULL;
-    if (EVP_DigestSignFinal(mctx, NULL, &siglen) <= 0)
-        goto err;
-    abuf = OPENSSL_malloc(siglen);
-    if (abuf == NULL)
-        goto err;
-    if (EVP_DigestSignFinal(mctx, abuf, &siglen) <= 0)
-        goto err;
 
-    EVP_MD_CTX_free(mctx);
+    if (nomd) {
+        /* The scheme signs the encoded attributes directly, in one shot */
+        if (EVP_DigestSign(mctx, NULL, &siglen, abuf, alen) <= 0)
+            goto err;
+        if ((sig = OPENSSL_malloc(siglen)) == NULL)
+            goto err;
+        if (EVP_DigestSign(mctx, sig, &siglen, abuf, alen) <= 0)
+            goto err;
+    } else {
+        if (EVP_DigestSignUpdate(mctx, abuf, alen) <= 0)
+            goto err;
+        if (EVP_DigestSignFinal(mctx, NULL, &siglen) <= 0)
+            goto err;
+        if ((sig = OPENSSL_malloc(siglen)) == NULL)
+            goto err;
+        if (EVP_DigestSignFinal(mctx, sig, &siglen) <= 0)
+            goto err;
+    }
 
-    ASN1_STRING_set0(si->enc_digest, abuf, (int)siglen);
-
-    return 1;
+    ASN1_STRING_set0(si->enc_digest, sig, (int)siglen);
+    sig = NULL;
+    ret = 1;
 
 err:
     OPENSSL_free(abuf);
+    OPENSSL_free(sig);
     EVP_MD_CTX_free(mctx);
-    return 0;
+    return ret;
 }
 
 /* This partly overlaps with PKCS7_verify(). It does not support flags. */
@@ -1080,6 +1112,12 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
         goto err;
     }
 
+    pkey = X509_get0_pubkey(signer);
+    if (pkey == NULL) {
+        ret = -1;
+        goto err;
+    }
+
     md_type = OBJ_obj2nid(si->digest_alg->algorithm);
 
     btmp = bio;
@@ -1132,6 +1170,23 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
             goto err;
         }
 
+        if (ossl_pkcs7_signature_nomd(pkey)) {
+            /*
+             * The scheme signed the encoded attributes directly.  This also
+             * checks the signature algorithm identifier against the key.
+             */
+            i = ASN1_item_verify_ex(ASN1_ITEM_rptr(PKCS7_ATTR_VERIFY),
+                si->digest_enc_alg, si->enc_digest, sk,
+                NULL, pkey, libctx, propq);
+            if (i <= 0) {
+                ERR_raise(ERR_LIB_PKCS7, PKCS7_R_SIGNATURE_FAILURE);
+                ret = -1;
+                goto err;
+            }
+            ret = 1;
+            goto err;
+        }
+
         md = EVP_MD_fetch(libctx, OBJ_nid2sn(md_type), propq);
 
         if (md == NULL || !EVP_VerifyInit_ex(mdc_tmp, md, NULL)) {
@@ -1147,14 +1202,16 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
         }
         if (!EVP_VerifyUpdate(mdc_tmp, abuf, alen))
             goto err;
-    }
-
-    os = si->enc_digest;
-    pkey = X509_get0_pubkey(signer);
-    if (pkey == NULL) {
+    } else if (ossl_pkcs7_signature_nomd(pkey)) {
+        ERR_raise_data(ERR_LIB_PKCS7,
+            PKCS7_R_OPERATION_NOT_SUPPORTED_ON_THIS_TYPE,
+            "%s verification requires signed attributes",
+            EVP_PKEY_get0_type_name(pkey));
         ret = -1;
         goto err;
     }
+
+    os = si->enc_digest;
 
     const unsigned char *sig_data = ASN1_STRING_get0_data(os);
     size_t sig_len = ASN1_STRING_get_length(os);

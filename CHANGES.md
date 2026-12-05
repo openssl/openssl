@@ -61,6 +61,16 @@ OpenSSL 4.2
 
    *Shane Lontis*
 
+ * Added support for signature schemes without a separate digest, such as
+   ML-DSA, SLH-DSA and Ed25519, to PKCS#7 signed data creation and
+   verification. This makes `openssl ts` able to generate and verify
+   RFC 3161 time stamps signed with such keys, and `openssl smime` able to
+   sign and verify with them. Signed attributes are required for these
+   schemes. SHAKE128 and SHAKE256 used as PKCS#7 message digests now have
+   the 256 and 512 bit output lengths specified by RFC 8702.
+
+   *Duc Anh Luu*
+
  * Added `BIO_dgram_pair_set0_pcap_file()` which intercepts and writes UDP
    datagrams exchanged of over `BIO_dgram_pair` bio memory object to file
    in libpcap format. To enable `BIO_dgram_pair_set0_pcap_file()` the build
