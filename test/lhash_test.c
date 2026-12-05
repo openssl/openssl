@@ -18,6 +18,8 @@
 #include <openssl/crypto.h>
 
 #include "internal/nelem.h"
+#include "crypto/lhash.h"
+#include "../crypto/lhash/lhash_local.h"
 #include "testutil.h"
 
 /*
@@ -77,6 +79,88 @@ static void int_doall_arg(int *p, short *f)
 }
 
 IMPLEMENT_LHASH_DOALL_ARG(int, short);
+
+/*
+ * The low 16 bits are always zero, so without keying every item of a table
+ * with fewer than 2^16 buckets lands in bucket 0.
+ */
+static unsigned long int int_shift_hash(const int *p)
+{
+    return (unsigned long)*p << 16;
+}
+
+/* The length of the longest bucket chain in @lh. */
+static unsigned long lh_max_chain(const OPENSSL_LHASH *lh)
+{
+    unsigned long max = 0, len;
+    const OPENSSL_LH_NODE *n;
+    unsigned int i;
+
+    for (i = 0; i < lh->num_nodes; i++) {
+        for (len = 0, n = lh->b[i]; n != NULL; n = n->next)
+            len++;
+        if (len > max)
+            max = len;
+    }
+    return max;
+}
+
+#define N_KEYED 2048
+
+/*
+ * Insert N_KEYED items whose hashes agree in their low bits. Unkeyed, they
+ * all share one chain; keyed, ossl_lh_set_keyed() spreads them out. Either
+ * way every item must be found and deleted.
+ */
+static int test_keyed_lhash(int keyed)
+{
+    static int vals[N_KEYED];
+    LHASH_OF(int) *h = lh_int_new(&int_shift_hash, &int_cmp);
+    OPENSSL_LHASH *lh = (OPENSSL_LHASH *)h;
+    int i, testresult = 0;
+
+    if (!TEST_ptr(h))
+        goto end;
+    for (i = 0; i < N_KEYED; i++)
+        vals[i] = i;
+
+    if (keyed && !TEST_true(ossl_lh_set_keyed(lh, NULL)))
+        goto end;
+
+    for (i = 0; i < N_KEYED; i++)
+        if (!TEST_ptr_null(lh_int_insert(h, vals + i))
+            || !TEST_false(lh_int_error(h)))
+            goto end;
+
+    if (keyed) {
+        /* Stored hashes would no longer match, so a full table is refused. */
+        if (!TEST_false(ossl_lh_set_keyed(lh, NULL)))
+            goto end;
+        /*
+         * Over 1000 buckets at a load of at most 2: a chain of 32 is all but
+         * impossible for a random key.
+         */
+        if (!TEST_ulong_le(lh_max_chain(lh), 32))
+            goto end;
+    } else if (!TEST_ulong_eq(lh_max_chain(lh), N_KEYED)) {
+        goto end;
+    }
+
+    for (i = 0; i < N_KEYED; i++)
+        if (!TEST_ptr_eq(lh_int_retrieve(h, vals + i), vals + i))
+            goto end;
+    for (i = 0; i < N_KEYED; i++)
+        if (!TEST_ptr_eq(lh_int_delete(h, vals + i), vals + i))
+            goto end;
+    if (!TEST_ulong_eq(lh_int_num_items(h), 0)
+        || !TEST_ptr_null(lh_int_retrieve(h, vals)))
+        goto end;
+
+    testresult = 1;
+end:
+    lh_int_free(h);
+    return testresult;
+}
 
 static int test_int_lhash(void)
 {
@@ -351,6 +435,7 @@ int setup_tests(void)
 {
     ADD_TEST(test_int_lhash);
     ADD_TEST(test_raw_lhash_doall);
+    ADD_ALL_TESTS(test_keyed_lhash, 2);
     ADD_TEST(test_stress);
     return 1;
 }

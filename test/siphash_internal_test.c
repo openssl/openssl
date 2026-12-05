@@ -9,6 +9,7 @@
 
 /* Internal tests for the siphash module */
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -203,6 +204,22 @@ static int test_siphash(int idx)
     if (!TEST_true(SipHash_Final(&siphash, out, expectedlen))
         || !TEST_mem_eq(out, expectedlen, expected, expectedlen))
         return 0;
+
+    if (expectedlen == SIPHASH_MIN_DIGEST_SIZE) {
+        uint64_t h = 0;
+        unsigned long exp_lh;
+
+        /* The expected digest is a little-endian 64-bit integer. */
+        for (i = SIPHASH_MIN_DIGEST_SIZE; i-- > 0;)
+            h = (h << 8) | expected[i];
+#if ULONG_MAX > 0xFFFFFFFFUL
+        exp_lh = (unsigned long)h;
+#else
+        exp_lh = (unsigned long)(h ^ (h >> 32));
+#endif
+        if (!TEST_ulong_eq(ossl_lh_siphash(key, in, inlen), exp_lh))
+            return 0;
+    }
 
     if (inlen > 16) {
         if (!TEST_true(SipHash_set_hash_size(&siphash, expectedlen))
