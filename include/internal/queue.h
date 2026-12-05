@@ -14,12 +14,7 @@
 #include <stddef.h>
 #include <assert.h>
 #include <openssl/e_os2.h>
-
-#define OSSL_CONTAINER_OF(ptr, type, member) \
-    ((type *)((char *)(ptr) - offsetof(type, member)))
-
-#define OSSL_CONTAINER_OF_SAFE(ptr, type, member) \
-    ((ptr) == NULL ? NULL : OSSL_CONTAINER_OF(ptr, type, member))
+#include "internal/common.h"
 
 /*
  * A node's |prev| does not point at the node before it but at the pointer that
@@ -43,7 +38,7 @@
  *   table is empty and ready for use.
  * - Walking forward follows |head| and |next| only, to a NULL: a node can be
  *   published to readers that hold no lock with a single store
- *   (DEFINE_HTABLE_RCU_OF of internal/hashtable.h).
+ *   (ossl_queue_add_head_rcu() of internal/rcu/queue.h).
  *
  * What it gives up: a queue has no tail and no count, and cannot be walked
  * backwards from its end. A caller that needs the tail keeps it itself
