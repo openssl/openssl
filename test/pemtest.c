@@ -9,6 +9,8 @@
 
 #include <string.h>
 #include <openssl/bio.h>
+#include <openssl/err.h>
+#include <openssl/evp.h>
 #include <openssl/pem.h>
 
 #include "testutil.h"
@@ -96,6 +98,49 @@ static int test_cert_key_cert(void)
     return 1;
 }
 
+#ifndef OPENSSL_NO_ML_DSA
+/*
+ * The key follows a PEM block that is not a key, and an unrelated error
+ * is already on the error queue.  ML-DSA has no legacy implementation,
+ * so the key can only be read by skipping the first block with the
+ * decoders.
+ */
+static int test_key_after_other_block_stale_error(void)
+{
+    BIO *b = NULL;
+    EVP_PKEY *key = NULL, *readkey = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-44"))
+        || !TEST_ptr(b = BIO_new(BIO_s_mem()))
+        || !TEST_true(PEM_write_bio(b, pemtype, "",
+            (const unsigned char *)b64_pem_data[0].raw,
+            (long)strlen(b64_pem_data[0].raw)))
+        || !TEST_true(PEM_write_bio_PrivateKey(b, key, NULL, NULL, 0,
+            NULL, NULL)))
+        goto err;
+
+    ERR_raise(ERR_LIB_USER, ERR_R_PASSED_INVALID_ARGUMENT);
+    if (!TEST_ptr(readkey = PEM_read_bio_PrivateKey(b, NULL, NULL, NULL))
+        || !TEST_true(EVP_PKEY_is_a(readkey, "ML-DSA-44"))
+        || !TEST_int_eq(EVP_PKEY_eq(key, readkey), 1)
+        /* The unrelated error is left as it was */
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            ERR_R_PASSED_INVALID_ARGUMENT)
+        || !TEST_ulong_eq(ERR_peek_error(), ERR_peek_last_error()))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    EVP_PKEY_free(readkey);
+    EVP_PKEY_free(key);
+    BIO_free(b);
+    return ret;
+}
+#endif
+
 static int test_empty_payload(void)
 {
     BIO *b;
@@ -159,6 +204,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_b64, OSSL_NELEM(b64_pem_data));
     ADD_TEST(test_invalid);
     ADD_TEST(test_cert_key_cert);
+#ifndef OPENSSL_NO_ML_DSA
+    ADD_TEST(test_key_after_other_block_stale_error);
+#endif
     ADD_TEST(test_empty_payload);
     ADD_TEST(test_protected_params);
     return 1;
