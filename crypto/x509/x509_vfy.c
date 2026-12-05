@@ -1229,7 +1229,7 @@ static int check_revocation(X509_STORE_CTX *ctx)
              * can stop here.
              */
             if (ok == V_OCSP_CERTSTATUS_REVOKED) {
-                return verify_cb_ocsp(ctx, ctx->error != 0 ? ctx->error : X509_V_ERR_OCSP_VERIFY_FAILED);
+                return verify_cb_ocsp(ctx, X509_V_ERR_OCSP_VERIFY_FAILED);
             }
 
             /*
@@ -4237,17 +4237,17 @@ static int build_chain(X509_STORE_CTX *ctx)
         return 0;
     case X509_TRUST_UNTRUSTED:
     default:
-        switch (ctx->error) {
-        case X509_V_ERR_ERROR_IN_CERT_NOT_BEFORE_FIELD:
-        case X509_V_ERR_CERT_NOT_YET_VALID:
-        case X509_V_ERR_ERROR_IN_CERT_NOT_AFTER_FIELD:
-        case X509_V_ERR_CERT_HAS_EXPIRED:
-            return 0; /* Callback already done by ossl_x509_check_cert_time() */
-        default: /* A preliminary error has become final */
-            return verify_cb_cert(ctx, NULL, num - 1, ctx->error);
-        case X509_V_OK:
-            break;
-        }
+        /*
+         * An error set earlier, e.g., by an application-provided get_issuer or
+         * check_issued function, or one ignored by the verify callback so far
+         * (such as X509_V_ERR_EE_KEY_TOO_SMALL and X509_V_ERR_CERT_REJECTED,
+         * already reported) may become final:
+         */
+        if (ctx->error != X509_V_OK
+            && verify_cb_cert(ctx, NULL, num - 1, ctx->error) == 0)
+            return 0;
+
+        /* now report the new, possibly more severe error: */
         CB_FAIL_IF(num > max_depth,
             ctx, NULL, num - 1, X509_V_ERR_CERT_CHAIN_TOO_LONG);
         CB_FAIL_IF(DANETLS_ENABLED(dane)

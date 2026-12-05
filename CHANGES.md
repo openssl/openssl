@@ -225,6 +225,23 @@ OpenSSL 4.2
 
    *Daniel Kubec*
 
+ * Certificate chain building now reports its own error, such as
+   `X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY`, to the verify callback
+   even when the callback has waived an earlier error, such as
+   `X509_V_ERR_EE_KEY_TOO_SMALL` or `X509_V_ERR_CERT_REJECTED`.
+   Previously, the chain building error was not reported, and the chain was
+   further processed as if it had been completed. So with a verify callback
+   that selectively waives errors like `X509_V_ERR_EE_KEY_TOO_SMALL`,
+   validation could succeed even though no trust anchor was found.
+   Such validations now fail. With a callback that waives all errors,
+   the error code and depth finally left in the `X509_STORE_CTX` may differ.
+   Note that as
+   [documented](https://docs.openssl.org/master/man3/X509_verify_cert/#dangers),
+   a verify callback should not rely on the set nor on the order of reported
+   errors, and in production code it should not waive or inject errors.
+
+   *David von Oheimb*
+
  * Added optimized ML-KEM implementation for x86 platforms that support the
    AVX2 vector instruction set.
 
