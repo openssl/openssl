@@ -33,6 +33,11 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * AES-OCB decryption now takes the tag length from the expected tag set with
+   `EVP_CTRL_AEAD_SET_TAG` if no AAD or ciphertext has been processed yet.
+
+   *Jakub Zelenka*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

@@ -2250,6 +2250,109 @@ err:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_OCB
+/* OCB decrypt takes the tag length from the tag until the nonce is used */
+static int test_ocb_dec_taglen_from_tag(int idx)
+{
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    static const unsigned char aad[] = "aad";
+    static const unsigned char msg[] = "an ocb message longer than a block";
+    EVP_CIPHER *ciph = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char ct[sizeof(msg)], pt[sizeof(msg)];
+    unsigned char tag[16], tag_dflt[16];
+    int taglen = idx + 1, len = 0, tmplen = 0, testresult = 0;
+
+    if (!TEST_ptr(ciph = EVP_CIPHER_fetch(NULL, "AES-128-OCB", NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto err;
+
+    /* reference tag of the default length, never valid when truncated */
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &tmplen))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            sizeof(tag_dflt), tag_dflt),
+            0))
+        goto err;
+
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, ciph, NULL, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                            taglen, NULL),
+            0)
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &tmplen))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            taglen, tag),
+            0))
+        goto err;
+
+    /* tag set before the nonce is used selects the tag length */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, ciph, key, iv, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                            taglen, tag),
+            0)
+        || !TEST_int_eq(EVP_CIPHER_CTX_get_tag_length(ctx), taglen)
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptUpdate(ctx, pt, &len, ct, sizeof(ct)))
+        || !TEST_int_gt(EVP_DecryptFinal_ex(ctx, pt + len, &tmplen), 0)
+        || !TEST_mem_eq(pt, len + tmplen, msg, sizeof(msg)))
+        goto err;
+
+    /* tag length cannot change any more once the nonce has been used */
+    ERR_clear_error();
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, ciph, key, iv, NULL))
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &len, aad, sizeof(aad))))
+        goto err;
+    if (taglen == sizeof(tag_dflt)) {
+        if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                             taglen, tag),
+                0))
+            goto err;
+    } else {
+        if (!TEST_int_le(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                             taglen, tag),
+                0)
+            || !TEST_err_r(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH))
+            goto err;
+
+        /* a truncated tag of another length does not verify */
+        ERR_clear_error();
+        if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+            || !TEST_true(EVP_DecryptInit_ex2(ctx, ciph, key, iv, NULL))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                taglen, tag_dflt),
+                0)
+            || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &len, aad, sizeof(aad)))
+            || !TEST_true(EVP_DecryptUpdate(ctx, pt, &len, ct, sizeof(ct)))
+            || !TEST_int_le(EVP_DecryptFinal_ex(ctx, pt + len, &tmplen), 0))
+            goto err;
+    }
+
+    /* an empty or oversized tag is rejected */
+    ERR_clear_error();
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, ciph, key, iv, NULL))
+        || !TEST_int_le(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 0, tag), 0)
+        || !TEST_int_le(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 17, tag), 0))
+        goto err;
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(ciph);
+    return testresult;
+}
+#endif
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2281,6 +2384,9 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+#ifndef OPENSSL_NO_OCB
+    ADD_ALL_TESTS(test_ocb_dec_taglen_from_tag, 16);
+#endif
     return 1;
 }
 
