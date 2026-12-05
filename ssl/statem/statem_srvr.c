@@ -33,6 +33,7 @@
 #include <openssl/comp.h>
 #include "internal/comp.h"
 #include <openssl/ocsp.h>
+#include "internal/usdt.h"
 
 #define TICKET_NONCE_SIZE 8
 
@@ -2066,6 +2067,7 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
             s->ext.ech.backend = 1;
             s->ext.ech.attempted_type = TLSEXT_TYPE_ech;
             OPENSSL_free(s->ext.ech.innerch);
+            s->ext.ech.innerch = NULL;
             s->ext.ech.innerch_len = PACKET_remaining(pkt);
             if (PACKET_peek_bytes(pkt, &pbuf, s->ext.ech.innerch_len) != 1) {
                 SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
@@ -2289,7 +2291,7 @@ err:
     return MSG_PROCESS_ERROR;
 }
 
-static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
+static int early_post_process_client_hello(SSL_CONNECTION *s)
 {
     unsigned int j;
     int i, al = SSL_AD_INTERNAL_ERROR;
@@ -2297,12 +2299,18 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
     unsigned long id;
 #ifndef OPENSSL_NO_COMP
     SSL_COMP *comp = NULL;
+    const STACK_OF(SSL_COMP) *comp_methods;
 #endif
     const SSL_CIPHER *c;
     STACK_OF(SSL_CIPHER) *ciphers = NULL;
     STACK_OF(SSL_CIPHER) *scsvs = NULL;
     CLIENTHELLO_MSG *clienthello = s->clienthello;
     DOWNGRADE dgrd = DOWNGRADE_NONE;
+    /*
+     * After the ClientHello callback, sctx is used only to choose the DTLS
+     * cookie verifier, even if the callback has replaced the SSL_CTX. See
+     * tls_early_post_process_client_hello().
+     */
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
     SSL *ussl = SSL_CONNECTION_GET_USER_SSL(s);
@@ -2376,6 +2384,8 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
         SSLfatal(s, SSL_AD_PROTOCOL_VERSION, protverr);
         goto err;
     }
+
+    OSSL_USDT_data(s, { "tls::protocol_version", OSSL_USDT_WORD(s->version) });
 
     /* TLSv1.3 specifies that a ClientHello must end on a record boundary */
     if (SSL_CONNECTION_IS_VERSION13(s)
@@ -2470,6 +2480,8 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
             goto err;
         }
         s->s3.tmp.new_cipher = cipher;
+
+        OSSL_USDT_data(s, { "tls::ciphersuite", OSSL_USDT_WORD(SSL_CIPHER_get_protocol_id(s->s3.tmp.new_cipher)) });
     }
 
     /* We need to do this before getting the session */
@@ -2686,8 +2698,8 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
 
     /*
      * Worst case, we will use the NULL compression, but if we have other
-     * options, we will now look for them.  We have complen-1 compression
-     * algorithms from the client, starting at q.
+     * options, we will now look for them. Fetch the current context's methods
+     * after ssl_allow_compression(), which can invoke the security callback.
      */
     s->s3.tmp.new_compression = NULL;
     if (SSL_CONNECTION_IS_VERSION13(s)) {
@@ -2714,9 +2726,10 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
                 SSL_R_INCONSISTENT_COMPRESSION);
             goto err;
         }
-        /* Look for resumed compression method */
-        for (m = 0; m < sk_SSL_COMP_num(sctx->comp_methods); m++) {
-            comp = sk_SSL_COMP_value(sctx->comp_methods, m);
+        /* Look for the resumed compression method in the current SSL_CTX. */
+        comp_methods = SSL_CONNECTION_GET_CTX(s)->comp_methods;
+        for (m = 0; m < sk_SSL_COMP_num(comp_methods); m++) {
+            comp = sk_SSL_COMP_value(comp_methods, m);
             if (comp_id == comp->id) {
                 s->s3.tmp.new_compression = comp;
                 break;
@@ -2739,14 +2752,15 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
         }
     } else if (s->hit) {
         comp = NULL;
-    } else if (ssl_allow_compression(s) && sctx->comp_methods) {
+    } else if (ssl_allow_compression(s)
+        && (comp_methods = SSL_CONNECTION_GET_CTX(s)->comp_methods) != NULL) {
         /* See if we have a match */
         int m, nn, v, done = 0;
         unsigned int o;
 
-        nn = sk_SSL_COMP_num(sctx->comp_methods);
+        nn = sk_SSL_COMP_num(comp_methods);
         for (m = 0; m < nn; m++) {
-            comp = sk_SSL_COMP_value(sctx->comp_methods, m);
+            comp = sk_SSL_COMP_value(comp_methods, m);
             v = comp->id;
             for (o = 0; o < clienthello->compressions_len; o++) {
                 if (v == clienthello->compressions[o]) {
@@ -2810,6 +2824,30 @@ err:
     s->clienthello = NULL;
 
     return 0;
+}
+
+/*
+ * The callbacks run while the ClientHello is processed can replace the
+ * SSL_CTX with SSL_set_SSL_CTX() and free the one in use on entry. The
+ * reference taken here keeps that SSL_CTX alive until this call returns.
+ *
+ * Its verify callback checks the DTLS cookie: DTLSv1_listen() keeps no
+ * copy of the cookie in the connection, and the replacement SSL_CTX may
+ * have no verify callback. After SSL_CLIENT_HELLO_RETRY, the next call
+ * enters with the replacement SSL_CTX and uses its verify callback.
+ */
+static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
+{
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+    int ret;
+
+    if (!SSL_CTX_up_ref(sctx)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+    ret = early_post_process_client_hello(s);
+    SSL_CTX_free(sctx);
+    return ret;
 }
 
 /*
@@ -2994,6 +3032,8 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
                     goto err;
                 }
                 s->s3.tmp.new_cipher = cipher;
+
+                OSSL_USDT_data(s, { "tls::ciphersuite", OSSL_USDT_WORD(SSL_CIPHER_get_protocol_id(s->s3.tmp.new_cipher)) });
             }
             if (!s->hit) {
                 if (!tls_choose_sigalg(s, 1)) {
@@ -3013,6 +3053,8 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
         } else {
             /* Session-id reuse */
             s->s3.tmp.new_cipher = s->session->cipher;
+
+            OSSL_USDT_data(s, { "tls::ciphersuite", OSSL_USDT_WORD(SSL_CIPHER_get_protocol_id(s->s3.tmp.new_cipher)) });
         }
 
         /*
@@ -3238,9 +3280,13 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
 #ifndef OPENSSL_NO_ECH
     /*
      * Calculate the ECH-accept server random to indicate that
-     * we're accepting ECH, if that's the case
+     * we're accepting ECH, if that's the case. ECH is only confirmed
+     * if TLSv1.3 is negotiated (RFC 9849, section 7.2): below that
+     * the last 8 bytes of the server random may hold the downgrade
+     * sentinel, which must not be overwritten.
      */
     if (s->ext.ech.attempted_type == TLSEXT_TYPE_ech
+        && usetls13
         && (s->ext.ech.backend == 1
             || (s->ext.ech.es != NULL && s->ext.ech.success == 1))) {
         unsigned char acbuf[8];
@@ -3423,12 +3469,12 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
 
             /* These BIGNUMs need to be freed when we're finished */
             freer = 1;
-            if (!EVP_PKEY_get_bn_param(s->s3.tmp.pkey, OSSL_PKEY_PARAM_FFC_P,
+            if (!EVP_PKEY_get_bn_param(s->s3.tmp.pkey, OSSL_PKEY_PARAM_ffc_p,
                     &r[0])
-                || !EVP_PKEY_get_bn_param(s->s3.tmp.pkey, OSSL_PKEY_PARAM_FFC_G,
+                || !EVP_PKEY_get_bn_param(s->s3.tmp.pkey, OSSL_PKEY_PARAM_ffc_g,
                     &r[1])
                 || !EVP_PKEY_get_bn_param(s->s3.tmp.pkey,
-                    OSSL_PKEY_PARAM_PUB_KEY, &r[2])) {
+                    OSSL_PKEY_PARAM_pub_key, &r[2])) {
                 SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                 goto err;
             }
@@ -3839,11 +3885,11 @@ static int tls_process_cke_rsa(SSL_CONNECTION *s, PACKET *pkt)
         goto err;
     }
 
-    *p++ = OSSL_PARAM_construct_uint(OSSL_ASYM_CIPHER_PARAM_TLS_CLIENT_VERSION,
+    *p++ = OSSL_PARAM_construct_uint(OSSL_ASYM_CIPHER_PARAM_tls_client_version,
         (unsigned int *)&s->client_version);
     if ((s->options & SSL_OP_TLS_ROLLBACK_BUG) != 0)
         *p++ = OSSL_PARAM_construct_uint(
-            OSSL_ASYM_CIPHER_PARAM_TLS_NEGOTIATED_VERSION,
+            OSSL_ASYM_CIPHER_PARAM_tls_negotiated_version,
             (unsigned int *)&s->version);
     *p++ = OSSL_PARAM_construct_end();
 
@@ -4643,6 +4689,9 @@ WORK_STATE tls_post_process_client_certificate(SSL_CONNECTION *s,
     } else {
         if (s->rwstate == SSL_RETRY_VERIFY)
             s->rwstate = SSL_NOTHING;
+
+        OSSL_USDT_new_context(s, "tls::verify_cert_chain");
+
         i = ssl_verify_cert_chain(s, sk);
         if (i > 0 && s->rwstate == SSL_RETRY_VERIFY) {
             /*

@@ -462,6 +462,117 @@ err:
     return testresult;
 }
 
+/*-
+ * AAD supplied through the one-shot EVP_Cipher() interface (out == NULL)
+ * must agree with the streaming Update/Final path:
+ * - the same ciphertext and tag via both interfaces
+ * - the tag passes verification on a one-shot decrypt
+ * For CCM, each operation declares the payload length first.
+ */
+static int test_evp_oneshot_aead_aad(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_stream = NULL; /* reference: Update and Final */
+    EVP_CIPHER_CTX *ctx_oneshot = NULL; /* encrypt via EVP_Cipher() */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt via EVP_Cipher() */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag_stream[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char tag_oneshot[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const unsigned char aad[] = "one-shot AAD regression";
+    static const unsigned char msg[] = "one-shot payload";
+    unsigned char ct_stream[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char ct_oneshot[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+
+    /* reference: Init, (CCM len), AAD, Update, Final */
+    if (!TEST_ptr(ctx_stream = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_stream, info->ciph, key, iv,
+            NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_stream, NULL, &len, NULL,
+                sizeof(msg))))
+        || !TEST_true(EVP_EncryptUpdate(ctx_stream, NULL, &len, aad,
+            sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_stream, ct_stream, &len, msg,
+            sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_stream, ct_stream + len,
+            &finlen))) {
+        TEST_info("%s: stream encrypt", info->name);
+        goto err;
+    }
+
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_stream, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_true(EVP_CIPHER_CTX_get_params(ctx_stream, tagparams))) {
+        TEST_info("%s: stream get tag", info->name);
+        goto err;
+    }
+
+    /* one-shot encrypt: (CCM len), AAD with out == NULL, payload, finalize */
+    if (!TEST_ptr(ctx_oneshot = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_oneshot, info->ciph, key, iv,
+            NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_oneshot, NULL, &len, NULL,
+                sizeof(msg))))
+        || !TEST_int_ge(EVP_Cipher(ctx_oneshot, NULL, aad, sizeof(aad)), 0)
+        || !TEST_int_ge(EVP_Cipher(ctx_oneshot, ct_oneshot, msg, sizeof(msg)),
+            0)
+        || !TEST_int_ge(EVP_Cipher(ctx_oneshot, ct_oneshot + sizeof(msg),
+                            NULL, 0),
+            0)) {
+        TEST_info("%s: one-shot encrypt", info->name);
+        goto err;
+    }
+
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_oneshot, taglen);
+    if (!TEST_true(EVP_CIPHER_CTX_get_params(ctx_oneshot, tagparams))
+        || !TEST_mem_eq(ct_oneshot, sizeof(msg), ct_stream, sizeof(msg))
+        || !TEST_mem_eq(tag_oneshot, taglen, tag_stream, taglen)) {
+        TEST_info("%s: one-shot get tag / compare", info->name);
+        goto err;
+    }
+
+    /* one-shot decrypt: the reference tag must verify */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_stream, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL,
+                sizeof(msg))))
+        || !TEST_int_ge(EVP_Cipher(ctx_dec, NULL, aad, sizeof(aad)), 0)
+        || !TEST_int_ge(EVP_Cipher(ctx_dec, pt, ct_stream, sizeof(msg)), 0)
+        || !TEST_int_ge(EVP_Cipher(ctx_dec, pt + sizeof(msg), NULL, 0), 0)
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: one-shot decrypt", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx_stream);
+    EVP_CIPHER_CTX_free(ctx_oneshot);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
 /*
  * With AEAD ciphers, associated data must precede the payload. Once plaintext
  * or ciphertext processing has begun, a further AAD update (out == NULL) must
@@ -472,6 +583,7 @@ err:
 static int test_evp_aead_late_aad(int idx)
 {
     const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_tag = NULL; /* SIV: encryption giving a valid tag */
     EVP_CIPHER_CTX *ctx_enc = NULL; /* late AAD after plaintext: must fail */
     EVP_CIPHER_CTX *ctx_dec = NULL; /* late AAD after ciphertext: must fail */
     EVP_CIPHER_CTX *ctx_c_enc = NULL; /* as ctx_enc, EVP_Cipher() interface */
@@ -481,12 +593,15 @@ static int test_evp_aead_late_aad(int idx)
     unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
     unsigned char aad[] = "aad";
     unsigned char msg[] = "message";
+    unsigned char ct[sizeof(msg)] = { 0 };
+    unsigned char tag[16] = { 0 };
     unsigned char out[sizeof(msg) + EVP_MAX_BLOCK_LENGTH];
+    const unsigned char *dec_in = msg;
+    OSSL_PARAM params[2], *dec_params = NULL;
 
     int i = 0, len = 0, testresult = 0;
 
     if (info->mode == EVP_CIPH_CCM_MODE /* fails at first AAD */
-        || info->mode == EVP_CIPH_SIV_MODE /* accepts late AAD */
         || info->mode == EVP_CIPH_OCB_MODE) /* accepts late AAD */
         return 1;
 
@@ -494,6 +609,31 @@ static int test_evp_aead_late_aad(int idx)
         key[i] = (unsigned char)(0xA0 + i);
     for (i = 0; i < info->ivlen && i < (int)sizeof(iv); i++)
         iv[i] = (unsigned char)(0xB0 + i);
+
+    /*
+     * SIV checks the tag when the ciphertext is decrypted, so its decrypt
+     * cases need a valid ciphertext and tag: take them from an encryption
+     * of the same data.
+     */
+    if (info->mode == EVP_CIPH_SIV_MODE) {
+        params[0] = OSSL_PARAM_construct_octet_string(
+            OSSL_CIPHER_PARAM_AEAD_TAG, tag, sizeof(tag));
+        params[1] = OSSL_PARAM_construct_end();
+        if (!TEST_ptr(ctx_tag = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_EncryptInit_ex2(ctx_tag, info->ciph, key, iv,
+                NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx_tag, NULL, &len, aad,
+                sizeof(aad)))
+            || !TEST_true(EVP_EncryptUpdate(ctx_tag, ct, &len, msg,
+                sizeof(msg)))
+            || !TEST_true(EVP_EncryptFinal_ex(ctx_tag, out, &len))
+            || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_tag, params))) {
+            TEST_info("test_evp_aead_late_aad %s: SIV tag", info->name);
+            goto err;
+        }
+        dec_params = params;
+        dec_in = ct;
+    }
 
     /* encrypt: aad, then plaintext, then a late aad update must be rejected */
     ERR_clear_error();
@@ -509,13 +649,16 @@ static int test_evp_aead_late_aad(int idx)
 
     /*
      * decrypt: same sequence, late aad after ciphertext must be rejected.
-     * the ciphertext content is irrelevant; the tag is never finalized here.
+     * Except for SIV, the ciphertext content is irrelevant; the tag is never
+     * finalized here.
      */
     ERR_clear_error();
     if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
-        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv,
+            dec_params))
         || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
-        || !TEST_true(EVP_DecryptUpdate(ctx_dec, out, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, out, &len, dec_in,
+            sizeof(msg)))
         || !TEST_false(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
         || !TEST_err_r(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER)) {
         TEST_info("test_evp_aead_late_aad %s: decrypt", info->name);
@@ -537,9 +680,10 @@ static int test_evp_aead_late_aad(int idx)
     /* decrypt, EVP_Cipher() interface */
     ERR_clear_error();
     if (!TEST_ptr(ctx_c_dec = EVP_CIPHER_CTX_new())
-        || !TEST_true(EVP_DecryptInit_ex2(ctx_c_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_c_dec, info->ciph, key, iv,
+            dec_params))
         || !TEST_int_ge(EVP_Cipher(ctx_c_dec, NULL, aad, sizeof(aad)), 0)
-        || !TEST_int_ge(EVP_Cipher(ctx_c_dec, out, msg, sizeof(msg)), 0)
+        || !TEST_int_ge(EVP_Cipher(ctx_c_dec, out, dec_in, sizeof(msg)), 0)
         || !TEST_int_lt(EVP_Cipher(ctx_c_dec, NULL, aad, sizeof(aad)), 0)
         || !TEST_err_r(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER)) {
         TEST_info("test_evp_aead_late_aad %s: decrypt (EVP_Cipher)", info->name);
@@ -548,6 +692,7 @@ static int test_evp_aead_late_aad(int idx)
 
     testresult = 1;
 err:
+    EVP_CIPHER_CTX_free(ctx_tag);
     EVP_CIPHER_CTX_free(ctx_enc);
     EVP_CIPHER_CTX_free(ctx_dec);
     EVP_CIPHER_CTX_free(ctx_c_enc);
@@ -854,6 +999,88 @@ static int test_evp_aead_enc_retval(int idx)
     ret = 1;
 err:
     ERR_clear_error();
+    EVP_CIPHER_CTX_free(enc_ctx);
+    return ret;
+}
+
+/*
+ * After a completed decrypt, a further Update on the same context must be
+ * rejected, and the Final that follows must fail as well instead of reporting
+ * the earlier success.
+ *
+ * How a cipher gets there differs: GCM, OCB and ASCON mark the context
+ * finished, while SIV does its single crypto operation inside the payload
+ * Update and lets any later failed operation overwrite the stored result.
+ *
+ * CCM, GCM-SIV and ChaCha20-Poly1305 are skipped, as in
+ * test_evp_aead_enc_retval(): what Final should do after the rejected Update
+ * is not settled for them yet.
+ */
+static int test_evp_aead_dec_retval(int idx)
+{
+    static const unsigned char in[] = "input";
+
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *enc_ctx = NULL;
+    EVP_CIPHER_CTX *dec_ctx = NULL;
+    OSSL_PARAM tagparams[2];
+
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char ct[sizeof(in) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char out[sizeof(in) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, ret = 0;
+
+    if (info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_GCM_SIV_MODE
+        || EVP_CIPHER_is_a(info->ciph, "ChaCha20-Poly1305"))
+        return TEST_skip("Cipher %s skipped, Final after a rejected Update "
+                         "is not settled for it",
+            info->name);
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+
+    /* encrypt, to get a valid ciphertext and tag */
+    if (!TEST_ptr(enc_ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(enc_ctx, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(enc_ctx, ct, &len, in, sizeof(in)))
+        || !TEST_true(EVP_EncryptFinal_ex(enc_ctx, ct + len, &len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(enc_ctx, tagparams))) {
+        TEST_info("%s: encrypt", info->name);
+        goto err;
+    }
+
+    /* decrypt on a separate context */
+    if (!TEST_ptr(dec_ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(dec_ctx, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(dec_ctx, tagparams))
+        || !TEST_true(EVP_DecryptUpdate(dec_ctx, out, &len, ct, sizeof(in)))
+        || !TEST_true(EVP_DecryptFinal_ex(dec_ctx, out + len, &len))
+        || !TEST_mem_eq(out, sizeof(in), in, sizeof(in))) {
+        TEST_info("%s: decrypt", info->name);
+        goto err;
+    }
+
+    /* Decryption is fine, provoke error by repeating it on the same context */
+    if (!TEST_false(EVP_DecryptUpdate(dec_ctx, out, &len, ct, sizeof(in)))
+        || !TEST_false(EVP_DecryptFinal_ex(dec_ctx, out + len, &len))) {
+        TEST_info("%s: decrypt Update, Final after Final", info->name);
+        goto err;
+    }
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(dec_ctx);
     EVP_CIPHER_CTX_free(enc_ctx);
     return ret;
 }
@@ -1927,6 +2154,102 @@ err:
     return testresult;
 }
 
+/*
+ * Re-init with the same key must start a fresh operation, including the AAD
+ * state. After a successful decrypt, re-init with a forged tag must fail, and
+ * re-init with the correct tag must succeed again.
+ */
+static int test_evp_aead_reinit(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_enc = NULL;
+    EVP_CIPHER_CTX *ctx_dec = NULL;
+    OSSL_PARAM tagparams[2];
+
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const unsigned char msg[] = "reinit short";
+    static const unsigned char aad[] = "reinit aad";
+    unsigned char ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    size_t i = 0;
+    int len = 0, testresult = 0;
+
+    for (i = 0; i < (size_t)info->keylen; i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < (size_t)info->ivlen; i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+
+    /* encrypt: Init, (CCM len), AAD, Update, Final, get tag */
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct + len, &len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))) {
+        TEST_info("%s: encrypt", info->name);
+        goto err;
+    }
+
+    /* decrypt with the correct tag */
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &len))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: decrypt", info->name);
+        goto err;
+    }
+
+    /* re-init with the same key and a forged tag: must fail at Update or Final */
+    tag[0] ^= 1;
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx_dec, NULL, NULL, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_false(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)) > 0
+            && EVP_DecryptFinal_ex(ctx_dec, pt + len, &len) > 0)) {
+        TEST_info("%s: forged tag after re-init", info->name);
+        goto err;
+    }
+
+    /* re-init again with the correct tag: the failure must not carry over */
+    tag[0] ^= 1;
+    memset(pt, 0, sizeof(pt));
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx_dec, NULL, NULL, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &len))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: correct tag after re-init", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -1943,12 +2266,15 @@ int setup_tests(void)
     ADD_TEST(test_evp_aead_provided);
     ADD_ALL_TESTS(test_evp_aead_params, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_zerolen, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_oneshot_aead_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_late_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_finished_ctx, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_get_tag_pairwise, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_reinit, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_final_no_tag, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_enc_retval, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_dec_retval, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_update_null_input, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_gcm_reinit, OSSL_NELEM(gcm_reinit_tests));
     ADD_ALL_TESTS(test_evp_stale_key_reinit, OSSL_NELEM(aead_list));

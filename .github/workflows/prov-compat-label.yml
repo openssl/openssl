@@ -39,24 +39,14 @@ jobs:
           #     `tgz' is the name of the tarball.
           #     `url' is the download URL.
           {
-            dir: openssl-3.0.0,
-            tgz: openssl-3.0.0.tar.gz,
-            url: "https://www.openssl.org/source/old/3.0/openssl-3.0.0.tar.gz",
-          },
-          {
-            dir: openssl-3.0.8,
-            tgz: openssl-3.0.8.tar.gz,
-            url: "https://www.openssl.org/source/openssl-3.0.8.tar.gz",
-          },
-          {
-            dir: openssl-3.0.9,
-            tgz: openssl-3.0.9.tar.gz,
-            url: "https://www.openssl.org/source/openssl-3.0.9.tar.gz",
-          },
-          {
             dir: openssl-3.1.2,
             tgz: openssl-3.1.2.tar.gz,
             url: "https://www.openssl.org/source/openssl-3.1.2.tar.gz",
+          },
+          {
+            dir: openssl-3.5.9,
+            tgz: openssl-3.5.9.tar.gz,
+            url: "https://www.openssl.org/source/openssl-3.5.9.tar.gz",
           },
         ]
 
@@ -125,11 +115,6 @@ jobs:
             dir: branch-3.5,
             tgz: branch-3.5.tar.gz,
             extra_config: "",
-          }, {
-            name: openssl-3.6,
-            dir: branch-3.6,
-            tgz: branch-3.6.tar.gz,
-            extra_config: "enable-lms",
           }, {
             name: openssl-4.0,
             dir: branch-4.0,
@@ -210,8 +195,8 @@ jobs:
         # Note that releases are not used as a test environment for
         # later providers.  Problems in these situations ought to be
         # caught by cross branch testing before the release.
-        tree_a: [ branch-4.1, branch-4.0, branch-3.6, branch-3.5,
-                  openssl-3.0.0, openssl-3.0.8, openssl-3.0.9, openssl-3.1.2 ]
+        tree_a: [ branch-4.1, branch-4.0, branch-3.5,
+                  openssl-3.1.2, openssl-3.5.9 ]
         tree_b: [ PR ]
         include:
           - tree_a: PR
@@ -220,8 +205,6 @@ jobs:
             tree_b: branch-4.1
           - tree_a: PR
             tree_b: branch-4.0
-          - tree_a: PR
-            tree_b: branch-3.6
           - tree_a: PR
             tree_b: branch-3.5
     steps:
