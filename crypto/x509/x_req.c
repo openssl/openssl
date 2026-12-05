@@ -68,8 +68,17 @@ static int req_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         if (!ossl_x509_req_set0_libctx(ret, old->libctx, old->propq))
             return 0;
         if (old->req_info.pubkey != NULL) {
-            EVP_PKEY *pkey = X509_PUBKEY_get0(old->req_info.pubkey);
+            EVP_PKEY *pkey;
 
+            /*
+             * The public key may legitimately be undecodable, for example
+             * when no provider that handles its algorithm is loaded.  That
+             * is not an error here: the duplicated request keeps the encoded
+             * key.  Do not let the tolerated probe leave a diagnostic queued.
+             */
+            ERR_set_mark();
+            pkey = X509_PUBKEY_get0(old->req_info.pubkey);
+            ERR_pop_to_mark();
             if (pkey != NULL) {
                 pkey = EVP_PKEY_dup(pkey);
                 if (pkey == NULL) {
