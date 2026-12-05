@@ -23,6 +23,7 @@
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include "internal/refcount.h"
+#include "crypto/x509_turducken.h"
 #include "ssl_local.h"
 #include "ssl_cert_table.h"
 #include "internal/thread_once.h"
@@ -518,6 +519,8 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
      * Anything non-default in "s->param" should overwrite anything in the ctx.
      */
     X509_VERIFY_PARAM_set1(param, s->param);
+    if (s->leaf_is_alternate)
+        X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_OCSP_RESP_CHECK | X509_V_FLAG_OCSP_RESP_CHECK_ALL);
 
     if (s->verify_callback)
         X509_STORE_CTX_set_verify_cb(ctx, s->verify_callback);
@@ -552,6 +555,33 @@ end:
 }
 
 /*
+ * Verify sk with its leaf replaced by the alternate certificate in der.
+ * Return codes as for ssl_verify_internal().
+ */
+static int ssl_verify_alternate(SSL_CONNECTION *s, STACK_OF(X509) *sk,
+    const uint8_t *der, size_t der_len)
+{
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+    STACK_OF(X509) *chain = NULL;
+    const unsigned char *p = der;
+    X509 *x;
+    int ret = 0;
+
+    if ((x = X509_new_ex(sctx->libctx, sctx->propq)) == NULL)
+        return 0;
+    if (d2i_X509(&x, &p, (long)der_len) == NULL
+        || p != der + der_len
+        || (chain = sk_X509_dup(sk)) == NULL)
+        goto end;
+    (void)sk_X509_set(chain, 0, x);
+    ret = ssl_verify_internal(s, chain, NULL);
+end:
+    sk_X509_free(chain);
+    X509_free(x);
+    return ret;
+}
+
+/*
  * Verify a raw public key
  * Return codes:
  *  1: Verify success
@@ -572,6 +602,38 @@ int ssl_verify_rpk(SSL_CONNECTION *s, EVP_PKEY *rpk)
  */
 int ssl_verify_cert_chain(SSL_CONNECTION *s, STACK_OF(X509) *sk)
 {
+    size_t remaining = SSL_CONNECTION_GET_CTX(s)->max_alternate_issuers;
+    OSSL_X509_TURDUCKEN turducken;
+    CBS sig_alg;
+    uint8_t *der;
+    size_t der_len;
+    int ret;
+
+    s->leaf_is_alternate = 0;
+    /* The alternate certificates of a turducken leaf are tried first. */
+    if (remaining > 0 && sk != NULL && sk_X509_num(sk) > 0
+        && ossl_x509_turducken_init_x509(&turducken, sk_X509_value(sk, 0))) {
+        ERR_set_mark();
+        while (remaining > 0
+            && ossl_x509_turducken_next(&turducken, &sig_alg, &der,
+                &der_len)) {
+            int rwstate = s->rwstate;
+
+            remaining--;
+            if (der == NULL)
+                continue;
+            s->leaf_is_alternate = 1;
+            ret = ssl_verify_alternate(s, sk, der, der_len);
+            OPENSSL_free(der);
+            if (ret > 0 && s->verify_result == X509_V_OK) {
+                ERR_pop_to_mark();
+                return ret;
+            }
+            s->leaf_is_alternate = 0;
+            s->rwstate = rwstate;
+        }
+        ERR_pop_to_mark();
+    }
     return ssl_verify_internal(s, sk, NULL);
 }
 
