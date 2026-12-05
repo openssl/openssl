@@ -6379,6 +6379,9 @@ static int split_unified_header_records(const unsigned char *in, size_t inlen,
  *
  * idx 0: Finished is already queued behind the delayed application data.
  * idx 1: Finished arrives after a read retry with the data still buffered.
+ * idx 2-3: The same, with the server sending close_notify while the response
+ *          is in flight. Its read side is still open (RFC 8446 section 6.1),
+ *          so the data must still be delivered.
  */
 static int test_dtls13_pha_interleaved_app_data(int idx)
 {
@@ -6388,6 +6391,7 @@ static int test_dtls13_pha_interleaved_app_data(int idx)
     unsigned char held[2048], flight[4096], buf[64];
     const unsigned char msg[] = { 'G', 'O', 'O', 'D' };
     size_t flightlen = 0, reclen[PHA_ACK_STOPS_TIMER_MAX_RECS];
+    int retry = idx % 2, closed = idx >= 2;
     int heldlen, nrec, ret, testresult = 0;
 
     if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
@@ -6416,6 +6420,8 @@ static int test_dtls13_pha_interleaved_app_data(int idx)
     ret = SSL_read(client, buf, sizeof(buf));
     if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ))
         goto end;
+    if (closed && !TEST_int_eq(SSL_shutdown(server), 0))
+        goto end;
 
     /* Split the real empty-Certificate/Finished response into two records. */
     while (BIO_ctrl_pending(SSL_get_rbio(server)) > 0) {
@@ -6441,7 +6447,7 @@ static int test_dtls13_pha_interleaved_app_data(int idx)
 
     if (!TEST_int_eq(BIO_write(SSL_get_rbio(server), held, heldlen), heldlen))
         goto end;
-    if (idx == 1) {
+    if (retry) {
         ret = SSL_read(server, buf, sizeof(buf));
         if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ)
             || !TEST_int_eq(SSL_get_state(server), TLS_ST_SR_CERT)
@@ -6461,6 +6467,14 @@ static int test_dtls13_pha_interleaved_app_data(int idx)
         || !TEST_int_eq(sc->post_handshake_auth, SSL_PHA_EXT_RECEIVED)
         || !TEST_size_t_eq(pqueue_size(sc->rlayer.d->buffered_app_data), 0))
         goto end;
+
+    if (closed) {
+        /* The server can't write any more, but it is still waiting to read */
+        if (!TEST_int_eq(SSL_get_shutdown(server), SSL_SENT_SHUTDOWN))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
 
     /* Complete the client's ACK wait and verify subsequent traffic both ways. */
     ret = SSL_read(client, buf, sizeof(buf));
@@ -9365,7 +9379,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_keyupdate_ack_survives_pha_completion_eviction);
     ADD_TEST(test_dtls13_keyupdate_install_on_pha_cert_req_retirement);
     ADD_TEST(test_dtls13_pha_install_failure);
-    ADD_ALL_TESTS(test_dtls13_pha_interleaved_app_data, 2);
+    ADD_ALL_TESTS(test_dtls13_pha_interleaved_app_data, 4);
     ADD_TEST(test_dtls13_pha_ack_stops_timer);
     ADD_TEST(test_dtls13_pha_second_request_survives_buffered_dispatch);
     ADD_TEST(test_dtls13_pha_defer_waits_for_write_key_install);

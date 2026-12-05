@@ -643,10 +643,16 @@ start:
      * may still send post-handshake messages (e.g. NewSessionTicket) and ACKs
      * ahead of its close_notify. Process them as TLS 1.3 does (see
      * ssl3_read_bytes()) so that we can get through to the close_notify.
+     *
+     * Our close_notify does not close our read side either (RFC 8446 section
+     * 6.1), so keep application data. If it arrives while we are reading a
+     * handshake message, e.g. in the middle of a post-handshake
+     * authentication response, it is buffered below like any other.
      */
     if ((sc->shutdown & SSL_SENT_SHUTDOWN) != 0
         && !(is_dtls13
-            && (rr->type == SSL3_RT_HANDSHAKE || rr->type == SSL3_RT_ACK))) {
+            && (rr->type == SSL3_RT_HANDSHAKE || rr->type == SSL3_RT_ACK
+                || rr->type == SSL3_RT_APPLICATION_DATA))) {
         sc->rwstate = SSL_NOTHING;
         if (!ssl_release_record(sc, rr, 0))
             return -1;
