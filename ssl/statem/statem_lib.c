@@ -741,8 +741,13 @@ MSG_PROCESS_RETURN tls_process_key_update(SSL_CONNECTION *s, PACKET *pkt)
      * re-enter the state machine and notice key_update is no longer
      * SSL_KEY_UPDATE_NONE, and the scheduled KeyUpdate would never
      * actually get sent.
+     *
+     * Our reply would only be due before our next application data record
+     * (RFC 8446 section 4.6.3). Once we have sent close_notify there is none,
+     * so don't schedule one.
      */
-    if (updatetype == SSL_KEY_UPDATE_REQUESTED) {
+    if (updatetype == SSL_KEY_UPDATE_REQUESTED
+        && (s->shutdown & SSL_SENT_SHUTDOWN) == 0) {
         s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
         if (SSL_CONNECTION_IS_DTLS13(s))
             ossl_statem_set_in_init(s, 1);
