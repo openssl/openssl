@@ -307,6 +307,96 @@ err:
     return ret;
 }
 
+/* Signature algorithms whose algorithm identifier has no parameters */
+static const char *const sig_no_params_algs[] = {
+#ifndef OPENSSL_NO_ECX
+    "ED25519",
+    "ED448",
+#endif
+#ifndef OPENSSL_NO_ML_DSA
+    "ML-DSA-44",
+    "ML-DSA-65",
+    "ML-DSA-87",
+#endif
+#ifndef OPENSSL_NO_SLH_DSA
+    "SLH-DSA-SHA2-128f",
+    "SLH-DSA-SHAKE-128f",
+#endif
+    NULL
+};
+
+static int sig_alg_rejected(const X509_ALGOR *alg, const ASN1_BIT_STRING *sig,
+    const ASN1_OCTET_STRING *data, EVP_PKEY *pkey)
+{
+    unsigned long err;
+
+    ERR_clear_error();
+    if (!TEST_int_le(ASN1_item_verify_ex(ASN1_ITEM_rptr(ASN1_OCTET_STRING),
+                         alg, sig, data, NULL, pkey, NULL, NULL),
+            0))
+        return 0;
+    err = ERR_peek_error();
+    ERR_clear_error();
+    return TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_ASN1)
+        && TEST_int_eq(ERR_GET_REASON(err), ASN1_R_INVALID_VALUE);
+}
+
+static int test_asn1_item_verify_sig_params(int idx)
+{
+    static const unsigned char msg[] = "signature algorithm parameters";
+    const ASN1_ITEM *it = ASN1_ITEM_rptr(ASN1_OCTET_STRING);
+    EVP_PKEY *pkey = NULL;
+    X509_ALGOR *alg = NULL;
+    ASN1_BIT_STRING *sig = NULL;
+    ASN1_OCTET_STRING *data = NULL, *param = NULL;
+    ASN1_OBJECT *obj;
+    int ret = 0;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, sig_no_params_algs[idx]))
+        || !TEST_ptr(alg = X509_ALGOR_new())
+        || !TEST_ptr(sig = ASN1_BIT_STRING_new())
+        || !TEST_ptr(data = ASN1_OCTET_STRING_new())
+        || !TEST_true(ASN1_OCTET_STRING_set(data, msg, sizeof(msg)))
+        || !TEST_int_gt(ASN1_item_sign_ex(it, alg, NULL, sig, data, NULL, pkey,
+                            NULL, NULL, NULL),
+            0)
+        || !TEST_int_eq(ASN1_item_verify_ex(it, alg, sig, data, NULL, pkey,
+                            NULL, NULL),
+            1))
+        goto err;
+
+    /* NULL parameters must be rejected */
+    obj = OBJ_nid2obj(OBJ_obj2nid(alg->algorithm));
+    if (!TEST_true(X509_ALGOR_set0(alg, obj, V_ASN1_NULL, NULL))
+        || !TEST_true(sig_alg_rejected(alg, sig, data, pkey)))
+        goto err;
+
+    /* Any other parameters must be rejected as well */
+    if (!TEST_ptr(param = ASN1_OCTET_STRING_new())
+        || !TEST_true(ASN1_OCTET_STRING_set(param, msg, 2))
+        || !TEST_true(X509_ALGOR_set0(alg, obj, V_ASN1_OCTET_STRING, param)))
+        goto err;
+    param = NULL;
+    if (!TEST_true(sig_alg_rejected(alg, sig, data, pkey)))
+        goto err;
+
+    /* The signature verifies again once the parameters are absent */
+    if (!TEST_true(X509_ALGOR_set0(alg, obj, V_ASN1_UNDEF, NULL))
+        || !TEST_int_eq(ASN1_item_verify_ex(it, alg, sig, data, NULL, pkey,
+                            NULL, NULL),
+            1))
+        goto err;
+
+    ret = 1;
+err:
+    ASN1_OCTET_STRING_free(param);
+    ASN1_OCTET_STRING_free(data);
+    ASN1_BIT_STRING_free(sig);
+    X509_ALGOR_free(alg);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 /* Load the self-signed certificate passed on the command line. */
 static X509 *load_arg_cert(void)
 {
@@ -1183,6 +1273,9 @@ int setup_tests(void)
     ADD_TEST(test_x509_crl_tbs_cache);
     ADD_ALL_TESTS(test_x509_store_duplicates, 6);
     ADD_TEST(test_asn1_item_verify);
+    if (OSSL_NELEM(sig_no_params_algs) > 1)
+        ADD_ALL_TESTS(test_asn1_item_verify_sig_params,
+            OSSL_NELEM(sig_no_params_algs) - 1);
     ADD_MFAIL_NO_CHECK_TEST(test_x509_asn1_item_verify_mfail);
     ADD_MFAIL_TEST(test_x509_issuer_name_hash_mfail);
     ADD_TEST(test_x509_delete_last_extension);

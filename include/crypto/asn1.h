@@ -203,6 +203,15 @@ int ossl_asn1_string_set1_data(ASN1_STRING *str, const uint8_t *data,
  */
 int ossl_asn1_string_set1_string(ASN1_STRING *str, const char *c_string);
 
+/**
+ * @brief Check a signature algorithm identifier against the one the provider
+ * reports for an initialised verification context.
+ * @param alg the received signature algorithm identifier
+ * @param pctx the verification context
+ * @returns 1 if they match or the provider reports none, 0 otherwise
+ */
+int ossl_x509_algor_check_sig(const X509_ALGOR *alg, EVP_PKEY_CTX *pctx);
+
 int asn1_item_embed_d2i(ASN1_VALUE **pval, const unsigned char **in,
     long len, const ASN1_ITEM *it, int tag, int aclass,
     char opt, ASN1_TLC *ctx, int depth,
