@@ -67,7 +67,7 @@ IF[{- !$disabled{tests} -}]
           bio_base64_test bio_enc_test pkey_meth_kdf_test evp_kdf_test uitest \
           cipherbytes_test threadstest_fips threadpool_test \
           asn1_encode_test asn1_decode_test asn1_string_table_test asn1_stable_parse_test \
-          x509_time_test x509_dup_cert_test x509_check_cert_pkey_test \
+          x509_time_test x509_dup_cert_test x509_req_dup_test x509_check_cert_pkey_test \
           recordlentest drbgtest rand_status_test sslbuffertest \
           time_offset_test pemtest dtls13_internal_test ssl_cert_table_internal_test ciphername_test \
           servername_test ocspapitest ocsptest fatalerrtest tls13ccstest \
@@ -1514,6 +1514,10 @@ ENDIF
   SOURCE[x509_req_test]=x509_req_test.c
   INCLUDE[x509_req_test]=../include ../apps/include
   DEPEND[x509_req_test]=../libcrypto libtestutil.a
+
+  SOURCE[x509_req_dup_test]=x509_req_dup_test.c
+  INCLUDE[x509_req_dup_test]=../include ../apps/include
+  DEPEND[x509_req_dup_test]=../libcrypto libtestutil.a
 
   SOURCE[strtoultest]=strtoultest.c
   INCLUDE[strtoultest]=../include ../apps/include
