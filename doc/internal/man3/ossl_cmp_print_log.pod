@@ -46,7 +46,7 @@ ossl_cmp_add_error_line
 
 ossl_cmp_print_log() prints CMP log messages (i.e., diagnostic info) via the
 log callback of the B<ctx> if present and the severity level is sufficient.
-If the trace API if enabled the function uses it, prepending the function name,
+If the trace API is enabled the function uses it, prepending the function name,
 filename, line number, and severity information to the message being output.
 In any case the B<level>, B<func>, B<file>, and B<line> parameters
 and the message constructed using the given B<format> and variable further
