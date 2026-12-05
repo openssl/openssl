@@ -629,7 +629,8 @@ static X509 *make_self_signed_cert(EVP_PKEY *pkey, const char *cn)
         || !TEST_true(X509_set_issuer_name(newcert, name)))
         goto err;
 
-    if (!TEST_int_gt(X509_sign(newcert, pkey, EVP_sha256()), 0))
+    /* NULL selects the default digest, or none for digest-less keys */
+    if (!TEST_int_gt(X509_sign(newcert, pkey, NULL), 0))
         goto err;
 
     ret = newcert;
@@ -638,6 +639,97 @@ err:
     X509_free(newcert);
     X509_NAME_free(name);
     ASN1_INTEGER_free(serial);
+    return ret;
+}
+
+/* Signature algorithms that sign the message without a separate digest */
+static const char *const mdless_sig_algs[] = {
+#ifndef OPENSSL_NO_ECX
+    "ED25519",
+#endif
+#ifndef OPENSSL_NO_ML_DSA
+    "ML-DSA-65",
+#endif
+#ifndef OPENSSL_NO_SLH_DSA
+    "SLH-DSA-SHA2-128f",
+#endif
+    NULL
+};
+
+static int cms_verify_detached(CMS_ContentInfo *cms, const char *msg,
+    int expected_reason)
+{
+    BIO *msgbio;
+    unsigned long err;
+    int ret;
+
+    if (!TEST_ptr(msgbio = BIO_new_mem_buf(msg, -1)))
+        return 0;
+    ERR_clear_error();
+    ret = CMS_verify(cms, NULL, NULL, msgbio, NULL,
+        CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY);
+    err = ERR_peek_error();
+    ERR_clear_error();
+    BIO_free(msgbio);
+    if (expected_reason == 0)
+        return TEST_int_eq(ret, 1);
+    return TEST_int_eq(ret, 0)
+        && TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_ASN1)
+        && TEST_int_eq(ERR_GET_REASON(err), expected_reason);
+}
+
+/* idx selects the algorithm and whether signed attributes are present */
+static int test_CMS_verify_mdless_sigalg(int idx)
+{
+    static const char msg[] = "Hello World!\r\n";
+    const char *algname = mdless_sig_algs[idx / 2];
+    unsigned int noattr = (idx % 2) != 0 ? CMS_NOATTR : 0;
+    BIO *msgbio = NULL;
+    CMS_ContentInfo *cms = NULL;
+    CMS_SignerInfo *si;
+    X509_ALGOR *sigalg = NULL;
+    EVP_PKEY *pkey = NULL;
+    X509 *signer = NULL;
+    ASN1_OBJECT *obj;
+    int ret = 0;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, algname))
+        || !TEST_ptr(signer = make_self_signed_cert(pkey, algname))
+        || !TEST_ptr(msgbio = BIO_new_mem_buf(msg, -1))
+        || !TEST_ptr(cms = CMS_sign(NULL, NULL, NULL, NULL,
+                         CMS_PARTIAL | CMS_DETACHED | CMS_BINARY))
+        || !TEST_ptr(si = CMS_add1_signer(cms, signer, pkey, NULL, noattr))
+        || !TEST_true(CMS_final(cms, msgbio, NULL, CMS_BINARY))
+        || !TEST_true(cms_verify_detached(cms, msg, 0)))
+        goto end;
+
+    /* Parameters in the signature algorithm must be rejected */
+    CMS_SignerInfo_get0_algs(si, NULL, NULL, NULL, &sigalg);
+    obj = OBJ_nid2obj(OBJ_obj2nid(sigalg->algorithm));
+    if (!TEST_true(X509_ALGOR_set0(sigalg, obj, V_ASN1_NULL, NULL))
+        || !TEST_true(cms_verify_detached(cms, msg, ASN1_R_INVALID_VALUE)))
+        goto end;
+
+    /* A signature algorithm OID of another algorithm must be rejected */
+    if (!TEST_true(X509_ALGOR_set0(sigalg,
+            OBJ_nid2obj(NID_sha256WithRSAEncryption),
+            V_ASN1_UNDEF, NULL))
+        || !TEST_true(cms_verify_detached(cms, msg,
+            noattr != 0 ? ASN1_R_INVALID_VALUE
+                        : ASN1_R_WRONG_PUBLIC_KEY_TYPE)))
+        goto end;
+
+    /* The message verifies again with the original signature algorithm */
+    if (!TEST_true(X509_ALGOR_set0(sigalg, obj, V_ASN1_UNDEF, NULL))
+        || !TEST_true(cms_verify_detached(cms, msg, 0)))
+        goto end;
+
+    ret = 1;
+end:
+    CMS_ContentInfo_free(cms);
+    BIO_free(msgbio);
+    X509_free(signer);
+    EVP_PKEY_free(pkey);
     return ret;
 }
 
@@ -2053,6 +2145,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_decrypt_key_length, 8);
     ADD_TEST(test_CMS_add1_cert);
     ADD_TEST(test_CMS_SignerInfo_verify_sigalg_oid);
+    if (OSSL_NELEM(mdless_sig_algs) > 1)
+        ADD_ALL_TESTS(test_CMS_verify_mdless_sigalg,
+            2 * (OSSL_NELEM(mdless_sig_algs) - 1));
     ADD_TEST(test_CMS_verify_result_no_signer_cert);
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
     ADD_TEST(test_CMS_verify_reused_after_check_content_failure);
