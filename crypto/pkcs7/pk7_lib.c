@@ -8,7 +8,9 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include "internal/cryptlib.h"
+#include "internal/sizes.h"
 #include <openssl/objects.h>
 #include <openssl/x509.h>
 #include <openssl/pkcs7.h>
@@ -343,6 +345,84 @@ static int pkcs7_rsa_sign_verify_setup(PKCS7_SIGNER_INFO *si, int verify)
     return 1;
 }
 
+int ossl_pkcs7_signature_nomd(EVP_PKEY *pkey)
+{
+    char def_md[OSSL_MAX_NAME_SIZE];
+
+    return EVP_PKEY_get_default_digest_name(pkey, def_md, sizeof(def_md)) == 2
+        && strcmp(def_md, "UNDEF") == 0;
+}
+
+/*
+ * Signature schemes without a separate digest (ML-DSA, SLH-DSA, Ed25519, ...)
+ * identify themselves with the key type's own OID and absent parameters,
+ * the same way they do in X.509 certificates and CMS.
+ */
+static int pkcs7_nomd_sign_verify_setup(PKCS7_SIGNER_INFO *si, int verify)
+{
+    if (!verify) {
+        X509_ALGOR *alg = NULL;
+        const char *name = EVP_PKEY_get0_type_name(si->pkey);
+        int snid = name != NULL ? OBJ_txt2nid(name) : NID_undef;
+
+        if (snid == NID_undef) {
+            ERR_raise(ERR_LIB_PKCS7,
+                PKCS7_R_SIGNING_NOT_SUPPORTED_FOR_THIS_KEY_TYPE);
+            return 0;
+        }
+        PKCS7_SIGNER_INFO_get0_algs(si, NULL, NULL, &alg);
+        if (alg == NULL)
+            return 0;
+        return X509_ALGOR_set0(alg, OBJ_nid2obj(snid), V_ASN1_UNDEF, NULL);
+    }
+    return 1;
+}
+
+/*
+ * Message digests for signature schemes without a separate digest, the same
+ * as for CMS in crypto/cms/cms_sd.c. |must| marks a digest the scheme's CMS
+ * profile requires (RFC 8419); otherwise it is only the default and is used
+ * when the caller does not choose one. NID_undef means no supported digest:
+ * Ed448 requires id-shake256-len, which is not supported.
+ */
+static const struct {
+    const char *name;
+    int md_nid;
+    int must;
+} pkcs7_nomd_digests[] = {
+    { "ML-DSA-44", NID_shake256, 0 }, /* RFC 9882 */
+    { "ML-DSA-65", NID_shake256, 0 },
+    { "ML-DSA-87", NID_shake256, 0 },
+    { "ED25519", NID_sha512, 1 }, /* RFC 8419 */
+    { "ED448", NID_undef, 1 },
+    { "SLH-DSA-SHA2-128f", NID_sha256, 0 }, /* RFC 9814 */
+    { "SLH-DSA-SHA2-128s", NID_sha256, 0 },
+    { "SLH-DSA-SHA2-192f", NID_sha512, 0 },
+    { "SLH-DSA-SHA2-192s", NID_sha512, 0 },
+    { "SLH-DSA-SHA2-256f", NID_sha512, 0 },
+    { "SLH-DSA-SHA2-256s", NID_sha512, 0 },
+    { "SLH-DSA-SHAKE-128f", NID_shake128, 0 },
+    { "SLH-DSA-SHAKE-128s", NID_shake128, 0 },
+    { "SLH-DSA-SHAKE-192f", NID_shake256, 0 },
+    { "SLH-DSA-SHAKE-192s", NID_shake256, 0 },
+    { "SLH-DSA-SHAKE-256f", NID_shake256, 0 },
+    { "SLH-DSA-SHAKE-256s", NID_shake256, 0 },
+};
+
+/* Leaves |*md_nid| and |*must| unchanged for a key type not listed */
+static void pkcs7_nomd_digest(EVP_PKEY *pkey, int *md_nid, int *must)
+{
+    size_t i;
+
+    for (i = 0; i < OSSL_NELEM(pkcs7_nomd_digests); i++) {
+        if (EVP_PKEY_is_a(pkey, pkcs7_nomd_digests[i].name)) {
+            *md_nid = pkcs7_nomd_digests[i].md_nid;
+            *must = pkcs7_nomd_digests[i].must;
+            return;
+        }
+    }
+}
+
 int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
     const EVP_MD *dgst)
 {
@@ -379,6 +459,8 @@ int PKCS7_SIGNER_INFO_set(PKCS7_SIGNER_INFO *p7i, X509 *x509, EVP_PKEY *pkey,
         return pkcs7_ecdsa_or_dsa_sign_verify_setup(p7i, 0);
     if (EVP_PKEY_is_a(pkey, "RSA"))
         return pkcs7_rsa_sign_verify_setup(p7i, 0);
+    if (ossl_pkcs7_signature_nomd(pkey))
+        return pkcs7_nomd_sign_verify_setup(p7i, 0);
 
     if (pkey->ameth != NULL && pkey->ameth->pkey_ctrl != NULL) {
         ret = pkey->ameth->pkey_ctrl(pkey, ASN1_PKEY_CTRL_PKCS7_SIGN, 0, p7i);
@@ -398,8 +480,22 @@ PKCS7_SIGNER_INFO *PKCS7_add_signature(PKCS7 *p7, X509 *x509, EVP_PKEY *pkey,
 {
     PKCS7_SIGNER_INFO *si = NULL;
 
-    if (dgst == NULL) {
+    if (ossl_pkcs7_signature_nomd(pkey)) {
+        int def_nid = NID_sha512, must = 0;
+
+        pkcs7_nomd_digest(pkey, &def_nid, &must);
+        if (must || dgst == NULL) {
+            if (def_nid == NID_undef
+                || (dgst = EVP_get_digestbynid(def_nid)) == NULL) {
+                ERR_raise_data(ERR_LIB_PKCS7, PKCS7_R_NO_DEFAULT_DIGEST,
+                    "no usable message digest for %s",
+                    EVP_PKEY_get0_type_name(pkey));
+                goto err;
+            }
+        }
+    } else if (dgst == NULL) {
         int def_nid;
+
         if (EVP_PKEY_get_default_digest_nid(pkey, &def_nid) <= 0)
             goto err;
         dgst = EVP_get_digestbynid(def_nid);

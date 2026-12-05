@@ -426,6 +426,9 @@ command line option. (Optional)
 Signing digest to use. The same as the
 B<-I<digest>> command line option. (Mandatory unless specified on the command
 line)
+With a signer key using a signature scheme without a separate digest, such as
+ML-DSA, SLH-DSA or Ed25519, this selects the message digest of the token
+content. Ed25519 always uses SHA-512 as required by RFC 8419.
 
 =item B<default_policy>
 
