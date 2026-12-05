@@ -84,7 +84,7 @@ static CRYPTO_ONCE ml_dsa_ntt_once = CRYPTO_ONCE_STATIC_INIT;
  * zetasMontgomery[k] = reduce_montgomery(zeta[k] * (2^32 * 2^32 mod(q)))
  * reduce_montgomery() is defined below..
  */
-static const uint32_t zetas_montgomery[256] = {
+ALIGN64_DATA static const uint32_t zetas_montgomery[256] = {
     4193792, 25847, 5771523, 7861508, 237124, 7602457, 7504169, 466468,
     1826347, 2353451, 8021166, 6288512, 3119733, 5495562, 3111497, 2680103,
     2725464, 1024112, 7300517, 3585928, 7830929, 7260833, 2619752, 6271868,

@@ -222,6 +222,7 @@ typedef struct ossl_ml_kem_key_st {
     uint8_t *rho; /* Public matrix seed */
     uint8_t *pkhash; /* Public key hash */
     struct ossl_ml_kem_scalar_st *t; /* Public key vector */
+    void *pub_freeptr; /* Unaligned base pointer for |t|/|m| */
     struct ossl_ml_kem_scalar_st *m; /* Pre-computed pubkey matrix */
     struct ossl_ml_kem_scalar_st *s; /* Private key secret vector */
     uint8_t *z; /* Private key FO failure secret */
