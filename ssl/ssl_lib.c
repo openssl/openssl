@@ -3133,6 +3133,38 @@ int SSL_write_early_data(SSL *s, const void *buf, size_t num, size_t *written)
     }
 }
 
+/*
+ * Whether SSL_shutdown() may continue while in init. After we have sent
+ * close_notify, a DTLS 1.3 post-handshake message read on the way to the
+ * peer's close_notify can leave us in init, e.g. while the ACK for a
+ * NewSessionTicket waits to be written. Reading towards the peer's
+ * close_notify completes that work.
+ *
+ * This must not apply to a message the application queued after our
+ * close_notify, as SSL_shutdown() would then send it: after close_notify we
+ * send no more messages (RFC 8446 section 6.1). Nor to anything but DTLS 1.3,
+ * e.g. a (D)TLS 1.2 renegotiation.
+ */
+static int ssl_shutdown_can_finish_in_init(const SSL_CONNECTION *sc)
+{
+    if (!SSL_CONNECTION_IS_DTLS13(sc)
+        || (sc->shutdown & SSL_SENT_SHUTDOWN) == 0
+        || SSL_IS_FIRST_HANDSHAKE(sc))
+        return 0;
+
+    /* SSL_key_update() */
+    if (sc->key_update != SSL_KEY_UPDATE_NONE)
+        return 0;
+    /* SSL_new_session_ticket() */
+    if (sc->ext.extra_tickets_expected > 0)
+        return 0;
+    /* SSL_verify_client_post_handshake() */
+    if (sc->post_handshake_auth == SSL_PHA_REQUEST_PENDING)
+        return 0;
+
+    return 1;
+}
+
 int SSL_shutdown(SSL *s)
 {
     /*
@@ -3177,16 +3209,7 @@ int SSL_shutdown(SSL *s)
         ossl_statem_set_in_init(sc, 0);
     }
 
-    /*
-     * After we have sent close_notify, a post-handshake message read on the
-     * way to the peer's close_notify can leave us in init, e.g. while a
-     * DTLS 1.3 ACK for a NewSessionTicket waits to be written. Let
-     * ssl_shutdown() continue: reading towards the peer's close_notify
-     * completes that work.
-     */
-    if (!SSL_in_init(s)
-        || ((sc->shutdown & SSL_SENT_SHUTDOWN) != 0
-            && !SSL_IS_FIRST_HANDSHAKE(sc))) {
+    if (!SSL_in_init(s) || ssl_shutdown_can_finish_in_init(sc)) {
         if ((sc->mode & SSL_MODE_ASYNC) && ASYNC_get_current_job() == NULL) {
             struct ssl_async_args args;
 

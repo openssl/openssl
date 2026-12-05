@@ -11177,6 +11177,126 @@ end:
 
     return testresult;
 }
+
+/* Counts the handshake messages an endpoint writes after its close_notify */
+struct after_close_trace {
+    int sent_close;
+    int hs_msgs;
+};
+
+static void after_close_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct after_close_trace *t = arg;
+    const unsigned char *msg = buf;
+
+    if (!write_p || len == 0)
+        return;
+    if (content_type == SSL3_RT_ALERT && len == 2
+        && msg[1] == SSL_AD_CLOSE_NOTIFY)
+        t->sent_close = 1;
+    else if (t->sent_close && content_type == SSL3_RT_HANDSHAKE)
+        t->hs_msgs++;
+}
+
+/*
+ * After close_notify we send no more messages (RFC 8446 section 6.1). If the
+ * application queues a post-handshake message after that, SSL_shutdown() must
+ * not send it, even with the peer's close_notify already waiting: it fails as
+ * it does in a handshake.
+ * Test 0: TLSv1.3, SSL_key_update()
+ * Test 1: TLSv1.3, SSL_new_session_ticket()
+ * Test 2: TLSv1.3, SSL_verify_client_post_handshake()
+ * Test 3-5: The same with DTLSv1.3
+ */
+static int test_queued_after_close_notify(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    struct after_close_trace trace = { 0 };
+    struct timeval timeout;
+    const SSL_METHOD *smeth, *cmeth;
+    unsigned char buf[16];
+    int testdtls = idx >= 3;
+    int ver, queued, ret, testresult = 0;
+
+    if (testdtls) {
+#if defined(OSSL_NO_USABLE_DTLS1_3)
+        testresult = TEST_skip("No usable DTLSv1.3");
+        goto end;
+#endif
+        smeth = DTLS_server_method();
+        cmeth = DTLS_client_method();
+        ver = DTLS1_3_VERSION;
+    } else {
+#if defined(OSSL_NO_USABLE_TLS1_3)
+        testresult = TEST_skip("No usable TLSv1.3");
+        goto end;
+#endif
+        smeth = TLS_server_method();
+        cmeth = TLS_client_method();
+        ver = TLS1_3_VERSION;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, smeth, cmeth, ver, ver,
+            &sctx, &cctx, cert, privkey))
+        /* No tickets in the handshake, so that nothing else is in flight */
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0)))
+        goto end;
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* The server closes, and the client's close_notify comes back */
+    SSL_set_msg_callback(serverssl, after_close_cb);
+    SSL_set_msg_callback_arg(serverssl, &trace);
+    if (!TEST_int_eq(SSL_shutdown(serverssl), 0))
+        goto end;
+    ret = SSL_read(clientssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_ZERO_RETURN)
+        || !TEST_int_eq(SSL_shutdown(clientssl), 1))
+        goto end;
+
+    /* The server application then queues a post-handshake message */
+    switch (idx % 3) {
+    case 0:
+        queued = SSL_key_update(serverssl, SSL_KEY_UPDATE_REQUESTED);
+        break;
+    case 1:
+        queued = SSL_new_session_ticket(serverssl);
+        break;
+    default:
+        SSL_set_verify(serverssl, SSL_VERIFY_PEER, NULL);
+        queued = SSL_verify_client_post_handshake(serverssl);
+        break;
+    }
+    if (!TEST_true(queued))
+        goto end;
+
+    ERR_clear_error();
+    ret = SSL_shutdown(serverssl);
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_SHUTDOWN_WHILE_IN_INIT)
+        || !TEST_int_eq(trace.hs_msgs, 0))
+        goto end;
+    if (testdtls && !TEST_false(DTLSv1_get_timeout(serverssl, &timeout)))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
 #endif /* OSSL_NO_USABLE_TLS1_3 | OSSL_NO_USABLE_DTLS1_3 */
 
 #if !defined(OSSL_NO_USABLE_TLS1_3)
@@ -20575,6 +20695,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_key_update_peer_in_write, 4);
     ADD_ALL_TESTS(test_key_update_peer_in_read, 4);
     ADD_ALL_TESTS(test_key_update_local_in_write, 4);
+    ADD_ALL_TESTS(test_queued_after_close_notify, 6);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_key_update_local_in_read, 2);
