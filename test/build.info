@@ -997,6 +997,7 @@ IF[{- !$disabled{tests} -}]
     PROGRAMS{noinst}=asprintf_test \
                      asn1_internal_test modes_internal_test x509_internal_test \
                      tls13encryptiontest wpackettest ctype_internal_test \
+                     refcount_internal_test \
                      rdcpu_sanitytest property_test ideatest rsa_mp_test \
                      rsa_sp800_56b_test bn_internal_test ecdsatest rsa_test \
                      rc2test rc4test rc5test hmactest ffc_internal_test \
@@ -1121,6 +1122,10 @@ IF[{- !$disabled{tests} -}]
     SOURCE[ctype_internal_test]=ctype_internal_test.c
     INCLUDE[ctype_internal_test]=.. ../include ../apps/include
     DEPEND[ctype_internal_test]=../libcrypto.a libtestutil.a
+
+    SOURCE[refcount_internal_test]=refcount_internal_test.c
+    INCLUDE[refcount_internal_test]=.. ../include ../apps/include
+    DEPEND[refcount_internal_test]=../libcrypto.a libtestutil.a
 
     SOURCE[sparse_array_test]=sparse_array_test.c
     INCLUDE[sparse_array_test]=../include ../apps/include

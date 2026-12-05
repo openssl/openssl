@@ -14,6 +14,7 @@
 #include <openssl/trace.h>
 #include <openssl/err.h>
 
+#include <limits.h>
 #include <stdbool.h>
 
 #if defined(OPENSSL_THREADS) && !defined(OPENSSL_DEV_NO_ATOMICS)
@@ -38,9 +39,21 @@ typedef struct {
     _Atomic int val;
 } CRYPTO_REF_COUNT;
 
+/*
+ * CRYPTO_UP_REF fails and leaves the count unchanged if the count is
+ * already INT_MAX.
+ */
 static inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 {
-    *ret = atomic_fetch_add_explicit(&refcnt->val, 1, memory_order_relaxed) + 1;
+    int val = atomic_load_explicit(&refcnt->val, memory_order_relaxed);
+
+    do {
+        if (val == INT_MAX)
+            return false;
+    } while (!atomic_compare_exchange_weak_explicit(&refcnt->val, &val, val + 1,
+        memory_order_relaxed,
+        memory_order_relaxed));
+    *ret = val + 1;
     return true;
 }
 
@@ -80,7 +93,14 @@ typedef struct {
 
 static __inline__ bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 {
-    *ret = __atomic_fetch_add(&refcnt->val, 1, __ATOMIC_RELAXED) + 1;
+    int val = __atomic_load_n(&refcnt->val, __ATOMIC_RELAXED);
+
+    do {
+        if (val == INT_MAX)
+            return false;
+    } while (!__atomic_compare_exchange_n(&refcnt->val, &val, val + 1, 1,
+        __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    *ret = val + 1;
     return true;
 }
 
@@ -102,7 +122,17 @@ typedef struct {
 
 static __inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 {
-    *ret = _InterlockedExchangeAdd(&refcnt->val, 1) + 1;
+    long val = refcnt->val, prev;
+
+    for (;;) {
+        if (val == INT_MAX)
+            return false;
+        prev = _InterlockedCompareExchange(&refcnt->val, val + 1, val);
+        if (prev == val)
+            break;
+        val = prev;
+    }
+    *ret = (int)val + 1;
     return true;
 }
 
@@ -128,7 +158,17 @@ typedef struct {
 
 static __inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 {
-    *ret = _InterlockedExchangeAdd_nf(&refcnt->val, 1) + 1;
+    long val = refcnt->val, prev;
+
+    for (;;) {
+        if (val == INT_MAX)
+            return false;
+        prev = _InterlockedCompareExchange_nf(&refcnt->val, val + 1, val);
+        if (prev == val)
+            break;
+        val = prev;
+    }
+    *ret = (int)val + 1;
     return true;
 }
 
@@ -139,11 +179,23 @@ static __inline int CRYPTO_DOWN_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 }
 
 #else
+#include <intrin.h>
 #pragma intrinsic(_InterlockedExchangeAdd)
+#pragma intrinsic(_InterlockedCompareExchange)
 
 static __inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt, int *ret)
 {
-    *ret = _InterlockedExchangeAdd(&refcnt->val, 1) + 1;
+    long val = refcnt->val, prev;
+
+    for (;;) {
+        if (val == INT_MAX)
+            return false;
+        prev = _InterlockedCompareExchange(&refcnt->val, val + 1, val);
+        if (prev == val)
+            break;
+        val = prev;
+    }
+    *ret = (int)val + 1;
     return true;
 }
 
@@ -174,16 +226,47 @@ typedef struct {
 
 #ifdef OPENSSL_THREADS
 
+/*
+ * The count is only accessed under the lock, so that CRYPTO_UP_REF can check
+ * it before incrementing.
+ */
 static ossl_unused ossl_inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt,
     int *ret)
 {
-    return CRYPTO_atomic_add(&refcnt->val, 1, ret, refcnt->lock) ? true : false;
+    bool ok = false;
+
+    if (refcnt->lock == NULL || !CRYPTO_THREAD_write_lock(refcnt->lock))
+        return false;
+    if (refcnt->val != INT_MAX) {
+        *ret = ++refcnt->val;
+        ok = true;
+    }
+    if (!CRYPTO_THREAD_unlock(refcnt->lock))
+        return false;
+    return ok;
 }
 
 static ossl_unused ossl_inline int CRYPTO_DOWN_REF(CRYPTO_REF_COUNT *refcnt,
     int *ret)
 {
-    return CRYPTO_atomic_add(&refcnt->val, -1, ret, refcnt->lock);
+    /*
+     * Without a lock, the count was never initialised or has been freed, so
+     * no other reference can exist: report zero so that the caller frees.
+     */
+    if (refcnt->lock == NULL) {
+        *ret = 0;
+        return 1;
+    }
+    /*
+     * If the lock cannot be taken, report a positive count so that the
+     * caller does not free.
+     */
+    if (!CRYPTO_THREAD_write_lock(refcnt->lock)) {
+        *ret = 1;
+        return 0;
+    }
+    *ret = --refcnt->val;
+    return CRYPTO_THREAD_unlock(refcnt->lock);
 }
 
 #define CRYPTO_NEW_FREE_DEFINED 1
@@ -200,8 +283,10 @@ static ossl_unused ossl_inline int CRYPTO_NEW_REF(CRYPTO_REF_COUNT *refcnt, int 
 
 static ossl_unused ossl_inline void CRYPTO_FREE_REF(CRYPTO_REF_COUNT *refcnt)
 {
-    if (refcnt != NULL)
+    if (refcnt != NULL) {
         CRYPTO_THREAD_lock_free(refcnt->lock);
+        refcnt->lock = NULL;
+    }
 }
 
 #else /* OPENSSL_THREADS */
@@ -209,6 +294,8 @@ static ossl_unused ossl_inline void CRYPTO_FREE_REF(CRYPTO_REF_COUNT *refcnt)
 static ossl_unused ossl_inline bool CRYPTO_UP_REF(CRYPTO_REF_COUNT *refcnt,
     int *ret)
 {
+    if (refcnt->val == INT_MAX)
+        return false;
     refcnt->val++;
     *ret = refcnt->val;
     return true;
