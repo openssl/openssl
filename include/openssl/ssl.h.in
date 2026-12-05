@@ -1839,6 +1839,11 @@ __owur int SSL_CTX_get_verify_depth(const SSL_CTX *ctx);
 __owur SSL_verify_cb SSL_CTX_get_verify_callback(const SSL_CTX *ctx);
 void SSL_CTX_set_verify(SSL_CTX *ctx, int mode, SSL_verify_cb callback);
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth);
+/**
+ * @brief Set the most alternate certificates of a peer certificate considered.
+ * @see SSL_CTX_set_max_alternate_issuers(3)
+ */
+void SSL_CTX_set_max_alternate_issuers(SSL_CTX *ctx, size_t max_alternate_issuers);
 void SSL_CTX_set_cert_verify_callback(SSL_CTX *ctx,
     int (*cb)(X509_STORE_CTX *, void *),
     void *arg);
