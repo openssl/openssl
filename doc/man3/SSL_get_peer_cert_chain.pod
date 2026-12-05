@@ -31,6 +31,11 @@ after a session has been successfully established. If peer verification was
 not successful (as indicated by SSL_get_verify_result() not returning
 X509_V_OK) the chain may be incomplete or invalid.
 
+If the peer's certificate carries alternate certificates (see
+L<SSL_CTX_set_max_alternate_issuers(3)>), the end entity certificate of the
+verified chain may be one of those alternates, and so differ from the
+certificate returned by SSL_get0_peer_certificate().
+
 =head1 NOTES
 
 If the session is resumed peers do not send certificates so a NULL pointer

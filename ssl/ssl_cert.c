@@ -518,6 +518,8 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
      * Anything non-default in "s->param" should overwrite anything in the ctx.
      */
     X509_VERIFY_PARAM_set1(param, s->param);
+    if (s->leaf_is_alternate)
+        X509_VERIFY_PARAM_clear_flags(param, X509_V_FLAG_OCSP_RESP_CHECK | X509_V_FLAG_OCSP_RESP_CHECK_ALL);
 
     if (s->verify_callback)
         X509_STORE_CTX_set_verify_cb(ctx, s->verify_callback);
@@ -552,6 +554,24 @@ end:
 }
 
 /*
+ * Verify sk with its leaf replaced by the alternate certificate in der.
+ * Return codes as for ssl_verify_internal().
+ */
+static int ssl_verify_alternate(SSL_CONNECTION *s, STACK_OF(X509) *sk,
+    X509 *alt)
+{
+    STACK_OF(X509) *chain;
+    int ret;
+
+    if ((chain = sk_X509_dup(sk)) == NULL)
+        return 0;
+    (void)sk_X509_set(chain, 0, alt);
+    ret = ssl_verify_internal(s, chain, NULL);
+    sk_X509_free(chain);
+    return ret;
+}
+
+/*
  * Verify a raw public key
  * Return codes:
  *  1: Verify success
@@ -572,6 +592,36 @@ int ssl_verify_rpk(SSL_CONNECTION *s, EVP_PKEY *rpk)
  */
 int ssl_verify_cert_chain(SSL_CONNECTION *s, STACK_OF(X509) *sk)
 {
+    size_t max = SSL_CONNECTION_GET_CTX(s)->max_alternate_issuers;
+    size_t count, idx;
+    X509 *leaf, *alt;
+    int ret;
+
+    s->leaf_is_alternate = 0;
+    /* The alternate certificates of a turducken leaf are tried first. */
+    if (max > 0 && sk != NULL && sk_X509_num(sk) > 0) {
+        leaf = sk_X509_value(sk, 0);
+        count = X509_get_num_alternate_certificates(leaf);
+        if (count > max)
+            count = max;
+        ERR_set_mark();
+        for (idx = 0; idx < count; idx++) {
+            int rwstate = s->rwstate;
+
+            if ((alt = X509_get_alternate_certificate(leaf, idx)) == NULL)
+                continue;
+            s->leaf_is_alternate = 1;
+            ret = ssl_verify_alternate(s, sk, alt);
+            X509_free(alt);
+            if (ret > 0 && s->verify_result == X509_V_OK) {
+                ERR_pop_to_mark();
+                return ret;
+            }
+            s->leaf_is_alternate = 0;
+            s->rwstate = rwstate;
+        }
+        ERR_pop_to_mark();
+    }
     return ssl_verify_internal(s, sk, NULL);
 }
 
