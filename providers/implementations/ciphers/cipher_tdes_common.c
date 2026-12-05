@@ -76,6 +76,11 @@ void *ossl_tdes_dupctx(void *ctx)
     OSSL_FIPS_IND_COPY(ret, in)
     in->base.hw->copyctx(&ret->base, &in->base);
 
+    if (!ossl_cipher_generic_dupctx_tlsmac(&ret->base,
+            &in->base)) {
+        OPENSSL_clear_free(ret, sizeof(*ret));
+        return NULL;
+    }
     return ret;
 }
 
