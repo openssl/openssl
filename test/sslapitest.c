@@ -19773,7 +19773,55 @@ static void assert_no_end_of_early_data(int write_p, int version, int content_ty
         end_of_early_data = 1;
 }
 
-static int test_quic_tls_early_data(void)
+static int ch_count, ch2_has_early_data;
+
+/*
+ * Counts the ClientHellos a client sends and records whether the second one
+ * (sent after a HelloRetryRequest) offers the early_data extension.
+ */
+static void ch_early_data_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    PACKET pkt, exts;
+    unsigned int type, ext_type;
+    size_t skip;
+
+    if (!write_p || content_type != SSL3_RT_HANDSHAKE)
+        return;
+    if (!PACKET_buf_init(&pkt, buf, len)
+        || !PACKET_get_1(&pkt, &type)
+        || type != SSL3_MT_CLIENT_HELLO)
+        return;
+    if (++ch_count != 2)
+        return;
+
+    /* msg_len(3), legacy_version(2), random(32) */
+    skip = 3 + 2 + SSL3_RANDOM_SIZE;
+    if (!PACKET_forward(&pkt, skip)
+        || !PACKET_get_length_prefixed_1(&pkt, &exts) /* session id */
+        || !PACKET_get_length_prefixed_2(&pkt, &exts) /* cipher suites */
+        || !PACKET_get_length_prefixed_1(&pkt, &exts) /* compression */
+        || !PACKET_get_length_prefixed_2(&pkt, &exts)) /* extensions */
+        return;
+
+    while (PACKET_remaining(&exts) > 0) {
+        PACKET ext;
+
+        if (!PACKET_get_net_2(&exts, &ext_type)
+            || !PACKET_get_length_prefixed_2(&exts, &ext))
+            return;
+        if (ext_type == TLSEXT_TYPE_early_data)
+            ch2_has_early_data = 1;
+    }
+}
+
+/*
+ * Test 0: 0-RTT with the third party QUIC API.
+ * Test 1: the same, but the server forces a HelloRetryRequest. Early data is
+ *         not permitted after a HelloRetryRequest, so the second ClientHello
+ *         must not offer it.
+ */
+static int test_quic_tls_early_data(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *serverssl = NULL, *clientssl = NULL;
@@ -19863,6 +19911,28 @@ static int test_quic_tls_early_data(void)
 
     SSL_set_msg_callback(serverssl, assert_no_end_of_early_data);
     SSL_set_msg_callback(clientssl, assert_no_end_of_early_data);
+
+    if (idx == 1) {
+        /*
+         * Force a HelloRetryRequest: the client's first key share is X25519
+         * but the server only accepts P-256.
+         */
+        if (!TEST_true(SSL_set1_groups_list(serverssl, "P-256"))
+            || !TEST_true(SSL_set1_groups_list(clientssl, "X25519:P-256")))
+            goto end;
+
+        ch_count = ch2_has_early_data = 0;
+        SSL_set_msg_callback(clientssl, ch_early_data_cb);
+        for (i = 0; i < 4 && ch_count < 2; i++) {
+            SSL_connect(clientssl);
+            SSL_accept(serverssl);
+        }
+        if (!TEST_int_eq(ch_count, 2)
+            || !TEST_false(ch2_has_early_data))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
 
     if (!TEST_int_eq(SSL_connect(clientssl), -1)
         || !TEST_int_eq(SSL_accept(serverssl), -1)
@@ -20982,7 +21052,11 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_alpn, 4);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_quic_tls, 6);
-    ADD_TEST(test_quic_tls_early_data);
+#if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX)
+    ADD_ALL_TESTS(test_quic_tls_early_data, 2);
+#else
+    ADD_ALL_TESTS(test_quic_tls_early_data, 1);
+#endif
 #endif
     ADD_ALL_TESTS(test_no_renegotiation, 2);
 #if defined(DO_SSL_TRACE_TEST)
