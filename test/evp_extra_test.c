@@ -7785,6 +7785,26 @@ end:
 }
 #endif
 
+static int test_evp_signature_fetch_by_obj_error(void)
+{
+    ASN1_OBJECT *obj = OBJ_txt2obj("1.2.3.4", 1);
+    EVP_SIGNATURE *sig = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    if (!TEST_ptr(obj)
+        || !TEST_ptr_null(sig = ossl_evp_signature_fetch_by_obj(NULL, obj,
+                              NULL))
+        || !TEST_ulong_ne(ERR_peek_last_error(), 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_SIGNATURE_free(sig);
+    ASN1_OBJECT_free(obj);
+    ERR_clear_error();
+    return ret;
+}
+
 #ifndef OPENSSL_NO_RC4
 static int rc4_encrypt(const unsigned char *rc4_key, size_t rc4_key_s,
     const unsigned char *rc4_pt, size_t rc4_pt_s,
@@ -9783,6 +9803,8 @@ int setup_tests(void)
     ADD_TEST(test_aes_xts_rejects_missing_iv);
 
     ADD_TEST(test_evp_cipher_pipeline);
+
+    ADD_TEST(test_evp_signature_fetch_by_obj_error);
 
     ADD_ALL_TESTS(test_rsasve_degenerate_exponent, 2);
     ADD_ALL_TESTS(test_rsasve_degenerate_ciphertext, 3);
