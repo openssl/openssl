@@ -64,7 +64,11 @@ static EVP_PKEY *pem_read_bio_key_decoder(BIO *bp, EVP_PKEY **x,
             ERR_HANDLE_clear_last_mark(&hdl);
             goto err;
         } else {
-            if (ERR_GET_REASON(ERR_peek_error()) == ERR_R_UNSUPPORTED) {
+            /*
+             * Look at the last error: the queue may also hold older
+             * errors that the caller left there.
+             */
+            if (ERR_GET_REASON(ERR_peek_last_error()) == ERR_R_UNSUPPORTED) {
                 /* unsupported PEM data, try again */
                 ERR_HANDLE_pop_to_mark(&hdl);
                 ERR_HANDLE_set_mark(&hdl);
