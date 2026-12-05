@@ -6260,3 +6260,5 @@ ERR_HANDLE_new                          ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_debug                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_error                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_vset_error                   ?	4_2_0	EXIST::FUNCTION:
+X509_get_num_alternate_certificates     ?	4_2_0	EXIST::FUNCTION:
+X509_get_alternate_certificate          ?	4_2_0	EXIST::FUNCTION:

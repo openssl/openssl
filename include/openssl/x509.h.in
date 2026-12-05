@@ -605,6 +605,17 @@ int X509_set1_signature_algo(X509 *x509, const X509_ALGOR *algo);
  */
 int X509_set1_signature_value(X509 *x509, const uint8_t *sig, size_t sig_len);
 
+/**
+ * @brief Count the alternate issuer entries of a certificate.
+ * @see X509_get_num_alternate_certificates(3)
+ */
+size_t X509_get_num_alternate_certificates(const X509 *x);
+/**
+ * @brief Reconstruct an alternate certificate embedded in a certificate.
+ * @see X509_get_alternate_certificate(3)
+ */
+X509 *X509_get_alternate_certificate(const X509 *x, size_t idx);
+
 void X509_set0_distinguishing_id(X509 *x, ASN1_OCTET_STRING *d_id);
 const ASN1_OCTET_STRING *X509_get0_distinguishing_id(const X509 *x);
 void X509_REQ_set0_distinguishing_id(X509_REQ *x, ASN1_OCTET_STRING *d_id);
