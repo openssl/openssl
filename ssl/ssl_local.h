@@ -289,6 +289,9 @@ typedef struct dgram_conn_lookup_st DGRAM_CONN_LOOKUP;
 #define SSL_HANDSHAKE_MAC_SM3 SSL_MD_SM3_IDX
 #define SSL_HANDSHAKE_MAC_DEFAULT SSL_HANDSHAKE_MAC_MD5_SHA1
 
+/* The default for SSL_CTX_set_max_alternate_issuers() */
+#define SSL_MAX_ALTERNATE_ISSUERS_DEFAULT 3
+
 /* Bits 8-15 bits are PRF */
 #define TLS1_PRF_DGST_SHIFT 8
 #define TLS1_PRF_SHA1_MD5 (SSL_MD_MD5_SHA1_IDX << TLS1_PRF_DGST_SHIFT)
@@ -1013,6 +1016,8 @@ struct ssl_ctx_st {
     int min_proto_version;
     int max_proto_version;
     size_t max_cert_list;
+    /* The most alternate certificates of a peer certificate verified */
+    size_t max_alternate_issuers;
 
     struct cert_st /* CERT */ *cert;
     SSL_CERT_LOOKUP *ssl_cert_info;
@@ -1709,6 +1714,11 @@ struct ssl_connection_st {
 
     /* Verified chain of peer */
     STACK_OF(X509) *verified_chain;
+    /*
+     * The leaf of the chain being verified, or of verified_chain, is an
+     * alternate certificate rather than the peer's certificate.
+     */
+    int leaf_is_alternate;
     long verify_result;
     /*
      * What we put in certificate_authorities extension for TLS 1.3

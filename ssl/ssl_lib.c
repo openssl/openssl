@@ -4686,6 +4686,7 @@ SSL_CTX *SSL_CTX_new_ex(OSSL_LIB_CTX *libctx, const char *propq,
     /* We take the system default. */
     ret->session_timeout = meth->get_timeout();
     ret->max_cert_list = SSL_MAX_CERT_LIST_DEFAULT;
+    ret->max_alternate_issuers = SSL_MAX_ALTERNATE_ISSUERS_DEFAULT;
     ret->verify_mode = SSL_VERIFY_NONE;
 
     ret->sessions = lh_SSL_SESSION_new(ssl_session_hash, ssl_session_cmp);
@@ -5277,6 +5278,11 @@ void SSL_CTX_set_verify(SSL_CTX *ctx, int mode,
 void SSL_CTX_set_verify_depth(SSL_CTX *ctx, int depth)
 {
     X509_VERIFY_PARAM_set_depth(ctx->param, depth);
+}
+
+void SSL_CTX_set_max_alternate_issuers(SSL_CTX *ctx, size_t max_alternate_issuers)
+{
+    ctx->max_alternate_issuers = max_alternate_issuers;
 }
 
 void SSL_CTX_set_cert_cb(SSL_CTX *c, int (*cb)(SSL *ssl, void *arg), void *arg)
@@ -7448,6 +7454,10 @@ int ssl_validate_ct(SSL_CONNECTION *s)
      * process SCTs when enabled.
      */
     if (s->ct_validation_callback == NULL || cert == NULL || s->verify_result != X509_V_OK || s->verified_chain == NULL || sk_X509_num(s->verified_chain) <= 1)
+        return 1;
+
+    /* An alternate certificate has no SCTs, so CT does not apply to it. */
+    if (s->leaf_is_alternate)
         return 1;
 
     /*
