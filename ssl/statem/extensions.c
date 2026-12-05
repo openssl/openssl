@@ -1691,7 +1691,8 @@ static int init_srtp(SSL_CONNECTION *s, unsigned int context)
 
 static int final_sig_algs(SSL_CONNECTION *s, unsigned int context, int sent)
 {
-    if (!sent && SSL_CONNECTION_IS_VERSION13(s) && !s->hit) {
+    if (!sent && SSL_CONNECTION_IS_VERSION13(s) && !s->hit
+        && !s->ext.psk_deferred) {
         SSLfatal(s, TLS13_AD_MISSING_EXTENSION,
             SSL_R_MISSING_SIGALGS_EXTENSION);
         return 0;
@@ -1720,6 +1721,18 @@ int tls_hrr_cookie_required(const SSL_CONNECTION *s)
 
     return SSL_CONNECTION_IS_DTLS(s)
         && (s->options & SSL_OP_COOKIE_EXCHANGE) != 0;
+}
+
+/*
+ * Is a DTLS 1.3 server still waiting for a valid HelloRetryRequest cookie?
+ * See final_key_share(): a ClientHello processed in that state is answered by
+ * a HelloRetryRequest or fails.
+ */
+int tls_hrr_cookie_pending(const SSL_CONNECTION *s)
+{
+    return SSL_CONNECTION_IS_DTLS13(s)
+        && tls_hrr_cookie_required(s)
+        && !s->ext.cookieok;
 }
 
 static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
@@ -1812,6 +1825,17 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
             }
         }
 
+        /*
+         * A key_share kept from the first ClientHello must not outlive a
+         * retried ClientHello that has none, or with a PSK-only key exchange
+         * the handshake secret is never generated.
+         */
+        if (!sent && s->s3.peer_tmp != NULL) {
+            EVP_PKEY_free(s->s3.peer_tmp);
+            s->s3.peer_tmp = NULL;
+            s->s3.group_id = 0;
+        }
+
         if (s->s3.peer_tmp != NULL) {
             /* We have a suitable key_share */
             if (tls_hrr_cookie_required(s) && !s->ext.cookieok) {
@@ -1837,7 +1861,12 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
                     return 1;
                 }
             }
-            if (!s->hit
+            /*
+             * A PSK deferred by tls_parse_ctos_psk() until the cookie is
+             * valid may still allow a PSK-only key exchange, so it gets the
+             * cookie HelloRetryRequest below like a PSK that is found.
+             */
+            if ((!s->hit && !s->ext.psk_deferred)
                 || (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE) == 0) {
                 /* Nothing left we can do - just fail */
                 SSLfatal(s, sent ? SSL_AD_HANDSHAKE_FAILURE : SSL_AD_MISSING_EXTENSION,
@@ -1880,6 +1909,8 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 static int init_psk_kex_modes(SSL_CONNECTION *s, unsigned int context)
 {
     s->ext.psk_kex_mode = TLSEXT_KEX_MODE_FLAG_NONE;
+    /* Runs for every ClientHello, also one without a pre_shared_key */
+    s->ext.psk_deferred = 0;
     return 1;
 }
 

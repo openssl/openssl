@@ -1940,6 +1940,13 @@ struct ssl_connection_st {
         /* Have we received a cookie from the client? */
         bool cookieok;
 
+        /*
+         * Server-only. The ClientHello offers a PSK that is not looked up
+         * until the cookie is valid, see tls_parse_ctos_psk(). Until then
+         * no certificate or signature algorithm is selected either.
+         */
+        bool psk_deferred;
+
         /* indicate that we sent the extension, so we'll accept it */
         bool compress_certificate_sent;
     } ext;
