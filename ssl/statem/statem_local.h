@@ -311,8 +311,9 @@ __owur int tls_hrr_cookie_required(const SSL_CONNECTION *s);
  *
  * True from the start of the handshake until a ClientHello carries a cookie
  * that verifies. A ClientHello processed in that state is answered by a
- * HelloRetryRequest or fails, so no PSK and no certificate is needed for it.
- * Always false for TLS, for DTLS 1.2 and when no cookie is required.
+ * HelloRetryRequest or fails, so its PSK can be deferred (see
+ * s->ext.psk_deferred). Always false for TLS, for DTLS 1.2 and when no cookie
+ * is required.
  *
  * @param s The connection.
  * @returns 1 if a cookie is required and none has been validated yet, 0
