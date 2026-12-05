@@ -73,6 +73,11 @@ typedef struct quic_txpim_chunk_st {
      * sent for the stream, set end < start.)
      */
     unsigned int has_reset_stream : 1;
+    /*
+     * If set, a MAX_STREAM_DATA frame was sent for this stream ID. (If no data
+     * was sent for the stream, set end < start.)
+     */
+    unsigned int has_max_stream_data : 1;
 } QUIC_TXPIM_CHUNK;
 
 QUIC_TXPIM *ossl_quic_txpim_new(void);
