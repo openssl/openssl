@@ -455,6 +455,59 @@ static int tests_X509_PURPOSE(void)
         && TEST_int_eq(X509_PURPOSE_get_id(xp), X509_PURPOSE_DEFAULT_ANY);
 }
 
+/*
+ * Changing the id of an existing dynamic purpose must update the right slot
+ * of the dynamic table, also when there are more dynamic entries than
+ * standard ones. See https://github.com/openssl/openssl/issues/34038
+ */
+#define N_DYN_PURPOSES (X509_PURPOSE_MAX - X509_PURPOSE_MIN + 2)
+static int tests_X509_PURPOSE_change_id(void)
+{
+    char sn[N_DYN_PURPOSES][32];
+    int ids[N_DYN_PURPOSES];
+    int std_count, new_id, idx, i, ret = 0;
+
+    /* Start with an empty dynamic table */
+    X509_PURPOSE_cleanup();
+    std_count = X509_PURPOSE_get_count();
+
+    for (i = 0; i < N_DYN_PURPOSES; i++) {
+        snprintf(sn[i], sizeof(sn[i]), "SN_change_id_%d", i);
+        ids[i] = X509_PURPOSE_get_unused_id(NULL);
+        if (!TEST_int_eq(X509_PURPOSE_add(ids[i], X509_TRUST_DEFAULT, 0,
+                             ck_purp, sn[i], sn[i], NULL),
+                1))
+            goto end;
+    }
+    if (!TEST_int_eq(X509_PURPOSE_get_count(), std_count + N_DYN_PURPOSES))
+        goto end;
+
+    /* Re-add the first two dynamic entries with fresh ids */
+    new_id = X509_PURPOSE_get_unused_id(NULL);
+    for (i = 0; i < 2; i++) {
+        if (!TEST_int_eq(X509_PURPOSE_add(new_id + i, X509_TRUST_DEFAULT, 0,
+                             ck_purp, sn[i], sn[i], NULL),
+                1))
+            goto end;
+        ids[i] = new_id + i;
+    }
+
+    if (!TEST_int_eq(X509_PURPOSE_get_count(), std_count + N_DYN_PURPOSES))
+        goto end;
+    for (i = 0; i < N_DYN_PURPOSES; i++) {
+        if (!TEST_int_ge(idx = X509_PURPOSE_get_by_sname(sn[i]), std_count)
+            || !TEST_int_eq(X509_PURPOSE_get_by_id(ids[i]), idx)
+            || !TEST_int_eq(X509_PURPOSE_get_id(X509_PURPOSE_get0(idx)),
+                ids[i]))
+            goto end;
+    }
+    ret = 1;
+end:
+    /* Would free the same entry twice if the table was corrupted */
+    X509_PURPOSE_cleanup();
+    return ret && TEST_int_eq(X509_PURPOSE_get_count(), std_count);
+}
+
 /* 0000-01-01 00:00:00 UTC */
 #define MIN_CERT_TIME INT64_C(-62167219200)
 /* 9999-12-31 23:59:59 UTC */
@@ -1556,6 +1609,7 @@ int setup_tests(void)
     ADD_TEST(test_lookup_lastpos_int_max);
     ADD_TEST(test_enc_save_failure);
     ADD_TEST(tests_X509_PURPOSE);
+    ADD_TEST(tests_X509_PURPOSE_change_id);
     ADD_TEST(tests_X509_check_time);
     ADD_TEST(tests_X509_check_crypto);
     ADD_TEST(tests_x509_check_dpn);
