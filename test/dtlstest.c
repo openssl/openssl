@@ -522,6 +522,8 @@ static int count_client_hello_cb(SSL *s, int *al, void *arg)
  * 2: as 1 with only the HelloVerifyRequest callbacks set
  * 3: DTLS 1.3 client with no callbacks set fails
  * 4: as 1 for a PSK-only resumption, where the HelloRetryRequest has no key_share
+ * 5: as 1 for a resumption on a server that accepts early data, which keeps
+ *    single-use tickets in its session cache
  */
 static int test_cookie_exchange(int idx)
 {
@@ -555,6 +557,12 @@ static int test_cookie_exchange(int idx)
         SSL_CTX_set_options(sctx, SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
         SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
     }
+    /*
+     * With early data the server keeps its tickets in the session cache and
+     * removes each one when it is used. The first ClientHello must not use it.
+     */
+    if (idx == 5)
+        SSL_CTX_set_max_early_data(sctx, 1024);
     SSL_CTX_set_client_hello_cb(sctx, count_client_hello_cb, NULL);
 
     if (idx == 0
@@ -575,7 +583,7 @@ static int test_cookie_exchange(int idx)
         goto end;
     }
 
-    if (idx == 4) {
+    if (idx >= 4) {
         if (!TEST_true(create_ssl_connection(serverssl, clientssl,
                 SSL_ERROR_NONE))
             || !TEST_ptr(sess = SSL_get1_session(clientssl)))
@@ -593,7 +601,7 @@ static int test_cookie_exchange(int idx)
             SSL_ERROR_NONE))
         || !TEST_int_eq(SSL_version(clientssl),
             idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION)
-        || !TEST_int_eq(SSL_session_reused(clientssl), idx == 4)
+        || !TEST_int_eq(SSL_session_reused(clientssl), idx >= 4)
         /* The second ClientHello carries the cookie */
         || !TEST_int_eq(client_hello_count, 2)
         || !TEST_int_eq(client_hello_cookie_count, idx == 0 ? 0 : 1))
@@ -757,6 +765,275 @@ end:
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/* A first DTLS 1.3 ClientHello, written byte by byte */
+struct raw_hello {
+    unsigned char data[512];
+    size_t len;
+};
+
+static void raw_put(struct raw_hello *h, unsigned int val, size_t bytes)
+{
+    while (bytes-- > 0)
+        h->data[h->len++] = (unsigned char)(val >> (8 * bytes));
+}
+
+static void raw_fill(struct raw_hello *h, unsigned char val, size_t count)
+{
+    memset(h->data + h->len, val, count);
+    h->len += count;
+}
+
+/* Reserve a length field of |bytes| bytes and return where it is */
+static size_t raw_open(struct raw_hello *h, size_t bytes)
+{
+    size_t at = h->len;
+
+    h->len += bytes;
+    return at;
+}
+
+static void raw_close(struct raw_hello *h, size_t at, size_t bytes)
+{
+    size_t end = h->len;
+
+    h->len = at;
+    raw_put(h, (unsigned int)(end - at - bytes), bytes);
+    h->len = end;
+}
+
+#define RAW_SIGALGS 0x01
+#define RAW_KEY_SHARE 0x02
+#define RAW_PSK 0x04
+/* A second identity with an empty name, which is a decode error */
+#define RAW_BAD_SECOND_ID 0x08
+
+static void raw_client_hello(struct raw_hello *h, unsigned int suite,
+    unsigned int flags, const char *psk_id)
+{
+    size_t rec, hdr, body, ext, sub, sub2, list, end;
+
+    h->len = 0;
+    /* Record header: handshake, epoch 0, sequence number 0 */
+    raw_put(h, SSL3_RT_HANDSHAKE, 1);
+    raw_put(h, DTLS1_2_VERSION, 2);
+    raw_fill(h, 0, 8);
+    rec = raw_open(h, 2);
+    /* Handshake header; the fragment is the whole message */
+    raw_put(h, SSL3_MT_CLIENT_HELLO, 1);
+    hdr = raw_open(h, DTLS1_HM_HEADER_LENGTH - 1);
+    body = h->len;
+
+    raw_put(h, DTLS1_2_VERSION, 2);
+    raw_fill(h, 0x11, SSL3_RANDOM_SIZE);
+    raw_put(h, 0, 1); /* legacy_session_id */
+    raw_put(h, 0, 1); /* legacy_cookie */
+    raw_put(h, 2, 2);
+    raw_put(h, suite, 2);
+    raw_put(h, 0x0100, 2); /* the null compression method */
+
+    ext = raw_open(h, 2);
+    raw_put(h, TLSEXT_TYPE_supported_versions, 2);
+    sub = raw_open(h, 2);
+    list = raw_open(h, 1);
+    raw_put(h, DTLS1_3_VERSION, 2);
+    raw_close(h, list, 1);
+    raw_close(h, sub, 2);
+    if ((flags & RAW_SIGALGS) != 0) {
+        raw_put(h, TLSEXT_TYPE_signature_algorithms, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x0403, 2); /* ecdsa_secp256r1_sha256 */
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    if ((flags & RAW_KEY_SHARE) != 0) {
+        raw_put(h, TLSEXT_TYPE_supported_groups, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x001d, 2); /* x25519 */
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+        raw_put(h, TLSEXT_TYPE_key_share, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x001d, 2);
+        raw_put(h, 32, 2);
+        raw_fill(h, 0x42, 32);
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    if ((flags & RAW_PSK) != 0) {
+        raw_put(h, TLSEXT_TYPE_psk_kex_modes, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 1);
+        raw_put(h, TLSEXT_KEX_MODE_KE, 1);
+        raw_put(h, TLSEXT_KEX_MODE_KE_DHE, 1);
+        raw_close(h, list, 1);
+        raw_close(h, sub, 2);
+        /* pre_shared_key must be the last extension */
+        raw_put(h, TLSEXT_TYPE_psk, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        sub2 = raw_open(h, 2);
+        memcpy(h->data + h->len, psk_id, strlen(psk_id));
+        h->len += strlen(psk_id);
+        raw_close(h, sub2, 2);
+        raw_put(h, 0, 4); /* obfuscated_ticket_age */
+        if ((flags & RAW_BAD_SECOND_ID) != 0) {
+            raw_put(h, 0, 2);
+            raw_put(h, 0, 4);
+        }
+        raw_close(h, list, 2);
+        list = raw_open(h, 2);
+        raw_put(h, SHA256_DIGEST_LENGTH, 1);
+        raw_fill(h, 0xaa, SHA256_DIGEST_LENGTH);
+        if ((flags & RAW_BAD_SECOND_ID) != 0) {
+            raw_put(h, SHA256_DIGEST_LENGTH, 1);
+            raw_fill(h, 0xbb, SHA256_DIGEST_LENGTH);
+        }
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    raw_close(h, ext, 2);
+
+    /* length, message_seq 0, fragment_offset 0, fragment_length */
+    end = h->len;
+    h->len = hdr;
+    raw_put(h, (unsigned int)(end - body), 3);
+    raw_put(h, 0, 5);
+    raw_put(h, (unsigned int)(end - body), 3);
+    h->len = end;
+    raw_close(h, rec, 2);
+}
+
+static int raw_find_session_calls = 0;
+static int raw_cert_cb_calls = 0;
+static SSL_SESSION *raw_known_psk = NULL;
+
+static int raw_find_session_cb(SSL *ssl, const unsigned char *identity,
+    size_t identity_len, SSL_SESSION **sess)
+{
+    raw_find_session_calls++;
+    *sess = NULL;
+    if (identity_len == strlen("known")
+        && memcmp(identity, "known", identity_len) == 0) {
+        if (!SSL_SESSION_up_ref(raw_known_psk))
+            return 0;
+        *sess = raw_known_psk;
+    }
+    return 1;
+}
+
+static int raw_cert_cb(SSL *ssl, void *arg)
+{
+    raw_cert_cb_calls++;
+    return 0;
+}
+
+/*
+ * The first ClientHello to a DTLS 1.3 server with SSL_OP_COOKIE_EXCHANGE and
+ * no certificate. While the cookie is pending, the server must not look the
+ * PSK up or select a credential, and must answer every ClientHello that
+ * offers a PSK in the same way, with a HelloRetryRequest:
+ * 0-2: two identities, the second one malformed. The first one is known with
+ *      a SHA-256 PSK (0), unknown (1), or known but offered for SHA-384 (2)
+ * 3: no pre_shared_key: the server has no credential, so it fails as before
+ * 4: PSK only, without signature_algorithms and key_share (RFC 8446, 9.2)
+ * 5: signature algorithms that the server does not support
+ * 6: a certificate callback that fails is not called
+ */
+static int test_cookie_exchange_raw_first_hello(int idx)
+{
+    static const unsigned char aes128gcmsha256[] = { 0x13, 0x01 };
+    static const unsigned int flags[] = {
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE,
+        RAW_PSK,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK
+    };
+    static const unsigned char key[SHA256_DIGEST_LENGTH] = { 0x55 };
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *sbio = NULL, *cbio = NULL;
+    struct raw_hello hello;
+    unsigned char reply[2048];
+    int testresult = 0, ret, n;
+
+#ifdef OPENSSL_NO_ECX
+    return TEST_skip("x25519 is disabled");
+#endif
+    if (!TEST_ptr(sctx = SSL_CTX_new(DTLS_server_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, DTLS1_3_VERSION)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, raw_find_session_cb);
+    if (idx == 4)
+        SSL_CTX_set_options(sctx,
+            SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+    if (idx == 5
+        && !TEST_true(SSL_CTX_set1_sigalgs_list(sctx,
+            "ecdsa_secp521r1_sha512")))
+        goto end;
+    if (idx == 6)
+        SSL_CTX_set_cert_cb(sctx, raw_cert_cb, NULL);
+
+    if (!TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(raw_known_psk = SSL_SESSION_new())
+        || !TEST_true(SSL_SESSION_set1_master_key(raw_known_psk, key,
+            sizeof(key)))
+        || !TEST_true(SSL_SESSION_set_cipher(raw_known_psk,
+            SSL_CIPHER_find(serverssl, aes128gcmsha256)))
+        || !TEST_true(SSL_SESSION_set_protocol_version(raw_known_psk,
+            DTLS1_3_VERSION))
+        || !TEST_true(BIO_new_bio_dgram_pair(&sbio, 0, &cbio, 0)))
+        goto end;
+    SSL_set_bio(serverssl, sbio, sbio);
+
+    raw_find_session_calls = raw_cert_cb_calls = 0;
+    raw_client_hello(&hello, idx == 2 ? 0x1302 : 0x1301, flags[idx],
+        idx == 1 ? "unknown" : "known");
+    if (!TEST_int_eq(BIO_write(cbio, hello.data, (int)hello.len),
+            (int)hello.len)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_gt(n = BIO_read(cbio, reply, sizeof(reply)),
+            DTLS1_RT_HEADER_LENGTH + 1)
+        || !TEST_int_eq(raw_find_session_calls, 0)
+        || !TEST_int_eq(raw_cert_cb_calls, 0))
+        goto end;
+
+    if (idx == 3) {
+        if (!TEST_int_eq(reply[0], SSL3_RT_ALERT)
+            || !TEST_int_eq(reply[DTLS1_RT_HEADER_LENGTH + 1],
+                SSL_AD_HANDSHAKE_FAILURE))
+            goto end;
+    } else if (!TEST_int_eq(reply[0], SSL3_RT_HANDSHAKE)
+        || !TEST_int_eq(reply[DTLS1_RT_HEADER_LENGTH], SSL3_MT_SERVER_HELLO)
+        || !TEST_int_eq(sc->hello_retry_request, SSL_HRR_PENDING)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)) {
+        goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(raw_known_psk);
+    raw_known_psk = NULL;
+    SSL_free(serverssl);
+    BIO_free(cbio);
+    SSL_CTX_free(sctx);
+    ERR_clear_error();
 
     return testresult;
 }
@@ -3249,8 +3526,9 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_cookie);
 #ifndef OPENSSL_NO_DTLS1_3
-    ADD_ALL_TESTS(test_cookie_exchange, 5);
+    ADD_ALL_TESTS(test_cookie_exchange, 6);
     ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
+    ADD_ALL_TESTS(test_cookie_exchange_raw_first_hello, 7);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
     ADD_TEST(test_just_finished);
