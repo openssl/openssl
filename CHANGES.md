@@ -173,6 +173,13 @@ OpenSSL 4.2
 
    *Daniel Kubec*
 
+ * Added `X509_get_num_alternate_certificates()` and
+   `X509_get_alternate_certificate()`, which reconstruct the
+   alternate certificates embedded in a certificate, as per
+   draft-davidben-lamps-turducken-certs-02.
+
+   *Bob Beck*
+
  * Added optimized ML-KEM implementation for x86 platforms that support the
    AVX2 vector instruction set.
 
