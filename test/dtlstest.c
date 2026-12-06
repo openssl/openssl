@@ -904,7 +904,7 @@ static void raw_client_hello(struct raw_hello *h, unsigned int suite,
     end = h->len;
     h->len = hdr;
     raw_put(h, (unsigned int)(end - body), 3);
-    raw_put(h, 0, 5);
+    raw_fill(h, 0, 5);
     raw_put(h, (unsigned int)(end - body), 3);
     h->len = end;
     raw_close(h, rec, 2);
