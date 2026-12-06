@@ -7864,10 +7864,46 @@ static int test_evp_signature_ctx_all(void)
     return testresult;
 }
 
+static int check_composite_signature_ctx(const char *algname,
+    const char *mdname, size_t expected_mdsize)
+{
+    EVP_SIGNATURE *sig = NULL;
+    EVP_SIGNATURE_CTX *ctx = NULL;
+    char digest[80] = "";
+    size_t mdsize = 0;
+    OSSL_PARAM params[2];
+    int ret = 0;
+
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(sig = EVP_SIGNATURE_fetch(testctx, algname, NULL))
+        || !TEST_ptr(ctx = EVP_SIGNATURE_CTX_new(sig)))
+        goto end;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        digest, sizeof(digest));
+    if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
+        || !TEST_str_eq(digest, mdname))
+        goto end;
+
+    if (expected_mdsize > 0) {
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_SIGNATURE_PARAM_DIGEST_SIZE,
+            &mdsize);
+        if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
+            || !TEST_size_t_eq(mdsize, expected_mdsize))
+            goto end;
+    }
+    ret = 1;
+
+end:
+    EVP_SIGNATURE_CTX_free(ctx);
+    EVP_SIGNATURE_free(sig);
+    return ret;
+}
+
 /*
  * Test that parameters can be set and got on a params-only
- * EVP_SIGNATURE_CTX, and that a composite signature algorithm
- * (RSA-SHA2-256) has its implied digest preset.
+ * EVP_SIGNATURE_CTX, and that composite signature algorithms have their
+ * implied digest parameters preset.
  */
 static int test_evp_signature_ctx_params(void)
 {
@@ -7901,16 +7937,17 @@ static int test_evp_signature_ctx_params(void)
     ctx = NULL;
     sig = NULL;
 
-    /* The composite algorithm's implied digest is present from the start */
-    if (!TEST_ptr(sig = EVP_SIGNATURE_fetch(testctx, "RSA-SHA2-256", NULL))
-        || !TEST_ptr(ctx = EVP_SIGNATURE_CTX_new(sig)))
+    if (!check_composite_signature_ctx("RSA-SHA2-256", "SHA2-256", 0))
         goto end;
-    memset(digest, 0, sizeof(digest));
-    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
-        digest, sizeof(digest));
-    if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
-        || !TEST_str_eq(digest, "SHA2-256"))
+#ifndef OPENSSL_NO_DSA
+    if (!check_composite_signature_ctx("DSA-SHA2-384", "SHA2-384", 0))
         goto end;
+#endif
+#ifndef OPENSSL_NO_EC
+    if (!check_composite_signature_ctx("ECDSA-SHA2-256", "SHA2-256", 32)
+        || !check_composite_signature_ctx("ECDSA-SHA3-256", "SHA3-256", 32))
+        goto end;
+#endif
 
     testresult = 1;
 
