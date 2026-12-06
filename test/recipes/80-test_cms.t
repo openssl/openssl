@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -1664,6 +1664,43 @@ subtest "EdDSA -noattr tests for CMS" => sub {
                     "-inform", "DER", "-certfile", $crt2,
                     "-noverify", "-content", $smcont])),
            "accept CMS verify with Ed448 and -noattr");
+    }
+};
+
+subtest "PKCS#7 tests for signature schemes without a separate digest" => sub {
+    plan tests => 6;
+
+    my @algs = (
+        [ "ML-DSA-44", disabled("ml-dsa") || $no_pqc,
+          catfile($smdir, "sm_mldsa44.pem"), undef, $smroot ],
+        [ "SLH-DSA-SHA2-128s", disabled("slh-dsa") || $no_pqc,
+          catfile($smdir, "sm_slhdsa_sha2_128s.pem"), undef, $smroot ],
+        [ "Ed25519", disabled("ecx"),
+          srctop_file("test", "certs", "root-ed25519.pem"),
+          srctop_file("test", "certs", "root-ed25519.privkey.pem"),
+          srctop_file("test", "certs", "root-ed25519.pem") ],
+    );
+
+    foreach my $alg (@algs) {
+        my ($name, $skip, $cert, $key, $ca) = @$alg;
+
+        SKIP: {
+            skip "$name is not supported in this build", 2 if $skip;
+
+            my @inkey = defined $key ? ("-inkey", $key) : ();
+            my $sig = "sig-$name.p7s";
+
+            # No -md: the default digest for such schemes is used
+            ok(run(app(["openssl", "smime", @prov, "-sign", "-in", $smcont,
+                        "-outform", "DER", "-nodetach", "-signer", $cert,
+                        @inkey, "-out", $sig])),
+               "accept PKCS#7 signature with $name");
+
+            ok(run(app(["openssl", "smime", @prov, "-verify", "-in", $sig,
+                        "-inform", "DER", "-CAfile", $ca,
+                        "-out", "smtst.txt"])),
+               "accept PKCS#7 verify with $name");
+        }
     }
 };
 

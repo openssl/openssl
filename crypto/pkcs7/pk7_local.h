@@ -42,4 +42,12 @@ const char *ossl_pkcs7_ctx_get0_propq(const PKCS7_CTX *ctx);
 
 int ossl_pkcs7_ctx_propagate(const PKCS7 *from, PKCS7 *to);
 
+/**
+ * @brief Tell whether a key uses a signature scheme that signs the data
+ * directly rather than a digest of it, such as ML-DSA, SLH-DSA or Ed25519.
+ * @param pkey the key to inspect
+ * @returns 1 if the scheme has no separate digest, 0 otherwise
+ */
+int ossl_pkcs7_signature_nomd(EVP_PKEY *pkey);
+
 #endif /* !defined(OSSL_LIBCRYPTO_PKCS7_PK7_LOCAL_H) */
