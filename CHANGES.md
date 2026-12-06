@@ -33,6 +33,22 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added the ML-DSA-44/Ed25519, ML-DSA-65/Ed25519 and ML-DSA-65/P-256
+   composite signature algorithms from RFC 10073, including raw key import
+   and export, PKCS#8 and SubjectPublicKeyInfo encoding. Added RFC 10082
+   CMS digest selection and validation for the supported composites.
+
+   *penghui liu*
+
+ * Added 4 composite post-quantum signature algorithms combining ML-DSA with
+   RSA-PSS or ECDSA as defined in
+   [RFC 10073](https://datatracker.ietf.org/doc/html/rfc10073):
+   id-MLDSA44-RSA2048-PSS-SHA256, id-MLDSA44-ECDSA-P256-SHA256,
+   id-MLDSA87-ECDSA-P384-SHA512, id-MLDSA87-RSA4096-PSS-SHA512.
+   These algorithms are available in the default provider only.
+
+   *Felipe Ventura*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
