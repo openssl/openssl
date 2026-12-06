@@ -20,7 +20,7 @@
 #include "internal/hashfunc.h"
 #include "internal/queue.h"
 #include "internal/rcu.h"
-#include "internal/threads_common.h"
+#include "internal/rcu/ptr.h"
 
 /*
  * A table is an array of 1 << bits OSSL_QUEUE buckets plus an entry gauge.
@@ -542,17 +542,6 @@ ossl_htable_init_buckets(OSSL_QUEUE *buckets, size_t n)
  * for libcrypto and the FIPS module only; libssl cannot link against them.
  */
 
-/*
- * A reader's load of a published link. ossl_rcu_deref() is a function call
- * around one load; where that load is the compiler's own atomic (the same
- * condition under which crypto/threads_pthread.c uses it), do it in place.
- */
-#if defined(OSSL_USE_GCC_ATOMICS)
-#define ossl_htable_rcu_load_(pp) __atomic_load_n((pp), __ATOMIC_ACQUIRE)
-#else
-#define ossl_htable_rcu_load_(pp) ((OSSL_QNODE *)ossl_rcu_deref(pp))
-#endif
-
 /* Publish |n| at the head of |q|. Writer side. */
 static ossl_unused ossl_inline void ossl_queue_add_head_rcu(OSSL_QUEUE *q,
     OSSL_QNODE *n)
@@ -572,14 +561,14 @@ static ossl_unused ossl_inline void ossl_queue_add_head_rcu(OSSL_QUEUE *q,
 static ossl_unused ossl_inline OSSL_QNODE *
 ossl_queue_head_rcu(const OSSL_QUEUE *q)
 {
-    return ossl_htable_rcu_load_(&((OSSL_QUEUE *)q)->head);
+    return ossl_rcu_load_fast(&((OSSL_QUEUE *)q)->head, OSSL_RCU_ACQUIRE);
 }
 
 /* The node after |n|, for a reader. */
 static ossl_unused ossl_inline OSSL_QNODE *
 ossl_qnode_next_rcu(const OSSL_QNODE *n)
 {
-    return ossl_htable_rcu_load_(&((OSSL_QNODE *)n)->next);
+    return ossl_rcu_load_fast(&((OSSL_QNODE *)n)->next, OSSL_RCU_ACQUIRE);
 }
 
 #define DEFINE_HTABLE_RCU_OF(name, type)                                    \
