@@ -324,6 +324,7 @@ crypto/provider_local.h
 crypto/provider_predefined.c
 crypto/rand/rand_lib.c
 crypto/rand/rand_local.h
+crypto/rcu/ptr.c
 crypto/rcu_internal.h
 crypto/riscv32cpuid.pl
 crypto/riscv64cpuid.pl
@@ -499,6 +500,7 @@ include/internal/params.h
 include/internal/property.h
 include/internal/provider.h
 include/internal/rcu.h
+include/internal/rcu/ptr.h
 include/internal/refcount.h
 include/internal/safe_math.h
 include/internal/sha3.h

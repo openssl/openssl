@@ -32,6 +32,8 @@
 #include "internal/nelem.h"
 #include "internal/time.h"
 #include "internal/rcu.h"
+#include "internal/rcu/ptr.h"
+#include "internal/rcu/lock.h"
 #include "testutil.h"
 #include "threadstest.h"
 
@@ -778,6 +780,578 @@ static int test_atomic(void)
 err:
     CRYPTO_THREAD_lock_free(lock);
     return testresult;
+}
+
+/*
+ * ossl_rcu_assign_uptr() is a release, and ossl_rcu_load() loads with the
+ * memory order it is asked for. There is a reader for each order, and each
+ * relies on what its order promises and on no more.
+ *
+ * The reader that needs no ordering beyond the pointer loads with
+ * OSSL_RCU_CONSUME: it sees what was written, before the pointer was stored,
+ * to the object the pointer leads to. The reader that needs ordering loads
+ * with OSSL_RCU_ACQUIRE: it also sees what was written beforehand to
+ * |publish_seq|, which the pointer does not lead to. The sequence number is
+ * itself loaded and stored with no ordering at all.
+ *
+ * The readers are to load while the writer publishes, not after it is done,
+ * however the threads are scheduled. So the writer stops every PUBLISH_STEP
+ * objects, the first time before it has published any, until every reader
+ * has acknowledged the object published last. A reader acknowledges by
+ * raising |publish_acks| to the number of stops it has seen the writer reach.
+ *
+ * The test runs twice: with the functions above, and with
+ * ossl_rcu_store_fast() and ossl_rcu_load_fast() of internal/rcu/ptr.h,
+ * which do the same inline where the compiler has atomic builtins and on
+ * Windows.
+ */
+#define PUBLISH_OBJS 200000
+#define PUBLISH_STEP (PUBLISH_OBJS / 64)
+#define PUBLISH_READERS 2
+
+static void *publish_ptr;
+static uint64_t *publish_objs;
+static TSAN_QUALIFIER int publish_seq;
+static CRYPTO_RWLOCK *publish_lock;
+static int publish_errs, publish_acks;
+
+/* |fast| is whether to go through internal/rcu/ptr.h */
+static void publish(void *p, int fast)
+{
+    if (fast)
+        ossl_rcu_store_fast(&publish_ptr, p);
+    else
+        ossl_rcu_assign_uptr(&publish_ptr, &p);
+}
+
+/* ossl_rcu_load_fast() gets its order as a constant, as its callers give it */
+static ossl_inline void *publish_load(void **pp, int fast, int order)
+{
+    if (!fast)
+        return ossl_rcu_load(pp, order);
+    if (order == OSSL_RCU_CONSUME)
+        return ossl_rcu_load_fast(pp, OSSL_RCU_CONSUME);
+    return ossl_rcu_load_fast(pp, OSSL_RCU_ACQUIRE);
+}
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+/*
+ * The address of the pointer, which a reader loads before it loads the
+ * pointer. The load of the pointer then starts later than the load of
+ * |publish_seq| that follows it, and a processor that is free to do the
+ * second one first does so: a load that orders too little is found out.
+ */
+static void **volatile publish_at = &publish_ptr;
+
+/*
+ * |fast| and |order| are constants in every caller, so that each reader is
+ * compiled with the one load that it tests.
+ */
+static ossl_inline void publish_reader(int fast, int order)
+{
+    uint64_t *p;
+    int errs = 0, dummy, seq, idx, stops, acked = 0;
+
+    do {
+        p = publish_load(publish_at, fast, order);
+        seq = tsan_load(&publish_seq);
+        idx = p == NULL ? -1 : (int)(p - publish_objs);
+        /* The writer's stops so far, given that it has published |idx| */
+        stops = 1 + (idx + 1) / PUBLISH_STEP;
+        if (stops > acked) {
+            if (!CRYPTO_atomic_add(&publish_acks, stops - acked, &dummy,
+                    publish_lock))
+                errs++;
+            acked = stops;
+        }
+        if (p == NULL)
+            continue;
+        /* Either order: the object that the pointer leads to */
+        if (*p != (uint64_t)idx + 1)
+            errs++;
+        /* An acquire only: what the pointer does not lead to */
+        if (order == OSSL_RCU_ACQUIRE && seq <= idx)
+            errs++;
+    } while (p != &publish_objs[PUBLISH_OBJS - 1]);
+
+    if (!CRYPTO_atomic_add(&publish_errs, errs, &dummy, publish_lock))
+        TEST_error("failed to report the errors of a reader");
+}
+
+static void publish_reader_consume_fn(void)
+{
+    publish_reader(0, OSSL_RCU_CONSUME);
+}
+
+static void publish_reader_acquire_fn(void)
+{
+    publish_reader(0, OSSL_RCU_ACQUIRE);
+}
+
+static void publish_reader_consume_fast_fn(void)
+{
+    publish_reader(1, OSSL_RCU_CONSUME);
+}
+
+static void publish_reader_acquire_fast_fn(void)
+{
+    publish_reader(1, OSSL_RCU_ACQUIRE);
+}
+
+/* By |fast|: the reader that needs no ordering, and the one that does */
+static void (*const publish_readers[2][2])(void) = {
+    { publish_reader_consume_fn, publish_reader_acquire_fn },
+    { publish_reader_consume_fast_fn, publish_reader_acquire_fast_fn }
+};
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+static int rcu_load_test(int fast)
+{
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    thread_t readers[PUBLISH_READERS];
+    int acks = 0, started = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+    int i, errs = -1, ret = 0;
+
+    publish_ptr = NULL;
+    publish_errs = publish_acks = 0;
+    tsan_store(&publish_seq, 0);
+    publish_objs = OPENSSL_calloc(PUBLISH_OBJS, sizeof(*publish_objs));
+    publish_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(publish_objs) || !TEST_ptr(publish_lock))
+        goto err;
+
+    if (!TEST_ptr_null(publish_load(&publish_ptr, fast, OSSL_RCU_CONSUME))
+        || !TEST_ptr_null(publish_load(&publish_ptr, fast, OSSL_RCU_ACQUIRE)))
+        goto err;
+    publish(&ret, fast);
+    if (!TEST_ptr_eq(publish_load(&publish_ptr, fast, OSSL_RCU_CONSUME), &ret)
+        || !TEST_ptr_eq(publish_load(&publish_ptr, fast, OSSL_RCU_ACQUIRE),
+            &ret))
+        goto err;
+    publish(NULL, fast);
+    if (!TEST_ptr_null(publish_load(&publish_ptr, fast, OSSL_RCU_ACQUIRE)))
+        goto err;
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    /* One reader that needs no ordering, and one that does */
+    for (; started < PUBLISH_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started],
+                publish_readers[fast][started % 2])))
+            break;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+    ret = 1;
+    /* The last object is published in any case: it stops the readers. */
+    for (i = 0; i < PUBLISH_OBJS; i++) {
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+        /* A stop: every reader has seen it when each has acknowledged it */
+        if (i % PUBLISH_STEP == 0)
+            while (ret && acks < (i / PUBLISH_STEP + 1) * started)
+                if (!TEST_true(CRYPTO_atomic_load_int(&publish_acks, &acks,
+                        publish_lock)))
+                    ret = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+        publish_objs[i] = (uint64_t)i + 1;
+        tsan_store(&publish_seq, i + 1);
+        publish(&publish_objs[i], fast);
+    }
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    if (started != PUBLISH_READERS)
+        ret = 0;
+    while (started-- > 0)
+        if (!TEST_true(wait_for_thread(readers[started])))
+            ret = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+    if (!TEST_true(CRYPTO_atomic_load_int(&publish_errs, &errs, publish_lock))
+        || !TEST_int_eq(errs, 0)
+        || !TEST_ptr_eq(publish_load(&publish_ptr, fast, OSSL_RCU_ACQUIRE),
+            &publish_objs[PUBLISH_OBJS - 1]))
+        ret = 0;
+
+err:
+    CRYPTO_THREAD_lock_free(publish_lock);
+    OPENSSL_free(publish_objs);
+    publish_objs = NULL;
+    return ret;
+}
+
+static int test_rcu_load(void)
+{
+    return rcu_load_test(0);
+}
+
+static int test_rcu_load_fast(void)
+{
+    return rcu_load_test(1);
+}
+
+/*
+ * ossl_rcu_load_fast() and ossl_rcu_store_fast() of internal/rcu/ptr.h,
+ * and the grace period of the OSSL_RCU_LOCK_FAST of internal/rcu/lock.h.
+ * The one writer publishes an object, waits with ossl_synchronize_rcu_fast()
+ * for the readers of the one it replaced, then spoils that one and fills it
+ * again in a later round. A reader on the read side must never see a spoiled
+ * object: it reads both halves again and again, through a volatile pointer,
+ * so that the compiler reads them from memory each time. Without the wait in
+ * ossl_synchronize_rcu_fast() the readers do see spoiled objects.
+ *
+ * In a build with threads there is no such lock where the header has no
+ * sequentially consistent operations to make it of inline:
+ * OSSL_RCU_HAVE_LOCK_FAST and ossl_rcu_lock_init_fast() then say so, and
+ * there is no more to test: the other functions of the lock end the process
+ * there.
+ *
+ * FAST_LOCK_EXPECTED is what the two are to say, worked out here and not
+ * taken from the header: the lock is there without threads, with the
+ * compiler's atomic builtins where a pointer is always lock-free and with
+ * the 64-bit Interlocked functions of Windows. It is not there with pthreads
+ * and no such builtins, as in a build with BROKEN_CLANG_ATOMICS or
+ * USE_ATOMIC_FALLBACKS.
+ */
+#if !defined(OPENSSL_THREADS) || defined(CRYPTO_TDEBUG)
+#define FAST_LOCK_EXPECTED 1
+#elif (defined(OSSL_USE_GCC_ATOMICS) && __GCC_ATOMIC_POINTER_LOCK_FREE == 2) \
+    || defined(OSSL_USE_INTERLOCKEDOR64)
+#define FAST_LOCK_EXPECTED 1
+#else
+#define FAST_LOCK_EXPECTED 0
+#endif /* !defined(OPENSSL_THREADS) || defined(CRYPTO_TDEBUG) */
+
+#define FAST_OBJS 2
+#define FAST_ROUNDS 200000
+/*
+ * The writer stops after this long with fewer rounds done. A round sleeps
+ * where a reader is not running when the writer waits for it, which is most
+ * rounds on a machine with fewer processors than the test has threads.
+ */
+#define FAST_MAX_MS 2000
+#define FAST_READERS 2
+#define FAST_READS 64
+
+typedef struct {
+    uint64_t a, b;
+} FAST_OBJ;
+
+/*
+ * What the threads share lies in memory of its own that starts on a cache
+ * line. How often a reader meets the writer inside ossl_rcu_read_lock_fast()
+ * depends on where the lock lies in relation to the cache lines, and with it
+ * how well the test finds a lock that gets that wrong. As static variables
+ * they would lie wherever the rest of this file happens to put them.
+ */
+#define FAST_CACHE_LINE 64
+
+typedef struct {
+    /* On one cache line: the lock, and the pointer that the readers load */
+    OSSL_RCU_LOCK_FAST lock;
+    FAST_OBJ *ptr;
+    /* On another: the objects */
+    unsigned char pad[FAST_CACHE_LINE];
+    FAST_OBJ objs[FAST_OBJS];
+} FAST_SHARED;
+
+static FAST_SHARED *fast_shared;
+static CRYPTO_RWLOCK *fast_count_lock;
+static int fast_stop, fast_errs, fast_ready;
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+static void fast_reader_fn(void)
+{
+    const volatile FAST_OBJ *p;
+    unsigned int token;
+    uint64_t a;
+    int errs = 0, stop = 0, dummy, k;
+
+    if (!CRYPTO_atomic_add(&fast_ready, 1, &dummy, fast_count_lock))
+        errs++;
+    while (errs == 0 && !stop) {
+        ossl_rcu_read_lock_fast(&fast_shared->lock, &token);
+        p = ossl_rcu_load_fast(&fast_shared->ptr, OSSL_RCU_CONSUME);
+        if (p != NULL) {
+            a = p->a;
+            if (a == 0)
+                errs++;
+            /* Stay a while, as a reader that walks a list would */
+            for (k = 0; k < FAST_READS; k++)
+                if (p->b != a || p->a != a)
+                    errs++;
+        }
+        ossl_rcu_read_unlock_fast(&fast_shared->lock, token);
+        if (!CRYPTO_atomic_load_int(&fast_stop, &stop, fast_count_lock))
+            errs++;
+    }
+    if (!CRYPTO_atomic_add(&fast_errs, errs, &dummy, fast_count_lock))
+        TEST_error("failed to report the errors of a reader");
+}
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+/*
+ * The lock alone, with no reader thread about. A reader that has left is
+ * counted on neither counter, and each grace period turns the counters for
+ * the readers that come after it. With no reader there is nothing to wait
+ * for, whichever way the counters are turned.
+ */
+static int rcu_fast_alone(void)
+{
+    OSSL_RCU_LOCK_FAST *lock = &fast_shared->lock;
+    unsigned int token, before;
+
+    ossl_rcu_read_lock_fast(lock, &before);
+    ossl_rcu_read_unlock_fast(lock, before);
+    if (!TEST_uint64_t_eq((uint64_t)lock->users[0], 0)
+        || !TEST_uint64_t_eq((uint64_t)lock->users[1], 0))
+        return 0;
+    ossl_synchronize_rcu_fast(lock);
+    ossl_rcu_read_lock_fast(lock, &token);
+    ossl_rcu_read_unlock_fast(lock, token);
+    if (!TEST_uint_ne(token, before))
+        return 0;
+    ossl_synchronize_rcu_fast(lock);
+    ossl_rcu_read_lock_fast(lock, &token);
+    ossl_rcu_read_unlock_fast(lock, token);
+    if (!TEST_uint_eq(token, before)
+        || !TEST_uint64_t_eq((uint64_t)lock->users[0], 0)
+        || !TEST_uint64_t_eq((uint64_t)lock->users[1], 0))
+        return 0;
+    ossl_synchronize_rcu_fast(lock);
+    return 1;
+}
+
+static int test_rcu_fast(void)
+{
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    thread_t readers[FAST_READERS];
+    int ready = 0, started = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+    volatile FAST_OBJ *old;
+    FAST_OBJ *obj;
+    FAST_SHARED *sh;
+    OSSL_TIME deadline;
+    void *mem = NULL;
+    int i, errs = -1, ret = 0;
+
+    fast_stop = fast_errs = fast_ready = 0;
+    fast_shared = sh = OPENSSL_aligned_alloc(sizeof(*sh), FAST_CACHE_LINE, &mem);
+    fast_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(sh) || !TEST_ptr(fast_count_lock))
+        goto end;
+    memset(sh, 0, sizeof(*sh));
+
+    /* Either order loads what was stored, with the lock or without */
+    ossl_rcu_store_fast(&sh->ptr, &sh->objs[0]);
+    if (!TEST_ptr_eq(ossl_rcu_load_fast(&sh->ptr, OSSL_RCU_CONSUME),
+            &sh->objs[0])
+        || !TEST_ptr_eq(ossl_rcu_load_fast(&sh->ptr, OSSL_RCU_ACQUIRE),
+            &sh->objs[0]))
+        goto end;
+    ossl_rcu_store_fast(&sh->ptr, NULL);
+    if (!TEST_ptr_null(ossl_rcu_load_fast(&sh->ptr, OSSL_RCU_ACQUIRE)))
+        goto end;
+
+    if (!TEST_int_eq(OSSL_RCU_HAVE_LOCK_FAST, FAST_LOCK_EXPECTED)
+        || !TEST_int_eq(ossl_rcu_lock_init_fast(&sh->lock),
+            FAST_LOCK_EXPECTED))
+        goto end;
+    /* Without the lock its other functions end the process */
+    if (!OSSL_RCU_HAVE_LOCK_FAST) {
+        ret = 1;
+        goto end;
+    }
+
+    /* A lock that failed at this would keep the writer below waiting */
+    if (!rcu_fast_alone())
+        goto end;
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    for (; started < FAST_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started], fast_reader_fn)))
+            break;
+    while (ready < started)
+        if (!TEST_true(CRYPTO_atomic_load_int(&fast_ready, &ready,
+                fast_count_lock)))
+            break;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+    /* The only writer, so there is no writers' lock to take */
+    deadline = ossl_time_add(ossl_time_now(), ossl_ms2time(FAST_MAX_MS));
+    for (i = 0; i < FAST_ROUNDS; i++) {
+        obj = &sh->objs[i % FAST_OBJS];
+        obj->a = obj->b = (uint64_t)i + 1;
+        old = sh->ptr;
+        ossl_rcu_store_fast(&sh->ptr, obj);
+        /* The grace period: |old| is the writer's again after it */
+        ossl_synchronize_rcu_fast(&sh->lock);
+        if (old != NULL) {
+            old->a = 0;
+            old->b = UINT64_MAX;
+        }
+        if (ossl_time_compare(ossl_time_now(), deadline) >= 0)
+            break;
+    }
+    ret = 1;
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    if (started != FAST_READERS)
+        ret = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+end:
+    if (fast_count_lock != NULL)
+        (void)CRYPTO_atomic_store_int(&fast_stop, 1, fast_count_lock);
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    while (started-- > 0)
+        if (!TEST_true(wait_for_thread(readers[started])))
+            ret = 0;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+    if (fast_count_lock != NULL
+        && (!TEST_true(CRYPTO_atomic_load_int(&fast_errs, &errs,
+                fast_count_lock))
+            || !TEST_int_eq(errs, 0)))
+        ret = 0;
+    CRYPTO_THREAD_lock_free(fast_count_lock);
+    fast_count_lock = NULL;
+    OPENSSL_free(mem);
+    fast_shared = NULL;
+    return ret;
+}
+
+/*
+ * The grace period of OSSL_RCU_LOCK_FAST, step by step. A writer thread
+ * calls ossl_synchronize_rcu_fast() while this thread is on the read side:
+ *
+ * - a reader that comes after the writer has begun to wait enters at once
+ *   and on the other counter, so readers never wait for a writer;
+ * - the writer does not return while the reader from before it is on the
+ *   read side, and returns once that one has left, although the reader from
+ *   after it is still there.
+ *
+ * The second round turns the counters the other way. The checks that the
+ * writer is still waiting are not timing-dependent: it cannot return before
+ * the unlock, so a pause only gives it the chance to do so wrongly.
+ */
+#define GRACE_PAUSE_MS 50
+#define GRACE_TRIES 10000
+
+static OSSL_RCU_LOCK_FAST grace_lock;
+static CRYPTO_RWLOCK *grace_count_lock;
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+static int grace_done;
+
+static void grace_writer_fn(void)
+{
+    ossl_synchronize_rcu_fast(&grace_lock);
+    if (!CRYPTO_atomic_store_int(&grace_done, 1, grace_count_lock))
+        TEST_error("failed to report the end of the grace period");
+}
+
+static int grace_get_done(void)
+{
+    int done = -2;
+
+    (void)CRYPTO_atomic_load_int(&grace_done, &done, grace_count_lock);
+    return done;
+}
+
+/*
+ * One round: |*old| is the token of a reader on the read side. Starts a
+ * writer, enters a new reader, whose token is left in |*old|, and lets the
+ * reader from before go. |*inside| says afterwards whether the new reader
+ * is on the read side.
+ */
+static int grace_round(unsigned int *old, int *inside)
+{
+    thread_t writer;
+    unsigned int token = *old;
+    int i, ret = 0, in = 0;
+
+    /* The reader from before is still inside if the writer did not start */
+    if (!TEST_true(CRYPTO_atomic_store_int(&grace_done, 0, grace_count_lock))
+        || !TEST_true(run_thread(&writer, grace_writer_fn)))
+        return 0;
+
+    /* A reader enters on the other counter once the writer has turned it */
+    for (i = 0; i < GRACE_TRIES; i++) {
+        ossl_rcu_read_lock_fast(&grace_lock, &token);
+        if (token != *old) {
+            in = 1;
+            break;
+        }
+        ossl_rcu_read_unlock_fast(&grace_lock, token);
+        OSSL_sleep(1);
+    }
+    if (!TEST_true(in))
+        goto end;
+
+    /* The writer waits for the reader from before it */
+    OSSL_sleep(GRACE_PAUSE_MS);
+    if (!TEST_int_eq(grace_get_done(), 0))
+        goto end;
+    ret = 1;
+
+end:
+    /* Let it go, so that the writer can finish in any case */
+    ossl_rcu_read_unlock_fast(&grace_lock, *old);
+    if (!TEST_true(wait_for_thread(writer)))
+        ret = 0;
+    /* It returned with the reader from after it still inside */
+    if (!TEST_int_eq(grace_get_done(), 1))
+        ret = 0;
+    *inside = in;
+    if (in)
+        *old = token;
+    else
+        ret = 0;
+    return ret;
+}
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+static int test_rcu_fast_grace(void)
+{
+    unsigned int token = 0;
+    int ret = 0, in = 0;
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    unsigned int first;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+    if (!TEST_int_eq(OSSL_RCU_HAVE_LOCK_FAST, FAST_LOCK_EXPECTED)
+        || !TEST_int_eq(ossl_rcu_lock_init_fast(&grace_lock),
+            FAST_LOCK_EXPECTED))
+        return 0;
+    if (!OSSL_RCU_HAVE_LOCK_FAST)
+        return TEST_skip("no OSSL_RCU_LOCK_FAST in this build");
+
+    grace_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(grace_count_lock))
+        goto end;
+    ossl_rcu_read_lock_fast(&grace_lock, &token);
+    in = 1;
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    first = token;
+    /* Each round leaves a reader inside, on the counter of the round */
+    if (!TEST_true(grace_round(&token, &in))
+        || !TEST_uint_ne(token, first)
+        || !TEST_true(grace_round(&token, &in))
+        || !TEST_uint_eq(token, first))
+        goto end;
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
+
+    ossl_rcu_read_unlock_fast(&grace_lock, token);
+    in = 0;
+    /* With no reader left, nothing to wait for, whichever way it turns */
+    ossl_synchronize_rcu_fast(&grace_lock);
+    ossl_synchronize_rcu_fast(&grace_lock);
+    ret = 1;
+
+end:
+    if (in)
+        ossl_rcu_read_unlock_fast(&grace_lock, token);
+    CRYPTO_THREAD_lock_free(grace_count_lock);
+    grace_count_lock = NULL;
+    return ret;
 }
 
 static OSSL_LIB_CTX *multi_libctx = NULL;
@@ -1670,6 +2244,10 @@ int setup_tests(void)
     ADD_TEST(test_thread_local);
     ADD_TEST(test_thread_local_multi_key);
     ADD_TEST(test_atomic);
+    ADD_TEST(test_rcu_load);
+    ADD_TEST(test_rcu_load_fast);
+    ADD_TEST(test_rcu_fast);
+    ADD_TEST(test_rcu_fast_grace);
     ADD_TEST(test_multi_load);
     ADD_TEST(test_multi_general_worker_default_provider);
     ADD_TEST(test_multi_general_worker_fips_provider);

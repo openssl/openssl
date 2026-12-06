@@ -415,16 +415,6 @@ void ossl_rcu_call(CRYPTO_RCU_LOCK *lock, CRYPTO_RCU_CB_ITEM *item,
     lock->cb_items = item;
 }
 
-void *ossl_rcu_uptr_deref(void **p)
-{
-    return (void *)*p;
-}
-
-void ossl_rcu_assign_uptr(void **p, void **v)
-{
-    InterlockedExchangePointer((void *volatile *)p, (void *)*v);
-}
-
 CRYPTO_RWLOCK *CRYPTO_THREAD_lock_new(void)
 {
     CRYPTO_RWLOCK *lock;
