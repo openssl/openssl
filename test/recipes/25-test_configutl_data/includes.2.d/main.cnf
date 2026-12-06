@@ -1,4 +1,4 @@
 [includes2]
 main = present
 
-.include tests/config/include.2.d/subincludes.d
+.include ./includes.2.d/subincludes.d
