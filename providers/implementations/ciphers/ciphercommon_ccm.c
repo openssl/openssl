@@ -226,6 +226,13 @@ static int ccm_init(void *vctx, const unsigned char *key, size_t keylen,
     if (!ossl_prov_is_running())
         return 0;
 
+    /*
+     * A new key or IV after an encryption starts a new operation, which needs
+     * its own tag. A decryption tag is never set while encrypting.
+     */
+    if (ctx->enc && (key != NULL || iv != NULL))
+        ctx->tag_set = 0;
+
     ctx->enc = enc;
 
     if (iv != NULL) {

@@ -7198,6 +7198,78 @@ err:
     return testresult;
 }
 
+/*
+ * Encrypt a CCM message without a payload update on a keyed |ctx|: empty, or
+ * AAD-only if |aad| is not NULL. Store its 12-byte tag in |tag|.
+ */
+static int ccm_tag_without_payload(EVP_CIPHER_CTX *ctx, const unsigned char *iv,
+    const unsigned char *aad, int aadlen,
+    unsigned char *tag)
+{
+    unsigned char out[16];
+    int outl;
+
+    return TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL))
+        && (aad == NULL
+            || (TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL, 0))
+                && TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, aad, aadlen))))
+        && TEST_true(EVP_EncryptFinal_ex(ctx, out, &outl))
+        && TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag), 0);
+}
+
+/*
+ * A reused CCM encryption context must compute the tag of a message without
+ * a payload update (idx 0: empty, idx 1: AAD only), not keep the last one.
+ */
+static int test_ccm_reinit_tag_without_payload(int idx)
+{
+    static const unsigned char key[16] = {
+        0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+        0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f
+    };
+    static const unsigned char iv1[7] = {
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16
+    };
+    static const unsigned char iv2[7] = {
+        0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26
+    };
+    static const unsigned char msg[] = "first message";
+    static const unsigned char aad[] = "second message header";
+    const unsigned char *aad2 = idx == 0 ? NULL : aad;
+    unsigned char out[sizeof(msg)], fresh[12], reused[12];
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_CIPHER *cipher = NULL;
+    int outl, testresult = 0;
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(testctx, "AES-128-CCM", testpropq))) {
+        TEST_skip("AES-128-CCM is not supported");
+        testresult = 1;
+        goto err;
+    }
+
+    /* The second message on a fresh context */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !ccm_tag_without_payload(ctx, iv2, aad2, sizeof(aad), fresh))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* The same message on a context that first encrypted another one */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv1, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, out, &outl, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, out, &outl))
+        || !ccm_tag_without_payload(ctx, iv2, aad2, sizeof(aad), reused)
+        || !TEST_mem_eq(reused, sizeof(reused), fresh, sizeof(fresh)))
+        goto err;
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return testresult;
+}
+
 static const char *ivlen_change_ciphers[] = {
     "AES-256-GCM",
 #ifndef OPENSSL_NO_OCB
@@ -9744,6 +9816,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_reinit_seq, OSSL_NELEM(evp_reinit_tests));
     ADD_ALL_TESTS(test_evp_updated_iv, OSSL_NELEM(evp_updated_iv_tests));
     ADD_TEST(test_ccm_get_iv_with_large_buffer);
+    ADD_ALL_TESTS(test_ccm_reinit_tag_without_payload, 2);
 
     ADD_ALL_TESTS(test_ivlen_change, OSSL_NELEM(ivlen_change_ciphers));
     ADD_ALL_TESTS(test_iv_reuse, OSSL_NELEM(iv_state_ciphers));
