@@ -100,6 +100,7 @@ Verification options:
 [B<-content> I<filename>]
 [B<-no_content_verify>]
 [B<-no_attr_verify>]
+[B<-require_signed_attrs>]
 [B<-nosigs>]
 [B<-noverify>]
 [B<-nointern>]
@@ -586,6 +587,10 @@ Do not verify signed content signatures.
 
 Do not verify signed attribute signatures.
 
+=item B<-require_signed_attrs>
+
+Fail verification if any signer has no signed attributes present.
+
 =item B<-nosigs>
 
 Don't verify message signature.
@@ -983,6 +988,8 @@ The B<-recip_kdf> and B<-recip_ukm> options were added in OpenSSL 3.6.
 The B<-engine> option was removed in OpenSSL 4.0.
 
 The B<-verify_partial> option was added in OpenSSL 4.1.
+
+The B<-require_signed_attrs> option was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

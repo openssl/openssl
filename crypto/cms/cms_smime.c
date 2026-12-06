@@ -456,6 +456,19 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
             if (!si->verify_result)
                 continue;
             if (CMS_signed_get_attr_count(si) < 0) {
+                /*
+                 * This SignerInfo has no signed attributes. When the caller
+                 * requires them (e.g. to follow the recipient guidance in
+                 * draft-ietf-lamps-cms-euf-cma-signeddata), treat their
+                 * absence as a verification failure instead of accepting it.
+                 */
+                if ((flags & CMS_REQUIRE_SIGNED_ATTRS) != 0) {
+                    ERR_raise(ERR_LIB_CMS, CMS_R_NO_SIGNED_ATTRS);
+                    si->verify_result = 0;
+                    if (!partial)
+                        goto err;
+                    continue;
+                }
                 si->attr_verified = 1;
                 continue;
             }

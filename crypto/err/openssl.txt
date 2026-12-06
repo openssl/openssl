@@ -376,6 +376,7 @@ CMS_R_NO_PASSWORD:178:no password
 CMS_R_NO_PRIVATE_KEY:133:no private key
 CMS_R_NO_PUBLIC_KEY:134:no public key
 CMS_R_NO_RECEIPT_REQUEST:168:no receipt request
+CMS_R_NO_SIGNED_ATTRS:201:no signed attributes
 CMS_R_NO_SIGNERS:135:no signers
 CMS_R_OPERATION_UNSUPPORTED:182:operation unsupported
 CMS_R_PEER_KEY_ERROR:188:peer key error
@@ -1040,11 +1041,11 @@ PROV_R_DERIVATION_FUNCTION_INIT_FAILED:205:derivation function init failed
 PROV_R_DIGEST_NOT_ALLOWED:174:digest not allowed
 PROV_R_EMS_NOT_ENABLED:233:ems not enabled
 PROV_R_ENTROPY_SOURCE_FAILED_APT_CONTINUOUS_TEST:268:\
-        entropy source failed APT continuous test
+	entropy source failed APT continuous test
 PROV_R_ENTROPY_SOURCE_FAILED_CONTINUOUS_TESTS:244:\
 	entropy source failed continuous tests
 PROV_R_ENTROPY_SOURCE_FAILED_RCT_CONTINUOUS_TEST:269:\
-        entropy source failed RCT continuous test
+	entropy source failed RCT continuous test
 PROV_R_ENTROPY_SOURCE_STRENGTH_TOO_WEAK:186:entropy source strength too weak
 PROV_R_ERROR_INSTANTIATING_DRBG:188:error instantiating drbg
 PROV_R_ERROR_RETRIEVING_ENTROPY:189:error retrieving entropy
