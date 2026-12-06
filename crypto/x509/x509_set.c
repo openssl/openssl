@@ -11,6 +11,7 @@
 #include "internal/cryptlib.h"
 #include "internal/refcount.h"
 #include <openssl/asn1.h>
+#include <openssl/core_names.h>
 #include <openssl/objects.h>
 #include <openssl/evp.h>
 #include <openssl/x509.h>
@@ -330,4 +331,216 @@ int X509_get_signature_info(const X509 *x, int *mdnid, int *pknid, int *secbits,
     ossl_x509_get0_libctx(x, &libctx, &propq);
     return ossl_x509_get_signature_info_ex(x, mdnid, pknid, secbits, flags,
         libctx, propq);
+}
+
+/*
+ * Duplicate a NULL-terminated array of strings into one memory block,
+ * so the caller can free the whole thing with a single OPENSSL_free().
+ */
+static char **dup_string_array(const char **strings)
+{
+    size_t n = 0, slen = 0;
+    char **ret, *p;
+
+    if (strings == NULL)
+        return NULL;
+    while (strings[n] != NULL) {
+        slen += strlen(strings[n]) + 1;
+        n++;
+    }
+    ret = OPENSSL_malloc((n + 1) * sizeof(*ret) + slen);
+    if (ret == NULL)
+        return NULL;
+    p = (char *)&ret[n + 1];
+    for (n = 0; strings[n] != NULL; n++) {
+        size_t l = strlen(strings[n]) + 1;
+
+        ret[n] = p;
+        memcpy(p, strings[n], l);
+        p += l;
+    }
+    ret[n] = NULL;
+    return ret;
+}
+
+/*
+ * Retrieve one parameter named by |def| from the params-only context
+ * |ctx|, storing the result parameter in |out| and its data buffer in
+ * |data| (the caller owns it).  Returns 0 when the parameter can't be
+ * retrieved; such parameters are simply skipped.
+ */
+static int get_one_signature_ctx_param(EVP_SIGNATURE_CTX *ctx,
+    const OSSL_PARAM *def, OSSL_PARAM *out, void **data)
+{
+    OSSL_PARAM single[2];
+    void *buf;
+    size_t size;
+
+    *data = NULL;
+    switch (def->data_type) {
+    case OSSL_PARAM_INTEGER:
+    case OSSL_PARAM_UNSIGNED_INTEGER:
+        size = sizeof(uint64_t);
+        break;
+    case OSSL_PARAM_UTF8_STRING:
+    case OSSL_PARAM_OCTET_STRING:
+        /* Size query pass, to get the actual size from the provider */
+        single[0] = *def;
+        single[1] = OSSL_PARAM_construct_end();
+        if (!EVP_SIGNATURE_CTX_get_params(ctx, single))
+            return 0;
+        /* Headroom for the terminating NUL on UTF-8 strings */
+        size = single[0].return_size + 1;
+        break;
+    default:
+        return 0;
+    }
+    if ((buf = OPENSSL_zalloc(size == 0 ? 1 : size)) == NULL)
+        return 0;
+    single[0] = *def;
+    single[0].data = buf;
+    single[0].data_size = size;
+    single[0].return_size = OSSL_PARAM_UNMODIFIED;
+    single[1] = OSSL_PARAM_construct_end();
+    if (!EVP_SIGNATURE_CTX_get_params(ctx, single)) {
+        OPENSSL_free(buf);
+        return 0;
+    }
+    /* Record the actual content size rather than the buffer size */
+    if (single[0].return_size != OSSL_PARAM_UNMODIFIED
+        && single[0].return_size < size)
+        single[0].data_size = single[0].return_size;
+    *out = single[0];
+    *data = buf;
+    return 1;
+}
+
+/*
+ * Retrieve all the gettable parameters from the params-only context
+ * |ctx|, one at a time so one failing parameter doesn't affect the
+ * rest.  Parameters listed several times with different data types are
+ * only retrieved in the first listed form.
+ */
+static OSSL_PARAM *get_signature_ctx_params(EVP_SIGNATURE_CTX *ctx)
+{
+    const OSSL_PARAM *defs = EVP_SIGNATURE_CTX_get_gettable_params(ctx);
+    const OSSL_PARAM *def;
+    OSSL_PARAM *params = NULL, *ret = NULL;
+    void **datas = NULL;
+    size_t n = 0, i;
+
+    if (defs == NULL)
+        return NULL;
+    for (def = defs; def->key != NULL; def++)
+        n++;
+    if ((params = OPENSSL_zalloc((n + 1) * sizeof(*params))) == NULL
+        || (datas = OPENSSL_zalloc(n * sizeof(*datas))) == NULL)
+        goto end;
+    n = 0;
+    for (def = defs; def->key != NULL; def++) {
+        if (OSSL_PARAM_locate(params, def->key) != NULL)
+            continue;
+        if (get_one_signature_ctx_param(ctx, def, &params[n], &datas[n]))
+            n++;
+    }
+    ret = OSSL_PARAM_dup(params);
+end:
+    for (i = 0; i < n; i++)
+        OPENSSL_free(datas[i]);
+    OPENSSL_free(datas);
+    OPENSSL_free(params);
+    return ret;
+}
+
+/*
+ * Interpret the parameters of |x|'s signature AlgorithmIdentifier through
+ * a params-only signature context (see EVP_SIGNATURE_CTX_new(3)), and
+ * return the resulting set of gettable context parameters.
+ */
+static OSSL_PARAM *get_signature_params(const X509 *x, EVP_SIGNATURE *sig,
+    const char *propq)
+{
+    EVP_SIGNATURE_CTX *ctx = NULL;
+    OSSL_PARAM *ret = NULL;
+
+    if ((ctx = ossl_evp_signature_ctx_new(sig, propq)) == NULL)
+        return NULL;
+    if (x->sig_alg.parameter != NULL) {
+        unsigned char *der = NULL;
+        int derl = i2d_ASN1_TYPE(x->sig_alg.parameter, &der);
+        int apret = (derl >= 0);
+
+        if (derl >= 0) {
+            OSSL_PARAM params[2];
+
+            params[0] = OSSL_PARAM_construct_octet_string(
+                OSSL_PKEY_PARAM_ALGORITHM_ID_PARAMS, der, (size_t)derl);
+            params[1] = OSSL_PARAM_construct_end();
+            apret = EVP_SIGNATURE_CTX_set_params(ctx, params);
+        }
+        OPENSSL_free(der);
+        /* -2 means the implementation has no settable context params */
+        if (apret == 0 || apret < -2)
+            goto end;
+    }
+    ret = get_signature_ctx_params(ctx);
+end:
+    EVP_SIGNATURE_CTX_free(ctx);
+    return ret;
+}
+
+/*
+ * The fetched signature algorithm for the certificate's signature is
+ * handed to the caller through |sig| (owned; free with
+ * EVP_SIGNATURE_free()).  |keytypes| is a duplicated NULL-terminated
+ * array of the key types the signature implementation accepts, allocated
+ * as one memory block (free with a single OPENSSL_free()), or NULL when
+ * the implementation doesn't say.  |params| is a duplicated set of
+ * signature parameters (free with OSSL_PARAM_free()), interpreted from
+ * the certificate's signature AlgorithmIdentifier through a params-only
+ * signature context.  Each of |sig|, |keytypes| and |params| may be NULL,
+ * indicating no interest.  The fetch uses |libctx| and |propq| (NULL for
+ * the defaults).
+ */
+int X509_get_signature_info_ex(const X509 *x, OSSL_LIB_CTX *libctx,
+    const char *propq, EVP_SIGNATURE **sig, char ***keytypes,
+    OSSL_PARAM **params)
+{
+    EVP_SIGNATURE *sigalg = NULL;
+    const char **kts = NULL;
+
+    if (sig != NULL)
+        *sig = NULL;
+    if (keytypes != NULL)
+        *keytypes = NULL;
+    if (params != NULL)
+        *params = NULL;
+    if (x == NULL) {
+        ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    sigalg = ossl_evp_signature_fetch_by_obj(libctx, x->sig_alg.algorithm,
+        propq);
+    if (sigalg == NULL)
+        return 0;
+    if (keytypes != NULL)
+        kts = ossl_evp_signature_query_key_types(sigalg);
+    if (keytypes != NULL && kts != NULL
+        && (*keytypes = dup_string_array(kts)) == NULL)
+        goto err;
+    if (params != NULL
+        && (*params = get_signature_params(x, sigalg, propq)) == NULL)
+        goto err;
+    if (sig != NULL)
+        *sig = sigalg;
+    else
+        EVP_SIGNATURE_free(sigalg);
+    return 1;
+err:
+    EVP_SIGNATURE_free(sigalg);
+    if (keytypes != NULL) {
+        OPENSSL_free(*keytypes);
+        *keytypes = NULL;
+    }
+    return 0;
 }

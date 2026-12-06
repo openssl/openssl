@@ -1,5 +1,5 @@
 SUBDIRS=bio cipher digest info keyexch mac kdf pkcs12 pkey signature \
-        encrypt encode sslecho
+        encrypt encode sslecho x509
 
 IF[{- !$disabled{"h3demo"} -}]
  IF[{- !$disabled{"quic"} -}]

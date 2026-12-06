@@ -1738,6 +1738,39 @@ EVP_SIGNATURE *EVP_SIGNATURE_fetch(OSSL_LIB_CTX *ctx, const char *algorithm,
 int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *signature, const char *name);
 const char *EVP_SIGNATURE_get0_name(const EVP_SIGNATURE *signature);
 const char *EVP_SIGNATURE_get0_description(const EVP_SIGNATURE *signature);
+
+/**
+ * @brief Create a params-only context for a signature algorithm.
+ * @see EVP_SIGNATURE_CTX_new(3)
+ */
+EVP_SIGNATURE_CTX *EVP_SIGNATURE_CTX_new(EVP_SIGNATURE *signature);
+/**
+ * @brief Free a params-only signature context.
+ * @see EVP_SIGNATURE_CTX_free(3)
+ */
+void EVP_SIGNATURE_CTX_free(EVP_SIGNATURE_CTX *ctx);
+/**
+ * @brief Set parameters on a params-only signature context.
+ * @see EVP_SIGNATURE_CTX_set_params(3)
+ */
+int EVP_SIGNATURE_CTX_set_params(EVP_SIGNATURE_CTX *ctx,
+    const OSSL_PARAM params[]);
+/**
+ * @brief Retrieve parameters from a params-only signature context.
+ * @see EVP_SIGNATURE_CTX_get_params(3)
+ */
+int EVP_SIGNATURE_CTX_get_params(EVP_SIGNATURE_CTX *ctx, OSSL_PARAM params[]);
+/**
+ * @brief Describe the parameters retrievable on a params-only signature
+ * context.
+ * @see EVP_SIGNATURE_CTX_get_gettable_params(3)
+ */
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_gettable_params(EVP_SIGNATURE_CTX *ctx);
+/**
+ * @brief Describe the parameters settable on a params-only signature context.
+ * @see EVP_SIGNATURE_CTX_get_settable_params(3)
+ */
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_settable_params(EVP_SIGNATURE_CTX *ctx);
 void EVP_SIGNATURE_do_all_provided(OSSL_LIB_CTX *libctx,
     void (*fn)(EVP_SIGNATURE *signature,
         void *data),

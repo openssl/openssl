@@ -261,6 +261,7 @@ static void *rsa_newctx(void *provctx, const char *propq)
     /* Maximum up to digest length for sign, auto for verify */
     prsactx->saltlen = RSA_PSS_SALTLEN_AUTO_DIGEST_MAX;
     prsactx->min_saltlen = -1;
+    prsactx->pad_mode = RSA_PKCS1_PADDING;
     return prsactx;
 }
 
@@ -291,6 +292,10 @@ static int rsa_pss_compute_saltlen(PROV_RSA_CTX *ctx)
     if (saltlen == RSA_PSS_SALTLEN_MAX || saltlen == RSA_PSS_SALTLEN_AUTO) {
         int mdsize, rsasize;
 
+        if (ctx->rsa == NULL) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+            return -1;
+        }
         if ((mdsize = EVP_MD_get_size(ctx->md)) <= 0) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DIGEST);
             return -1;
@@ -1631,10 +1636,16 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
             err_extra_text = "OAEP padding not allowed for signing / verifying";
             goto bad_pad;
         case RSA_PKCS1_PSS_PADDING:
-            if ((prsactx->operation
-                    & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG
-                        | EVP_PKEY_OP_VERIFY | EVP_PKEY_OP_VERIFYMSG))
-                == 0) {
+            /*
+             * Operation 0 means a params-only context, with no operation
+             * initialised yet; the same condition is enforced at the
+             * keyed operation init.
+             */
+            if (prsactx->operation != 0
+                && (prsactx->operation
+                       & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG
+                           | EVP_PKEY_OP_VERIFY | EVP_PKEY_OP_VERIFYMSG))
+                    == 0) {
                 err_extra_text = "PSS padding only allowed for sign and verify operations";
                 goto bad_pad;
             }
@@ -1648,7 +1659,7 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
         case RSA_X931_PADDING:
 #ifdef FIPS_MODULE
             /* X9.31 only allows sizes of 1024 + 256 * s (bits) */
-            if ((RSA_bits(prsactx->rsa) & 0xFF) != 0) {
+            if (prsactx->rsa != NULL && (RSA_bits(prsactx->rsa) & 0xFF) != 0) {
                 ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
                 return 0;
             }
@@ -1658,9 +1669,14 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
 #endif
             err_extra_text = "X.931 padding not allowed with RSA-PSS";
         cont:
-            if (RSA_test_flags(prsactx->rsa,
-                    RSA_FLAG_TYPE_MASK)
-                == RSA_FLAG_TYPE_RSA)
+            /*
+             * With no key, there are no key type restrictions to check
+             * against; PSS restrictions apply when there is one.
+             */
+            if (prsactx->rsa == NULL
+                || RSA_test_flags(prsactx->rsa,
+                       RSA_FLAG_TYPE_MASK)
+                    == RSA_FLAG_TYPE_RSA)
                 break;
             /* FALLTHRU */
         default:
@@ -1980,122 +1996,151 @@ static int rsa_sigalg_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
     return 1;
 }
 
-#define IMPL_RSA_SIGALG(md, MD)                                       \
-    static OSSL_FUNC_signature_sign_init_fn rsa_##md##_sign_init;     \
-    static OSSL_FUNC_signature_sign_message_init_fn                   \
-        rsa_##md##_sign_message_init;                                 \
-    static OSSL_FUNC_signature_verify_init_fn rsa_##md##_verify_init; \
-    static OSSL_FUNC_signature_verify_message_init_fn                 \
-        rsa_##md##_verify_message_init;                               \
-                                                                      \
-    static int                                                        \
-    rsa_##md##_sign_init(void *vprsactx, void *vrsa,                  \
-        const OSSL_PARAM params[])                                    \
-    {                                                                 \
-        static const char desc[] = "RSA Sigalg Sign Init";            \
-                                                                      \
-        return rsa_sigalg_signverify_init(vprsactx, vrsa,             \
-            rsa_sigalg_set_ctx_params,                                \
-            params, MD,                                               \
-            EVP_PKEY_OP_SIGN,                                         \
-            RSA_PKCS1_PADDING,                                        \
-            desc);                                                    \
-    }                                                                 \
-                                                                      \
-    static int                                                        \
-    rsa_##md##_sign_message_init(void *vprsactx, void *vrsa,          \
-        const OSSL_PARAM params[])                                    \
-    {                                                                 \
-        static const char desc[] = "RSA Sigalg Sign Message Init";    \
-                                                                      \
-        return rsa_sigalg_signverify_init(vprsactx, vrsa,             \
-            rsa_sigalg_set_ctx_params,                                \
-            params, MD,                                               \
-            EVP_PKEY_OP_SIGNMSG,                                      \
-            RSA_PKCS1_PADDING,                                        \
-            desc);                                                    \
-    }                                                                 \
-                                                                      \
-    static int                                                        \
-    rsa_##md##_verify_init(void *vprsactx, void *vrsa,                \
-        const OSSL_PARAM params[])                                    \
-    {                                                                 \
-        static const char desc[] = "RSA Sigalg Verify Init";          \
-                                                                      \
-        return rsa_sigalg_signverify_init(vprsactx, vrsa,             \
-            rsa_sigalg_set_ctx_params,                                \
-            params, MD,                                               \
-            EVP_PKEY_OP_VERIFY,                                       \
-            RSA_PKCS1_PADDING,                                        \
-            desc);                                                    \
-    }                                                                 \
-                                                                      \
-    static int                                                        \
-    rsa_##md##_verify_recover_init(void *vprsactx, void *vrsa,        \
-        const OSSL_PARAM params[])                                    \
-    {                                                                 \
-        static const char desc[] = "RSA Sigalg Verify Recover Init";  \
-                                                                      \
-        return rsa_sigalg_signverify_init(vprsactx, vrsa,             \
-            rsa_sigalg_set_ctx_params,                                \
-            params, MD,                                               \
-            EVP_PKEY_OP_VERIFYRECOVER,                                \
-            RSA_PKCS1_PADDING,                                        \
-            desc);                                                    \
-    }                                                                 \
-                                                                      \
-    static int                                                        \
-    rsa_##md##_verify_message_init(void *vprsactx, void *vrsa,        \
-        const OSSL_PARAM params[])                                    \
-    {                                                                 \
-        static const char desc[] = "RSA Sigalg Verify Message Init";  \
-                                                                      \
-        return rsa_sigalg_signverify_init(vprsactx, vrsa,             \
-            rsa_sigalg_set_ctx_params,                                \
-            params, MD,                                               \
-            EVP_PKEY_OP_VERIFYMSG,                                    \
-            RSA_PKCS1_PADDING,                                        \
-            desc);                                                    \
-    }                                                                 \
-                                                                      \
-    const OSSL_DISPATCH ossl_rsa_##md##_signature_functions[] = {     \
-        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rsa_newctx },   \
-        { OSSL_FUNC_SIGNATURE_SIGN_INIT,                              \
-            (void (*)(void))rsa_##md##_sign_init },                   \
-        { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rsa_sign },       \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT,                      \
-            (void (*)(void))rsa_##md##_sign_message_init },           \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,                    \
-            (void (*)(void))rsa_signverify_message_update },          \
-        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL,                     \
-            (void (*)(void))rsa_sign_message_final },                 \
-        { OSSL_FUNC_SIGNATURE_VERIFY_INIT,                            \
-            (void (*)(void))rsa_##md##_verify_init },                 \
-        { OSSL_FUNC_SIGNATURE_VERIFY,                                 \
-            (void (*)(void))rsa_verify },                             \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT,                    \
-            (void (*)(void))rsa_##md##_verify_message_init },         \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,                  \
-            (void (*)(void))rsa_signverify_message_update },          \
-        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL,                   \
-            (void (*)(void))rsa_verify_message_final },               \
-        { OSSL_FUNC_SIGNATURE_VERIFY_RECOVER_INIT,                    \
-            (void (*)(void))rsa_##md##_verify_recover_init },         \
-        { OSSL_FUNC_SIGNATURE_VERIFY_RECOVER,                         \
-            (void (*)(void))rsa_verify_recover },                     \
-        { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rsa_freectx }, \
-        { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rsa_dupctx },   \
-        { OSSL_FUNC_SIGNATURE_QUERY_KEY_TYPES,                        \
-            (void (*)(void))rsa_sigalg_query_key_types },             \
-        { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS,                         \
-            (void (*)(void))rsa_get_ctx_params },                     \
-        { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS,                    \
-            (void (*)(void))rsa_gettable_ctx_params },                \
-        { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS,                         \
-            (void (*)(void))rsa_sigalg_set_ctx_params },              \
-        { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS,                    \
-            (void (*)(void))rsa_sigalg_settable_ctx_params },         \
-        OSSL_DISPATCH_END                                             \
+/*
+ * newctx for composite sigalgs (RSA-SHA256 and relatives): preset the
+ * parameters implied by the algorithm, so they are present from the
+ * start, on params-only contexts included.  See the "Keyless
+ * (Params-Only) Contexts" section of provider-signature(7).
+ */
+static void *rsa_newctx_sigalg(void *provctx, const char *propq,
+    const char *mdname)
+{
+    static const char desc[] = "RSA Sigalg newctx";
+    PROV_RSA_CTX *prsactx = rsa_newctx(provctx, propq);
+
+    if (prsactx == NULL)
+        return NULL;
+    if (!rsa_setup_md(prsactx, mdname, NULL, desc)) {
+        rsa_freectx(prsactx);
+        return NULL;
+    }
+    prsactx->pad_mode = RSA_PKCS1_PADDING;
+    return prsactx;
+}
+
+#define IMPL_RSA_SIGALG(md, MD)                                            \
+    static OSSL_FUNC_signature_newctx_fn rsa_##md##_newctx;                \
+    static OSSL_FUNC_signature_sign_init_fn rsa_##md##_sign_init;          \
+    static OSSL_FUNC_signature_sign_message_init_fn                        \
+        rsa_##md##_sign_message_init;                                      \
+    static OSSL_FUNC_signature_verify_init_fn rsa_##md##_verify_init;      \
+    static OSSL_FUNC_signature_verify_message_init_fn                      \
+        rsa_##md##_verify_message_init;                                    \
+                                                                           \
+    static void *                                                          \
+    rsa_##md##_newctx(void *provctx, const char *propq)                    \
+    {                                                                      \
+        return rsa_newctx_sigalg(provctx, propq, MD);                      \
+    }                                                                      \
+                                                                           \
+    static int                                                             \
+    rsa_##md##_sign_init(void *vprsactx, void *vrsa,                       \
+        const OSSL_PARAM params[])                                         \
+    {                                                                      \
+        static const char desc[] = "RSA Sigalg Sign Init";                 \
+                                                                           \
+        return rsa_sigalg_signverify_init(vprsactx, vrsa,                  \
+            rsa_sigalg_set_ctx_params,                                     \
+            params, MD,                                                    \
+            EVP_PKEY_OP_SIGN,                                              \
+            RSA_PKCS1_PADDING,                                             \
+            desc);                                                         \
+    }                                                                      \
+                                                                           \
+    static int                                                             \
+    rsa_##md##_sign_message_init(void *vprsactx, void *vrsa,               \
+        const OSSL_PARAM params[])                                         \
+    {                                                                      \
+        static const char desc[] = "RSA Sigalg Sign Message Init";         \
+                                                                           \
+        return rsa_sigalg_signverify_init(vprsactx, vrsa,                  \
+            rsa_sigalg_set_ctx_params,                                     \
+            params, MD,                                                    \
+            EVP_PKEY_OP_SIGNMSG,                                           \
+            RSA_PKCS1_PADDING,                                             \
+            desc);                                                         \
+    }                                                                      \
+                                                                           \
+    static int                                                             \
+    rsa_##md##_verify_init(void *vprsactx, void *vrsa,                     \
+        const OSSL_PARAM params[])                                         \
+    {                                                                      \
+        static const char desc[] = "RSA Sigalg Verify Init";               \
+                                                                           \
+        return rsa_sigalg_signverify_init(vprsactx, vrsa,                  \
+            rsa_sigalg_set_ctx_params,                                     \
+            params, MD,                                                    \
+            EVP_PKEY_OP_VERIFY,                                            \
+            RSA_PKCS1_PADDING,                                             \
+            desc);                                                         \
+    }                                                                      \
+                                                                           \
+    static int                                                             \
+    rsa_##md##_verify_recover_init(void *vprsactx, void *vrsa,             \
+        const OSSL_PARAM params[])                                         \
+    {                                                                      \
+        static const char desc[] = "RSA Sigalg Verify Recover Init";       \
+                                                                           \
+        return rsa_sigalg_signverify_init(vprsactx, vrsa,                  \
+            rsa_sigalg_set_ctx_params,                                     \
+            params, MD,                                                    \
+            EVP_PKEY_OP_VERIFYRECOVER,                                     \
+            RSA_PKCS1_PADDING,                                             \
+            desc);                                                         \
+    }                                                                      \
+                                                                           \
+    static int                                                             \
+    rsa_##md##_verify_message_init(void *vprsactx, void *vrsa,             \
+        const OSSL_PARAM params[])                                         \
+    {                                                                      \
+        static const char desc[] = "RSA Sigalg Verify Message Init";       \
+                                                                           \
+        return rsa_sigalg_signverify_init(vprsactx, vrsa,                  \
+            rsa_sigalg_set_ctx_params,                                     \
+            params, MD,                                                    \
+            EVP_PKEY_OP_VERIFYMSG,                                         \
+            RSA_PKCS1_PADDING,                                             \
+            desc);                                                         \
+    }                                                                      \
+                                                                           \
+    const OSSL_DISPATCH ossl_rsa_##md##_signature_functions[] = {          \
+        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rsa_##md##_newctx }, \
+        { OSSL_FUNC_SIGNATURE_SIGN_INIT,                                   \
+            (void (*)(void))rsa_##md##_sign_init },                        \
+        { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rsa_sign },            \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT,                           \
+            (void (*)(void))rsa_##md##_sign_message_init },                \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE,                         \
+            (void (*)(void))rsa_signverify_message_update },               \
+        { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL,                          \
+            (void (*)(void))rsa_sign_message_final },                      \
+        { OSSL_FUNC_SIGNATURE_VERIFY_INIT,                                 \
+            (void (*)(void))rsa_##md##_verify_init },                      \
+        { OSSL_FUNC_SIGNATURE_VERIFY,                                      \
+            (void (*)(void))rsa_verify },                                  \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT,                         \
+            (void (*)(void))rsa_##md##_verify_message_init },              \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE,                       \
+            (void (*)(void))rsa_signverify_message_update },               \
+        { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL,                        \
+            (void (*)(void))rsa_verify_message_final },                    \
+        { OSSL_FUNC_SIGNATURE_VERIFY_RECOVER_INIT,                         \
+            (void (*)(void))rsa_##md##_verify_recover_init },              \
+        { OSSL_FUNC_SIGNATURE_VERIFY_RECOVER,                              \
+            (void (*)(void))rsa_verify_recover },                          \
+        { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rsa_freectx },      \
+        { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rsa_dupctx },        \
+        { OSSL_FUNC_SIGNATURE_QUERY_KEY_TYPES,                             \
+            (void (*)(void))rsa_sigalg_query_key_types },                  \
+        { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS,                              \
+            (void (*)(void))rsa_get_ctx_params },                          \
+        { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS,                         \
+            (void (*)(void))rsa_gettable_ctx_params },                     \
+        { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS,                              \
+            (void (*)(void))rsa_sigalg_set_ctx_params },                   \
+        { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS,                         \
+            (void (*)(void))rsa_sigalg_settable_ctx_params },              \
+        OSSL_DISPATCH_END                                                  \
     }
 
 #if !defined(OPENSSL_NO_RMD160) && !defined(FIPS_MODULE)

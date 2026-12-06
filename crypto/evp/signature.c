@@ -513,10 +513,164 @@ EVP_SIGNATURE *evp_signature_fetch_from_prov(OSSL_PROVIDER *prov,
         evp_signature_free);
 }
 
+#ifndef FIPS_MODULE /* OBJ_obj2txt() is unavailable in the FIPS module */
+/*
+ * Fetch a signature algorithm by OID, in numeric text form preferably,
+ * in recorded name form as a fallback; this covers provider signature
+ * algorithms that have no recorded NID.
+ */
+EVP_SIGNATURE *ossl_evp_signature_fetch_by_obj(OSSL_LIB_CTX *libctx,
+    const ASN1_OBJECT *obj, const char *propq)
+{
+    char oidtxt[80];
+    EVP_SIGNATURE *sigalg = NULL;
+
+    if (OBJ_obj2txt(oidtxt, sizeof(oidtxt), obj, 1) <= 0)
+        return NULL;
+
+    ERR_set_mark();
+    sigalg = EVP_SIGNATURE_fetch(libctx, oidtxt, propq);
+    if (sigalg == NULL
+        && OBJ_obj2txt(oidtxt, sizeof(oidtxt), obj, 0) > 0)
+        sigalg = EVP_SIGNATURE_fetch(libctx, oidtxt, propq);
+    if (sigalg == NULL)
+        ERR_clear_last_mark();
+    else
+        ERR_pop_to_mark();
+    return sigalg;
+}
+#endif
+
+const char **ossl_evp_signature_query_key_types(
+    const EVP_SIGNATURE *signature)
+{
+    if (signature->query_key_types == NULL)
+        return NULL;
+    return signature->query_key_types();
+}
+
 int EVP_SIGNATURE_is_a(const EVP_SIGNATURE *signature, const char *name)
 {
     return signature != NULL
         && evp_is_a(signature->prov, signature->name_id, NULL, name);
+}
+
+EVP_SIGNATURE_CTX *EVP_SIGNATURE_CTX_new(EVP_SIGNATURE *signature)
+{
+    return ossl_evp_signature_ctx_new(signature, NULL);
+}
+
+EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_new(EVP_SIGNATURE *signature,
+    const char *propq)
+{
+    EVP_SIGNATURE_CTX *ctx;
+
+    if (signature == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (signature->newctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        return NULL;
+    }
+    if ((ctx = OPENSSL_zalloc(sizeof(*ctx))) == NULL)
+        return NULL;
+    ctx->algctx = signature->newctx(ossl_provider_ctx(signature->prov), propq);
+    if (ctx->algctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        goto err;
+    }
+    if (!EVP_SIGNATURE_up_ref(signature))
+        goto err;
+    ctx->signature = signature;
+    return ctx;
+
+err:
+    if (ctx->algctx != NULL)
+        signature->freectx(ctx->algctx);
+    OPENSSL_free(ctx);
+    return NULL;
+}
+
+void EVP_SIGNATURE_CTX_free(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL)
+        return;
+    if (ctx->algctx != NULL && ctx->signature != NULL)
+        ctx->signature->freectx(ctx->algctx);
+    EVP_SIGNATURE_free(ctx->signature);
+    OPENSSL_free(ctx);
+}
+
+/* Internal: used by EVP_PKEY_CTX_dup(); fails when there's no dupctx. */
+EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_dup(
+    const EVP_SIGNATURE_CTX *sigctx)
+{
+    EVP_SIGNATURE_CTX *ctx;
+
+    if (sigctx->signature->dupctx == NULL)
+        return NULL;
+    if ((ctx = OPENSSL_zalloc(sizeof(*ctx))) == NULL)
+        return NULL;
+    if ((ctx->algctx = sigctx->signature->dupctx(sigctx->algctx)) == NULL)
+        goto err;
+    if (!EVP_SIGNATURE_up_ref(sigctx->signature))
+        goto err;
+    ctx->signature = sigctx->signature;
+    return ctx;
+
+err:
+    if (ctx->algctx != NULL)
+        sigctx->signature->freectx(ctx->algctx);
+    OPENSSL_free(ctx);
+    return NULL;
+}
+
+int EVP_SIGNATURE_CTX_set_params(EVP_SIGNATURE_CTX *ctx,
+    const OSSL_PARAM params[])
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return -1;
+    }
+    if (ctx->signature->set_ctx_params == NULL)
+        return -2;
+    return ctx->signature->set_ctx_params(ctx->algctx, params);
+}
+
+int EVP_SIGNATURE_CTX_get_params(EVP_SIGNATURE_CTX *ctx, OSSL_PARAM params[])
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return -1;
+    }
+    if (ctx->signature->get_ctx_params == NULL)
+        return -2;
+    return ctx->signature->get_ctx_params(ctx->algctx, params);
+}
+
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_gettable_params(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (ctx->signature->gettable_ctx_params == NULL)
+        return NULL;
+    return ctx->signature->gettable_ctx_params(ctx->algctx,
+        ossl_provider_ctx(ctx->signature->prov));
+}
+
+const OSSL_PARAM *EVP_SIGNATURE_CTX_get_settable_params(EVP_SIGNATURE_CTX *ctx)
+{
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (ctx->signature->settable_ctx_params == NULL)
+        return NULL;
+    return ctx->signature->settable_ctx_params(ctx->algctx,
+        ossl_provider_ctx(ctx->signature->prov));
 }
 
 int EVP_SIGNATURE_has_message_update(const EVP_SIGNATURE *signature)
@@ -597,6 +751,8 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
     EVP_KEYMGMT *tmp_keymgmt = NULL;
     const OSSL_PROVIDER *tmp_prov = NULL;
     const char *supported_sig = NULL;
+    EVP_SIGNATURE_CTX *sigctx = NULL;
+    int implicit = 0;
     int iter;
 
     if (ctx == NULL) {
@@ -689,11 +845,9 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
                 goto end;
             }
         }
-
-        if (!EVP_SIGNATURE_up_ref(signature))
-            goto err;
     } else {
         /* Without a pre-fetched signature, it must be figured out somehow */
+        implicit = 1;
         ERR_set_mark();
 
         if (evp_pkey_ctx_is_legacy(ctx))
@@ -800,15 +954,24 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
 
     /* No more legacy from here down to legacy: */
 
-    ctx->op.sig.signature = signature;
-    desc = signature->description != NULL ? signature->description : "";
-
-    ctx->op.sig.algctx = signature->newctx(ossl_provider_ctx(signature->prov), ctx->propquery);
-    if (ctx->op.sig.algctx == NULL) {
+    if (sigctx == NULL
+        && (sigctx = ossl_evp_signature_ctx_new(signature,
+                ctx->propquery))
+            == NULL) {
         /* The provider key can stay in the cache */
         ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        if (implicit)
+            EVP_SIGNATURE_free(signature);
         goto err;
     }
+    ctx->op.sig.sigctx = sigctx;
+    sigctx = NULL;
+    if (implicit) {
+        /* The context holds its own reference now */
+        EVP_SIGNATURE_free(signature);
+        signature = ctx->op.sig.sigctx->signature;
+    }
+    desc = signature->description != NULL ? signature->description : "";
 
     switch (operation) {
     case EVP_PKEY_OP_SIGN:
@@ -818,7 +981,7 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
             ret = -2;
             goto err;
         }
-        ret = signature->sign_init(ctx->op.sig.algctx, provkey, params);
+        ret = signature->sign_init(ctx->op.sig.sigctx->algctx, provkey, params);
         break;
     case EVP_PKEY_OP_SIGNMSG:
         if (signature->sign_message_init == NULL) {
@@ -827,7 +990,7 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
             ret = -2;
             goto err;
         }
-        ret = signature->sign_message_init(ctx->op.sig.algctx, provkey, params);
+        ret = signature->sign_message_init(ctx->op.sig.sigctx->algctx, provkey, params);
         break;
     case EVP_PKEY_OP_VERIFY:
         if (signature->verify_init == NULL) {
@@ -836,7 +999,7 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
             ret = -2;
             goto err;
         }
-        ret = signature->verify_init(ctx->op.sig.algctx, provkey, params);
+        ret = signature->verify_init(ctx->op.sig.sigctx->algctx, provkey, params);
         break;
     case EVP_PKEY_OP_VERIFYMSG:
         if (signature->verify_message_init == NULL) {
@@ -845,7 +1008,7 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
             ret = -2;
             goto err;
         }
-        ret = signature->verify_message_init(ctx->op.sig.algctx, provkey, params);
+        ret = signature->verify_message_init(ctx->op.sig.sigctx->algctx, provkey, params);
         break;
     case EVP_PKEY_OP_VERIFYRECOVER:
         if (signature->verify_recover_init == NULL) {
@@ -854,18 +1017,15 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
             ret = -2;
             goto err;
         }
-        ret = signature->verify_recover_init(ctx->op.sig.algctx, provkey, params);
+        ret = signature->verify_recover_init(ctx->op.sig.sigctx->algctx, provkey, params);
         break;
     default:
         ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
         goto err;
     }
 
-    if (ret <= 0) {
-        signature->freectx(ctx->op.sig.algctx);
-        ctx->op.sig.algctx = NULL;
+    if (ret <= 0)
         goto err;
-    }
     goto end;
 
 notsupported:
@@ -934,7 +1094,7 @@ int EVP_PKEY_sign_message_update(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->sign_message_update == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -942,7 +1102,7 @@ int EVP_PKEY_sign_message_update(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = signature->sign_message_update(ctx->op.sig.algctx, in, inlen);
+    ret = signature->sign_message_update(ctx->op.sig.sigctx->algctx, in, inlen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
             "%s sign_message_update:%s", signature->type_name, desc);
@@ -966,7 +1126,7 @@ int EVP_PKEY_sign_message_final(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->sign_message_final == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -974,7 +1134,7 @@ int EVP_PKEY_sign_message_final(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = signature->sign_message_final(ctx->op.sig.algctx, sig, siglen,
+    ret = signature->sign_message_final(ctx->op.sig.sigctx->algctx, sig, siglen,
         (sig == NULL) ? 0 : *siglen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
@@ -1001,12 +1161,12 @@ int EVP_PKEY_sign(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    if (ctx->op.sig.algctx == NULL) {
+    if (ctx->op.sig.sigctx == NULL) {
         ERR_raise(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
         return -2;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->sign == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -1014,7 +1174,7 @@ int EVP_PKEY_sign(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = signature->sign(ctx->op.sig.algctx, sig, siglen,
+    ret = signature->sign(ctx->op.sig.sigctx->algctx, sig, siglen,
         (sig == NULL) ? 0 : *siglen, tbs, tbslen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
@@ -1082,7 +1242,7 @@ int EVP_PKEY_verify_message_update(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->verify_message_update == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -1090,7 +1250,7 @@ int EVP_PKEY_verify_message_update(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = signature->verify_message_update(ctx->op.sig.algctx, in, inlen);
+    ret = signature->verify_message_update(ctx->op.sig.sigctx->algctx, in, inlen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
             "%s verify_message_update:%s", signature->type_name, desc);
@@ -1113,7 +1273,7 @@ int EVP_PKEY_verify_message_final(EVP_PKEY_CTX *ctx)
         return -1;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->verify_message_final == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -1122,7 +1282,7 @@ int EVP_PKEY_verify_message_final(EVP_PKEY_CTX *ctx)
     }
 
     /* The signature must have been set with EVP_PKEY_CTX_set_signature() */
-    ret = signature->verify_message_final(ctx->op.sig.algctx);
+    ret = signature->verify_message_final(ctx->op.sig.sigctx->algctx);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
             "%s verify_message_final:%s", signature->type_name, desc);
@@ -1148,12 +1308,12 @@ int EVP_PKEY_verify(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    if (ctx->op.sig.algctx == NULL) {
+    if (ctx->op.sig.sigctx == NULL) {
         ERR_raise(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
         return -2;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->verify == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -1161,7 +1321,7 @@ int EVP_PKEY_verify(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = ctx->op.sig.signature->verify(ctx->op.sig.algctx, sig, siglen,
+    ret = ctx->op.sig.sigctx->signature->verify(ctx->op.sig.sigctx->algctx, sig, siglen,
         tbs, tbslen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,
@@ -1205,12 +1365,12 @@ int EVP_PKEY_verify_recover(EVP_PKEY_CTX *ctx,
         return -1;
     }
 
-    if (ctx->op.sig.algctx == NULL) {
+    if (ctx->op.sig.sigctx == NULL) {
         ERR_raise(ERR_LIB_EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
         return -2;
     }
 
-    signature = ctx->op.sig.signature;
+    signature = ctx->op.sig.sigctx->signature;
     desc = signature->description != NULL ? signature->description : "";
     if (signature->verify_recover == NULL) {
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
@@ -1218,7 +1378,7 @@ int EVP_PKEY_verify_recover(EVP_PKEY_CTX *ctx,
         return -2;
     }
 
-    ret = signature->verify_recover(ctx->op.sig.algctx, rout, routlen,
+    ret = signature->verify_recover(ctx->op.sig.sigctx->algctx, rout, routlen,
         (rout == NULL ? 0 : *routlen), sig, siglen);
     if (ret <= 0)
         ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_FAILURE,

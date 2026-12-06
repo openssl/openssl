@@ -7785,6 +7785,178 @@ end:
 }
 #endif
 
+static int test_evp_signature_fetch_by_obj_error(void)
+{
+    ASN1_OBJECT *obj = OBJ_txt2obj("1.2.3.4", 1);
+    EVP_SIGNATURE *sig = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    if (!TEST_ptr(obj)
+        || !TEST_ptr_null(sig = ossl_evp_signature_fetch_by_obj(NULL, obj,
+                              NULL))
+        || !TEST_ulong_ne(ERR_peek_last_error(), 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_SIGNATURE_free(sig);
+    ASN1_OBJECT_free(obj);
+    ERR_clear_error();
+    return ret;
+}
+
+/*
+ * Test the params-only EVP_SIGNATURE_CTX for a spread of built-in
+ * signature implementations: getting every gettable parameter on a
+ * context fresh from EVP_SIGNATURE_CTX_new() must not crash.  Params
+ * that can't be retrieved keyless are simply skipped.
+ */
+static int test_evp_signature_ctx_all(void)
+{
+    static const char *const sigs[] = {
+        "RSA",
+        "RSA-SHA2-256",
+        "ECDSA",
+        "Ed25519",
+        "DSA",
+    };
+    size_t i;
+    int testresult = 1;
+
+    for (i = 0; i < OSSL_NELEM(sigs); i++) {
+        EVP_SIGNATURE *sig = NULL;
+        EVP_SIGNATURE_CTX *ctx = NULL;
+        const OSSL_PARAM *gettable, *def;
+
+        /* Some algorithms may be unavailable in this build configuration */
+        sig = EVP_SIGNATURE_fetch(testctx, sigs[i], NULL);
+        if (sig == NULL) {
+            TEST_info("%s not available, skipping", sigs[i]);
+            continue;
+        }
+        if (!TEST_ptr(ctx = EVP_SIGNATURE_CTX_new(sig))
+            || !TEST_ptr(gettable = EVP_SIGNATURE_CTX_get_gettable_params(ctx))) {
+            testresult = 0;
+        } else {
+            for (def = gettable; def->key != NULL; def++) {
+                OSSL_PARAM single[2];
+                unsigned char buf[256];
+                uint64_t u = 0;
+
+                single[0] = *def;
+                if (def->data_type == OSSL_PARAM_INTEGER
+                    || def->data_type == OSSL_PARAM_UNSIGNED_INTEGER) {
+                    single[0].data = &u;
+                    single[0].data_size = sizeof(u);
+                } else {
+                    single[0].data = buf;
+                    single[0].data_size = sizeof(buf);
+                }
+                single[1] = OSSL_PARAM_construct_end();
+                EVP_SIGNATURE_CTX_get_params(ctx, single);
+            }
+        }
+        EVP_SIGNATURE_CTX_free(ctx);
+        EVP_SIGNATURE_free(sig);
+        if (!testresult)
+            break;
+    }
+    return testresult;
+}
+
+static int check_composite_signature_ctx(const char *algname,
+    const char *mdname, size_t expected_mdsize)
+{
+    EVP_SIGNATURE *sig = NULL;
+    EVP_SIGNATURE_CTX *ctx = NULL;
+    char digest[80] = "";
+    size_t mdsize = 0;
+    OSSL_PARAM params[2];
+    int ret = 0;
+
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(sig = EVP_SIGNATURE_fetch(testctx, algname, NULL))
+        || !TEST_ptr(ctx = EVP_SIGNATURE_CTX_new(sig)))
+        goto end;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        digest, sizeof(digest));
+    if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
+        || !TEST_str_eq(digest, mdname))
+        goto end;
+
+    if (expected_mdsize > 0) {
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_SIGNATURE_PARAM_DIGEST_SIZE,
+            &mdsize);
+        if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
+            || !TEST_size_t_eq(mdsize, expected_mdsize))
+            goto end;
+    }
+    ret = 1;
+
+end:
+    EVP_SIGNATURE_CTX_free(ctx);
+    EVP_SIGNATURE_free(sig);
+    return ret;
+}
+
+/*
+ * Test that parameters can be set and got on a params-only
+ * EVP_SIGNATURE_CTX, and that composite signature algorithms have their
+ * implied digest parameters preset.
+ */
+static int test_evp_signature_ctx_params(void)
+{
+    EVP_SIGNATURE *sig = NULL;
+    EVP_SIGNATURE_CTX *ctx = NULL;
+    char digest[80];
+    OSSL_PARAM params[2];
+    int testresult = 0;
+
+    params[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr_null(EVP_SIGNATURE_CTX_new(NULL)))
+        goto end;
+
+    /* Set + get on plain RSA */
+    if (!TEST_ptr(sig = EVP_SIGNATURE_fetch(testctx, "RSA", NULL))
+        || !TEST_ptr(ctx = EVP_SIGNATURE_CTX_new(sig)))
+        goto end;
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        "SHA256", 0);
+    if (!TEST_int_gt(EVP_SIGNATURE_CTX_set_params(ctx, params), 0))
+        goto end;
+    memset(digest, 0, sizeof(digest));
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        digest, sizeof(digest));
+    if (!TEST_int_gt(EVP_SIGNATURE_CTX_get_params(ctx, params), 0)
+        || !TEST_str_eq(digest, "SHA256"))
+        goto end;
+    EVP_SIGNATURE_CTX_free(ctx);
+    EVP_SIGNATURE_free(sig);
+    ctx = NULL;
+    sig = NULL;
+
+    if (!check_composite_signature_ctx("RSA-SHA2-256", "SHA2-256", 0))
+        goto end;
+#ifndef OPENSSL_NO_DSA
+    if (!check_composite_signature_ctx("DSA-SHA2-384", "SHA2-384", 0))
+        goto end;
+#endif
+#ifndef OPENSSL_NO_EC
+    if (!check_composite_signature_ctx("ECDSA-SHA2-256", "SHA2-256", 32)
+        || !check_composite_signature_ctx("ECDSA-SHA3-256", "SHA3-256", 32))
+        goto end;
+#endif
+
+    testresult = 1;
+
+end:
+    EVP_SIGNATURE_CTX_free(ctx);
+    EVP_SIGNATURE_free(sig);
+    return testresult;
+}
+
 #ifndef OPENSSL_NO_RC4
 static int rc4_encrypt(const unsigned char *rc4_key, size_t rc4_key_s,
     const unsigned char *rc4_pt, size_t rc4_pt_s,
@@ -9783,6 +9955,11 @@ int setup_tests(void)
     ADD_TEST(test_aes_xts_rejects_missing_iv);
 
     ADD_TEST(test_evp_cipher_pipeline);
+
+    ADD_TEST(test_evp_signature_fetch_by_obj_error);
+
+    ADD_TEST(test_evp_signature_ctx_all);
+    ADD_TEST(test_evp_signature_ctx_params);
 
     ADD_ALL_TESTS(test_rsasve_degenerate_exponent, 2);
     ADD_ALL_TESTS(test_rsasve_degenerate_ciphertext, 3);

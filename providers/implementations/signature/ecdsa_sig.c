@@ -980,10 +980,32 @@ static int ecdsa_sigalg_set_ctx_params(void *vctx, const OSSL_PARAM params[])
     return 1;
 }
 
+static void *ecdsa_newctx_sigalg(void *provctx, const char *propq,
+    const char *mdname)
+{
+    static const char desc[] = "ECDSA Sigalg newctx";
+    PROV_ECDSA_CTX *ctx = ecdsa_newctx(provctx, propq);
+
+    if (ctx == NULL)
+        return NULL;
+    if (!ecdsa_setup_md(ctx, mdname, NULL, desc)) {
+        ecdsa_freectx(ctx);
+        return NULL;
+    }
+    return ctx;
+}
+
 #define IMPL_ECDSA_SIGALG(md, MD)                                       \
+    static OSSL_FUNC_signature_newctx_fn ecdsa_##md##_newctx;           \
     static OSSL_FUNC_signature_sign_init_fn ecdsa_##md##_sign_init;     \
     static OSSL_FUNC_signature_sign_message_init_fn                     \
         ecdsa_##md##_sign_message_init;                                 \
+                                                                        \
+    static void *                                                       \
+    ecdsa_##md##_newctx(void *provctx, const char *propq)               \
+    {                                                                   \
+        return ecdsa_newctx_sigalg(provctx, propq, MD);                 \
+    }                                                                   \
     static OSSL_FUNC_signature_verify_init_fn ecdsa_##md##_verify_init; \
     static OSSL_FUNC_signature_verify_message_init_fn                   \
         ecdsa_##md##_verify_message_init;                               \
@@ -1041,7 +1063,8 @@ static int ecdsa_sigalg_set_ctx_params(void *vctx, const OSSL_PARAM params[])
     }                                                                   \
                                                                         \
     const OSSL_DISPATCH ossl_ecdsa_##md##_signature_functions[] = {     \
-        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))ecdsa_newctx },   \
+        { OSSL_FUNC_SIGNATURE_NEWCTX,                                   \
+            (void (*)(void))ecdsa_##md##_newctx },                      \
         { OSSL_FUNC_SIGNATURE_SIGN_INIT,                                \
             (void (*)(void))ecdsa_##md##_sign_init },                   \
         { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))ecdsa_sign },       \

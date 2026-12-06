@@ -66,12 +66,8 @@ struct evp_pkey_ctx_st {
         } kex;
 
         struct {
-            EVP_SIGNATURE *signature;
-            /*
-             * Opaque ctx returned from a providers signature algorithm
-             * implementation OSSL_FUNC_signature_newctx()
-             */
-            void *algctx;
+            /* Signature method and provider side context, see evp_local.h */
+            EVP_SIGNATURE_CTX *sigctx;
         } sig;
 
         struct {
@@ -735,6 +731,43 @@ size_t evp_rand_get_seed(EVP_RAND_CTX *ctx,
 void evp_rand_clear_seed(EVP_RAND_CTX *ctx,
     unsigned char *buffer, size_t b_len);
 int evp_signature_get_number(const EVP_SIGNATURE *signature);
+/**
+ * @brief Create a signature context with provider fetch properties.
+ *
+ * Internal variant of EVP_SIGNATURE_CTX_new(), used for keyed operations
+ * and consumers that already have a property query.
+ *
+ * @param signature the fetched signature implementation
+ * @param propq the property query for provider internal fetches, may be NULL
+ * @returns a new signature context, or NULL on failure
+ */
+EVP_SIGNATURE_CTX *ossl_evp_signature_ctx_new(EVP_SIGNATURE *signature,
+    const char *propq);
+/**
+ * @brief Fetch a signature algorithm by OID.
+ *
+ * The OID is converted to numeric text form preferably, with its recorded
+ * name form as a fallback; this covers provider signature algorithms that
+ * have no recorded NID.
+ *
+ * @param libctx the library context to fetch from, NULL for the default
+ * @param obj the algorithm OID
+ * @param propq the property query to fetch with, may be NULL
+ * @returns the fetched EVP_SIGNATURE, or NULL if none was found
+ */
+EVP_SIGNATURE *ossl_evp_signature_fetch_by_obj(OSSL_LIB_CTX *libctx,
+    const ASN1_OBJECT *obj, const char *propq);
+/**
+ * @brief Query the key types a signature implementation accepts.
+ *
+ * Calls the implementation's OSSL_FUNC_signature_query_key_types function.
+ *
+ * @param signature the fetched signature implementation
+ * @returns a NULL-terminated array of key type names, or NULL if the
+ * implementation does not provide this query
+ */
+const char **ossl_evp_signature_query_key_types(
+    const EVP_SIGNATURE *signature);
 
 int evp_pkey_decrypt_alloc(EVP_PKEY_CTX *ctx, unsigned char **outp,
     size_t *outlenp, size_t expected_outlen,

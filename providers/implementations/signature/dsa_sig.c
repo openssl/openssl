@@ -966,10 +966,32 @@ static int dsa_sigalg_set_ctx_params(void *vpdsactx, const OSSL_PARAM params[])
     return 1;
 }
 
+static void *dsa_newctx_sigalg(void *provctx, const char *propq,
+    const char *mdname)
+{
+    static const char desc[] = "DSA Sigalg newctx";
+    PROV_DSA_CTX *pdsactx = dsa_newctx(provctx, propq);
+
+    if (pdsactx == NULL)
+        return NULL;
+    if (!dsa_setup_md(pdsactx, mdname, NULL, desc)) {
+        dsa_freectx(pdsactx);
+        return NULL;
+    }
+    return pdsactx;
+}
+
 #define IMPL_DSA_SIGALG(md, MD)                                       \
+    static OSSL_FUNC_signature_newctx_fn dsa_##md##_newctx;           \
     static OSSL_FUNC_signature_sign_init_fn dsa_##md##_sign_init;     \
     static OSSL_FUNC_signature_sign_message_init_fn                   \
         dsa_##md##_sign_message_init;                                 \
+                                                                      \
+    static void *                                                     \
+    dsa_##md##_newctx(void *provctx, const char *propq)               \
+    {                                                                 \
+        return dsa_newctx_sigalg(provctx, propq, MD);                 \
+    }                                                                 \
     static OSSL_FUNC_signature_verify_init_fn dsa_##md##_verify_init; \
     static OSSL_FUNC_signature_verify_message_init_fn                 \
         dsa_##md##_verify_message_init;                               \
@@ -1027,7 +1049,8 @@ static int dsa_sigalg_set_ctx_params(void *vpdsactx, const OSSL_PARAM params[])
     }                                                                 \
                                                                       \
     const OSSL_DISPATCH ossl_dsa_##md##_signature_functions[] = {     \
-        { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))dsa_newctx },   \
+        { OSSL_FUNC_SIGNATURE_NEWCTX,                                 \
+            (void (*)(void))dsa_##md##_newctx },                      \
         { OSSL_FUNC_SIGNATURE_SIGN_INIT,                              \
             (void (*)(void))dsa_##md##_sign_init },                   \
         { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))dsa_sign },       \

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <openssl/crypto.h>
+#include <openssl/core_names.h>
 #include <openssl/bio.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -1077,6 +1078,112 @@ err:
     return ret;
 }
 
+static int test_x509_get_signature_info_ex(void)
+{
+    X509 *x = load_cert_from_file(ee_cert);
+    EVP_SIGNATURE *sig = NULL;
+    char **keytypes = NULL;
+    OSSL_PARAM *params = NULL, *p;
+    int ret = 0;
+
+    /* ee-cert.pem is signed with sha256WithRSAEncryption */
+    if (!TEST_ptr(x)
+        || !TEST_false(X509_get_signature_info_ex(NULL, NULL, NULL, NULL,
+            NULL, NULL))
+        || !TEST_true(X509_get_signature_info_ex(x, NULL, NULL, NULL, NULL,
+            NULL))
+        || !TEST_true(X509_get_signature_info_ex(x, NULL, NULL, &sig,
+            &keytypes, &params))
+        || !TEST_ptr(sig)
+        || !TEST_true(EVP_SIGNATURE_is_a(sig, "RSA-SHA2-256"))
+        || !TEST_ptr(keytypes)
+        || !TEST_str_eq(keytypes[0], "RSA")
+        || !TEST_ptr_null(keytypes[1])
+        || !TEST_ptr(params)
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_PAD_MODE))
+        || !TEST_str_eq(p->data, OSSL_PKEY_RSA_PAD_MODE_PKCSV15)
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_DIGEST))
+        || !TEST_str_eq(p->data, "SHA2-256")
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_ALGORITHM_ID))
+        || !TEST_size_t_gt(p->data_size, 0))
+        goto end;
+    ret = 1;
+end:
+    OSSL_PARAM_free(params);
+    OPENSSL_free(keytypes);
+    EVP_SIGNATURE_free(sig);
+    X509_free(x);
+    return ret;
+}
+
+static int check_x509_signature_info(const char *certfile,
+    const char *sigalg, const char *keytype, const char *digest,
+    size_t digest_size)
+{
+    char *path = test_mk_file_path(certs_dir, certfile);
+    X509 *x = NULL;
+    EVP_SIGNATURE *sig = NULL;
+    char **keytypes = NULL;
+    OSSL_PARAM *params = NULL, *p;
+    size_t size = 0;
+    int ret = 0;
+
+    if (!TEST_ptr(path)
+        || !TEST_ptr(x = load_cert_from_file(path))
+        || !TEST_true(X509_get_signature_info_ex(x, NULL, NULL, &sig,
+            &keytypes, &params))
+        || !TEST_ptr(sig)
+        || !TEST_true(EVP_SIGNATURE_is_a(sig, sigalg))
+        || !TEST_ptr(keytypes)
+        || !TEST_str_eq(keytypes[0], keytype)
+        || !TEST_ptr_null(keytypes[1])
+        || !TEST_ptr(params)
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_DIGEST))
+        || !TEST_str_eq(p->data, digest)
+        || !TEST_ptr(p = OSSL_PARAM_locate(params,
+                         OSSL_SIGNATURE_PARAM_ALGORITHM_ID))
+        || !TEST_size_t_gt(p->data_size, 0))
+        goto end;
+
+    if (digest_size > 0) {
+        if (!TEST_ptr(p = OSSL_PARAM_locate(params,
+                          OSSL_SIGNATURE_PARAM_DIGEST_SIZE))
+            || !TEST_true(OSSL_PARAM_get_size_t(p, &size))
+            || !TEST_size_t_eq(size, digest_size))
+            goto end;
+    }
+    ret = 1;
+
+end:
+    OSSL_PARAM_free(params);
+    OPENSSL_free(keytypes);
+    EVP_SIGNATURE_free(sig);
+    X509_free(x);
+    OPENSSL_free(path);
+    return ret;
+}
+
+static int test_x509_get_signature_info_ex_composites(void)
+{
+#ifndef OPENSSL_NO_DSA
+    if (!check_x509_signature_info("ee-cert-dsa-sha384.pem", "DSA-SHA2-384",
+            "DSA", "SHA2-384", 0))
+        return 0;
+#endif
+#ifndef OPENSSL_NO_EC
+    if (!check_x509_signature_info("p256-server-cert.pem", "ECDSA-SHA2-256",
+            "EC", "SHA2-256", 32)
+        || !check_x509_signature_info("ee-cert-ec-sha3-256.pem",
+            "ECDSA-SHA3-256", "EC", "SHA3-256", 32))
+        return 0;
+#endif
+    return 1;
+}
+
 OPT_TEST_DECLARE_USAGE("certs-dir\n")
 
 int setup_tests(void)
@@ -1115,6 +1222,8 @@ int setup_tests(void)
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
     ADD_ALL_TESTS(test_pathlen_chain, OSSL_NELEM(pathlen_chains));
+    ADD_TEST(test_x509_get_signature_info_ex);
+    ADD_TEST(test_x509_get_signature_info_ex_composites);
     return 1;
 err:
     cleanup_tests();
