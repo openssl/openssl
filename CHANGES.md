@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Renamed the misnamed OCSP OIDs `extendedStatus`, `valid` and `path` to
+   `prefSigAlgs`, `extendedRevoke` and `stirTN`. The old macros are kept as
+   deprecated aliases.
+
+   *Jakub Zelenka*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
