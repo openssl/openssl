@@ -109,6 +109,7 @@ typedef enum OPTION_choice {
     OPT_NOSIGS,
     OPT_NO_CONTENT_VERIFY,
     OPT_NO_ATTR_VERIFY,
+    OPT_REQUIRE_SIGNED_ATTRS,
     OPT_INDEF,
     OPT_NOINDEF,
     OPT_CRLFEOL,
@@ -278,6 +279,8 @@ const OPTIONS cms_options[] = {
         "Do not verify signed content signatures" },
     { "no_attr_verify", OPT_NO_ATTR_VERIFY, '-',
         "Do not verify signed attribute signatures" },
+    { "require_signed_attrs", OPT_REQUIRE_SIGNED_ATTRS, '-',
+        "Fail verification if a signer has no signed attributes" },
     { "nosigs", OPT_NOSIGS, '-', "Don't verify message signature" },
     { "noverify", OPT_NOVERIFY, '-', "Don't verify signers certificate" },
     { "nointern", OPT_NOINTERN, '-',
@@ -551,6 +554,9 @@ int cms_main(int argc, char **argv)
             break;
         case OPT_NO_ATTR_VERIFY:
             flags |= CMS_NO_ATTR_VERIFY;
+            break;
+        case OPT_REQUIRE_SIGNED_ATTRS:
+            flags |= CMS_REQUIRE_SIGNED_ATTRS;
             break;
         case OPT_INDEF:
             flags |= CMS_STREAM;

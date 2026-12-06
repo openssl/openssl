@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added the `CMS_REQUIRE_SIGNED_ATTRS` flag to `CMS_verify()`, and a
+   corresponding `-require_signed_attrs` option to the `openssl cms`
+   command, which make verification fail if a signer has no signed
+   attributes present.
+
+   *Pranshu Raghav*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

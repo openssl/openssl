@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -1943,4 +1943,44 @@ subtest "sign and verify with multiple keys and -verify_partial" => sub {
                 ])),
        "verify both signature signatures with root");
     is(compare($smcont, $out2), 0, "compare original message with verified message");
+};
+
+subtest "verify with -require_signed_attrs" => sub {
+    plan tests => 3;
+
+    my $sig_noattr = "ra_noattr.cms";
+    my $sig_attr = "ra_attr.cms";
+
+    # Sign without signed attributes, then with them.
+    ok(run(app(['openssl', 'cms',
+                @defaultprov,
+                '-sign', '-in', $smcont, '-nodetach', '-noattr',
+                '-signer', $smrsa1,
+                '-outform', 'DER', '-out', $sig_noattr,
+               ]))
+       && run(app(['openssl', 'cms',
+                @defaultprov,
+                '-sign', '-in', $smcont, '-nodetach',
+                '-signer', $smrsa1,
+                '-outform', 'DER', '-out', $sig_attr,
+               ])),
+       "create messages with and without signed attributes");
+
+    # Without signed attributes, -require_signed_attrs must fail.
+    ok(!run(app(['openssl', 'cms',
+                 @defaultprov,
+                 '-verify', '-require_signed_attrs',
+                 '-in', $sig_noattr, '-inform', 'DER',
+                 '-CAfile', $smroot, '-out', '/dev/null',
+                ])),
+       "no signed attributes is rejected with -require_signed_attrs");
+
+    # With signed attributes, -require_signed_attrs must succeed.
+    ok(run(app(['openssl', 'cms',
+                @defaultprov,
+                '-verify', '-require_signed_attrs',
+                '-in', $sig_attr, '-inform', 'DER',
+                '-CAfile', $smroot, '-out', '/dev/null',
+               ])),
+       "signed attributes present is accepted with -require_signed_attrs");
 };
