@@ -24,6 +24,7 @@
 #include "crypto/siphash.h"
 #include "crypto/x509.h"
 #include "internal/hashtable.h"
+#include "internal/rcu/hashtable.h"
 #include "crypto/asn1/asn1_local.h"
 #include "internal/nelem.h"
 #include "testutil.h"
@@ -36,6 +37,7 @@
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
 #define HTABLE_TEST_THREADS
 #include "threadstest.h"
+#include "internal/tsan_assist.h"
 #endif
 
 typedef struct entry_st {
@@ -44,8 +46,10 @@ typedef struct entry_st {
     OSSL_QUEUE_MEMBER(ent);
     OSSL_QUEUE_MEMBER(one);
     OSSL_QUEUE_MEMBER(pub);
+    OSSL_QUEUE_MEMBER(rem);
     OSSL_HTABLE_MEMBER(dyn);
     OSSL_HTABLE_MEMBER(cap);
+    OSSL_HTABLE_MEMBER(dkey);
 } ENTRY;
 
 #define ENT_BITS 4
@@ -69,11 +73,77 @@ DEFINE_HTABLE_DYN_OF(dyn, ENTRY, DYN_MIN_BITS, DYN_MAX_BITS);
 DEFINE_QUEUE_OF(cap, ENTRY);
 DEFINE_HTABLE_DYN_OF(cap, ENTRY, 1, 3);
 
-/* An insert-only table read without a lock; few buckets, long chains. */
+/* A growable keyed table, with the bounds of the growable table above. */
+DEFINE_QUEUE_OF(dkey, ENTRY);
+DEFINE_HTABLE_DYN_KEYED_OF(dkey, ENTRY, DYN_MIN_BITS, DYN_MAX_BITS);
+
+/*
+ * Tables read without a lock. What their readers rely on decides which kind
+ * of reader macro they use: see internal/rcu/hashtable.h. Whether elements
+ * are taken out of a table decides nothing.
+ *
+ * The first two have few buckets and long chains, and their readers rely on
+ * nothing but the elements they find, so they use the _FAST macros, which
+ * guarantee no ordering. |pub| is only ever added to; |rem| has elements
+ * taken out under its readers.
+ */
 #define PUB_BITS 3
 DEFINE_QUEUE_OF(pub, ENTRY);
 DEFINE_HTABLE_OF(pub, ENTRY, PUB_BITS);
 DEFINE_HTABLE_RCU_OF(pub, ENTRY);
+
+#define REM_BITS 3
+#define REM_BUCKETS ((size_t)1 << REM_BITS)
+DEFINE_QUEUE_OF(rem, ENTRY);
+DEFINE_HTABLE_OF(rem, ENTRY, REM_BITS);
+DEFINE_HTABLE_RCU_OF(rem, ENTRY);
+DEFINE_HTABLE_RCU_DEL_OF(rem, ENTRY);
+
+/*
+ * Two more tables that are only ever added to, over elements of their own.
+ * An element goes into |fst| first and into |snd| second, and the readers
+ * take an element that they find in |snd| to be in |fst| as well. That is
+ * more than the element itself, so they read |snd| with the macros that
+ * guarantee ordering. Many buckets and short chains: the readers keep
+ * looking for what is not there yet.
+ */
+typedef struct order_entry_st {
+    uint64_t key;
+    int visits;
+    OSSL_QUEUE_MEMBER(fst);
+    OSSL_QUEUE_MEMBER(snd);
+} ORDER_ENTRY;
+
+#define ORDER_BITS 16
+DEFINE_QUEUE_OF(fst, ORDER_ENTRY);
+DEFINE_HTABLE_OF(fst, ORDER_ENTRY, ORDER_BITS);
+DEFINE_HTABLE_RCU_OF(fst, ORDER_ENTRY);
+DEFINE_QUEUE_OF(snd, ORDER_ENTRY);
+DEFINE_HTABLE_OF(snd, ORDER_ENTRY, ORDER_BITS);
+DEFINE_HTABLE_RCU_OF(snd, ORDER_ENTRY);
+
+/*
+ * And two that elements are taken out of, for the readers to which finding
+ * an element, or no longer finding it, means more than the element: that
+ * the writer has announced it, or that the element is in the other table.
+ * They read with the macros that guarantee ordering as well.
+ */
+typedef struct move_entry_st {
+    uint64_t key;
+    int visits;
+    OSSL_QUEUE_MEMBER(mva);
+    OSSL_QUEUE_MEMBER(mvb);
+} MOVE_ENTRY;
+
+#define MOVE_BITS 2
+DEFINE_QUEUE_OF(mva, MOVE_ENTRY);
+DEFINE_HTABLE_OF(mva, MOVE_ENTRY, MOVE_BITS);
+DEFINE_HTABLE_RCU_OF(mva, MOVE_ENTRY);
+DEFINE_HTABLE_RCU_DEL_OF(mva, MOVE_ENTRY);
+DEFINE_QUEUE_OF(mvb, MOVE_ENTRY);
+DEFINE_HTABLE_OF(mvb, MOVE_ENTRY, MOVE_BITS);
+DEFINE_HTABLE_RCU_OF(mvb, MOVE_ENTRY);
+DEFINE_HTABLE_RCU_DEL_OF(mvb, MOVE_ENTRY);
 
 static uint64_t key_hash(uint64_t key)
 {
@@ -110,6 +180,7 @@ static void init_entries(ENTRY *e, size_t n, uint64_t stride)
         ossl_queue_one_init_elem(&e[i]);
         ossl_queue_dyn_init_elem(&e[i]);
         ossl_queue_cap_init_elem(&e[i]);
+        ossl_queue_dkey_init_elem(&e[i]);
     }
 }
 
@@ -1068,6 +1139,92 @@ end:
     return ret;
 }
 
+/* SipHash-2-4 of |x| as eight bytes, least significant first */
+static uint64_t siphash_u64_ref(const unsigned char *key, uint64_t x)
+{
+    unsigned char b[8];
+    size_t i;
+
+    for (i = 0; i < sizeof(b); i++)
+        b[i] = (unsigned char)(x >> (8 * i));
+    return ossl_siphash24_u64(key, b, sizeof(b));
+}
+
+/*
+ * The growable keyed table hashes under the key that _init() is given and
+ * draws none of its own: SipHash-2-4 under that key, the same as a static
+ * keyed table. Growing re-links the entries by their stored hashes, and
+ * cleanup gives back the grown buckets but keeps the key.
+ */
+static int test_dyn_keyed(void)
+{
+    OSSL_HTABLE(dkey) table, other;
+    unsigned char key[OSSL_HTABLE_KEY_SIZE], key2[OSSL_HTABLE_KEY_SIZE];
+    const unsigned char msg[] = "192.0.2.1:4433";
+    ENTRY *e = NULL, *p;
+    uint64_t h;
+    size_t i;
+    int ret = 0;
+
+    for (i = 0; i < sizeof(key); i++) {
+        key[i] = (unsigned char)(0x10 + i);
+        key2[i] = (unsigned char)(0x80 + i);
+    }
+    ossl_htable_dkey_init(&table, key);
+    ossl_htable_dkey_init(&other, key2);
+    /* The table keeps a copy: changing the caller's buffer changes nothing */
+    h = ossl_htable_dkey_hash(&table, msg, sizeof(msg) - 1);
+    key[0] ^= 0xff;
+    if (!TEST_uint64_t_eq(ossl_htable_dkey_hash(&table, msg, sizeof(msg) - 1),
+            h))
+        goto end;
+    key[0] ^= 0xff;
+    if (!TEST_ptr_ne(ossl_htable_dkey_key(&table), key)
+        || !TEST_mem_eq(ossl_htable_dkey_key(&table), sizeof(key), key,
+            sizeof(key))
+        || !TEST_uint64_t_eq(h, ossl_siphash24_u64(key, msg, sizeof(msg) - 1))
+        || !TEST_uint64_t_eq(ossl_htable_dkey_hash_u64(&table, 42),
+            siphash_u64_ref(key, 42))
+        /* Another key, another hash */
+        || !TEST_uint64_t_ne(ossl_htable_dkey_hash(&other, msg, sizeof(msg) - 1),
+            h)
+        || !TEST_ptr_eq(table.dyn_buckets, table.inline_buckets)
+        || !TEST_ptr(e = OPENSSL_malloc(DYN_N * sizeof(*e))))
+        goto end;
+    init_entries(e, DYN_N, 3);
+
+    /* It grows as the plain growable table does */
+    for (i = 0; i < DYN_N; i++)
+        ossl_htable_dkey_add(&table, &e[i],
+            ossl_htable_dkey_hash_u64(&table, e[i].key));
+    if (!TEST_size_t_eq(ossl_htable_num(&table), DYN_N)
+        || !TEST_size_t_eq(ossl_htable_dkey_num_buckets(&table),
+            dyn_expected_buckets(DYN_N, DYN_MIN_BITS, DYN_MAX_BITS))
+        || !TEST_mem_eq(ossl_htable_dkey_key(&table), sizeof(key), key,
+            sizeof(key)))
+        goto end;
+    for (i = 0; i < DYN_N; i++) {
+        OSSL_HTABLE_FIND(p, dkey, &table,
+            ossl_htable_dkey_hash_u64(&table, e[i].key), p->key == e[i].key);
+        if (!TEST_ptr_eq(p, &e[i]))
+            goto end;
+    }
+
+    /* Cleanup keeps the key, so the emptied table hashes as before */
+    ossl_htable_dkey_cleanup(&table);
+    ret = TEST_ptr_eq(table.dyn_buckets, table.inline_buckets)
+        && TEST_true(ossl_htable_is_empty(&table))
+        && TEST_mem_eq(ossl_htable_dkey_key(&table), sizeof(key), key,
+            sizeof(key))
+        && TEST_uint64_t_eq(ossl_htable_dkey_hash(&table, msg, sizeof(msg) - 1),
+            h);
+end:
+    ossl_htable_dkey_cleanup(&table);
+    ossl_htable_dkey_cleanup(&other);
+    OPENSSL_free(e);
+    return ret;
+}
+
 /* Past max_bits the table stops growing and its chains lengthen instead. */
 static int test_dyn_max_bits(void)
 {
@@ -1395,6 +1552,10 @@ static int test_rcu_add_find(void)
         OSSL_HTABLE_FIND_RCU(p, pub, &table, key_hash(i), p->key == i);
         if (!TEST_ptr_eq(p, &e[i]))
             return 0;
+        /* The macros that guarantee no ordering find the same */
+        OSSL_HTABLE_FIND_RCU_FAST(p, pub, &table, key_hash(i), p->key == i);
+        if (!TEST_ptr_eq(p, &e[i]))
+            return 0;
     }
     if (!TEST_size_t_eq(ossl_htable_num(&table), OSSL_NELEM(e)))
         return 0;
@@ -1411,6 +1572,12 @@ static int test_rcu_add_find(void)
             n++;
     if (!TEST_size_t_eq(n, OSSL_NELEM(e)))
         return 0;
+    n = 0;
+    for (i = 0; i < ossl_htable_num_buckets(&table); i++)
+        OSSL_HTABLE_FOREACH_RCU_FAST (p, pub, &table, i)
+            n++;
+    if (!TEST_size_t_eq(n, OSSL_NELEM(e)))
+        return 0;
 
     /* A published element is an ordinary one to the writer side */
     ossl_htable_pub_del(&table, &e[0]);
@@ -1419,11 +1586,105 @@ static int test_rcu_add_find(void)
         && TEST_size_t_eq(ossl_htable_num(&table), OSSL_NELEM(e) - 1);
 }
 
+/*
+ * _del_rcu() hides an element from new readers, and leaves the element its
+ * way onward for the readers that stand on it.
+ */
+static int test_rcu_del(void)
+{
+    static const size_t left[] = { 6, 5, 2, 1 };
+    OSSL_HTABLE(rem) table;
+    OSSL_QUEUE *bucket;
+    ENTRY e[8], *p, *last;
+    size_t i, n;
+
+    ossl_htable_rem_init(&table);
+    memset(e, 0, sizeof(e));
+    /* One chain, newest first: e[7], e[6], ... e[0] */
+    for (i = 0; i < OSSL_NELEM(e); i++) {
+        e[i].key = i;
+        ossl_htable_rem_add_rcu(&table, &e[i], 0);
+    }
+    bucket = ossl_htable_rem_bucket(&table, 0);
+
+    /* From the middle: a reader standing on e[4] still goes on to e[3] */
+    ossl_htable_rem_del_rcu(&table, &e[4]);
+    if (!TEST_false(ossl_queue_rem_hashed(&e[4]))
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[4]), &e[3])
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[5]), &e[3])
+        || !TEST_size_t_eq(ossl_htable_num(&table), OSSL_NELEM(e) - 1))
+        return 0;
+    /* Then its neighbour: that reader gets to e[2], by way of e[3] */
+    ossl_htable_rem_del_rcu(&table, &e[3]);
+    if (!TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[4]), &e[3])
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[3]), &e[2])
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[5]), &e[2]))
+        return 0;
+    /* The head and the tail */
+    ossl_htable_rem_del_rcu(&table, &e[7]);
+    ossl_htable_rem_del_rcu(&table, &e[0]);
+    if (!TEST_ptr_eq(ossl_htable_rem_head_rcu(&table, 0), &e[6])
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[7]), &e[6])
+        || !TEST_ptr_null(ossl_htable_rem_next_rcu(&e[1]))
+        || !TEST_ptr_null(ossl_htable_rem_next_rcu(&e[0]))
+        || !TEST_size_t_eq(ossl_htable_num(&table), OSSL_NELEM(left)))
+        return 0;
+
+    /* What is left, to a reader and, back links included, to the writer */
+    n = 0;
+    OSSL_HTABLE_FOREACH_RCU (p, rem, &table, 0) {
+        if (!TEST_size_t_lt(n, OSSL_NELEM(left))
+            || !TEST_ptr_eq(p, &e[left[n]]))
+            return 0;
+        n++;
+    }
+    if (!TEST_size_t_eq(n, OSSL_NELEM(left)))
+        return 0;
+    n = 0;
+    last = NULL;
+    OSSL_HTABLE_FOREACH (p, rem, &table, 0) {
+        if (!TEST_size_t_lt(n, OSSL_NELEM(left))
+            || !TEST_ptr_eq(p, &e[left[n]])
+            || !TEST_ptr_eq(ossl_queue_rem_prev(bucket, p), last))
+            return 0;
+        last = p;
+        n++;
+    }
+    for (i = 0; i < OSSL_NELEM(e); i++) {
+        OSSL_HTABLE_FIND_RCU(p, rem, &table, 0, p->key == i);
+        if (!TEST_ptr_eq(p, ossl_queue_rem_hashed(&e[i]) ? &e[i] : NULL))
+            return 0;
+        OSSL_HTABLE_FIND_RCU_FAST(p, rem, &table, 0, p->key == i);
+        if (!TEST_ptr_eq(p, ossl_queue_rem_hashed(&e[i]) ? &e[i] : NULL))
+            return 0;
+    }
+
+    /* With no reader about, a removed element can go straight back in */
+    ossl_htable_rem_add_rcu(&table, &e[4], 0);
+    if (!TEST_ptr_eq(ossl_htable_rem_head_rcu(&table, 0), &e[4])
+        || !TEST_ptr_eq(ossl_htable_rem_next_rcu(&e[4]), &e[6])
+        || !TEST_size_t_eq(ossl_htable_num(&table), OSSL_NELEM(left) + 1))
+        return 0;
+
+    /* The last one out leaves an empty bucket */
+    for (i = 0; i < OSSL_NELEM(e); i++)
+        if (ossl_queue_rem_hashed(&e[i]))
+            ossl_htable_rem_del_rcu(&table, &e[i]);
+    return TEST_ptr_null(ossl_htable_rem_head_rcu(&table, 0))
+        && TEST_true(ossl_queue_empty(bucket))
+        && TEST_true(ossl_htable_is_empty(&table));
+}
+
 #ifdef HTABLE_TEST_THREADS
 /*
  * One writer publishes elements while readers look them up without a lock.
  * A reader must find every key below the count the writer has announced,
  * and whatever it finds must be completely initialised.
+ *
+ * This is the use that needs no ordering from the table: the readers rely on
+ * the elements they find and on nothing else, so they use the _FAST macros.
+ * The count, which is not reached through the table, is announced with an
+ * atomic that has an ordering of its own.
  */
 #define RCU_ELEMS 20000
 #define RCU_READERS 4
@@ -1446,14 +1707,14 @@ static void rcu_reader_fn(void)
         }
         /* Announced keys: the newest, the oldest and a few in between */
         for (i = n - 1; i >= 0; i -= 1 + n / 8) {
-            OSSL_HTABLE_FIND_RCU(p, pub, &rcu_table, key_hash(i),
+            OSSL_HTABLE_FIND_RCU_FAST(p, pub, &rcu_table, key_hash(i),
                 p->key == (uint64_t)i);
             if (p == NULL || p->visits != i + 1)
                 errs++;
         }
         /* Keys being added right now: found or not, but never half done */
         for (i = n; i < n + 8 && i < RCU_ELEMS; i++) {
-            OSSL_HTABLE_FIND_RCU(p, pub, &rcu_table, key_hash(i),
+            OSSL_HTABLE_FIND_RCU_FAST(p, pub, &rcu_table, key_hash(i),
                 p->key == (uint64_t)i);
             if (p != NULL && p->visits != i + 1)
                 errs++;
@@ -1508,6 +1769,729 @@ end:
     OPENSSL_free(rcu_elems);
     return ret;
 }
+
+/*
+ * The use of an insert-only table that does need ordering. The writer adds
+ * every element to |order_fst| first and to |order_snd| second, and the
+ * readers take that for granted: an element that they find in the second
+ * table has to be in the first. That is not something they read through the
+ * element, so it holds only because they read the second table with the
+ * macros that guarantee ordering: finding the element there shows a reader
+ * everything the writer did before it added it there. The first table they
+ * can then read with the _FAST ones.
+ *
+ * |order_hint| only tells the readers where the writer is, so that they look
+ * at the elements while these are being added. It is stored and loaded with
+ * no ordering at all.
+ */
+#define ORDER_ELEMS 400000
+
+static OSSL_HTABLE(fst) order_fst;
+static OSSL_HTABLE(snd) order_snd;
+static ORDER_ENTRY *order_elems;
+static TSAN_QUALIFIER int order_hint;
+
+static void rcu_order_reader_fn(void)
+{
+    ORDER_ENTRY *p, *q;
+    int n = 0, i, errs = 0;
+
+    while (n < ORDER_ELEMS) {
+        n = tsan_load(&order_hint);
+        /* The element that is being added, and the one after it */
+        for (i = n; i < n + 2 && i < ORDER_ELEMS; i++) {
+            OSSL_HTABLE_FIND_RCU(p, snd, &order_snd, key_hash(i),
+                p->key == (uint64_t)i);
+            if (p == NULL)
+                continue;
+            OSSL_HTABLE_FIND_RCU_FAST(q, fst, &order_fst, key_hash(i),
+                q->key == (uint64_t)i);
+            if (q != p || p->visits != i + 1)
+                errs++;
+        }
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+static int test_rcu_order_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    ORDER_ENTRY *p;
+    int i, started = 0, ret = 0, errs = -1;
+
+    rcu_reader_errors = 0;
+    tsan_store(&order_hint, 0);
+    ossl_htable_fst_init(&order_fst);
+    ossl_htable_snd_init(&order_snd);
+    order_elems = OPENSSL_calloc(ORDER_ELEMS, sizeof(*order_elems));
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(order_elems) || !TEST_ptr(rcu_count_lock))
+        goto end;
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started], rcu_order_reader_fn)))
+            break;
+
+    for (i = 0; i < ORDER_ELEMS; i++) {
+        order_elems[i].visits = i + 1;
+        order_elems[i].key = (uint64_t)i;
+        /* The order that the readers rely on */
+        ossl_htable_fst_add_rcu(&order_fst, &order_elems[i], key_hash(i));
+        ossl_htable_snd_add_rcu(&order_snd, &order_elems[i], key_hash(i));
+        tsan_store(&order_hint, i + 1);
+    }
+
+    ret = TEST_int_eq(started, RCU_READERS);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+    /* The writer's own view of both tables */
+    for (i = 0; ret && i < ORDER_ELEMS; i += 1 + ORDER_ELEMS / 64) {
+        OSSL_HTABLE_FIND(p, snd, &order_snd, key_hash(i),
+            p->key == (uint64_t)i);
+        if (!TEST_ptr_eq(p, &order_elems[i]))
+            ret = 0;
+        OSSL_HTABLE_FIND(p, fst, &order_fst, key_hash(i),
+            p->key == (uint64_t)i);
+        if (!TEST_ptr_eq(p, &order_elems[i]))
+            ret = 0;
+    }
+end:
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    OPENSSL_free(order_elems);
+    return ret;
+}
+
+/*
+ * The uses of a table with removal that need no ordering from it, of which
+ * this is the first: the readers look elements up and use them, and to miss
+ * one means nothing more to them.
+ *
+ * One writer adds elements and takes others out again, freeing them through
+ * the RCU lock, while readers walk the table inside its read side. The
+ * elements that stay were added first and so end their chains, behind the
+ * ones that come and go: a reader must get to each of them whatever is taken
+ * out under it on the way, and must never come across a freed element.
+ */
+#define RCU_DEL_STABLE 64
+#define RCU_DEL_CHURN 64
+#define RCU_DEL_ROUNDS 20000
+#define RCU_DEL_SYNC 8
+
+static OSSL_HTABLE(rem) rcu_rem_table;
+static CRYPTO_RCU_LOCK *rcu_del_lock;
+static ENTRY rcu_del_stable[RCU_DEL_STABLE];
+static int rcu_del_stop;
+static int rcu_del_freed;
+
+/* Called by ossl_synchronize_rcu(), and so by the writer */
+static void rcu_del_free(void *data)
+{
+    ENTRY *e = data;
+
+    /* No element in the table has this: see the reader */
+    e->visits = 0;
+    OPENSSL_free(e);
+    rcu_del_freed++;
+}
+
+static void rcu_del_reader_fn(void)
+{
+    ENTRY *p;
+    int stop = 0, errs = 0, i;
+
+    while (!stop && errs == 0) {
+        if (!ossl_rcu_read_lock(rcu_del_lock)) {
+            errs++;
+            break;
+        }
+        for (i = 0; i < RCU_DEL_STABLE; i++) {
+            OSSL_HTABLE_FIND_RCU_FAST(p, rem, &rcu_rem_table, key_hash(i),
+                p->key == (uint64_t)i);
+            if (p != &rcu_del_stable[i])
+                errs++;
+        }
+        ossl_rcu_read_unlock(rcu_del_lock);
+
+        if (!ossl_rcu_read_lock(rcu_del_lock)) {
+            errs++;
+            break;
+        }
+        /* In the table or just out of it, an element is whole */
+        for (i = 0; i < (int)REM_BUCKETS; i++)
+            OSSL_HTABLE_FOREACH_RCU_FAST (p, rem, &rcu_rem_table, i)
+                if (p->visits != (int)p->key + 1)
+                    errs++;
+        ossl_rcu_read_unlock(rcu_del_lock);
+
+        if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+/* Take |e| out of the table and have it freed after a grace period */
+static int rcu_del_retire(ENTRY *e)
+{
+    CRYPTO_RCU_CB_ITEM *item = ossl_rcu_cb_item_new();
+
+    if (!TEST_ptr(item))
+        return 0;
+    ossl_rcu_write_lock(rcu_del_lock);
+    ossl_htable_rem_del_rcu(&rcu_rem_table, e);
+    ossl_rcu_call(rcu_del_lock, item, rcu_del_free, e);
+    ossl_rcu_write_unlock(rcu_del_lock);
+    return 1;
+}
+
+static int test_rcu_del_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    ENTRY *churn[RCU_DEL_CHURN] = { NULL }, *e, *p;
+    int i, slot, started = 0, allocated = 0, ret = 0, errs = -1;
+
+    rcu_del_stop = 0;
+    rcu_del_freed = 0;
+    rcu_reader_errors = 0;
+    ossl_htable_rem_init(&rcu_rem_table);
+    memset(rcu_del_stable, 0, sizeof(rcu_del_stable));
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    rcu_del_lock = ossl_rcu_lock_new(1, NULL);
+    if (!TEST_ptr(rcu_count_lock) || !TEST_ptr(rcu_del_lock))
+        goto end;
+
+    for (i = 0; i < RCU_DEL_STABLE; i++) {
+        rcu_del_stable[i].key = (uint64_t)i;
+        rcu_del_stable[i].visits = i + 1;
+        ossl_htable_rem_add_rcu(&rcu_rem_table, &rcu_del_stable[i], key_hash(i));
+    }
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started], rcu_del_reader_fn)))
+            break;
+
+    for (i = 0; i < RCU_DEL_ROUNDS; i++) {
+        /* Any of the elements that come and go makes room for a new one */
+        slot = (int)(key_hash(i) % RCU_DEL_CHURN);
+        if (churn[slot] != NULL && !rcu_del_retire(churn[slot]))
+            break;
+        churn[slot] = NULL;
+        if (!TEST_ptr(e = OPENSSL_zalloc(sizeof(*e))))
+            break;
+        allocated++;
+        e->key = (uint64_t)RCU_DEL_STABLE + i;
+        e->visits = (int)e->key + 1;
+        ossl_rcu_write_lock(rcu_del_lock);
+        ossl_htable_rem_add_rcu(&rcu_rem_table, e, key_hash(e->key));
+        ossl_rcu_write_unlock(rcu_del_lock);
+        churn[slot] = e;
+        /* The grace period; not under the write lock, which it takes */
+        if (i % RCU_DEL_SYNC == 0)
+            ossl_synchronize_rcu(rcu_del_lock);
+    }
+    ret = TEST_int_eq(i, RCU_DEL_ROUNDS) && TEST_int_eq(started, RCU_READERS);
+
+    (void)CRYPTO_atomic_store_int(&rcu_del_stop, 1, rcu_count_lock);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+
+    for (slot = 0; slot < RCU_DEL_CHURN; slot++)
+        if (churn[slot] != NULL && !rcu_del_retire(churn[slot])) {
+            /* Not out of the table, but no reader is left to mind */
+            OPENSSL_free(churn[slot]);
+            rcu_del_freed++;
+            ret = 0;
+        }
+    ossl_synchronize_rcu(rcu_del_lock);
+    if (!TEST_int_eq(rcu_del_freed, allocated))
+        ret = 0;
+    /* The writer's own view: the elements that stayed, and only those */
+    if (ret) {
+        if (!TEST_size_t_eq(ossl_htable_num(&rcu_rem_table), RCU_DEL_STABLE))
+            ret = 0;
+        for (i = 0; i < RCU_DEL_STABLE; i++) {
+            OSSL_HTABLE_FIND(p, rem, &rcu_rem_table, key_hash(i),
+                p->key == (uint64_t)i);
+            if (!TEST_ptr_eq(p, &rcu_del_stable[i]))
+                ret = 0;
+        }
+    }
+end:
+    if (rcu_del_lock != NULL)
+        ossl_rcu_lock_free(rcu_del_lock);
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+
+/*
+ * The second such use: the elements are not freed but used again. The writer
+ * takes one out, waits for the readers that may still see it, gives it
+ * another key and adds it again, at the address it had before. A reader
+ * reads an element through the pointer that the table gave it, so it sees
+ * the element as it was added, one time or the other, and never a mix.
+ */
+#define RCU_REUSE_ELEMS 8
+#define RCU_REUSE_ROUNDS 20000
+
+static ENTRY rcu_reuse_elems[RCU_REUSE_ELEMS];
+
+static void rcu_del_reuse_reader_fn(void)
+{
+    ENTRY *p;
+    int stop = 0, errs = 0, i;
+
+    while (!stop && errs == 0) {
+        if (!ossl_rcu_read_lock(rcu_del_lock)) {
+            errs++;
+            break;
+        }
+        for (i = 0; i < (int)REM_BUCKETS; i++)
+            OSSL_HTABLE_FOREACH_RCU_FAST (p, rem, &rcu_rem_table, i)
+                if (p < rcu_reuse_elems
+                    || p >= rcu_reuse_elems + RCU_REUSE_ELEMS
+                    || p->visits != (int)p->key + 1)
+                    errs++;
+        ossl_rcu_read_unlock(rcu_del_lock);
+
+        if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+static int test_rcu_del_reuse_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    ENTRY *e;
+    int i, started = 0, ret = 0, errs = -1;
+
+    rcu_del_stop = 0;
+    rcu_reader_errors = 0;
+    ossl_htable_rem_init(&rcu_rem_table);
+    memset(rcu_reuse_elems, 0, sizeof(rcu_reuse_elems));
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    rcu_del_lock = ossl_rcu_lock_new(1, NULL);
+    if (!TEST_ptr(rcu_count_lock) || !TEST_ptr(rcu_del_lock))
+        goto end;
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started],
+                rcu_del_reuse_reader_fn)))
+            break;
+
+    /* The only writer, so there is no writers' lock to take */
+    for (i = 0; i < RCU_REUSE_ROUNDS; i++) {
+        e = &rcu_reuse_elems[i % RCU_REUSE_ELEMS];
+        if (ossl_queue_rem_hashed(e)) {
+            ossl_htable_rem_del_rcu(&rcu_rem_table, e);
+            /* The grace period: |e| is the writer's again after it */
+            ossl_synchronize_rcu(rcu_del_lock);
+        }
+        e->key = (uint64_t)i;
+        e->visits = i + 1;
+        ossl_htable_rem_add_rcu(&rcu_rem_table, e, key_hash(e->key));
+    }
+    ret = TEST_int_eq(started, RCU_READERS)
+        && TEST_size_t_eq(ossl_htable_num(&rcu_rem_table), RCU_REUSE_ELEMS);
+
+    (void)CRYPTO_atomic_store_int(&rcu_del_stop, 1, rcu_count_lock);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+end:
+    if (rcu_del_lock != NULL)
+        ossl_rcu_lock_free(rcu_del_lock);
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+
+/*
+ * The same use with the read side and the grace period of the lock that
+ * libssl can have, OSSL_RCU_LOCK_FAST of internal/rcu/fast.h, in place of the
+ * CRYPTO_RCU_LOCK. A reader stays with every element it finds for a while:
+ * the element must not change under it, which it would if the writer's
+ * ossl_synchronize_rcu_fast() returned while the reader was still there.
+ */
+#define RCU_FAST_LOOKS 16
+
+static OSSL_RCU_LOCK_FAST rcu_fast_lock;
+static int rcu_fast_ready;
+
+static void rcu_del_fast_reader_fn(void)
+{
+    ENTRY *p;
+    const volatile ENTRY *v;
+    uint64_t key;
+    unsigned int token;
+    int stop = 0, errs = 0, i, j;
+
+    /* The writer waits for the readers, so that they see it at work */
+    if (!CRYPTO_atomic_add(&rcu_fast_ready, 1, &i, rcu_count_lock))
+        errs++;
+    while (!stop && errs == 0) {
+        ossl_rcu_read_lock_fast(&rcu_fast_lock, &token);
+        for (i = 0; i < (int)REM_BUCKETS; i++)
+            OSSL_HTABLE_FOREACH_RCU_FAST (p, rem, &rcu_rem_table, i) {
+                if (p < rcu_reuse_elems
+                    || p >= rcu_reuse_elems + RCU_REUSE_ELEMS) {
+                    errs++;
+                    break;
+                }
+                /* Volatile, or the compiler looks only once */
+                v = p;
+                key = v->key;
+                for (j = 0; j < RCU_FAST_LOOKS; j++)
+                    if (v->key != key || v->visits != (int)key + 1)
+                        errs++;
+            }
+        ossl_rcu_read_unlock_fast(&rcu_fast_lock, token);
+
+        if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+static int test_rcu_del_fast_lock_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    ENTRY *e;
+    unsigned int token = 0;
+    int i, started = 0, ready = 0, ret = 0, errs = -1;
+
+    rcu_del_stop = 0;
+    rcu_reader_errors = 0;
+    rcu_fast_ready = 0;
+    ossl_htable_rem_init(&rcu_rem_table);
+    memset(rcu_reuse_elems, 0, sizeof(rcu_reuse_elems));
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(rcu_count_lock))
+        goto end;
+    if (!ossl_rcu_lock_init_fast(&rcu_fast_lock)) {
+        ret = TEST_skip("no OSSL_RCU_LOCK_FAST in this build");
+        goto end;
+    }
+
+    /* With no reader about there is nothing to wait for */
+    ossl_synchronize_rcu_fast(&rcu_fast_lock);
+    ossl_rcu_read_lock_fast(&rcu_fast_lock, &token);
+    ossl_rcu_read_unlock_fast(&rcu_fast_lock, token);
+    ossl_synchronize_rcu_fast(&rcu_fast_lock);
+    ossl_synchronize_rcu_fast(&rcu_fast_lock);
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started],
+                rcu_del_fast_reader_fn)))
+            break;
+    while (ready < started)
+        if (!TEST_true(CRYPTO_atomic_load_int(&rcu_fast_ready, &ready,
+                rcu_count_lock)))
+            break;
+
+    /* The only writer, so there is no writers' lock to take */
+    for (i = 0; i < RCU_REUSE_ROUNDS; i++) {
+        e = &rcu_reuse_elems[i % RCU_REUSE_ELEMS];
+        if (ossl_queue_rem_hashed(e)) {
+            ossl_htable_rem_del_rcu(&rcu_rem_table, e);
+            /* The grace period: |e| is the writer's again after it */
+            ossl_synchronize_rcu_fast(&rcu_fast_lock);
+        }
+        e->key = (uint64_t)i;
+        e->visits = i + 1;
+        ossl_htable_rem_add_rcu(&rcu_rem_table, e, key_hash(e->key));
+    }
+    ret = TEST_int_eq(i, RCU_REUSE_ROUNDS)
+        && TEST_int_eq(started, RCU_READERS)
+        && TEST_size_t_eq(ossl_htable_num(&rcu_rem_table), RCU_REUSE_ELEMS);
+
+    (void)CRYPTO_atomic_store_int(&rcu_del_stop, 1, rcu_count_lock);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+end:
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+
+/*
+ * The uses of a table with removal that do need ordering, of which this is
+ * the first: its readers take what they find, or no longer find, to mean
+ * that the writer has announced it. They read the table with the macros
+ * that guarantee ordering.
+ *
+ * One element comes and goes, at the same address every time. The writer
+ * announces each addition in |rcu_order_added| and each removal in
+ * |rcu_order_removed| beforehand. Neither is reached through the table, and
+ * both are stored and loaded with no ordering of their own, so the order can
+ * only come from the table's loads. A reader that finds the element must
+ * find its addition announced, and a reader that then loses it must find
+ * its removal announced.
+ */
+#define RCU_ORDER_ROUNDS 50000
+#define RCU_ORDER_KEY 42
+#define RCU_ORDER_SPINS 100000
+#define RCU_ORDER_LOOKUPS 32
+
+static OSSL_HTABLE(mva) move_a;
+static OSSL_HTABLE(mvb) move_b;
+static MOVE_ENTRY move_elem;
+static TSAN_QUALIFIER int rcu_order_added;
+static TSAN_QUALIFIER int rcu_order_removed;
+
+static void rcu_del_order_reader_fn(void)
+{
+    const uint64_t hash = key_hash(RCU_ORDER_KEY);
+    MOVE_ENTRY *p;
+    int stop = 0, errs = 0, round, spins, i, added = 0, removed = 0;
+
+    while (!stop && errs == 0) {
+        if (!ossl_rcu_read_lock(rcu_del_lock)) {
+            errs++;
+            break;
+        }
+        /*
+         * Wait a little for the element to come. What the writer announced
+         * is loaded after each lookup, found or not, as a reader does that
+         * goes by it.
+         */
+        p = NULL;
+        for (i = 0; p == NULL && i < RCU_ORDER_LOOKUPS; i++) {
+            OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
+                p->key == RCU_ORDER_KEY);
+            added = tsan_load(&rcu_order_added);
+        }
+        if (p != NULL) {
+            /* The round of the addition, as the element has it */
+            round = p->visits;
+            if (round <= 0 || added < round)
+                errs++;
+            /*
+             * The element can go while this reader is here, but it cannot
+             * come back, so the removal that follows is this round's.
+             */
+            for (spins = 0; p != NULL && spins < RCU_ORDER_SPINS; spins++) {
+                if (p->visits != round)
+                    errs++;
+                OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
+                    p->key == RCU_ORDER_KEY);
+                removed = tsan_load(&rcu_order_removed);
+            }
+            if (p == NULL && removed < round)
+                errs++;
+        }
+        ossl_rcu_read_unlock(rcu_del_lock);
+
+        if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+static int test_rcu_del_order_threads(void)
+{
+    const uint64_t hash = key_hash(RCU_ORDER_KEY);
+    thread_t readers[RCU_READERS];
+    int i, started = 0, ret = 0, errs = -1;
+
+    rcu_del_stop = 0;
+    rcu_reader_errors = 0;
+    tsan_store(&rcu_order_added, 0);
+    tsan_store(&rcu_order_removed, 0);
+    ossl_htable_mva_init(&move_a);
+    memset(&move_elem, 0, sizeof(move_elem));
+    move_elem.key = RCU_ORDER_KEY;
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    rcu_del_lock = ossl_rcu_lock_new(1, NULL);
+    if (!TEST_ptr(rcu_count_lock) || !TEST_ptr(rcu_del_lock))
+        goto end;
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started],
+                rcu_del_order_reader_fn)))
+            break;
+
+    /* The only writer, so there is no writers' lock to take */
+    for (i = 1; i <= RCU_ORDER_ROUNDS; i++) {
+        /* Out of the table for a grace period: the writer's to change */
+        move_elem.visits = i;
+        tsan_store(&rcu_order_added, i);
+        ossl_htable_mva_add_rcu(&move_a, &move_elem, hash);
+
+        tsan_store(&rcu_order_removed, i);
+        ossl_htable_mva_del_rcu(&move_a, &move_elem);
+        ossl_synchronize_rcu(rcu_del_lock);
+    }
+    ret = TEST_int_eq(started, RCU_READERS)
+        && TEST_true(ossl_htable_is_empty(&move_a));
+
+    (void)CRYPTO_atomic_store_int(&rcu_del_stop, 1, rcu_count_lock);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+end:
+    if (rcu_del_lock != NULL)
+        ossl_rcu_lock_free(rcu_del_lock);
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+
+/*
+ * The second such use: an element moves between two tables, and the readers
+ * must not lose it on the way. The writer adds it to the table it moves to
+ * before it takes it out of the table it leaves, so the element is in one
+ * of them at any time, or in both. A reader that misses it in a table has
+ * seen it taken out, and with the macros that guarantee ordering it has then
+ * also seen it added to the other table. With the _FAST ones it could miss
+ * it in both.
+ *
+ * The element moves both ways, and a reader cannot tell which. It looks in
+ * the first table, in the second, and in the first again: the element
+ * cannot leave the table it has just moved to before the reader is done,
+ * because the writer waits for the readers between two moves.
+ */
+#define RCU_MOVE_ROUNDS 50000
+#define RCU_MOVE_KEY 7
+#define RCU_MOVE_LOOKUPS 32
+
+static void rcu_del_move_reader_fn(void)
+{
+    const uint64_t hash = key_hash(RCU_MOVE_KEY);
+    MOVE_ENTRY *p;
+    int stop = 0, errs = 0, i;
+
+    while (!stop && errs == 0) {
+        if (!ossl_rcu_read_lock(rcu_del_lock)) {
+            errs++;
+            break;
+        }
+        /* At most one move begins while this reader is in here */
+        for (i = 0; i < RCU_MOVE_LOOKUPS; i++) {
+            OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
+                p->key == RCU_MOVE_KEY);
+            if (p == NULL)
+                OSSL_HTABLE_FIND_RCU(p, mvb, &move_b, hash,
+                    p->key == RCU_MOVE_KEY);
+            if (p == NULL)
+                OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
+                    p->key == RCU_MOVE_KEY);
+            if (p != &move_elem)
+                errs++;
+        }
+        ossl_rcu_read_unlock(rcu_del_lock);
+
+        if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (errs != 0) {
+        int dummy;
+
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+    }
+}
+
+static int test_rcu_del_move_threads(void)
+{
+    const uint64_t hash = key_hash(RCU_MOVE_KEY);
+    thread_t readers[RCU_READERS];
+    int i, started = 0, ret = 0, errs = -1;
+
+    rcu_del_stop = 0;
+    rcu_reader_errors = 0;
+    ossl_htable_mva_init(&move_a);
+    ossl_htable_mvb_init(&move_b);
+    memset(&move_elem, 0, sizeof(move_elem));
+    move_elem.key = RCU_MOVE_KEY;
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    rcu_del_lock = ossl_rcu_lock_new(1, NULL);
+    if (!TEST_ptr(rcu_count_lock) || !TEST_ptr(rcu_del_lock))
+        goto end;
+
+    /* It starts in the first table, before there is a reader */
+    ossl_htable_mva_add_rcu(&move_a, &move_elem, hash);
+
+    for (; started < RCU_READERS; started++)
+        if (!TEST_true(run_thread(&readers[started],
+                rcu_del_move_reader_fn)))
+            break;
+
+    /* The only writer, so there is no writers' lock to take */
+    for (i = 0; i < RCU_MOVE_ROUNDS; i++) {
+        if (i % 2 == 0) {
+            ossl_htable_mvb_add_rcu(&move_b, &move_elem, hash);
+            ossl_htable_mva_del_rcu(&move_a, &move_elem);
+        } else {
+            ossl_htable_mva_add_rcu(&move_a, &move_elem, hash);
+            ossl_htable_mvb_del_rcu(&move_b, &move_elem);
+        }
+        /* The grace period that the link just taken out needs */
+        ossl_synchronize_rcu(rcu_del_lock);
+    }
+    ret = TEST_int_eq(started, RCU_READERS)
+        && TEST_size_t_eq(ossl_htable_num(&move_a)
+                + ossl_htable_num(&move_b),
+            1);
+
+    (void)CRYPTO_atomic_store_int(&rcu_del_stop, 1, rcu_count_lock);
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+end:
+    if (rcu_del_lock != NULL)
+        ossl_rcu_lock_free(rcu_del_lock);
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
 #endif /* HTABLE_TEST_THREADS */
 
 int setup_tests(void)
@@ -1518,6 +2502,7 @@ int setup_tests(void)
     ADD_TEST(test_ruc);
     ADD_TEST(test_hash_mixing);
     ADD_TEST(test_dyn_grow);
+    ADD_TEST(test_dyn_keyed);
     ADD_TEST(test_dyn_max_bits);
     ADD_TEST(test_dyn_hash_compare);
     ADD_TEST(test_dyn_reserve);
@@ -1525,8 +2510,15 @@ int setup_tests(void)
     ADD_TEST(test_dyn_cleanup);
     ADD_TEST(test_dyn_doall_del);
     ADD_TEST(test_rcu_add_find);
+    ADD_TEST(test_rcu_del);
 #ifdef HTABLE_TEST_THREADS
     ADD_TEST(test_rcu_threads);
+    ADD_TEST(test_rcu_order_threads);
+    ADD_TEST(test_rcu_del_threads);
+    ADD_TEST(test_rcu_del_reuse_threads);
+    ADD_TEST(test_rcu_del_fast_lock_threads);
+    ADD_TEST(test_rcu_del_order_threads);
+    ADD_TEST(test_rcu_del_move_threads);
 #endif
     ADD_TEST(test_keyed_hash);
     ADD_TEST(test_scan_typical);

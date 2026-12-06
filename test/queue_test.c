@@ -12,8 +12,15 @@
 #include <openssl/crypto.h>
 
 #include "internal/queue.h"
+#include "internal/rcu/queue.h"
 #include "internal/nelem.h"
 #include "testutil.h"
+
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+#define QUEUE_TEST_THREADS
+#include "threadstest.h"
+#include "internal/tsan_assist.h"
+#endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
 
 typedef struct qitem_st {
     int n;
@@ -297,10 +304,560 @@ static int test_tail(void)
     return TEST_true(ossl_queue_empty(&q));
 }
 
+/*
+ * Check that each of the four reader walks of internal/rcu/queue.h finds
+ * exactly the elements |exp| in |q|, in that order, and ends on NULL.
+ */
+static int check_rcu_walks(const OSSL_QUEUE *q, const int *exp, size_t n)
+{
+    OSSL_QNODE *it;
+    QITEM *p;
+    size_t i;
+
+    i = 0;
+    OSSL_QUEUE_WALK_RCU (it, q) {
+        if (!TEST_size_t_lt(i, n)
+            || !TEST_int_eq(ossl_queue_fizz_entry(it)->n, exp[i]))
+            return 0;
+        i++;
+    }
+    if (!TEST_size_t_eq(i, n) || !TEST_ptr_null(it))
+        return 0;
+
+    i = 0;
+    OSSL_QUEUE_WALK_RCU_FAST (it, q) {
+        if (!TEST_size_t_lt(i, n)
+            || !TEST_int_eq(ossl_queue_fizz_entry(it)->n, exp[i]))
+            return 0;
+        i++;
+    }
+    if (!TEST_size_t_eq(i, n) || !TEST_ptr_null(it))
+        return 0;
+
+    i = 0;
+    OSSL_QUEUE_FOREACH_RCU (p, fizz, q) {
+        if (!TEST_size_t_lt(i, n) || !TEST_int_eq(p->n, exp[i]))
+            return 0;
+        i++;
+    }
+    if (!TEST_size_t_eq(i, n) || !TEST_ptr_null(p))
+        return 0;
+
+    i = 0;
+    OSSL_QUEUE_FOREACH_RCU_FAST (p, fizz, q) {
+        if (!TEST_size_t_lt(i, n) || !TEST_int_eq(p->n, exp[i]))
+            return 0;
+        i++;
+    }
+    return TEST_size_t_eq(i, n) && TEST_ptr_null(p);
+}
+
+/*
+ * The readers' walks and the writer's operations of internal/rcu/queue.h,
+ * by one thread: what a walk finds, where a break leaves it, and that a
+ * reader standing on a node that is taken out goes on to the rest.
+ */
+static int test_rcu_walks(void)
+{
+    OSSL_QUEUE a = OSSL_QUEUE_INIT, b = OSSL_QUEUE_INIT;
+    QITEM elem[6], *p;
+    const int all[] = { 5, 4, 3, 2, 1, 0 };
+    const int no_mid[] = { 5, 4, 2, 1, 0 };
+    const int no_head[] = { 4, 2, 1, 0 };
+    const int no_tail[] = { 4, 2, 1 };
+    const int back[] = { 3, 4, 2, 1 };
+    const int rest[] = { 2, 1, 0 };
+    size_t i, count = 0;
+
+    for (i = 0; i < OSSL_NELEM(elem); i++) {
+        elem[i].n = (int)i;
+        ossl_queue_fizz_init_elem(&elem[i]);
+        ossl_queue_buzz_init_elem(&elem[i]);
+    }
+
+    /* Nothing to find in an empty queue */
+    if (!check_rcu_walks(&a, NULL, 0))
+        return 0;
+
+    for (i = 0; i < OSSL_NELEM(elem); i++)
+        ossl_queue_add_head_rcu(&a, &elem[i].ossl_queue_fizz);
+    /* The second member of an element is a queue of its own */
+    ossl_queue_add_head_rcu(&b, &elem[1].ossl_queue_buzz);
+    ossl_queue_add_head_rcu(&b, &elem[4].ossl_queue_buzz);
+    if (!check_rcu_walks(&a, all, OSSL_NELEM(all))
+        || !check_fizz_order(&a, all, OSSL_NELEM(all)))
+        return 0;
+    OSSL_QUEUE_FOREACH_RCU (p, buzz, &b)
+        if (!TEST_int_eq(p->n, count++ == 0 ? 4 : 1))
+            return 0;
+    if (!TEST_size_t_eq(count, 2))
+        return 0;
+
+    /* A break leaves the walk on the node where it stopped */
+    OSSL_QUEUE_FOREACH_RCU (p, fizz, &a)
+        if (p->n == 3)
+            break;
+    if (!TEST_ptr_eq(p, &elem[3]))
+        return 0;
+    OSSL_QUEUE_FOREACH_RCU_FAST (p, fizz, &a)
+        if (p->n == 2)
+            break;
+    if (!TEST_ptr_eq(p, &elem[2]))
+        return 0;
+
+    /*
+     * A node taken out from the middle is unhashed but keeps its |next|, so
+     * a reader that stands on it goes on to the rest of the queue.
+     */
+    ossl_qnode_del_rcu(&elem[3].ossl_queue_fizz);
+    if (!TEST_false(ossl_queue_fizz_hashed(&elem[3]))
+        || !check_rcu_walks(&a, no_mid, OSSL_NELEM(no_mid))
+        || !check_fizz_order(&a, no_mid, OSSL_NELEM(no_mid)))
+        return 0;
+    count = 0;
+    for (p = ossl_queue_fizz_entry(
+             ossl_qnode_next_rcu_fast(&elem[3].ossl_queue_fizz));
+        p != NULL;
+        p = ossl_queue_fizz_entry(ossl_qnode_next_rcu(&p->ossl_queue_fizz)))
+        if (!TEST_size_t_lt(count, OSSL_NELEM(rest))
+            || !TEST_int_eq(p->n, rest[count++]))
+            return 0;
+    if (!TEST_size_t_eq(count, OSSL_NELEM(rest)))
+        return 0;
+
+    /* The head and the tail */
+    ossl_qnode_del_rcu(&elem[5].ossl_queue_fizz);
+    if (!check_rcu_walks(&a, no_head, OSSL_NELEM(no_head))
+        || !check_fizz_order(&a, no_head, OSSL_NELEM(no_head)))
+        return 0;
+    ossl_qnode_del_rcu(&elem[0].ossl_queue_fizz);
+    if (!check_rcu_walks(&a, no_tail, OSSL_NELEM(no_tail))
+        || !check_fizz_order(&a, no_tail, OSSL_NELEM(no_tail)))
+        return 0;
+
+    /*
+     * Added again, after the grace period that one thread does not need, a
+     * node goes to the head. The other queue has not been touched.
+     */
+    ossl_queue_add_head_rcu(&a, &elem[3].ossl_queue_fizz);
+    if (!check_rcu_walks(&a, back, OSSL_NELEM(back))
+        || !check_fizz_order(&a, back, OSSL_NELEM(back))
+        || !TEST_ptr_eq(ossl_queue_buzz_head(&b), &elem[4])
+        || !TEST_ptr_eq(ossl_queue_buzz_next(&elem[4]), &elem[1]))
+        return 0;
+
+    /* The writer goes past each node it takes out, even without _DELSAFE */
+    count = 0;
+    OSSL_QUEUE_FOREACH (p, fizz, &a) {
+        ossl_qnode_del_rcu(&p->ossl_queue_fizz);
+        count++;
+    }
+    return TEST_size_t_eq(count, OSSL_NELEM(back))
+        && TEST_true(ossl_queue_empty(&a))
+        && check_rcu_walks(&a, NULL, 0);
+}
+
+#if defined(QUEUE_TEST_THREADS)
+/*
+ * The readers of internal/rcu/queue.h against a writer, in the uses that
+ * internal/rcu/queue.h tells apart:
+ *
+ * - The _FAST walks for readers that rely on nothing but what they read
+ *   through the nodes they find, in a queue that is only added to and in one
+ *   that nodes are taken out of, freed and added to again.
+ * - The walks that guarantee ordering for readers to which finding a node,
+ *   or no longer finding it, has to mean that something else the writer did
+ *   beforehand is in place.
+ *
+ * On a processor that orders every load, as x86 does, and wherever the
+ * compiler makes an acquire of every load, the two kinds of walk are the
+ * same code and the tests that need ordering pass with either. They catch a
+ * walk that orders less than it promises on weakly ordered processors, and
+ * under the thread sanitizer, which reports the race on what the reader
+ * reads beside the node.
+ */
+#define RCU_READERS 4
+
+typedef struct ritem_st {
+    int key;
+    /* key + 1 while the element may be found, 0 while it is retired */
+    int val;
+    OSSL_QUEUE_MEMBER(pub);
+} RITEM;
+
+DEFINE_QUEUE_OF(pub, RITEM);
+
+static CRYPTO_RWLOCK *rcu_count_lock;
+static int rcu_reader_errors;
+static int rcu_readers_ready;
+
+/* A reader is running: the writer waits for all of them to be */
+static void rcu_reader_ready(void)
+{
+    int dummy;
+
+    (void)CRYPTO_atomic_add(&rcu_readers_ready, 1, &dummy, rcu_count_lock);
+}
+
+static void rcu_reader_done(int errs)
+{
+    int dummy;
+
+    if (errs != 0)
+        (void)CRYPTO_atomic_add(&rcu_reader_errors, errs, &dummy,
+            rcu_count_lock);
+}
+
+/* Start the readers, and wait for them to run so that the writer meets them */
+static int rcu_start_readers(thread_t *readers, int *started,
+    void (*fn)(void))
+{
+    int ready = 0;
+
+    rcu_reader_errors = 0;
+    rcu_readers_ready = 0;
+    for (*started = 0; *started < RCU_READERS; (*started)++)
+        if (!TEST_true(run_thread(&readers[*started], fn)))
+            return 0;
+    while (ready < *started)
+        if (!TEST_true(CRYPTO_atomic_load_int(&rcu_readers_ready, &ready,
+                rcu_count_lock)))
+            return 0;
+    return 1;
+}
+
+static int rcu_join_readers(thread_t *readers, int started)
+{
+    int i, errs = -1, ret = 1;
+
+    for (i = 0; i < started; i++)
+        if (!TEST_true(wait_for_thread(readers[i])))
+            ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_reader_errors, &errs,
+            rcu_count_lock))
+        || !TEST_int_eq(errs, 0))
+        ret = 0;
+    return ret;
+}
+
+/*
+ * A queue that is only added to. The writer completes each element, writes
+ * |ins_side| for it, which is not part of the element, and then adds it at
+ * the head. The readers look at the first few elements, where the writer is
+ * at work, until they find the last one there:
+ *
+ * - The _FAST reader relies on what it reads through the elements only:
+ *   each is whole, the one after it is the one added before it, and the
+ *   head never goes back.
+ * - The other reader relies on |ins_side| as well: that it finds an
+ *   element has to mean that what the writer wrote before adding it is in
+ *   place, which only the walk that guarantees ordering promises.
+ */
+#define INS_ELEMS 200000
+#define INS_PEEK 4
+
+static OSSL_QUEUE ins_queue;
+static RITEM *ins_elems;
+static int *ins_side;
+
+static void rcu_ins_reader(int ordered)
+{
+    RITEM *p;
+    int errs = 0, last = -1, prev, steps;
+
+    rcu_reader_ready();
+    while (last < INS_ELEMS - 1 && errs == 0) {
+        prev = -1;
+        steps = 0;
+        if (ordered) {
+            OSSL_QUEUE_FOREACH_RCU (p, pub, &ins_queue) {
+                if (p->val != p->key + 1 || ins_side[p->key] != p->key + 1
+                    || (prev >= 0 && p->key != prev - 1))
+                    errs++;
+                if (steps == 0 && p->key < last)
+                    errs++;
+                if (steps == 0)
+                    last = p->key;
+                prev = p->key;
+                if (++steps == INS_PEEK)
+                    break;
+            }
+        } else {
+            OSSL_QUEUE_FOREACH_RCU_FAST (p, pub, &ins_queue) {
+                if (p->val != p->key + 1 || (prev >= 0 && p->key != prev - 1))
+                    errs++;
+                if (steps == 0 && p->key < last)
+                    errs++;
+                if (steps == 0)
+                    last = p->key;
+                prev = p->key;
+                if (++steps == INS_PEEK)
+                    break;
+            }
+        }
+    }
+    rcu_reader_done(errs);
+}
+
+static void rcu_ins_fast_reader_fn(void)
+{
+    rcu_ins_reader(0);
+}
+
+static void rcu_ins_order_reader_fn(void)
+{
+    rcu_ins_reader(1);
+}
+
+static int test_rcu_insert_threads(int ordered)
+{
+    thread_t readers[RCU_READERS];
+    RITEM *p;
+    int i, started = 0, ret = 0, ok;
+
+    ossl_queue_init(&ins_queue);
+    ins_elems = OPENSSL_calloc(INS_ELEMS, sizeof(*ins_elems));
+    ins_side = OPENSSL_calloc(INS_ELEMS, sizeof(*ins_side));
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(ins_elems) || !TEST_ptr(ins_side)
+        || !TEST_ptr(rcu_count_lock))
+        goto end;
+
+    ok = rcu_start_readers(readers, &started,
+        ordered ? rcu_ins_order_reader_fn : rcu_ins_fast_reader_fn);
+    /* All of them, even on failure: the readers wait for the last one */
+    for (i = 0; i < INS_ELEMS; i++) {
+        ins_elems[i].key = i;
+        ins_elems[i].val = i + 1;
+        /* Beside the element: only an ordered reader may rely on it */
+        ins_side[i] = i + 1;
+        ossl_queue_add_head_rcu(&ins_queue, &ins_elems[i].ossl_queue_pub);
+    }
+    if (!rcu_join_readers(readers, started) || !ok)
+        goto end;
+    /* The whole queue, newest first */
+    i = INS_ELEMS;
+    OSSL_QUEUE_FOREACH_RCU_FAST (p, pub, &ins_queue)
+        if (!TEST_int_eq(p->key, --i))
+            break;
+    ret = TEST_int_eq(i, 0) && TEST_ptr_null(p);
+end:
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    OPENSSL_free(ins_elems);
+    OPENSSL_free(ins_side);
+    return ret;
+}
+
+/*
+ * A queue that elements are taken out of and added to again, read with the
+ * _FAST walks: a reader uses the elements it finds, and to miss one means
+ * nothing more to it. The read side and the grace period are those of
+ * OSSL_RCU_LOCK_FAST, which code outside libcrypto has.
+ *
+ * The stable elements were added first and so end the queue, behind the
+ * ones that come and go. A reader inside the read side must reach every one
+ * of them whatever is taken out under it, must never find an element that
+ * is retired, and must not find any element twice. The writer takes one
+ * element out per round, retires it once the grace period has passed, and
+ * adds back the one it retired half a cycle before.
+ */
+#define DEL_STABLE 32
+#define DEL_CHURN 32
+#define DEL_ROUNDS 20000
+
+static OSSL_QUEUE del_queue;
+static RITEM del_elems[DEL_STABLE + DEL_CHURN];
+static OSSL_RCU_LOCK_FAST del_lock;
+static TSAN_QUALIFIER int del_stop;
+
+static void rcu_fast_del_reader_fn(void)
+{
+    RITEM *p;
+    unsigned int token;
+    int errs = 0, stable, steps;
+
+    rcu_reader_ready();
+    while (!tsan_load(&del_stop) && errs == 0) {
+        ossl_rcu_read_lock_fast(&del_lock, &token);
+        stable = steps = 0;
+        OSSL_QUEUE_FOREACH_RCU_FAST (p, pub, &del_queue) {
+            if (p->val != p->key + 1)
+                errs++;
+            if (p->key < DEL_STABLE)
+                stable++;
+            if (++steps > DEL_STABLE + DEL_CHURN) {
+                errs++;
+                break;
+            }
+        }
+        ossl_rcu_read_unlock_fast(&del_lock, token);
+        if (stable != DEL_STABLE)
+            errs++;
+    }
+    rcu_reader_done(errs);
+}
+
+static int test_rcu_fast_del_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    RITEM *e;
+    int i, r, started = 0, ret = 0;
+
+    if (!ossl_rcu_lock_init_fast(&del_lock))
+        return TEST_skip("no OSSL_RCU_LOCK_FAST in this build");
+    tsan_store(&del_stop, 0);
+    ossl_queue_init(&del_queue);
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(rcu_count_lock))
+        goto end;
+    for (i = 0; i < DEL_STABLE + DEL_CHURN; i++) {
+        del_elems[i].key = i;
+        del_elems[i].val = i + 1;
+        ossl_queue_pub_init_elem(&del_elems[i]);
+        ossl_queue_add_head_rcu(&del_queue, &del_elems[i].ossl_queue_pub);
+    }
+
+    if (!rcu_start_readers(readers, &started, rcu_fast_del_reader_fn))
+        goto join;
+    for (r = 0; r < DEL_ROUNDS; r++) {
+        e = &del_elems[DEL_STABLE + r % DEL_CHURN];
+        if (ossl_queue_pub_hashed(e)) {
+            ossl_qnode_del_rcu(&e->ossl_queue_pub);
+            ossl_synchronize_rcu_fast(&del_lock);
+            /* No reader can reach it now; one that did would see this */
+            e->val = 0;
+        }
+        e = &del_elems[DEL_STABLE + (r + DEL_CHURN / 2) % DEL_CHURN];
+        if (!ossl_queue_pub_hashed(e)) {
+            e->val = e->key + 1;
+            ossl_queue_add_head_rcu(&del_queue, &e->ossl_queue_pub);
+        }
+    }
+    ret = 1;
+join:
+    tsan_store(&del_stop, 1);
+    if (!rcu_join_readers(readers, started))
+        ret = 0;
+end:
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+
+/*
+ * A queue that elements are taken out of, read by readers to which no longer
+ * finding an element has to mean something: the writer marks an element
+ * retired in |ret_retired|, which is not part of the element, before it
+ * takes the element out, and a reader that does not find an element relies
+ * on the mark being there. That needs the walk that guarantees ordering:
+ * the pointer that took the reader past the element was stored after the
+ * mark was written.
+ *
+ * Each round starts with every element in the queue and ends with none. The
+ * readers walk until they find the queue empty, inside the read side as a
+ * reader of such a queue does; the elements are not freed or added again
+ * before the readers have gone, so the writer needs no grace period.
+ */
+#define RET_ELEMS 256
+#define RET_ROUNDS 64
+
+static OSSL_QUEUE ret_queue;
+static RITEM ret_elems[RET_ELEMS];
+static int ret_retired[RET_ELEMS];
+static OSSL_RCU_LOCK_FAST ret_lock;
+
+static void rcu_order_del_reader_fn(void)
+{
+    RITEM *p;
+    unsigned char found[RET_ELEMS];
+    unsigned int token;
+    int errs = 0, n = -1, i;
+
+    rcu_reader_ready();
+    while (n != 0 && errs == 0) {
+        memset(found, 0, sizeof(found));
+        n = 0;
+        ossl_rcu_read_lock_fast(&ret_lock, &token);
+        OSSL_QUEUE_FOREACH_RCU (p, pub, &ret_queue) {
+            if (n++ == RET_ELEMS || found[p->key]) {
+                errs++;
+                break;
+            }
+            found[p->key] = 1;
+        }
+        ossl_rcu_read_unlock_fast(&ret_lock, token);
+        /* What it no longer finds was marked retired first */
+        for (i = 0; i < RET_ELEMS; i++)
+            if (!found[i] && ret_retired[i] != 1)
+                errs++;
+    }
+    rcu_reader_done(errs);
+}
+
+static int test_rcu_order_del_threads(void)
+{
+    thread_t readers[RCU_READERS];
+    int order[RET_ELEMS];
+    int i, j, t, r, started = 0, ret = 0;
+
+    if (!ossl_rcu_lock_init_fast(&ret_lock))
+        return TEST_skip("no OSSL_RCU_LOCK_FAST in this build");
+    rcu_count_lock = CRYPTO_THREAD_lock_new();
+    if (!TEST_ptr(rcu_count_lock))
+        goto end;
+
+    for (r = 0; r < RET_ROUNDS; r++) {
+        /* No reader is running: the queue is set up by plain writes */
+        ossl_queue_init(&ret_queue);
+        for (i = 0; i < RET_ELEMS; i++) {
+            ret_elems[i].key = i;
+            ret_elems[i].val = i + 1;
+            ret_retired[i] = 0;
+            ossl_queue_pub_init_elem(&ret_elems[i]);
+            ossl_queue_add_head_rcu(&ret_queue, &ret_elems[i].ossl_queue_pub);
+            order[i] = i;
+        }
+        /* Take them out in no particular order */
+        for (i = RET_ELEMS - 1; i > 0; i--) {
+            j = (int)(test_random() % (uint32_t)(i + 1));
+            t = order[i];
+            order[i] = order[j];
+            order[j] = t;
+        }
+
+        if (!rcu_start_readers(readers, &started, rcu_order_del_reader_fn)) {
+            /* Let the readers that did start see the queue empty */
+            for (i = 0; i < RET_ELEMS; i++) {
+                ret_retired[order[i]] = 1;
+                ossl_qnode_del_rcu(&ret_elems[order[i]].ossl_queue_pub);
+            }
+            (void)rcu_join_readers(readers, started);
+            goto end;
+        }
+        for (i = 0; i < RET_ELEMS; i++) {
+            /* The mark, then the removal: the order the readers rely on */
+            ret_retired[order[i]] = 1;
+            ossl_qnode_del_rcu(&ret_elems[order[i]].ossl_queue_pub);
+        }
+        if (!rcu_join_readers(readers, started))
+            goto end;
+    }
+    ret = 1;
+end:
+    CRYPTO_THREAD_lock_free(rcu_count_lock);
+    return ret;
+}
+#endif /* defined(QUEUE_TEST_THREADS) */
+
 int setup_tests(void)
 {
     ADD_TEST(test_node_ops);
     ADD_TEST(test_typed_queue);
     ADD_TEST(test_tail);
+    ADD_TEST(test_rcu_walks);
+#if defined(QUEUE_TEST_THREADS)
+    ADD_ALL_TESTS(test_rcu_insert_threads, 2);
+    ADD_TEST(test_rcu_fast_del_threads);
+    ADD_TEST(test_rcu_order_del_threads);
+#endif /* defined(QUEUE_TEST_THREADS) */
     return 1;
 }
