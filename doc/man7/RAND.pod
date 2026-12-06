@@ -47,6 +47,11 @@ restored from a snapshot, a process restored from a checkpoint, or a function
 resumed from an image continues from the generator state in the image, and
 several copies restored from one image produce the same output until their
 next scheduled reseed.
+The exception is a Linux virtual machine with the VMClock device, where the
+process can open F</dev/vmclock0> (by default only root can): there the DRBGs
+of the default and FIPS providers reseed when the device shows that the
+machine has been restored or migrated, taking seed from the guest kernel,
+which may not have reseeded itself yet.
 An application that creates such a child, or that runs where such a restore
 can happen, should reseed in the child or after its own restore signal, for
 example by calling L<RAND_poll(3)>, which reseeds the primary DRBG; the public
