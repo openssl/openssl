@@ -369,9 +369,9 @@ id_pkix_OCSP_acceptableResponses		368
 id_pkix_OCSP_noCheck		369
 id_pkix_OCSP_archiveCutoff		370
 id_pkix_OCSP_serviceLocator		371
-id_pkix_OCSP_extendedStatus		372
-id_pkix_OCSP_valid		373
-id_pkix_OCSP_path		374
+id_pkix_OCSP_prefSigAlgs		372
+id_pkix_OCSP_extendedRevoke		373
+id_pkix_OCSP_stirTN		374
 id_pkix_OCSP_trustRoot		375
 algorithm		376
 rsaSignature		377
