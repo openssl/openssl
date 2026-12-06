@@ -1318,11 +1318,11 @@ sub check_env_vars {
 
     # look for source files
     my $git_ok = 0;
-    open my $glf_pipe, '-|', "git ls-files -- \"$config{sourcedir}\"";
+    open my $glf_pipe, '-|', 'git', '-C', $config{sourcedir}, 'ls-files';
     while (<$glf_pipe>) {
         $git_ok = 1;
         s/\R$//; # better chomp
-        push @env_files, $_ if /\.c$|\.in$/;
+        push @env_files, catfile($config{sourcedir}, $_) if /\.c$|\.in$/;
     }
     close $glf_pipe;
     # git call has failed, trying to find files manually
