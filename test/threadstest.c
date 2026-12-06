@@ -1064,6 +1064,66 @@ err:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_EC
+#define SHARED_EC_PKCS8_THREADS 4
+#define SHARED_EC_PKCS8_ITERATIONS 1000
+
+static EVP_PKEY *shared_ec_pkey = NULL;
+
+static void thread_shared_ec_pkcs8(void)
+{
+    BIO *bio;
+    int i;
+
+    for (i = 0; i < SHARED_EC_PKCS8_ITERATIONS; i++) {
+        if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+            || !TEST_true(i2d_PKCS8PrivateKey_bio(bio, shared_ec_pkey, NULL,
+                NULL, 0, NULL, NULL))) {
+            BIO_free(bio);
+            multi_set_success(0);
+            return;
+        }
+        BIO_free(bio);
+    }
+}
+
+/*
+ * Writing an EC key as PKCS#8 omits the curve from the inner ECPrivateKey.
+ * Doing so from several threads at once must not change the key, so that
+ * its ECPrivateKey encoding still includes the curve afterwards.
+ */
+static int test_multi_shared_ec_pkcs8(void)
+{
+    unsigned char *before = NULL, *after = NULL;
+    int beforelen, afterlen;
+    int testresult = 0;
+
+    multi_initialise();
+    if (!thread_setup_libctx(1, default_provider)
+        || !TEST_ptr(shared_ec_pkey = EVP_PKEY_Q_keygen(multi_libctx, NULL,
+                         "EC", "P-256"))
+        || !TEST_int_gt(beforelen = i2d_PrivateKey(shared_ec_pkey, &before), 0)
+        || !start_threads(SHARED_EC_PKCS8_THREADS, &thread_shared_ec_pkcs8))
+        goto err;
+
+    thread_shared_ec_pkcs8();
+
+    if (!teardown_threads()
+        || !TEST_true(multi_success)
+        || !TEST_int_gt(afterlen = i2d_PrivateKey(shared_ec_pkey, &after), 0)
+        || !TEST_mem_eq(before, beforelen, after, afterlen))
+        goto err;
+    testresult = 1;
+err:
+    OPENSSL_free(before);
+    OPENSSL_free(after);
+    EVP_PKEY_free(shared_ec_pkey);
+    shared_ec_pkey = NULL;
+    thead_teardown_libctx();
+    return testresult;
+}
+#endif
+
 #ifndef OPENSSL_NO_DEPRECATED_3_0
 static void thread_downgrade_shared_evp_pkey(void)
 {
@@ -1679,6 +1739,9 @@ int setup_tests(void)
     ADD_TEST(test_multi_downgrade_shared_pkey);
 #endif
     ADD_TEST(test_multi_shared_pkey_release);
+#ifndef OPENSSL_NO_EC
+    ADD_TEST(test_multi_shared_ec_pkcs8);
+#endif
     ADD_TEST(test_multi_load_unload_provider);
     ADD_TEST(test_obj_add);
 #if !defined(OPENSSL_NO_DGRAM) && !defined(OPENSSL_NO_SOCK)
