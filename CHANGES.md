@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed `openssl smime -verify -binary` to preserve detached binary
+   content during signature verification. Added `SMIME_read_PKCS7_ex2()`
+   to allow callers to specify S/MIME parsing flags while retaining
+   compatibility with the existing PKCS#7 reading functions.
+
+   *Jonathan Morse*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
