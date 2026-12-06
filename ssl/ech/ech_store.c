@@ -464,7 +464,9 @@ static int ech_decode_one_entry(OSSL_ECHSTORE_ENTRY **rent, PACKET *pkt,
         }
         if (test_publen == ee->pub_len
             && !memcmp(test_pub, ee->pub, ee->pub_len)) {
-            EVP_PKEY_up_ref(priv); /* associate the private key */
+            /* associate the private key */
+            if (!EVP_PKEY_up_ref(priv))
+                goto err;
             ee->keyshare = priv;
             ee->for_retry = for_retry;
         }
