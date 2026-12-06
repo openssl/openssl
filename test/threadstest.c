@@ -28,6 +28,8 @@
 #include <openssl/pem.h>
 #include <openssl/evp.h>
 #include <openssl/decoder.h>
+#include <openssl/ec.h>
+#include <openssl/x509.h>
 #include "internal/tsan_assist.h"
 #include "internal/nelem.h"
 #include "internal/time.h"
@@ -1473,6 +1475,84 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_EC
+static EVP_PKEY *shared_ec_pkey;
+
+static void test_ec_pkcs8_worker(void)
+{
+    int i;
+
+    for (i = 0; i < 2000; i++) {
+        BIO *bio = BIO_new(BIO_s_mem());
+
+        if (!TEST_ptr(bio)
+            || !TEST_true(i2d_PKCS8PrivateKey_bio(bio, shared_ec_pkey, NULL,
+                NULL, 0, NULL, NULL)))
+            multi_set_success(0);
+        BIO_free(bio);
+    }
+}
+
+/*
+ * Test that writing one EC key as PKCS#8 from several threads leaves the key
+ * alone. The parameters are omitted from the PKCS#8 form, and this used to be
+ * done by setting EC_PKEY_NO_PARAMETERS on the key itself for the duration of
+ * the call. Threads overlapping then saved each other's temporary value as
+ * the "old" flags, so the key kept the flag and its EC PRIVATE KEY form lost
+ * the curve.
+ */
+static int test_ec_pkcs8_write(EVP_PKEY *pkey)
+{
+    unsigned char *before = NULL, *after = NULL;
+    int before_len, after_len, ret = 0;
+
+    shared_ec_pkey = pkey;
+    if (!TEST_int_gt(before_len = i2d_PrivateKey(pkey, &before), 0)
+        || !TEST_true(thread_run_test(NULL, MAXIMUM_THREADS,
+            &test_ec_pkcs8_worker, 0, NULL))
+        || !TEST_int_gt(after_len = i2d_PrivateKey(pkey, &after), 0)
+        || !TEST_mem_eq(before, before_len, after, after_len))
+        goto err;
+    ret = 1;
+err:
+    OPENSSL_free(before);
+    OPENSSL_free(after);
+    shared_ec_pkey = NULL;
+    return ret;
+}
+
+static int test_ec_pkcs8_write_provided(void)
+{
+    EVP_PKEY *pkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+    int ret = TEST_ptr(pkey) && test_ec_pkcs8_write(pkey);
+
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
+#ifndef OPENSSL_NO_DEPRECATED_3_0
+/* The same for a legacy key, which is encoded by eckey_priv_encode() */
+static int test_ec_pkcs8_write_legacy(void)
+{
+    EVP_PKEY *pkey = NULL;
+    EC_KEY *eckey = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(eckey = EC_KEY_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_true(EC_KEY_generate_key(eckey))
+        || !TEST_ptr(pkey = EVP_PKEY_new())
+        || !TEST_true(EVP_PKEY_assign_EC_KEY(pkey, eckey)))
+        goto err;
+    eckey = NULL;
+    ret = test_ec_pkcs8_write(pkey);
+err:
+    EC_KEY_free(eckey);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+#endif
+#endif
+
 /* Test using OBJ_create in multiple threads */
 static void test_obj_create_worker(void)
 {
@@ -1687,6 +1767,12 @@ int setup_tests(void)
     ADD_TEST(test_pem_read);
     ADD_TEST(test_x509_store);
     ADD_TEST(test_x509_self_signed);
+#ifndef OPENSSL_NO_EC
+    ADD_TEST(test_ec_pkcs8_write_provided);
+#ifndef OPENSSL_NO_DEPRECATED_3_0
+    ADD_TEST(test_ec_pkcs8_write_legacy);
+#endif
+#endif
     ADD_TEST(test_obj_stress);
     return 1;
 }

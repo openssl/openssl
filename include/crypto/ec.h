@@ -139,6 +139,8 @@ int ossl_ec_key_otherparams_fromdata(EC_KEY *ec, const OSSL_PARAM params[]);
 int ossl_ec_key_otherparams_fromdata_parsed(EC_KEY *ec,
     const EC_PARAMS *params);
 int ossl_ec_key_is_foreign(const EC_KEY *ec);
+int ossl_i2d_ECPrivateKey_flags(const EC_KEY *a, unsigned int enc_flag,
+    unsigned char **out);
 EC_KEY *ossl_ec_key_dup(const EC_KEY *key, int selection);
 int ossl_x509_algor_is_sm2(const X509_ALGOR *palg);
 EC_KEY *ossl_ec_key_param_from_x509_algor(const X509_ALGOR *palg,

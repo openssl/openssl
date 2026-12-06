@@ -1025,13 +1025,28 @@ err:
 
 int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
 {
+    if (a == NULL) {
+        ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    return ossl_i2d_ECPrivateKey_flags(a, a->enc_flag, out);
+}
+
+/*
+ * Like i2d_ECPrivateKey(), but encodes as if |a->enc_flag| were |enc_flag|.
+ * This lets callers omit the parameters (EC_PKEY_NO_PARAMETERS) without
+ * changing |a|, which may be in use by other threads.
+ */
+int ossl_i2d_ECPrivateKey_flags(const EC_KEY *a, unsigned int enc_flag,
+    unsigned char **out)
+{
     int ret = 0, ok = 0;
     unsigned char *priv = NULL, *pub = NULL;
     size_t privlen = 0, publen = 0;
 
     EC_PRIVATEKEY *priv_key = NULL;
 
-    if (a == NULL || a->group == NULL || (!(a->enc_flag & EC_PKEY_NO_PUBKEY) && a->pub_key == NULL)) {
+    if (a == NULL || a->group == NULL || (!(enc_flag & EC_PKEY_NO_PUBKEY) && a->pub_key == NULL)) {
         ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
         goto err;
     }
@@ -1053,7 +1068,7 @@ int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
     ASN1_STRING_set0(priv_key->privateKey, priv, (int)privlen);
     priv = NULL;
 
-    if (!(a->enc_flag & EC_PKEY_NO_PARAMETERS)) {
+    if (!(enc_flag & EC_PKEY_NO_PARAMETERS)) {
         if ((priv_key->parameters = EC_GROUP_get_ecpkparameters(a->group,
                  priv_key->parameters))
             == NULL) {
@@ -1062,7 +1077,7 @@ int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
         }
     }
 
-    if (!(a->enc_flag & EC_PKEY_NO_PUBKEY)) {
+    if (!(enc_flag & EC_PKEY_NO_PUBKEY)) {
         priv_key->publicKey = ASN1_BIT_STRING_new();
         if (priv_key->publicKey == NULL) {
             ERR_raise(ERR_LIB_EC, ERR_R_ASN1_LIB);

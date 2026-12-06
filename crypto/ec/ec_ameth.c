@@ -162,13 +162,12 @@ static int eckey_priv_decode_ex(EVP_PKEY *pkey, const PKCS8_PRIV_KEY_INFO *p8,
 
 static int eckey_priv_encode(PKCS8_PRIV_KEY_INFO *p8, const EVP_PKEY *pkey)
 {
-    EC_KEY ec_key = *(pkey->pkey.ec);
+    const EC_KEY *ec_key = pkey->pkey.ec;
     unsigned char *ep = NULL;
     int eplen, ptype;
     void *pval;
-    unsigned int old_flags;
 
-    if (!eckey_param2type(&ptype, &pval, &ec_key)) {
+    if (!eckey_param2type(&ptype, &pval, ec_key)) {
         ERR_raise(ERR_LIB_EC, EC_R_DECODE_ERROR);
         return 0;
     }
@@ -179,10 +178,8 @@ static int eckey_priv_encode(PKCS8_PRIV_KEY_INFO *p8, const EVP_PKEY *pkey)
      * do not include the parameters in the SEC1 private key see PKCS#11
      * 12.11
      */
-    old_flags = EC_KEY_get_enc_flags(&ec_key);
-    EC_KEY_set_enc_flags(&ec_key, old_flags | EC_PKEY_NO_PARAMETERS);
-
-    eplen = i2d_ECPrivateKey(&ec_key, &ep);
+    eplen = ossl_i2d_ECPrivateKey_flags(ec_key,
+        EC_KEY_get_enc_flags(ec_key) | EC_PKEY_NO_PARAMETERS, &ep);
     if (eplen <= 0) {
         ERR_raise(ERR_LIB_EC, ERR_R_EC_LIB);
         goto err;
