@@ -106,16 +106,9 @@
  * parameter is simply ignored.
  */
 
-/*
- * Internal types used with the ATOMIC_ macros, to make it possible to compose
- * fallback function names.
- */
-typedef void *pvoid;
-
 #if defined(OSSL_USE_GCC_ATOMICS)
 #define ATOMIC_LOAD_N(t, p, o) __atomic_load_n(p, o)
 #define ATOMIC_STORE_N(t, p, v, o) __atomic_store_n(p, v, o)
-#define ATOMIC_STORE(t, p, v, o) __atomic_store(p, v, o)
 #define ATOMIC_ADD_FETCH(p, v, o) __atomic_add_fetch(p, v, o)
 #define ATOMIC_SUB_FETCH(p, v, o) __atomic_sub_fetch(p, v, o)
 #else
@@ -133,7 +126,6 @@ static pthread_mutex_t atomic_sim_lock = PTHREAD_MUTEX_INITIALIZER;
     }
 IMPL_fallback_atomic_load_n(uint32_t)
     IMPL_fallback_atomic_load_n(uint64_t)
-        IMPL_fallback_atomic_load_n(pvoid)
 
 #define ATOMIC_LOAD_N(t, p, o) fallback_atomic_load_n_##t(p)
 
@@ -148,20 +140,9 @@ IMPL_fallback_atomic_load_n(uint32_t)
         pthread_mutex_unlock(&atomic_sim_lock);                 \
         return ret;                                             \
     }
-            IMPL_fallback_atomic_store_n(uint32_t)
+        IMPL_fallback_atomic_store_n(uint32_t)
 
 #define ATOMIC_STORE_N(t, p, v, o) fallback_atomic_store_n_##t(p, v)
-
-#define IMPL_fallback_atomic_store(t)                             \
-    static ossl_inline void fallback_atomic_store_##t(t *p, t *v) \
-    {                                                             \
-        pthread_mutex_lock(&atomic_sim_lock);                     \
-        *p = *v;                                                  \
-        pthread_mutex_unlock(&atomic_sim_lock);                   \
-    }
-                IMPL_fallback_atomic_store(pvoid)
-
-#define ATOMIC_STORE(t, p, v, o) fallback_atomic_store_##t(p, v)
 
     /*
      * The fallbacks that follow don't need any per type implementation, as
@@ -545,16 +526,6 @@ void ossl_rcu_call(CRYPTO_RCU_LOCK *lock, CRYPTO_RCU_CB_ITEM *item,
     item->data = data;
     item->next = lock->cb_items;
     lock->cb_items = item;
-}
-
-void *ossl_rcu_uptr_deref(void **p)
-{
-    return ATOMIC_LOAD_N(pvoid, p, __ATOMIC_ACQUIRE);
-}
-
-void ossl_rcu_assign_uptr(void **p, void **v)
-{
-    ATOMIC_STORE(pvoid, p, v, __ATOMIC_RELEASE);
 }
 
 CRYPTO_RCU_LOCK *ossl_rcu_lock_new(int num_writers, OSSL_LIB_CTX *ctx)

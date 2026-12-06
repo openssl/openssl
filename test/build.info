@@ -1164,7 +1164,7 @@ IF[{- !$disabled{tests} -}]
 
     SOURCE[queue_test]=queue_test.c
     INCLUDE[queue_test]=../include ../apps/include
-    DEPEND[queue_test]=../libcrypto libtestutil.a
+    DEPEND[queue_test]=../libcrypto.a libtestutil.a
 
     SOURCE[htable_test]=htable_test.c
     INCLUDE[htable_test]=.. ../include ../apps/include

@@ -11,6 +11,7 @@
 #define OSSL_INTERNAL_COMMON_H
 #pragma once
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "crypto/ctype.h"
@@ -25,6 +26,32 @@
 #else
 #define ossl_likely(x) (x)
 #define ossl_unlikely(x) (x)
+#endif
+
+/**
+ * @def OSSL_CPU_PREFETCH
+ * @brief Ask the CPU to start loading the cache line at |p|, to be read.
+ *
+ * For code that knows an address some time before it reads what is there:
+ * the next element of a queue while it works on this one, the buckets of a
+ * batch of hashes before it searches the first of them. The misses then
+ * overlap with that work, or with each other, instead of being waited for
+ * one after the other. It pays only where the line is not in the cache and
+ * enough is done between the hint and the read; a hint for the very next
+ * read buys nothing.
+ *
+ * It is a hint: nothing the program can observe changes, and where the
+ * compiler has no prefetch it does nothing.
+ *
+ * |p| is evaluated once and not dereferenced. It may be NULL, or an address
+ * that is not mapped: neither faults.
+ *
+ * @param p the address to prefetch, a pointer to an object of any type
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define OSSL_CPU_PREFETCH(p) __builtin_prefetch(p)
+#else
+#define OSSL_CPU_PREFETCH(p) ((void)(p))
 #endif
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -111,6 +138,38 @@ __owur static ossl_inline int ossl_assert_int(int expr, const char *exprstr,
 /* size of string representations */
 #define DECIMAL_SIZE(type) ((sizeof(type) * 8 + 2) / 3 + 1)
 #define HEX_SIZE(type) (sizeof(type) * 2)
+
+/**
+ * @def OSSL_CONTAINER_OF
+ * @brief The structure that a member belongs to, from the address of the
+ * member.
+ *
+ * |ptr| must be the address of the |member| of a |type|: nothing checks
+ * that, and the type of |ptr| is not looked at. It is evaluated once, and
+ * must not be NULL.
+ *
+ * @param ptr the address of the member
+ * @param type the type of the structure
+ * @param member the name of the member in |type|
+ * @returns the address of the structure, as a |type| *
+ */
+#define OSSL_CONTAINER_OF(ptr, type, member) \
+    ((type *)((char *)(ptr) - offsetof(type, member)))
+
+/**
+ * @def OSSL_CONTAINER_OF_SAFE
+ * @brief OSSL_CONTAINER_OF for a |ptr| that can be NULL.
+ *
+ * |ptr| is evaluated twice, so it must have no side effects.
+ *
+ * @param ptr the address of the member, or NULL
+ * @param type the type of the structure
+ * @param member the name of the member in |type|
+ * @returns the address of the structure, as a |type| *, or NULL if |ptr|
+ *          is NULL
+ */
+#define OSSL_CONTAINER_OF_SAFE(ptr, type, member) \
+    ((ptr) == NULL ? NULL : OSSL_CONTAINER_OF(ptr, type, member))
 
 #define c2l(c, l) (l = ((unsigned long)(*((c)++))), \
     l |= (((unsigned long)(*((c)++))) << 8),        \
