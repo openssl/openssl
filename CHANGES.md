@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added `CMS_get0_content_enc_alg()` to retrieve the content-encryption
+   algorithm identifier of CMS EnvelopedData, AuthEnvelopedData and
+   EncryptedData structures without decrypting the content.
+
+   *Andrey Kharitonkin*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
