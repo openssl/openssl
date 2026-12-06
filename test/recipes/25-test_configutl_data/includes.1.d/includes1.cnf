@@ -1,2 +1,4 @@
+.include ./included-file.noncnf
+
 [includes1]
 cnf-file = present

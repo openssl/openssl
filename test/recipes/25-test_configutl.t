@@ -10,9 +10,8 @@
 use strict;
 use warnings;
 
-use File::Spec;
 use OpenSSL::Test::Utils;
-use OpenSSL::Test qw/:DEFAULT srctop_file/;
+use OpenSSL::Test qw/:DEFAULT data_dir result_file srctop_file/;
 
 setup("test_configutl");
 
@@ -21,29 +20,19 @@ leading-and-trailing-whitespace.cnf
 order.cnf
 variables.cnf);
 
-#includes.cnf is temporary excluded as it depends on #27300
+push @tests, "includes.cnf" unless disabled("posix-io");
 
 plan tests => 2 * (scalar(@tests)) + 1;
 
 require_ok(srctop_file('test', 'recipes', 'tconversion.pl'));
 
-foreach my $file (@tests) {
-    my $path = ($file eq "includes.cnf") ? srctop_file("test", $file) :
-               srctop_file("test", "recipes", "25-test_configutl_data", $file);
-    ok(run(app(["openssl", "configutl",
-       "-config", $path,
-       "-noheader", "-out", "$file.got"])));
-
-    if ($file eq "includes.cnf") {
-        my $cmp1 = cmp_text("$file.got", srctop_file("test", "recipes", "25-test_configutl_data", "$file-exp1.out"));
-        my $cmp2 = cmp_text("$file.got", srctop_file("test", "recipes", "25-test_configutl_data", "$file-exp2.out"));
-
-        is((($cmp1 == 0) || ($cmp2 == 0)), 1, "$file got/expected 1/2");
-    } else {
-        is(cmp_text("$file.got",
-           srctop_file("test", "recipes", "25-test_configutl_data", "$file-exp.out")),
-           0, "$file got/expected");
+delete $ENV{OPENSSL_CONF_INCLUDE};
+indir data_dir() => sub {
+    foreach my $file (@tests) {
+        my $out = result_file("$file.got");
+        ok(run(app(["openssl", "configutl", "-config", $file,
+                    "-noheader", "-out", $out])));
+        is(cmp_text($out, "$file-exp.out"), 0, "$file got/expected");
+        unlink $out;
     }
-
-    unlink "$file.got";
-}
+};
