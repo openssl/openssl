@@ -447,6 +447,12 @@ int X509_VERIFY_PARAM_inherit(X509_VERIFY_PARAM *dest,
 
     if (src == NULL)
         return 1;
+    /*
+     * Inheriting from itself is a no-op: the code below releases dest's
+     * storage before reading src, which would corrupt the object.
+     */
+    if (dest == src)
+        return 1;
     inh_flags = dest->inh_flags | src->inh_flags;
 
     if ((inh_flags & X509_VP_FLAG_ONCE) != 0)
