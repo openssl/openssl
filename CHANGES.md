@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added `SMIME_read_PKCS7_ex2()`, which takes a flags argument passed to
+   the MIME parser. `openssl smime -verify` now honours `-binary`, so a
+   message whose content was signed with `-binary` can be verified.
+
+   *Pranshu Raghav*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

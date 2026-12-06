@@ -11,11 +11,12 @@ use strict;
 use warnings;
 
 use File::Spec;
+use File::Compare qw/compare/;
 use OpenSSL::Test qw/:DEFAULT srctop_file data_file/;
 
 setup("test_pkcs7");
 
-plan tests => 10;
+plan tests => 11;
 
 require_ok(srctop_file('test','recipes','tconversion.pl'));
 
@@ -56,3 +57,32 @@ ok(grep(/Certificate Revocation List \(CRL\):/, @crlout) == 1,
    "print_certs shows the CRL contents");
 ok(grep(/-----BEGIN X509 CRL-----/, @crlout) == 1,
    "print_certs outputs the CRL in PEM form");
+
+# S/MIME sign/verify with -binary must round-trip content that would be
+# altered by MIME canonicalisation (bare LF line endings, NUL bytes).
+# Before the fix, apps/smime.c ignored -binary on verify, so the detached
+# content was canonicalised and the digest check failed (GH #29492).
+subtest 'S/MIME -binary is respected on verify' => sub {
+    plan tests => 3;
+
+    my $signer = srctop_file("test", "smime-certs", "smrsa1.pem");
+    my $root = srctop_file("test", "smime-certs", "smroot.pem");
+    my $content = "binary-content.bin";
+    my $signed = "binary-signed.eml";
+    my $recovered = "binary-recovered.bin";
+
+    open(my $fh, '>:raw', $content) or die "cannot write $content: $!";
+    print $fh "line1\nline2\n\x00\x01binary\n";
+    close($fh);
+
+    ok(run(app(["openssl", "smime", "-sign", "-binary",
+                "-in", $content, "-signer", $signer, "-out", $signed])),
+       "sign binary content with -binary");
+
+    ok(run(app(["openssl", "smime", "-verify", "-binary",
+                "-in", $signed, "-CAfile", $root, "-out", $recovered])),
+       "verify with -binary succeeds");
+
+    is(compare($content, $recovered), 0,
+       "recovered content matches the original bytes");
+};

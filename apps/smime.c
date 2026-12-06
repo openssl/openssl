@@ -564,7 +564,7 @@ int smime_main(int argc, char **argv)
             goto end;
         }
         if (informat == FORMAT_SMIME) {
-            p7_in = SMIME_read_PKCS7_ex(in, &indata, &p7);
+            p7_in = SMIME_read_PKCS7_ex2(in, flags, &indata, &p7);
         } else if (informat == FORMAT_PEM) {
             p7_in = PEM_read_bio_PKCS7(in, &p7, NULL, NULL);
         } else if (informat == FORMAT_ASN1) {

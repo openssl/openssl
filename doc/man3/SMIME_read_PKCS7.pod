@@ -2,12 +2,13 @@
 
 =head1 NAME
 
-SMIME_read_PKCS7_ex, SMIME_read_PKCS7 - parse S/MIME message
+SMIME_read_PKCS7_ex2, SMIME_read_PKCS7_ex, SMIME_read_PKCS7 - parse S/MIME message
 
 =head1 SYNOPSIS
 
  #include <openssl/pkcs7.h>
 
+ PKCS7 *SMIME_read_PKCS7_ex2(BIO *bio, int flags, BIO **bcont, PKCS7 **p7);
  PKCS7 *SMIME_read_PKCS7_ex(BIO *bio, BIO **bcont, PKCS7 **p7);
  PKCS7 *SMIME_read_PKCS7(BIO *in, BIO **bcont);
 
@@ -28,6 +29,13 @@ SMIME_read_PKCS7_ex() is similar to SMIME_read_PKCS7() but can optionally supply
 a previously created I<p7> PKCS#7 object. If I<p7> is NULL then it is identical
 to SMIME_read_PKCS7().
 To create a I<p7> object use L<PKCS7_new_ex(3)>.
+
+SMIME_read_PKCS7_ex2() is identical to SMIME_read_PKCS7_ex() but also takes a
+I<flags> argument that is passed to the underlying MIME parser. In particular,
+setting B<PKCS7_BINARY> (equivalently B<SMIME_BINARY>) suppresses MIME
+canonicalisation of the content, which is required to verify a message whose
+content was signed with B<PKCS7_BINARY>. SMIME_read_PKCS7_ex() and
+SMIME_read_PKCS7() behave as if I<flags> were 0.
 
 =head1 NOTES
 
@@ -75,6 +83,8 @@ L<PKCS7_decrypt(3)>
 =head1 HISTORY
 
 The function SMIME_read_PKCS7_ex() was added in OpenSSL 3.0.
+
+The function SMIME_read_PKCS7_ex2() was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
