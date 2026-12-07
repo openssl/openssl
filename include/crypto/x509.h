@@ -347,6 +347,8 @@ struct x509_object_st {
 
 int ossl_a2i_ipadd(unsigned char *ipout, const char *ipasc);
 int ossl_x509_set1_time(int *modified, ASN1_TIME **ptm, const ASN1_TIME *tm);
+/* name printing flags as used by ossl_x509_print_ex_brief(): no spaces around '=' */
+#define XN_FLAG_ONELINE_BRIEF (XN_FLAG_ONELINE & ~XN_FLAG_SPC_EQ)
 int ossl_x509_print_ex_brief(BIO *bio, const X509 *cert, unsigned long neg_cflags);
 int ossl_x509v3_cache_extensions(const X509 *x);
 
@@ -572,6 +574,22 @@ int ossl_x509_print_validity(BIO *bp, int indent, const ASN1_TIME *notBefore, co
  *          in the output, followed by any errors), 0 on error
  */
 int ossl_x509_print_pubkey(BIO *bp, int indent, const X509_PUBKEY *xpkey);
+/**
+ * @brief Print a distinguished name on one line, without spaces around '=',
+ * as done by ossl_x509_print_ex_brief().
+ * @param[in] bp the BIO to print to
+ * @param[in] name the name to print
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_name_brief(BIO *bp, const X509_NAME *name);
+/**
+ * @brief Print a general name on one line, where a directory name is
+ * printed using ossl_x509_print_name_brief() without "DirName:" prefix.
+ * @param[in] bp the BIO to print to
+ * @param[in] gen the general name to print
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_general_name_brief(BIO *bp, const GENERAL_NAME *gen);
 int ossl_bio_print_hex(BIO *out, unsigned char *buf, int len);
 int ossl_x509_compare_asn1_time(const X509_VERIFY_PARAM *vpm,
     const ASN1_TIME *time, int *comparison);

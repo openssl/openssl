@@ -936,8 +936,7 @@ static int print_name(BIO *bio, const char *title, const X509_NAME *name, int in
     if (name == NULL)
         return 1;
     return BIO_printf(bio, "%*s%s: ", indent, "", title) > 0
-        /* like in ossl_x509_print_ex_brief(): no spaces around '=' */
-        && X509_NAME_print_ex(bio, name, 0, XN_FLAG_ONELINE & ~XN_FLAG_SPC_EQ) >= 0
+        && ossl_x509_print_name_brief(bio, name)
         && BIO_puts(bio, "\n") > 0;
 }
 
@@ -948,6 +947,18 @@ static int print_serial(BIO *bio, const char *title, const ASN1_INTEGER *sn, int
     return BIO_printf(bio, "%*s%s:", indent, "", title) > 0
         && ossl_serial_number_print(bio, sn, indent + 4) == 0
         && BIO_puts(bio, "\n") > 0;
+}
+
+int ossl_crmf_certid_print(BIO *bio, const OSSL_CRMF_CERTID *cid, int indent)
+{
+    if (bio == NULL || cid == NULL) {
+        ERR_raise(ERR_LIB_CRMF, CRMF_R_NULL_ARGUMENT);
+        return 0;
+    }
+    return BIO_printf(bio, "%*sIssuer: ", indent, "") > 0
+        && ossl_x509_print_general_name_brief(bio, cid->issuer)
+        && BIO_puts(bio, "\n") > 0
+        && print_serial(bio, "Serial Number", cid->serialNumber, indent);
 }
 
 static int print_attributes(BIO *bio, const char *title,
@@ -967,20 +978,9 @@ static int print_attributes(BIO *bio, const char *title,
             || BIO_puts(bio, "\n") <= 0)
             return 0;
         if (OBJ_obj2nid(atav->type) == NID_id_regCtrl_oldCertID
-            && atav->value.oldCertID != NULL) {
-            const OSSL_CRMF_CERTID *cid = atav->value.oldCertID;
-
-            if (cid->issuer->type == GEN_DIRNAME) {
-                if (!print_name(bio, "Issuer", cid->issuer->d.directoryName, indent + 8))
-                    return 0;
-            } else if (BIO_printf(bio, "%*sIssuer: ", indent + 8, "") <= 0
-                || GENERAL_NAME_print(bio, cid->issuer) <= 0
-                || BIO_puts(bio, "\n") <= 0) {
-                return 0;
-            }
-            if (!print_serial(bio, "Serial Number", cid->serialNumber, indent + 8))
-                return 0;
-        }
+            && atav->value.oldCertID != NULL
+            && !ossl_crmf_certid_print(bio, atav->value.oldCertID, indent + 8))
+            return 0;
     }
     return 1;
 }
@@ -1020,52 +1020,58 @@ static int print_popo_signature(BIO *bio, const OSSL_CRMF_POPOSIGNINGKEY *ps, in
     return 1;
 }
 
-/*
- * Print the given CRMF message in human-readable form,
- * in a style similar to X509_REQ_print_ex(), for logging and debugging.
- * Returns 1 on success, 0 on error.
- */
-int ossl_crmf_msg_print(BIO *bio, const OSSL_CRMF_MSG *crm)
+int ossl_crmf_certtemplate_print(BIO *bio, const OSSL_CRMF_CERTTEMPLATE *tmpl, int indent)
 {
-    const OSSL_CRMF_CERTTEMPLATE *tmpl;
     const OSSL_CRMF_OPTIONALVALIDITY *validity;
     const STACK_OF(X509_EXTENSION) *exts;
+    int ind = indent + 4;
 
-    if (bio == NULL || crm == NULL || crm->certReq == NULL
-        || (tmpl = crm->certReq->certTemplate) == NULL) {
+    if (bio == NULL || tmpl == NULL) {
         ERR_raise(ERR_LIB_CRMF, CRMF_R_NULL_ARGUMENT);
         return 0;
     }
     validity = tmpl->validity;
     exts = tmpl->extensions;
 
-    if (BIO_puts(bio, "Certificate Request Message: (in CRMF)\n") <= 0
-        || BIO_printf(bio, "%4scertReqId: %d\n", "", OSSL_CRMF_MSG_get_certReqId(crm)) <= 0
-        || BIO_printf(bio, "%4sCertificate Template:\n", "") <= 0)
+    if (BIO_printf(bio, "%*sCertificate Template:\n", indent, "") <= 0)
         return 0;
     if (tmpl->version != NULL
-        && BIO_printf(bio, "%8sVersion: %ld\n", "", ASN1_INTEGER_get(tmpl->version) + 1) <= 0)
+        && BIO_printf(bio, "%*sVersion: %ld\n", ind, "", ASN1_INTEGER_get(tmpl->version) + 1) <= 0)
         return 0;
-    if (!print_serial(bio, "Serial Number", tmpl->serialNumber, 8)
-        || !print_name(bio, "Issuer", tmpl->issuer, 8))
+    if (!print_serial(bio, "Serial Number", tmpl->serialNumber, ind)
+        || !print_name(bio, "Issuer", tmpl->issuer, ind))
         return 0;
     if (validity != NULL
-        && !ossl_x509_print_validity(bio, 8, validity->notBefore, validity->notAfter))
+        && !ossl_x509_print_validity(bio, ind, validity->notBefore, validity->notAfter))
         return 0;
-    if (!print_name(bio, "Subject", tmpl->subject, 8)
-        || (tmpl->publicKey != NULL && !ossl_x509_print_pubkey(bio, 8, tmpl->publicKey)))
+    if (!print_name(bio, "Subject", tmpl->subject, ind)
+        || (tmpl->publicKey != NULL && !ossl_x509_print_pubkey(bio, ind, tmpl->publicKey)))
         return 0;
-    if (sk_X509_EXTENSION_num(exts) > 0
-        && !X509V3_extensions_print(bio, "X509v3 extensions", exts, 0, 8))
+    return sk_X509_EXTENSION_num(exts) <= 0
+        || X509V3_extensions_print(bio, "X509v3 extensions", exts, 0, ind);
+}
+
+int ossl_crmf_msg_print(BIO *bio, const OSSL_CRMF_MSG *crm, int indent)
+{
+    int ind = indent + 4;
+
+    if (bio == NULL || crm == NULL || crm->certReq == NULL) {
+        ERR_raise(ERR_LIB_CRMF, CRMF_R_NULL_ARGUMENT);
         return 0;
-    if (!print_attributes(bio, "Controls", crm->certReq->controls, 4)
-        || !print_attributes(bio, "Registration Info", crm->regInfo, 4))
+    }
+
+    if (BIO_printf(bio, "%*sCertificate Request Message: (in CRMF)\n", indent, "") <= 0
+        || BIO_printf(bio, "%*scertReqId: %d\n", ind, "", OSSL_CRMF_MSG_get_certReqId(crm)) <= 0
+        || !ossl_crmf_certtemplate_print(bio, crm->certReq->certTemplate, ind))
         return 0;
-    if (BIO_printf(bio, "%4sProof of Possession: %s\n", "",
+    if (!print_attributes(bio, "Controls", crm->certReq->controls, ind)
+        || !print_attributes(bio, "Registration Info", crm->regInfo, ind))
+        return 0;
+    if (BIO_printf(bio, "%*sProof of Possession: %s\n", ind, "",
             crm->popo == NULL ? "(none)" : popo_type_to_string(crm->popo->type))
         <= 0)
         return 0;
     if (crm->popo != NULL && crm->popo->type == OSSL_CRMF_POPO_SIGNATURE)
-        return print_popo_signature(bio, crm->popo->value.signature, 8);
+        return print_popo_signature(bio, crm->popo->value.signature, ind + 4);
     return 1;
 }

@@ -121,6 +121,7 @@ TLS connection options:
 
 Client-side debugging options:
 
+[B<-text>]
 [B<-batch>]
 [B<-repeat> I<number>]
 [B<-reqin> I<filenames>]
@@ -211,9 +212,9 @@ Level of verbosity for logging, error output, etc.
 0 = EMERG, 1 = ALERT, 2 = CRIT, 3 = ERR, 4 = WARN, 5 = NOTE,
 6 = INFO, 7 = DEBUG, 8 = TRACE.
 Defaults to 6 = INFO.
-At level 8 (TRACE), the contents of the certificate request (CRMF message
-or PKCS#10 CSR) to be sent in B<ir>, B<cr>, B<kur>, or B<p10cr> messages
-are printed, which can be helpful for debugging.
+At level 8 (TRACE), the contents of all CMP request messages sent
+and response messages received by the client are printed in human-readable form,
+which can be helpful for debugging. See also the B<-text> option.
 
 =back
 
@@ -1064,6 +1065,12 @@ If not given it defaults to the host part of the B<-server> option URL argument.
 
 =over 4
 
+=item B<-text>
+
+Print the contents of all CMP request messages sent and response messages
+received by the client in human-readable form, as done at B<-verbosity> level 8
+(TRACE), in addition to the output according to the selected level of verbosity.
+
 =item B<-batch>
 
 Do not interactively prompt for input, for instance when a password is needed.
@@ -1557,8 +1564,8 @@ The B<-engine> option was removed in OpenSSL 4.0.
 
 The B<-nonmatched_error_nonces> option was added in OpenSSL 4.1.
 
-Printing the contents of outgoing certificate requests
-at B<-verbosity> level 8 (TRACE) was added in OpenSSL 4.2.
+Printing the contents of CMP request and response messages
+at B<-verbosity> level 8 (TRACE) and the B<-text> option were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

@@ -197,9 +197,12 @@ OpenSSL 4.2
 
    *Nihal Kotte*
 
- * The CMP client now outputs the contents of outgoing certificate requests
-   (CRMF messages or PKCS#10 CSRs) via the CMP log callback
+ * The CMP client now outputs the contents of request messages sent
+   and response messages received, including any certificate requests,
+   in human-readable form via the CMP log callback
    when the log verbosity is `OSSL_CMP_LOG_TRACE` (e.g., `-verbosity 8`).
+   The new `-text` option of the `openssl cmp` app prints these messages
+   in addition to the output according to the selected level of verbosity.
 
    *David von Oheimb*
 

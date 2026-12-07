@@ -351,7 +351,7 @@ int X509_aux_print(BIO *out, const X509 *x, int indent)
 
 int ossl_x509_print_ex_brief(BIO *bio, const X509 *cert, unsigned long neg_cflags)
 {
-    unsigned long flags = ASN1_STRFLGS_RFC2253 | ASN1_STRFLGS_ESC_QUOTE | XN_FLAG_SEP_CPLUS_SPC | XN_FLAG_FN_SN;
+    unsigned long flags = XN_FLAG_ONELINE_BRIEF;
     X509_VERIFY_PARAM *vpm = X509_VERIFY_PARAM_new();
     int error, ret = 0;
 
@@ -578,4 +578,16 @@ int ossl_x509_print_pubkey(BIO *bp, int indent, const X509_PUBKEY *xpkey)
         return 1;
     }
     return EVP_PKEY_print_public(bp, pkey, indent + 8, NULL) > 0;
+}
+
+int ossl_x509_print_name_brief(BIO *bp, const X509_NAME *name)
+{
+    return X509_NAME_print_ex(bp, name, 0, XN_FLAG_ONELINE_BRIEF) >= 0;
+}
+
+int ossl_x509_print_general_name_brief(BIO *bp, const GENERAL_NAME *gen)
+{
+    if (gen->type == GEN_DIRNAME)
+        return ossl_x509_print_name_brief(bp, gen->d.directoryName);
+    return GENERAL_NAME_print(bp, (GENERAL_NAME *)gen) > 0;
 }
