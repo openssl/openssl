@@ -291,6 +291,21 @@ int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred)
     return CRYPTO_UP_REF(&cred->references, &i);
 }
 
+SSL_CREDENTIAL *SSL_CREDENTIAL_dup_ref(const SSL_CREDENTIAL *cred)
+{
+    /* The reference count is the only state changed. */
+    SSL_CREDENTIAL *ret = (SSL_CREDENTIAL *)cred;
+    int i;
+
+    if (cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (!CRYPTO_UP_REF(&ret->references, &i))
+        return NULL;
+    return ret;
+}
+
 void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
 {
     int i;

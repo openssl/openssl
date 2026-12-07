@@ -2958,6 +2958,12 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred);
 __owur int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred);
 
 /**
+ * @brief Take an additional reference to a credential and return it.
+ * @see SSL_CREDENTIAL_dup_ref(3), SSL_CTX_add1_credential(3)
+ */
+SSL_CREDENTIAL *SSL_CREDENTIAL_dup_ref(const SSL_CREDENTIAL *cred);
+
+/**
  * @brief Append a credential to the context's credentials, in preference
  * order.
  * @see SSL_CTX_add1_credential(3)
