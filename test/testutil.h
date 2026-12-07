@@ -690,6 +690,24 @@ char *glue_strings(const char *list[], size_t *out_len);
 uint32_t test_random(void);
 void test_random_seed(uint32_t sd);
 
+/*
+ * Finds out, once per test program, what happens here when the datagram BIO
+ * is asked to send a batch of datagrams to the loopback interface using UDP
+ * GSO (generic segmentation offload):
+ *
+ * TEST_DGRAM_GSO_UNUSED: GSO is not used: it is not supported or not accepted;
+ * TEST_DGRAM_GSO_WORKS: GSO is used and the datagrams arrive as they were sent;
+ * TEST_DGRAM_GSO_MISDELIVERS: GSO is used, but what arrives is not what was
+ * sent. User-mode emulation of a big-endian target on a little-endian host is
+ * known to do this, as it hands the segment size to the kernel byte-swapped.
+ *
+ * Not thread safe: call it for the first time before starting any threads.
+ */
+#define TEST_DGRAM_GSO_UNUSED 0
+#define TEST_DGRAM_GSO_WORKS 1
+#define TEST_DGRAM_GSO_MISDELIVERS 2
+int test_dgram_gso_status(void);
+
 /* Fake non-secure random number generator */
 typedef int fake_random_generate_cb(unsigned char *out, size_t outlen,
     const char *name, EVP_RAND_CTX *ctx);

@@ -12,6 +12,7 @@
 #endif
 
 #include <string.h>
+#include <time.h>
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/rand.h>
@@ -1066,147 +1067,302 @@ static int test_bio_dgram_mfail(void)
 }
 
 /*
- * Exercise the UDP GSO (UDP_SEGMENT) coalescing path in dgram_sendmmsg(): send a
- * batch of equal-size datagrams to a single peer with BIO_SENDMMSG_FLAG_GSO
- * (which triggers coalescing into one segmented sendmsg() where supported) and
- * verify every datagram is received intact. On platforms/paths without GSO this
- * still passes via the ordinary sendmmsg() fallback, so it doubles as a
- * regression guard.
+ * UDP GSO (generic segmentation offload)
+ * ======================================
+ *
+ * When BIO_sendmmsg() is called with the internal flag BIO_SENDMMSG_FLAG_GSO
+ * on a socket that supports GSO, the datagram BIO hands the leading run of
+ * messages that fit into one segmented send to the kernel in a single
+ * sendmsg() and reports just that run as processed, leaving the messages after
+ * it for the next call. So the number of messages each call processes shows
+ * where the BIO ended a run, and what the peers receive shows whether the
+ * kernel turned the run back into the datagrams that were sent.
+ *
+ * None of this can be checked where GSO is not used, or where it is used but
+ * delivers the wrong datagrams (see test_dgram_gso_status() in testutil.h), so
+ * these tests are skipped there.
  */
-#define GSO_NMSG 16
-#define GSO_SEG 64
-static int test_bio_dgram_gso(void)
+static const char *gso_skip_reason(void)
 {
-    int testresult = 0;
-    BIO *b1 = NULL, *b2 = NULL;
-    int fd1 = -1, fd2 = -1;
-    BIO_ADDR *addr1 = NULL, *addr2 = NULL;
+    switch (test_dgram_gso_status()) {
+    case TEST_DGRAM_GSO_WORKS:
+        return NULL;
+    case TEST_DGRAM_GSO_MISDELIVERS:
+        return "UDP GSO delivers the wrong datagrams here";
+    default:
+        return "UDP GSO is not used here";
+    }
+}
+
+/*
+ * Creates a UDP socket bound to a port of its own on the loopback address and
+ * stores the address it got in |addr|. Returns -1 if the address family does
+ * not seem to be available.
+ */
+static int gso_loopback_socket(int af, int *fd, BIO_ADDR *addr)
+{
     struct in_addr ina;
-    union BIO_sock_info_u info2 = { 0 };
-    BIO_MSG tx_msg[GSO_NMSG], rx_msg[GSO_NMSG];
-    unsigned char tx_buf[GSO_NMSG][GSO_SEG], rx_buf[GSO_NMSG][GSO_SEG];
-    size_t i, num_processed = 0;
+#if OPENSSL_USE_IPV6
+    struct in6_addr ina6;
+#endif
+    void *pina = &ina;
+    size_t inal = sizeof(ina);
+    union BIO_sock_info_u info;
 
-    memset(&ina, 0, sizeof(ina));
     ina.s_addr = htonl(0x7f000001UL);
-
-    if (!TEST_ptr(addr1 = BIO_ADDR_new())
-        || !TEST_ptr(addr2 = BIO_ADDR_new()))
-        goto err;
-    if (!TEST_int_eq(BIO_ADDR_rawmake(addr1, AF_INET, &ina, sizeof(ina), 0), 1)
-        || !TEST_int_eq(BIO_ADDR_rawmake(addr2, AF_INET, &ina, sizeof(ina), 0), 1))
-        goto err;
-
-    fd1 = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0);
-    fd2 = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0);
-    if (!TEST_int_ge(fd1, 0) || !TEST_int_ge(fd2, 0))
-        goto err;
-
-    if (BIO_bind(fd1, addr1, 0) <= 0 || BIO_bind(fd2, addr2, 0) <= 0) {
-        testresult = TEST_skip("BIO_bind() failed - address family unavailable");
-        goto err;
+#if OPENSSL_USE_IPV6
+    if (af == AF_INET6) {
+        memset(&ina6, 0, sizeof(ina6));
+        ina6.s6_addr[15] = 1;
+        pina = &ina6;
+        inal = sizeof(ina6);
     }
+#endif
 
-    info2.addr = addr2;
-    if (!TEST_int_gt(BIO_sock_info(fd2, BIO_SOCK_INFO_ADDRESS, &info2), 0))
+    if (!TEST_int_eq(BIO_ADDR_rawmake(addr, af, pina, inal, 0), 1))
+        return 0;
+
+    if ((*fd = BIO_socket(af, SOCK_DGRAM, IPPROTO_UDP, 0)) < 0
+        || BIO_bind(*fd, addr, 0) <= 0)
+        return -1;
+
+    info.addr = addr;
+    if (!TEST_int_gt(BIO_sock_info(*fd, BIO_SOCK_INFO_ADDRESS, &info), 0)
+        || !TEST_int_gt(BIO_ADDR_rawport(addr), 0))
+        return 0;
+
+    return 1;
+}
+
+/*
+ * Receives the next datagram from a non-blocking socket, giving it a while to
+ * arrive, and checks that it is the one expected. |buf| must be larger than
+ * |data_len|, so that a datagram which is too long is seen to be.
+ */
+static int gso_expect_dgram(BIO *b, int fd, const unsigned char *data,
+    size_t data_len, unsigned char *buf, size_t buf_len)
+{
+    BIO_MSG m;
+    size_t num_processed = 0;
+
+    if (!TEST_int_gt(BIO_socket_wait(fd, 1, time(NULL) + 5), 0))
+        return 0;
+
+    m.data = buf;
+    m.data_len = buf_len;
+    m.peer = NULL;
+    m.local = NULL;
+    m.flags = 0;
+    return TEST_true(BIO_recvmmsg(b, &m, sizeof(m), 1, 0, &num_processed))
+        && TEST_size_t_eq(num_processed, 1)
+        && TEST_mem_eq(m.data, m.data_len, data, data_len);
+}
+
+/* Checks that no datagram is waiting on a non-blocking socket. */
+static int gso_expect_nothing(BIO *b, unsigned char *buf, size_t buf_len)
+{
+    BIO_MSG m;
+    size_t num_processed = 0;
+    int ok;
+
+    m.data = buf;
+    m.data_len = buf_len;
+    m.peer = NULL;
+    m.local = NULL;
+    m.flags = 0;
+    ERR_set_mark();
+    ok = BIO_recvmmsg(b, &m, sizeof(m), 1, 0, &num_processed);
+    ERR_pop_to_mark();
+    return TEST_false(ok);
+}
+
+#define GSO_SEG 64 /* The usual datagram size here */
+#define GSO_MAX_MSG 70 /* The most messages in one case */
+#define GSO_MAX_GROUPS 3
+#define GSO_MAX_CALLS 2
+#define GSO_RX_BUF_LEN 65536 /* More than any UDP datagram holds */
+
+#define GSO_TO_B (1 << 0) /* Send to the second receiver, not the first */
+#define GSO_LOCAL (1 << 1) /* Name the local address to send from */
+
+struct gso_case {
+    const char *desc;
+    /* Whether to use a connected socket and not name the peer. */
+    int connected;
+    /* The batch: |count| messages of |len| bytes each, group after group. */
+    struct {
+        size_t count, len;
+        int how;
+    } group[GSO_MAX_GROUPS];
+    /* How many messages each BIO_sendmmsg() call processes. */
+    size_t calls[GSO_MAX_CALLS];
+};
+
+static const struct gso_case gso_cases[] = {
+    { "messages of one size", 0,
+        { { 16, GSO_SEG } }, { 16 } },
+    { "shorter last message", 0,
+        { { 3, GSO_SEG }, { 1, GSO_SEG / 4 } }, { 4 } },
+    { "larger message after a run", 0,
+        { { 3, GSO_SEG }, { 1, 2 * GSO_SEG } }, { 3, 1 } },
+    { "shorter message inside a run", 0,
+        { { 2, GSO_SEG }, { 1, GSO_SEG / 4 }, { 2, GSO_SEG } }, { 3, 2 } },
+    { "larger first message", 0,
+        { { 1, 2 * GSO_SEG }, { 2, GSO_SEG } }, { 2, 1 } },
+    { "empty message inside a run", 0,
+        { { 2, GSO_SEG }, { 1, 0 }, { 2, GSO_SEG } }, { 2, 3 } },
+    { "empty first message", 0,
+        { { 1, 0 }, { 2, GSO_SEG } }, { 3 } },
+    { "empty last message", 0,
+        { { 2, GSO_SEG }, { 1, 0 } }, { 2, 1 } },
+    { "change of peer", 0,
+        { { 2, GSO_SEG }, { 2, GSO_SEG, GSO_TO_B } }, { 2, 2 } },
+    { "local address inside a run", 0,
+        { { 2, GSO_SEG }, { 1, GSO_SEG, GSO_LOCAL }, { 1, GSO_SEG } }, { 2, 2 } },
+    { "local address on the first message", 0,
+        { { 1, GSO_SEG, GSO_LOCAL }, { 2, GSO_SEG }, { 1, 2 * GSO_SEG } }, { 4 } },
+    { "connected socket", 1,
+        { { 4, GSO_SEG } }, { 4 } },
+    /* A segmented send carries at most 61440 bytes. */
+    { "more than one send carries, 2048 bytes each", 0,
+        { { 40, 2048 } }, { 30, 10 } },
+    { "more than one send carries, 4096 bytes each", 0,
+        { { 20, 4096 } }, { 15, 5 } },
+    /* One call takes at most 64 messages, which is also 64 segments. */
+    { "more messages than one call takes", 0,
+        { { 70, 16 } }, { 64, 6 } },
+};
+
+#if OPENSSL_USE_IPV6
+#define GSO_NUM_AF 2
+#else
+#define GSO_NUM_AF 1
+#endif
+
+static int test_bio_dgram_gso(int idx)
+{
+    const struct gso_case *c = &gso_cases[idx % OSSL_NELEM(gso_cases)];
+    int af = AF_INET;
+    int testresult = 0, r, has_local = 0;
+    const char *reason = gso_skip_reason();
+    int fd_tx = -1, fd_rx[2] = { -1, -1 };
+    BIO *b_tx = NULL, *b_rx[2] = { NULL, NULL };
+    BIO_ADDR *addr_tx = NULL, *addr_rx[2] = { NULL, NULL };
+    BIO_MSG msg[GSO_MAX_MSG];
+    size_t len[GSO_MAX_MSG];
+    int to_b[GSO_MAX_MSG];
+    unsigned char *tx_buf = NULL, *rx_buf = NULL;
+    size_t num_msg = 0, total = 0, done, call, num_processed, g, i;
+
+    if (reason != NULL)
+        return TEST_skip("%s", reason);
+
+#if OPENSSL_USE_IPV6
+    if (idx >= (int)OSSL_NELEM(gso_cases))
+        af = AF_INET6;
+#endif
+    TEST_info("%s, %s", af == AF_INET ? "IPv4" : "IPv6", c->desc);
+
+    if (!TEST_ptr(addr_tx = BIO_ADDR_new())
+        || !TEST_ptr(addr_rx[0] = BIO_ADDR_new())
+        || !TEST_ptr(addr_rx[1] = BIO_ADDR_new())
+        || !TEST_ptr(rx_buf = OPENSSL_malloc(GSO_RX_BUF_LEN)))
         goto err;
 
-    if (!TEST_ptr(b1 = BIO_new_dgram(fd1, 0))
-        || !TEST_ptr(b2 = BIO_new_dgram(fd2, 0)))
+    if ((r = gso_loopback_socket(af, &fd_tx, addr_tx)) > 0
+        && (r = gso_loopback_socket(af, &fd_rx[0], addr_rx[0])) > 0)
+        r = gso_loopback_socket(af, &fd_rx[1], addr_rx[1]);
+    if (r < 0)
+        testresult = TEST_skip("address family unavailable");
+    if (r <= 0)
         goto err;
 
-    /* Uniform-size batch addressed to b2, with per-datagram distinct content. */
-    for (i = 0; i < GSO_NMSG; ++i) {
-        memset(tx_buf[i], (int)i + 1, GSO_SEG);
-        tx_msg[i].data = tx_buf[i];
-        tx_msg[i].data_len = GSO_SEG;
-        tx_msg[i].peer = addr2;
-        tx_msg[i].local = NULL;
-        tx_msg[i].flags = 0;
-    }
-
-    if (!TEST_true(do_sendmmsg(b1, tx_msg, GSO_NMSG, BIO_SENDMMSG_FLAG_GSO,
-            &num_processed))
-        || !TEST_size_t_eq(num_processed, GSO_NMSG))
+    if (c->connected && !TEST_true(BIO_connect(fd_tx, addr_rx[0], 0)))
         goto err;
 
-    for (i = 0; i < GSO_NMSG; ++i) {
-        rx_msg[i].data = rx_buf[i];
-        rx_msg[i].data_len = GSO_SEG;
-        rx_msg[i].peer = NULL;
-        rx_msg[i].local = NULL;
-        rx_msg[i].flags = 0;
-    }
-
-    if (!TEST_true(do_recvmmsg(b2, rx_msg, GSO_NMSG, 0, &num_processed))
-        || !TEST_size_t_eq(num_processed, GSO_NMSG))
+    if (!TEST_true(BIO_socket_nbio(fd_rx[0], 1))
+        || !TEST_true(BIO_socket_nbio(fd_rx[1], 1))
+        || !TEST_ptr(b_tx = BIO_new_dgram(fd_tx, BIO_NOCLOSE))
+        || !TEST_ptr(b_rx[0] = BIO_new_dgram(fd_rx[0], BIO_NOCLOSE))
+        || !TEST_ptr(b_rx[1] = BIO_new_dgram(fd_rx[1], BIO_NOCLOSE)))
         goto err;
 
-    for (i = 0; i < GSO_NMSG; ++i) {
-        if (!TEST_size_t_eq(rx_msg[i].data_len, GSO_SEG)
-            || !TEST_mem_eq(rx_msg[i].data, rx_msg[i].data_len,
-                tx_buf[i], GSO_SEG))
-            goto err;
-    }
-
-#ifdef UDP_SEGMENT
-    /*
-     * A batch that ends with an empty datagram must still deliver it. An empty
-     * datagram cannot be represented by buffer concatenation, so it must not be
-     * folded into a GSO segment and silently dropped: here two full datagrams
-     * coalesce and the trailing empty one is sent on its own. This is only
-     * checked where GSO can be used, because not every other send method is
-     * able to send an empty datagram.
-     */
-    {
-        BIO_MSG m3[3], r3[3];
-        unsigned char rb3[3][GSO_SEG];
-
-        m3[0].data = tx_buf[0];
-        m3[0].data_len = GSO_SEG;
-        m3[0].peer = addr2;
-        m3[0].local = NULL;
-        m3[0].flags = 0;
-        m3[1] = m3[0];
-        m3[2] = m3[0];
-        m3[2].data_len = 0; /* empty datagram */
-
-        if (!TEST_true(do_sendmmsg(b1, m3, 3, BIO_SENDMMSG_FLAG_GSO,
-                &num_processed))
-            || !TEST_size_t_eq(num_processed, 3))
-            goto err;
-
-        for (i = 0; i < 3; ++i) {
-            r3[i].data = rb3[i];
-            r3[i].data_len = GSO_SEG;
-            r3[i].peer = NULL;
-            r3[i].local = NULL;
-            r3[i].flags = 0;
+    /* Lay the messages out one after another in a single buffer. */
+    for (g = 0; g < GSO_MAX_GROUPS; ++g) {
+        for (i = 0; i < c->group[g].count; ++i, ++num_msg) {
+            if (!TEST_size_t_lt(num_msg, GSO_MAX_MSG))
+                goto err;
+            len[num_msg] = c->group[g].len;
+            to_b[num_msg] = (c->group[g].how & GSO_TO_B) != 0;
+            msg[num_msg].peer = c->connected ? NULL : addr_rx[to_b[num_msg]];
+            msg[num_msg].local = NULL;
+            if ((c->group[g].how & GSO_LOCAL) != 0) {
+                msg[num_msg].local = addr_tx;
+                has_local = 1;
+            }
+            total += len[num_msg];
         }
+    }
 
-        if (!TEST_true(do_recvmmsg(b2, r3, 3, 0, &num_processed))
-            || !TEST_size_t_eq(num_processed, 3)
-            || !TEST_size_t_eq(r3[0].data_len, GSO_SEG)
-            || !TEST_size_t_eq(r3[1].data_len, GSO_SEG)
-            || !TEST_size_t_eq(r3[2].data_len, 0))
+    if (has_local) {
+        if (!BIO_dgram_get_local_addr_cap(b_tx)) {
+            testresult = TEST_skip("local address support unavailable");
+            goto err;
+        }
+        if (!TEST_true(BIO_dgram_set_local_addr_enable(b_tx, 1)))
             goto err;
     }
-#endif /* UDP_SEGMENT */
+
+    if (!TEST_ptr(tx_buf = OPENSSL_malloc(total)))
+        goto err;
+    for (i = 0; i < total; ++i)
+        tx_buf[i] = (unsigned char)(i % 251);
+    for (i = 0, total = 0; i < num_msg; total += len[i], ++i) {
+        msg[i].data = tx_buf + total;
+        msg[i].data_len = len[i];
+        msg[i].flags = 0;
+    }
+
+    for (done = 0, call = 0; done < num_msg; done += num_processed, ++call) {
+        if (!TEST_size_t_lt(call, GSO_MAX_CALLS)
+            || !TEST_true(BIO_sendmmsg(b_tx, msg + done, sizeof(BIO_MSG),
+                num_msg - done, BIO_SENDMMSG_FLAG_GSO, &num_processed))
+            || !TEST_size_t_eq(num_processed, c->calls[call]))
+            goto err;
+
+        /* What this call sent must arrive just as it was handed in. */
+        for (i = done; i < done + num_processed; ++i)
+            if (!TEST_size_t_eq(msg[i].data_len, len[i])
+                || !TEST_uint64_t_eq(msg[i].flags, 0)
+                || !gso_expect_dgram(b_rx[to_b[i]], fd_rx[to_b[i]],
+                    msg[i].data, len[i], rx_buf, GSO_RX_BUF_LEN))
+                goto err;
+    }
+
+    /* All the calls expected were needed, and nothing else was sent. */
+    if ((call < GSO_MAX_CALLS && !TEST_size_t_eq(c->calls[call], 0))
+        || !gso_expect_nothing(b_rx[0], rx_buf, GSO_RX_BUF_LEN)
+        || !gso_expect_nothing(b_rx[1], rx_buf, GSO_RX_BUF_LEN))
+        goto err;
 
     testresult = 1;
 err:
-    BIO_free(b1);
-    BIO_free(b2);
-    if (fd1 >= 0)
-        BIO_closesocket(fd1);
-    if (fd2 >= 0)
-        BIO_closesocket(fd2);
-    BIO_ADDR_free(addr1);
-    BIO_ADDR_free(addr2);
+    BIO_free(b_tx);
+    BIO_free(b_rx[0]);
+    BIO_free(b_rx[1]);
+    if (fd_tx >= 0)
+        BIO_closesocket(fd_tx);
+    if (fd_rx[0] >= 0)
+        BIO_closesocket(fd_rx[0]);
+    if (fd_rx[1] >= 0)
+        BIO_closesocket(fd_rx[1]);
+    BIO_ADDR_free(addr_tx);
+    BIO_ADDR_free(addr_rx[0]);
+    BIO_ADDR_free(addr_rx[1]);
+    OPENSSL_free(tx_buf);
+    OPENSSL_free(rx_buf);
     return testresult;
 }
-#undef GSO_NMSG
-#undef GSO_SEG
 
 #ifdef UDP_SEGMENT
 /*
@@ -1228,6 +1384,10 @@ static int test_bio_dgram_gso_segsize(void)
     int segnow = -1;
     socklen_t sl = sizeof(segnow);
     size_t i, num_processed = 0;
+    const char *reason = gso_skip_reason();
+
+    if (reason != NULL)
+        return TEST_skip("%s", reason);
 
     memset(&ina, 0, sizeof(ina));
     ina.s_addr = htonl(0x7f000001UL);
@@ -1305,63 +1465,49 @@ err:
 }
 
 /*
- * A non-UDP socket must never be coalesced, even when BIO_SENDMMSG_FLAG_GSO is
- * requested: the kernel silently ignores a UDP_SEGMENT control message on, e.g.,
- * a Unix datagram socket, which would otherwise turn a batch into one
- * concatenated datagram. Verify two equal-sized messages are delivered as two
- * distinct messages, not one.
+ * A socket that is not a UDP socket must never be given a segmented send, even
+ * when BIO_SENDMMSG_FLAG_GSO is passed: the kernel silently ignores the request
+ * on, e.g., a Unix datagram socket and delivers the whole run as one datagram.
+ * Check that two messages arrive as two datagrams.
  */
 static int test_bio_dgram_gso_nonudp(void)
 {
     int testresult = 0;
     int sv[2] = { -1, -1 };
     BIO *b1 = NULL, *b2 = NULL;
-    BIO_MSG tx[2], rx[2];
-    unsigned char a[4], bb[4], rxbuf[2][8];
-    size_t num_processed = 0;
+    BIO_MSG tx[2];
+    unsigned char data[2][4] = { { 'a', 'a', 'a', 'a' }, { 'b', 'b', 'b', 'b' } };
+    unsigned char rx_buf[4 * sizeof(data[0])];
+    size_t i, num_processed = 0;
 
     if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0) {
         testresult = TEST_skip("AF_UNIX SOCK_DGRAM socketpair unavailable");
         goto err;
     }
-    if (!TEST_ptr(b1 = BIO_new_dgram(sv[0], 0))
+    if (!TEST_true(BIO_socket_nbio(sv[1], 1))
+        || !TEST_ptr(b1 = BIO_new_dgram(sv[0], 0))
         || !TEST_ptr(b2 = BIO_new_dgram(sv[1], 0)))
         goto err;
 
-    memset(a, 'a', sizeof(a));
-    memset(bb, 'b', sizeof(bb));
-    tx[0].data = a;
-    tx[0].data_len = sizeof(a);
-    tx[0].peer = NULL;
-    tx[0].local = NULL;
-    tx[0].flags = 0;
-    tx[1].data = bb;
-    tx[1].data_len = sizeof(bb);
-    tx[1].peer = NULL;
-    tx[1].local = NULL;
-    tx[1].flags = 0;
+    for (i = 0; i < OSSL_NELEM(tx); ++i) {
+        tx[i].data = data[i];
+        tx[i].data_len = sizeof(data[i]);
+        tx[i].peer = NULL;
+        tx[i].local = NULL;
+        tx[i].flags = 0;
+    }
 
-    if (!TEST_true(do_sendmmsg(b1, tx, 2, BIO_SENDMMSG_FLAG_GSO,
-            &num_processed))
-        || !TEST_size_t_eq(num_processed, 2))
+    if (!TEST_true(BIO_sendmmsg(b1, tx, sizeof(BIO_MSG), OSSL_NELEM(tx),
+            BIO_SENDMMSG_FLAG_GSO, &num_processed))
+        || !TEST_size_t_eq(num_processed, OSSL_NELEM(tx)))
         goto err;
 
-    rx[0].data = rxbuf[0];
-    rx[0].data_len = sizeof(rxbuf[0]);
-    rx[0].peer = NULL;
-    rx[0].local = NULL;
-    rx[0].flags = 0;
-    rx[1].data = rxbuf[1];
-    rx[1].data_len = sizeof(rxbuf[1]);
-    rx[1].peer = NULL;
-    rx[1].local = NULL;
-    rx[1].flags = 0;
+    for (i = 0; i < OSSL_NELEM(tx); ++i)
+        if (!gso_expect_dgram(b2, sv[1], data[i], sizeof(data[i]),
+                rx_buf, sizeof(rx_buf)))
+            goto err;
 
-    /* Two separate 4-byte messages must arrive, not one 8-byte message. */
-    if (!TEST_true(do_recvmmsg(b2, rx, 2, 0, &num_processed))
-        || !TEST_size_t_eq(num_processed, 2)
-        || !TEST_size_t_eq(rx[0].data_len, sizeof(a))
-        || !TEST_size_t_eq(rx[1].data_len, sizeof(bb)))
+    if (!gso_expect_nothing(b2, rx_buf, sizeof(rx_buf)))
         goto err;
 
     testresult = 1;
@@ -1373,6 +1519,93 @@ err:
     if (sv[1] >= 0)
         BIO_closesocket(sv[1]);
     return testresult;
+}
+
+/*
+ * Asks the kernel itself, without the datagram BIO, to send two datagrams over
+ * the loopback interface with one segmented sendmsg(). Returns 1 if both
+ * arrive as sent, 0 if the kernel does not take the request or what arrives is
+ * something else, and -1 on error.
+ */
+static int gso_kernel_works(void)
+{
+    int ret = -1, r, i;
+    int fd_tx = -1, fd_rx = -1;
+    BIO_ADDR *addr_tx = NULL, *addr_rx = NULL;
+    struct msghdr mh;
+    struct iovec iov;
+    unsigned char data[2 * 8], rx_buf[4 * sizeof(data)];
+    unsigned char control[CMSG_SPACE(sizeof(uint16_t))];
+    struct cmsghdr *cmsg;
+    uint16_t seg = sizeof(data) / 2;
+
+    if (!TEST_ptr(addr_tx = BIO_ADDR_new())
+        || !TEST_ptr(addr_rx = BIO_ADDR_new()))
+        goto err;
+
+    if ((r = gso_loopback_socket(AF_INET, &fd_tx, addr_tx)) > 0)
+        r = gso_loopback_socket(AF_INET, &fd_rx, addr_rx);
+    if (r <= 0) {
+        ret = r < 0 ? 0 : -1;
+        goto err;
+    }
+
+    for (i = 0; i < (int)sizeof(data); ++i)
+        data[i] = (unsigned char)(i + 1);
+    iov.iov_base = data;
+    iov.iov_len = sizeof(data);
+
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_name = &addr_rx->s_in;
+    mh.msg_namelen = sizeof(addr_rx->s_in);
+    mh.msg_iov = &iov;
+    mh.msg_iovlen = 1;
+    memset(control, 0, sizeof(control));
+    mh.msg_control = control;
+    mh.msg_controllen = sizeof(control);
+    cmsg = CMSG_FIRSTHDR(&mh);
+    cmsg->cmsg_level = SOL_UDP;
+    cmsg->cmsg_type = UDP_SEGMENT;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(seg));
+    memcpy(CMSG_DATA(cmsg), &seg, sizeof(seg));
+
+    ret = 0;
+    if (sendmsg(fd_tx, &mh, 0) != (ossl_ssize_t)sizeof(data))
+        goto err;
+
+    for (i = 0; i < 2; ++i)
+        if (BIO_socket_wait(fd_rx, 1, time(NULL) + 2) <= 0
+            || recv(fd_rx, rx_buf, sizeof(rx_buf), 0) != (ossl_ssize_t)seg
+            || memcmp(rx_buf, data + i * seg, seg) != 0)
+            goto err;
+
+    ret = 1;
+err:
+    if (fd_tx >= 0)
+        BIO_closesocket(fd_tx);
+    if (fd_rx >= 0)
+        BIO_closesocket(fd_rx);
+    BIO_ADDR_free(addr_tx);
+    BIO_ADDR_free(addr_rx);
+    return ret;
+}
+
+/*
+ * The tests above are skipped where GSO is not used, so on their own they
+ * cannot tell a datagram BIO that fails to use GSO from a kernel that does not
+ * offer it. Close that gap: where the kernel does a segmented send correctly
+ * when asked directly, a datagram BIO that is asked for GSO has to use it.
+ */
+static int test_bio_dgram_gso_used(void)
+{
+    int kernel = gso_kernel_works();
+
+    if (kernel < 0)
+        return 0;
+    if (kernel == 0)
+        return TEST_skip("the kernel does not do UDP GSO here, or not correctly");
+
+    return TEST_int_eq(test_dgram_gso_status(), TEST_DGRAM_GSO_WORKS);
 }
 #endif /* UDP_SEGMENT */
 
@@ -1390,8 +1623,9 @@ int setup_tests(void)
     ADD_TEST(test_bio_dgram_recv_timeout);
 #endif
     ADD_ALL_TESTS(test_bio_dgram, OSSL_NELEM(bio_dgram_cases));
-    ADD_TEST(test_bio_dgram_gso);
+    ADD_ALL_TESTS(test_bio_dgram_gso, OSSL_NELEM(gso_cases) * GSO_NUM_AF);
 #ifdef UDP_SEGMENT
+    ADD_TEST(test_bio_dgram_gso_used);
     ADD_TEST(test_bio_dgram_gso_segsize);
     ADD_TEST(test_bio_dgram_gso_nonudp);
 #endif
