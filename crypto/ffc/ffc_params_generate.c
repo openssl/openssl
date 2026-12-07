@@ -329,7 +329,8 @@ static int generate_q_fips186_4(BN_CTX *ctx, BIGNUM *q, const EVP_MD *evpmd,
     unsigned char *pmd;
     OSSL_LIB_CTX *libctx = ossl_bn_get_libctx(ctx);
 
-    if (mdsize <= 0)
+    /* A.1.1.2 outlen >= N */
+    if (mdsize <= 0 || mdsize < qsize)
         goto err;
 
     /* find q */
@@ -348,13 +349,8 @@ static int generate_q_fips186_4(BN_CTX *ctx, BIGNUM *q, const EVP_MD *evpmd,
          */
         if (!EVP_Digest(seed, seedlen, md, NULL, evpmd, NULL))
             goto err;
-        /* Take least significant bits of md */
-        if (mdsize > qsize)
-            pmd = md + mdsize - qsize;
-        else
-            pmd = md;
-        if (mdsize < qsize)
-            memset(md + mdsize, 0, qsize - mdsize);
+        /* Take least significant bits of md (mdsize >= qsize checked above) */
+        pmd = md + mdsize - qsize;
 
         /*
          * A.1.1.2 Step (7) AND
@@ -634,6 +630,28 @@ int ossl_ffc_params_FIPS186_4_gen_verify(OSSL_LIB_CTX *libctx,
         /* otherwise fall through to validate p & q */
     }
 
+    /*
+     * A.1.1.2 Step (1) AND
+     * A.1.1.3 Step (3)
+     * The hash output length (outlen) shall be >= N, so that the hash is at
+     * least as strong as the (L, N) pair (FIPS 186-4 Section 4.2).
+     */
+    if ((size_t)mdsize * 8 < N) {
+#ifndef OPENSSL_NO_DH
+        if (type == FFC_PARAM_TYPE_DH)
+            ERR_raise_data(ERR_LIB_DH, DH_R_BAD_FFC_PARAMETERS,
+                "digest output size %d bits is less than N (%zu)",
+                mdsize * 8, N);
+#endif
+#ifndef OPENSSL_NO_DSA
+        if (type == FFC_PARAM_TYPE_DSA)
+            ERR_raise_data(ERR_LIB_DSA, DSA_R_BAD_FFC_PARAMETERS,
+                "digest output size %d bits is less than N (%zu)",
+                mdsize * 8, N);
+#endif
+        *res = FFC_CHECK_INVALID_Q_VALUE;
+        goto err;
+    }
     /* p & q will be used for generation and validation */
     p = BN_CTX_get(ctx);
     q = BN_CTX_get(ctx);
