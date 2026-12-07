@@ -116,9 +116,12 @@ the entire structure can be read or written.
 =head1 RETURN VALUES
 
 BIO_should_read(), BIO_should_write(), BIO_should_io_special(), and
-BIO_should_retry() return a nonzero value if the corresponding condition
-is true, or 0 otherwise.  For example, use C<if (BIO_should_retry(b))>
-to test whether an operation should be retried.
+BIO_should_retry() return B<BIO_FLAGS_READ>, B<BIO_FLAGS_WRITE>,
+B<BIO_FLAGS_IO_SPECIAL>, and B<BIO_FLAGS_SHOULD_RETRY>, respectively,
+if the corresponding condition holds, or 0 otherwise.
+These flags are described in L<BIO_set_flags(3)>.
+Test the return value as a boolean, for example C<if (BIO_should_retry(b))>.
+Comparing it to 1 can miss a retry condition.
 
 BIO_retry_type() returns a flag combination presenting the cause of a retry
 condition or false if there is no retry condition.
@@ -129,7 +132,7 @@ BIO_get_retry_reason() returns the reason for a special condition.
 
 =head1 SEE ALSO
 
-L<bio(7)>
+L<BIO_set_flags(3)>, L<bio(7)>
 
 =head1 HISTORY
 
