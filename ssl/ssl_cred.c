@@ -330,8 +330,10 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
     OPENSSL_free(cred);
 }
 
-int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
+int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred)
 {
+    SSL_CREDENTIAL *ref;
+
     if (ctx == NULL || cred == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
@@ -339,10 +341,10 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
     if (ctx->cert->credentials == NULL
         && (ctx->cert->credentials = sk_SSL_CREDENTIAL_new_null()) == NULL)
         return 0;
-    if (!SSL_CREDENTIAL_up_ref(cred))
+    if ((ref = SSL_CREDENTIAL_dup_ref(cred)) == NULL)
         return 0;
-    if (sk_SSL_CREDENTIAL_push(ctx->cert->credentials, cred) <= 0) {
-        SSL_CREDENTIAL_free(cred);
+    if (sk_SSL_CREDENTIAL_push(ctx->cert->credentials, ref) <= 0) {
+        SSL_CREDENTIAL_free(ref);
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         return 0;
     }
