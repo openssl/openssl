@@ -4,8 +4,9 @@
 
 EVP_ENCODE_CTX_new, EVP_ENCODE_CTX_free, EVP_ENCODE_CTX_copy,
 EVP_ENCODE_CTX_num, EVP_EncodeInit, EVP_EncodeUpdate, EVP_EncodeFinal,
-EVP_EncodeBlock, EVP_DecodeInit, EVP_DecodeUpdate, EVP_DecodeFinal,
-EVP_DecodeBlock - EVP base64 encode/decode routines
+EVP_EncodeBlock, EVP_EncodeBlock_ex, EVP_encode_base64, EVP_DecodeInit,
+EVP_DecodeUpdate, EVP_DecodeFinal, EVP_DecodeBlock - EVP base64 encode/decode
+routines
 
 =head1 SYNOPSIS
 
@@ -20,6 +21,9 @@ EVP_DecodeBlock - EVP base64 encode/decode routines
                       const unsigned char *in, int inl);
  void EVP_EncodeFinal(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl);
  int EVP_EncodeBlock(unsigned char *t, const unsigned char *f, int n);
+ int EVP_EncodeBlock_ex(char *out, size_t out_size,
+                        const uint8_t *in, size_t in_len);
+ char *EVP_encode_base64(const uint8_t *in, size_t in_len);
 
  void EVP_DecodeInit(EVP_ENCODE_CTX *ctx);
  int EVP_DecodeUpdate(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl,
@@ -93,6 +97,19 @@ example if 16 bytes of input data is provided then 24 bytes of encoded data is
 created plus 1 byte for a NUL terminator (i.e. 25 bytes in total). The length of
 the data generated I<without> the NUL terminator is returned from the function.
 
+EVP_EncodeBlock_ex() encodes the B<in_len> bytes at B<in> in the same way as
+EVP_EncodeBlock() and stores the result in B<out> as a NUL terminated string.
+B<out_size> is the size of the buffer at B<out> in bytes, and must be at least
+4 * ((B<in_len> + 2) / 3) + 1, which includes the NUL terminator.
+B<in> may be NULL only if B<in_len> is 0, in which case B<out> is set to the
+empty string.
+Inputs too large to encode are rejected.
+On failure the buffer at B<out> is not modified.
+
+EVP_encode_base64() encodes the B<in_len> bytes at B<in> in the same way as
+EVP_EncodeBlock_ex() into a newly allocated NUL terminated string, which the
+caller must free with L<OPENSSL_free(3)>.
+
 EVP_DecodeInit() initialises B<ctx> for the start of a new decoding operation.
 
 EVP_DecodeUpdate() decodes B<inl> characters of data found in the buffer
@@ -165,6 +182,10 @@ EVP_EncodeUpdate() returns 0 on error or 1 on success.
 EVP_EncodeBlock() returns the number of bytes encoded excluding the NUL
 terminator.
 
+EVP_EncodeBlock_ex() returns 1 on success or 0 on error.
+
+EVP_encode_base64() returns a pointer to the encoded string or NULL on error.
+
 EVP_DecodeUpdate() returns -1 on error and 0 or 1 on success. If 0 is returned
 then no more non-padding base64 characters are expected.
 
@@ -182,9 +203,11 @@ The EVP_DecodeUpdate() function was fixed in OpenSSL 3.5,
 so now it produces the number of bytes specified in B<outl*>
 and does not decode padding bytes (B<=>) to 6 zero bits.
 
+EVP_EncodeBlock_ex() and EVP_encode_base64() were added in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
-Copyright 2016-2025 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2016-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy

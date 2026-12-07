@@ -6245,3 +6245,5 @@ OSSL_KDF_PURPOSE_server_cipher_key      ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_iv              ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_key             ?	4_2_0	EXIST::VARIABLE:
 OSSL_KDF_PURPOSE_server_mac_key         ?	4_2_0	EXIST::VARIABLE:
+EVP_EncodeBlock_ex                      ?	4_2_0	EXIST::FUNCTION:
+EVP_encode_base64                       ?	4_2_0	EXIST::FUNCTION:
