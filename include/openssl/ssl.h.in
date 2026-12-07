@@ -2958,6 +2958,12 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred);
 __owur int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred);
 
 /**
+ * @brief Set whether a credential's validity period is checked before use.
+ * @see SSL_CREDENTIAL_set_check_time_validity(3)
+ */
+void SSL_CREDENTIAL_set_check_time_validity(SSL_CREDENTIAL *cred, int check);
+
+/**
  * @brief Append a credential to the context's credentials, in preference
  * order.
  * @see SSL_CTX_add1_credential(3)

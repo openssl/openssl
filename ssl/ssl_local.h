@@ -2798,6 +2798,8 @@ struct ssl_credential_st {
     int leaf_sig_pknid;
     /* Whether the leaf certificate is a Merkle Tree Certificate. */
     int leaf_is_mtc;
+    /* Whether the credential's validity period is checked before use. */
+    int check_time_validity;
     CRYPTO_REF_COUNT references;
 };
 /* STACK_OF(SSL_CREDENTIAL) is declared publicly in <openssl/ssl.h.in>. */
