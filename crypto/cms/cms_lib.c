@@ -446,6 +446,10 @@ int ossl_cms_DigestAlgorithm_find_ctx(EVP_MD_CTX *mctx, BIO *chain,
     const ASN1_OBJECT *mdoid;
     X509_ALGOR_get0(&mdoid, NULL, NULL, mdalg);
     nid = OBJ_obj2nid(mdoid);
+    if (nid == NID_undef) {
+        ERR_raise(ERR_LIB_CMS, CMS_R_UNKNOWN_DIGEST_ALGORITHM);
+        return 0;
+    }
     /* Look for digest type to match signature */
     for (;;) {
         EVP_MD_CTX *mtmp;
