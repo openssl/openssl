@@ -573,6 +573,116 @@ err:
     return testresult;
 }
 
+/*-
+ * EVP_Cipher(ctx, out, in, 0), an empty payload call, made between two AAD
+ * updates must not change what is authenticated.
+ *
+ * Reference: Init, AAD in two fragments, payload, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * between the AAD fragments. The first fragment is a single byte, so
+ * the empty call is on a state w partial AAD block pending.
+ *
+ * Encrypt must give the reference ciphertext and tag, and decrypt must
+ * accept the reference tag.
+ *
+ * CCM, SIV and GCM-SIV are skipped. They take the whole payload in a single
+ * call, so the empty call is the message and no AAD can follow it.
+ */
+static int test_evp_aead_empty_payload(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data in two fragments";
+    static const uint8_t msg[] = "payload after the AAD";
+    uint8_t ct_ref[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    /* single-call payload: the empty call would be the message, see above */
+    if (info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_SIV_MODE
+        || info->mode == EVP_CIPH_GCM_SIV_MODE)
+        return TEST_skip("Cipher %s skipped, payload is a single call",
+            info->name);
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, AAD in two fragments, Update, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, ct_ref, &len, msg,
+            sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct_ref + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call between fragments */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(ct, sizeof(msg), ct_ref, sizeof(msg))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference ciphertext and tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct_ref, 0), 0)
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct_ref, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &finlen))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
 /*
  * With AEAD ciphers, associated data must precede the payload. Once plaintext
  * or ciphertext processing has begun, a further AAD update (out == NULL) must
@@ -2267,6 +2377,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_params, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_zerolen, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_aad, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_empty_payload, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_late_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_finished_ctx, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
