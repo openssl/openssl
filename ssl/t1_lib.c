@@ -4859,6 +4859,12 @@ static const SIGALG_LOOKUP *find_sig_alg_for_credential(SSL_CONNECTION *s,
 
     if ((s->cert->cert_flags & SSL_CERT_FLAGS_CHECK_TLS_STRICT) != 0)
         return NULL;
+    if (cred->check_time_validity && cred->type == SSL_CREDENTIAL_TYPE_X509) {
+        int64_t now = (int64_t)time(NULL);
+
+        if (now < cred->leaf_not_before || now > cred->leaf_not_after)
+            return NULL;
+    }
     if (pkey == NULL
         || ssl_cert_lookup_by_pkey(pkey, &idx, sctx) == NULL)
         return NULL;
