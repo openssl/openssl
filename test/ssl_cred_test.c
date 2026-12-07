@@ -126,6 +126,14 @@ static int test_credential_object(void)
     if (!TEST_int_eq(sk_CRYPTO_BUFFER_num(cred->chain), 2))
         goto err;
 
+    /* A reference taken through a const pointer is the same credential. */
+    if (!TEST_ptr_null(SSL_CREDENTIAL_dup_ref(NULL))
+        || !TEST_ptr_eq(SSL_CREDENTIAL_dup_ref(cred), cred))
+        goto err;
+    SSL_CREDENTIAL_free(cred);
+    if (!TEST_int_eq(sk_CRYPTO_BUFFER_num(cred->chain), 2))
+        goto err;
+
     ret = 1;
 err:
     SSL_CREDENTIAL_free(cred);
