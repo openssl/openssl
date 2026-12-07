@@ -18,6 +18,7 @@
 
 #include "internal/pool.h"
 #include "internal/refcount.h"
+#include "internal/ssl_unwrap.h"
 
 #include "ssl_local.h"
 
@@ -291,6 +292,21 @@ int SSL_CREDENTIAL_up_ref(SSL_CREDENTIAL *cred)
     return CRYPTO_UP_REF(&cred->references, &i);
 }
 
+SSL_CREDENTIAL *SSL_CREDENTIAL_dup_ref(const SSL_CREDENTIAL *cred)
+{
+    /* The reference count is the only state changed. */
+    SSL_CREDENTIAL *ret = (SSL_CREDENTIAL *)cred;
+    int i;
+
+    if (cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+    if (!CRYPTO_UP_REF(&ret->references, &i))
+        return NULL;
+    return ret;
+}
+
 void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
 {
     int i;
@@ -314,8 +330,10 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
     OPENSSL_free(cred);
 }
 
-int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
+int SSL_CTX_add1_credential(SSL_CTX *ctx, const SSL_CREDENTIAL *cred)
 {
+    SSL_CREDENTIAL *ref;
+
     if (ctx == NULL || cred == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
@@ -323,10 +341,34 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
     if (ctx->cert->credentials == NULL
         && (ctx->cert->credentials = sk_SSL_CREDENTIAL_new_null()) == NULL)
         return 0;
-    if (!SSL_CREDENTIAL_up_ref(cred))
+    if ((ref = SSL_CREDENTIAL_dup_ref(cred)) == NULL)
         return 0;
-    if (sk_SSL_CREDENTIAL_push(ctx->cert->credentials, cred) <= 0) {
-        SSL_CREDENTIAL_free(cred);
+    if (sk_SSL_CREDENTIAL_push(ctx->cert->credentials, ref) <= 0) {
+        SSL_CREDENTIAL_free(ref);
+        ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
+        return 0;
+    }
+    return 1;
+}
+
+int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred)
+{
+    SSL_CONNECTION *sc;
+    SSL_CREDENTIAL *ref;
+
+    if (ssl == NULL || cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if ((sc = SSL_CONNECTION_FROM_SSL(ssl)) == NULL)
+        return 0;
+    if (sc->cert->credentials == NULL
+        && (sc->cert->credentials = sk_SSL_CREDENTIAL_new_null()) == NULL)
+        return 0;
+    if ((ref = SSL_CREDENTIAL_dup_ref(cred)) == NULL)
+        return 0;
+    if (sk_SSL_CREDENTIAL_push(sc->cert->credentials, ref) <= 0) {
+        SSL_CREDENTIAL_free(ref);
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         return 0;
     }
