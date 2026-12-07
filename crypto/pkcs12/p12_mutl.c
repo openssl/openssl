@@ -481,7 +481,11 @@ int PKCS12_set_pbmac1_pbkdf2(PKCS12 *p12, const char *pass, int passlen,
     else
         prf_md_nid = OBJ_txt2nid(prf_md_name);
 
-    if (iter == 0)
+    /*
+     * PKCS5_pbkdf2_set_ex() would replace a count below 1 with its own
+     * default, but the MAC would be computed with an iteration count of 1.
+     */
+    if (iter <= 0)
         iter = PKCS12_DEFAULT_ITER;
 
     keylen = EVP_MD_get_size(md_type);
