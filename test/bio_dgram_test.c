@@ -17,6 +17,7 @@
 #include <openssl/rand.h>
 #include "testutil.h"
 #include "internal/sockets.h"
+#include "internal/bio.h"
 #include "internal/bio_addr.h"
 
 #if defined(OPENSSL_SYS_LINUX)

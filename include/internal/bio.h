@@ -44,6 +44,16 @@ int bread_conv(BIO *bio, char *data, size_t datal, size_t *read);
 #define BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG 75
 #define BIO_CTRL_SET_KTLS_TX_ZEROCOPY_SENDFILE 90
 
+/*
+ * Internal flag for the flags argument of BIO_sendmmsg(), understood by the
+ * datagram BIO (BIO_s_datagram): BIO_SENDMMSG_FLAG_GSO allows the BIO to hand a
+ * run of datagrams to the kernel in one segmented send (UDP GSO) where the
+ * socket supports that. The datagrams sent and the destinations they are sent
+ * to are the same with and without the flag; what changes is how many of the
+ * messages a single call may process.
+ */
+#define BIO_SENDMMSG_FLAG_GSO ((uint64_t)1 << 63)
+
 /* Internal BIO flags */
 
 #define BIO_FLAGS_AUTO_EOF 0x80

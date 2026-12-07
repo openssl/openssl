@@ -1412,23 +1412,22 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
 
 #ifdef UDP_SEGMENT
     /*
-     * UDP GSO: when the caller requests it with BIO_SENDMMSG_FLAG_GSO, coalesce
-     * a run of equal-size datagrams destined for the same peer into a single
-     * sendmsg() carrying a UDP_SEGMENT control message, so the kernel (or NIC)
-     * performs the segmentation. This cuts the per-datagram send cost
-     * dramatically for QUIC-style traffic. The iovecs reference the caller's
-     * existing per-datagram buffers, so no extra copy is made.
+     * UDP GSO: when the caller requests it with the internal flag
+     * BIO_SENDMMSG_FLAG_GSO, coalesce a run of equal-size datagrams destined for
+     * the same peer into a single sendmsg() carrying a UDP_SEGMENT control
+     * message, so the kernel (or NIC) performs the segmentation. This cuts the
+     * per-datagram send cost dramatically for QUIC-style traffic. The iovecs
+     * reference the caller's existing per-datagram buffers, so no extra copy is
+     * made.
      *
-     * The flag is opt-in because coalescing changes datagram boundaries: by
-     * passing it the caller promises it owns the socket and has not configured
-     * UDP_SEGMENT, UDP_CORK or MSG_MORE on it. Coalescing is additionally gated on
-     * data->gso_capable, detected once when the fd was set: the socket must be a
-     * UDP socket on a UDP_SEGMENT-capable kernel, otherwise a UDP_SEGMENT control
-     * message would be silently ignored and the datagrams concatenated into one.
-     * Anything that cannot be coalesced - the flag unset, an incapable socket, a
-     * lone message, mixed sizes or peers, an empty or over-size message, a
-     * per-message local address, or a failed GSO send - falls through to the
-     * ordinary sendmmsg() path without changing any state.
+     * Coalescing is additionally gated on data->gso_capable, detected once when
+     * the fd was set: the socket must be a UDP socket on a UDP_SEGMENT-capable
+     * kernel, otherwise a UDP_SEGMENT control message would be silently ignored
+     * and the datagrams concatenated into one. Anything that cannot be coalesced
+     * - the flag unset, an incapable socket, a lone message, mixed sizes or
+     * peers, an empty or over-size message, a per-message local address, or a
+     * failed GSO send - falls through to the ordinary sendmmsg() path without
+     * changing any state.
      */
     if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
         && data->gso_capable

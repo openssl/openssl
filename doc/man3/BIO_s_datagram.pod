@@ -86,13 +86,11 @@ the BIO_s_datagram() to change.
 
 =item
 
-On Linux, L<BIO_sendmmsg(3)> can use UDP Generic Segmentation Offload (GSO) when
-the caller passes B<BIO_SENDMMSG_FLAG_GSO>: a run of equal-sized datagrams
+On Linux, the QUIC implementation can use UDP Generic Segmentation Offload
+(GSO) when it sends through a BIO_s_datagram(): a run of equal-sized datagrams
 destined for the same peer is submitted to the kernel as a single segmented send,
-substantially reducing per-datagram transmit overhead. The flag is opt-in
-because coalescing changes datagram boundaries; see L<BIO_sendmmsg(3)> for the
-conditions the caller must satisfy. It falls back to ordinary sendmmsg(2)
-behaviour where GSO is unavailable.
+substantially reducing per-datagram transmit overhead. Applications calling
+L<BIO_sendmmsg(3)> themselves are not affected.
 
 =back
 
