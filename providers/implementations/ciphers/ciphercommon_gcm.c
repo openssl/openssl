@@ -278,6 +278,7 @@ const OSSL_PARAM *ossl_gcm_settable_ctx_params(
 int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
     PROV_GCM_CTX *ctx = (PROV_GCM_CTX *)vctx;
+    uint8_t tag[EVP_GCM_TLS_TAG_LEN];
     size_t sz;
     void *vp;
     struct ossl_cipher_gcm_set_ctx_params_st p;
@@ -286,8 +287,8 @@ int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         return 0;
 
     if (p.tag != NULL) {
-        vp = ctx->buf;
-        if (!OSSL_PARAM_get_octet_string(p.tag, &vp, EVP_GCM_TLS_TAG_LEN, &sz)) {
+        vp = tag;
+        if (!OSSL_PARAM_get_octet_string(p.tag, &vp, sizeof(tag), &sz)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
             return 0;
         }
@@ -299,6 +300,7 @@ int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG);
             return 0;
         }
+        memcpy(ctx->buf, tag, sz);
         ctx->taglen = sz;
     }
 
