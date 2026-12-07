@@ -817,7 +817,6 @@ elliptic curves.
 This option is only supported on platforms:
 
  - with little-endian storage of non-byte types
- - that tolerate misaligned memory references
  - where the compiler:
    - supports the non-standard type `__uint128_t`
    - defines the built-in macro `__SIZEOF_INT128__`

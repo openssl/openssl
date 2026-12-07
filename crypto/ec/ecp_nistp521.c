@@ -40,6 +40,7 @@
 #include <openssl/e_os2.h>
 
 #include <string.h>
+#include <openssl/byteorder.h>
 #include <openssl/err.h>
 #include "ec_local.h"
 
@@ -126,7 +127,6 @@ static const felem_bytearray nistp521_curve_params[5] = {
 #define NLIMBS 9
 
 typedef uint64_t limb;
-typedef limb limb_aX __attribute((__aligned__(1)));
 typedef limb felem[NLIMBS];
 typedef uint128_t largefelem[NLIMBS];
 
@@ -135,37 +135,46 @@ static const limb bottom58bits = 0x3ffffffffffffff;
 
 /*
  * bin66_to_felem takes a little-endian byte array and converts it into felem
- * form. This assumes that the CPU is little-endian.
+ * form.
  */
 static void bin66_to_felem(felem out, const uint8_t in[66])
 {
-    out[0] = (*((limb *)&in[0])) & bottom58bits;
-    out[1] = (*((limb_aX *)&in[7]) >> 2) & bottom58bits;
-    out[2] = (*((limb_aX *)&in[14]) >> 4) & bottom58bits;
-    out[3] = (*((limb_aX *)&in[21]) >> 6) & bottom58bits;
-    out[4] = (*((limb_aX *)&in[29])) & bottom58bits;
-    out[5] = (*((limb_aX *)&in[36]) >> 2) & bottom58bits;
-    out[6] = (*((limb_aX *)&in[43]) >> 4) & bottom58bits;
-    out[7] = (*((limb_aX *)&in[50]) >> 6) & bottom58bits;
-    out[8] = (*((limb_aX *)&in[58])) & bottom57bits;
+    OPENSSL_load_u64_le(&out[0], in + 0);
+    OPENSSL_load_u64_le(&out[1], in + 7);
+    OPENSSL_load_u64_le(&out[2], in + 14);
+    OPENSSL_load_u64_le(&out[3], in + 21);
+    OPENSSL_load_u64_le(&out[4], in + 29);
+    OPENSSL_load_u64_le(&out[5], in + 36);
+    OPENSSL_load_u64_le(&out[6], in + 43);
+    OPENSSL_load_u64_le(&out[7], in + 50);
+    OPENSSL_load_u64_le(&out[8], in + 58);
+    out[0] &= bottom58bits;
+    out[1] = (out[1] >> 2) & bottom58bits;
+    out[2] = (out[2] >> 4) & bottom58bits;
+    out[3] = (out[3] >> 6) & bottom58bits;
+    out[4] &= bottom58bits;
+    out[5] = (out[5] >> 2) & bottom58bits;
+    out[6] = (out[6] >> 4) & bottom58bits;
+    out[7] = (out[7] >> 6) & bottom58bits;
+    out[8] &= bottom57bits;
 }
 
 /*
  * felem_to_bin66 takes an felem and serializes into a little endian, 66 byte
- * array. This assumes that the CPU is little-endian.
+ * array.
  */
 static void felem_to_bin66(uint8_t out[66], const felem in)
 {
-    memset(out, 0, 66);
-    (*((limb *)&out[0])) = in[0];
-    (*((limb_aX *)&out[7])) |= in[1] << 2;
-    (*((limb_aX *)&out[14])) |= in[2] << 4;
-    (*((limb_aX *)&out[21])) |= in[3] << 6;
-    (*((limb_aX *)&out[29])) = in[4];
-    (*((limb_aX *)&out[36])) |= in[5] << 2;
-    (*((limb_aX *)&out[43])) |= in[6] << 4;
-    (*((limb_aX *)&out[50])) |= in[7] << 6;
-    (*((limb_aX *)&out[58])) = in[8];
+    /* Each store also rewrites the bits it shares with the previous limb */
+    OPENSSL_store_u64_le(out + 0, in[0]);
+    OPENSSL_store_u64_le(out + 7, (in[0] >> 56) | (in[1] << 2));
+    OPENSSL_store_u64_le(out + 14, (in[1] >> 54) | (in[2] << 4));
+    OPENSSL_store_u64_le(out + 21, (in[2] >> 52) | (in[3] << 6));
+    OPENSSL_store_u64_le(out + 29, in[4]);
+    OPENSSL_store_u64_le(out + 36, (in[4] >> 56) | (in[5] << 2));
+    OPENSSL_store_u64_le(out + 43, (in[5] >> 54) | (in[6] << 4));
+    OPENSSL_store_u64_le(out + 50, (in[6] >> 52) | (in[7] << 6));
+    OPENSSL_store_u64_le(out + 58, in[8]);
 }
 
 /* BN_to_felem converts an OpenSSL BIGNUM into an felem */

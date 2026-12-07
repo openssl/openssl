@@ -40,6 +40,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <openssl/byteorder.h>
 #include <openssl/err.h>
 #include "ec_local.h"
 
@@ -70,7 +71,6 @@
  */
 
 typedef uint64_t limb;
-typedef uint64_t limb_aX __attribute((__aligned__(1)));
 typedef uint128_t widelimb;
 
 typedef limb felem[4];
@@ -306,10 +306,14 @@ const EC_METHOD *EC_GFp_nistp224_method(void)
  */
 static void bin28_to_felem(felem out, const uint8_t in[28])
 {
-    out[0] = *((const limb *)(in)) & 0x00ffffffffffffff;
-    out[1] = (*((const limb_aX *)(in + 7))) & 0x00ffffffffffffff;
-    out[2] = (*((const limb_aX *)(in + 14))) & 0x00ffffffffffffff;
-    out[3] = (*((const limb_aX *)(in + 20))) >> 8;
+    OPENSSL_load_u64_le(&out[0], in);
+    OPENSSL_load_u64_le(&out[1], in + 7);
+    OPENSSL_load_u64_le(&out[2], in + 14);
+    OPENSSL_load_u64_le(&out[3], in + 20);
+    out[0] &= 0x00ffffffffffffff;
+    out[1] &= 0x00ffffffffffffff;
+    out[2] &= 0x00ffffffffffffff;
+    out[3] >>= 8;
 }
 
 static void felem_to_bin28(uint8_t out[28], const felem in)
