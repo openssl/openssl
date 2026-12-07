@@ -261,3 +261,7 @@ All rights reserved.
 [appveyor jobs]:
     <https://ci.appveyor.com/project/openssl/openssl/branch/master>
     "AppVeyor Jobs"
+
+## Related MCP server
+
+- [OSV Supply Chain Vulnerabilities MCP](https://mcpstamp.com/free-servers/osv-supply-chain-vulnerabilities-mcp/) lets AI agents query open source package advisories from OSV without an API key.
