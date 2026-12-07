@@ -663,11 +663,50 @@ OCSP_RESPONSE *ossl_get_ocsp_response(SSL_CONNECTION *s, int chainidx)
     return resp;
 }
 
+/*
+ * Could this connection's Certificate message carry an extension in a
+ * CertificateEntry? A pre-compressed certificate is a Certificate message
+ * built before any ClientHello was seen, so its CertificateEntry extensions
+ * are all empty; when this returns 1 it is not this connection's message.
+ */
+static int cert_entry_extensions_possible(SSL_CONNECTION *sc)
+{
+    const custom_ext_methods *exts = &sc->cert->custext;
+    size_t i;
+
+    /*
+     * The status callback set an OCSP response, which TLSv1.3 sends in a
+     * status_request extension of a CertificateEntry
+     */
+    if (sc->ext.status_expected)
+        return 1;
+
+    /*
+     * A custom extension for the Certificate is added when the ClientHello
+     * carried it and its add callback supplies it
+     */
+    for (i = 0; i < exts->meths_count; i++) {
+        const custom_ext_method *meth = &exts->meths[i];
+
+        if ((meth->context & SSL_EXT_TLS1_3_CERTIFICATE) != 0
+            && (meth->ext_flags & SSL_EXT_FLAG_RECEIVED) != 0
+            && meth->add_cb != NULL)
+            return 1;
+    }
+
+    return 0;
+}
+
 static int do_compressed_cert(SSL_CONNECTION *sc)
 {
-    /* If we negotiated RPK, we won't attempt to compress it */
+    /*
+     * If we negotiated RPK, we won't attempt to compress it. The server
+     * sends only a pre-compressed certificate, so it sends the Certificate
+     * uncompressed when that may carry an extension.
+     */
     return sc->ext.server_cert_type == TLSEXT_cert_type_x509
-        && get_compressed_certificate_alg(sc) != TLSEXT_comp_cert_none;
+        && get_compressed_certificate_alg(sc) != TLSEXT_comp_cert_none
+        && !cert_entry_extensions_possible(sc);
 }
 
 /*

@@ -10255,6 +10255,168 @@ end:
 }
 #endif
 
+#if !defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3) \
+    && !defined(OPENSSL_NO_COMP_ALG)
+static int comp_cert_seen = 0;
+static long comp_cert_status_len = 0;
+
+static void comp_cert_client_info_cb(const SSL *s, int where, int ret)
+{
+    /* TLS_ST_CR_COMP_CERT */
+    if (strcmp(SSL_state_string(s), "TRSCC") == 0)
+        comp_cert_seen = 1;
+}
+
+#ifndef OPENSSL_NO_OCSP
+static int comp_cert_client_status_cb(SSL *s, void *arg)
+{
+    const unsigned char *resp;
+
+    comp_cert_status_len = SSL_get_tlsext_status_ocsp_resp(s, &resp);
+    return 1;
+}
+
+static int comp_cert_server_noack_cb(SSL *s, void *arg)
+{
+    return SSL_TLSEXT_ERR_NOACK;
+}
+#endif
+
+/*
+ * A pre-compressed certificate (RFC 8879) is a Certificate message built
+ * before any ClientHello, with no extension in any CertificateEntry. A TLSv1.3
+ * server sends it only when this connection's Certificate carries none
+ * either, and otherwise sends the Certificate, extensions included.
+ *
+ * Test 0: nothing to add: the pre-compressed certificate is sent
+ * Test 1: an OCSP response is stapled: the client receives it
+ * Test 2: the client asks for status and the server declines (NOACK): the
+ *         pre-compressed certificate is sent
+ * Test 3: serverinfo for the Certificate (an SCT) that the client asks for:
+ *         the client receives it
+ * Test 4: the same serverinfo, not asked for: the pre-compressed certificate
+ *         is sent
+ */
+static int test_comp_cert_entry_extensions(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    char *leaf_chain = test_mk_file_path(certsdir, "leaf-chain.pem");
+    char *skey = test_mk_file_path(certsdir, "leaf.key");
+    char *leaf = test_mk_file_path(certsdir, "leaf.pem");
+    OSSL_LIB_CTX *tmpctx = OSSL_LIB_CTX_set0_default(libctx);
+    int precompressed = tst == 0 || tst == 2 || tst == 4;
+#ifndef OPENSSL_NO_OCSP
+    int status_arg = 1;
+#endif
+    int sct_result = 0;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_OCSP
+    if (tst == 1 || tst == 2) {
+        testresult = TEST_skip("OCSP is disabled");
+        goto end;
+    }
+#endif
+
+    if (!TEST_ptr(leaf_chain)
+        || !TEST_ptr(skey)
+        || !TEST_ptr(leaf)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, leaf, skey))
+        || !TEST_int_eq(SSL_CTX_use_certificate_chain_file(sctx, leaf_chain),
+            1))
+        goto end;
+
+    if ((tst == 3 || tst == 4)
+        && !TEST_true(SSL_CTX_use_serverinfo_ex(sctx, SSL_SERVERINFOV2,
+            serverinfo_custom_tls13,
+            serverinfo_custom_tls13_len)))
+        goto end;
+    if (tst == 3
+        && !TEST_true(SSL_CTX_add_custom_ext(cctx,
+            TLSEXT_TYPE_signed_certificate_timestamp,
+            TLS13CONTEXT, NULL, NULL, NULL,
+            serverinfo_custom_parse_cb,
+            &sct_result)))
+        goto end;
+
+#ifndef OPENSSL_NO_OCSP
+    if (tst == 1 || tst == 2) {
+        if (!TEST_true(SSL_CTX_set_tlsext_status_type(cctx,
+                TLSEXT_STATUSTYPE_ocsp)))
+            goto end;
+        SSL_CTX_set_tlsext_status_cb(cctx, comp_cert_client_status_cb);
+        if (tst == 1)
+            SSL_CTX_set_tlsext_status_cb(sctx, ocsp_server_cb_single);
+        else
+            SSL_CTX_set_tlsext_status_cb(sctx, comp_cert_server_noack_cb);
+        SSL_CTX_set_tlsext_status_arg(sctx, &status_arg);
+    }
+#endif
+
+    /* Pre-compress the chain as configured, with each enabled algorithm */
+    if (!SSL_CTX_compress_certs(sctx, 0)) {
+        testresult = TEST_skip("No certificate compression algorithm available");
+        goto end;
+    }
+
+    comp_cert_seen = 0;
+    comp_cert_status_len = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    SSL_set_info_callback(clientssl, comp_cert_client_info_cb);
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_ptr(sc = SSL_CONNECTION_FROM_SSL(serverssl)))
+        goto end;
+    if (precompressed) {
+        if (!TEST_int_gt(sc->cert->key->cert_comp_used, 0)
+            || !TEST_true(comp_cert_seen))
+            goto end;
+    } else {
+        if (!TEST_int_eq(sc->cert->key->cert_comp_used, 0)
+            || !TEST_false(comp_cert_seen))
+            goto end;
+    }
+
+    switch (tst) {
+    case 1:
+        if (!TEST_long_gt(comp_cert_status_len, 0))
+            goto end;
+        break;
+    case 2:
+        if (!TEST_long_lt(comp_cert_status_len, 0))
+            goto end;
+        break;
+    case 3:
+        if (!TEST_true(sct_result))
+            goto end;
+        break;
+    }
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(leaf_chain);
+    OPENSSL_free(skey);
+    OPENSSL_free(leaf);
+    OSSL_LIB_CTX_set0_default(tmpctx);
+
+    return testresult;
+}
+#endif
+
 /*
  * Test that SSL_export_keying_material() produces expected results. There are
  * no test vectors so all we do is test that both sides of the communication
@@ -21049,6 +21211,10 @@ int setup_tests(void)
 #if (!defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3)) \
     || (!defined(OPENSSL_NO_DTLS1_2) && !defined(OSSL_NO_USABLE_DTLS1_3))
     ADD_ALL_TESTS(test_serverinfo_custom, 8);
+#endif
+#if !defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3) \
+    && !defined(OPENSSL_NO_COMP_ALG)
+    ADD_ALL_TESTS(test_comp_cert_entry_extensions, 5);
 #endif
     ADD_ALL_TESTS(test_version, 6);
     ADD_TEST(test_ssl_ctx_is_server);
