@@ -279,6 +279,16 @@ static int ffc_params_validate_pq_test(void)
             &res, NULL)))
         goto err;
 
+    /* Digest output shorter than N is not allowed */
+    ossl_ffc_set_digest(&params, "SHA1", NULL);
+    res = 0;
+    if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
+            FFC_PARAM_TYPE_DSA,
+            &res, NULL))
+        || !TEST_int_eq(res, FFC_CHECK_INVALID_Q_VALUE))
+        goto err;
+    ossl_ffc_set_digest(&params, "SHA224", NULL);
+
     /* Bad counter - so p is not prime */
     ossl_ffc_params_set_validate_params(&params, dsa_2048_224_sha224_seed,
         sizeof(dsa_2048_224_sha224_seed),
@@ -380,6 +390,75 @@ static int ffc_params_gen_canonicalg_test(void)
         goto err;
 
     if (!TEST_true(ossl_ffc_params_print(bio_out, &params, 4)))
+        goto err;
+
+    ret = 1;
+err:
+    ossl_ffc_params_cleanup(&params);
+    return ret;
+}
+
+/*
+ * FIPS 186-4 A.1.1.2: the hash output length must be at least N bits.
+ * Generation with a shorter digest must fail without producing parameters.
+ */
+static const struct {
+    int type;
+    size_t L, N;
+    const char *md;
+} ffc_short_digest_tests[] = {
+    { FFC_PARAM_TYPE_DH, 2048, 224, "SHA1" },
+    { FFC_PARAM_TYPE_DH, 2048, 256, "SHA1" },
+    { FFC_PARAM_TYPE_DH, 2048, 256, "SHA224" },
+    { FFC_PARAM_TYPE_DH, 2048, 256, "SHA512-224" },
+    { FFC_PARAM_TYPE_DH, 2048, 256, "SHA3-224" },
+#ifndef OPENSSL_NO_DSA
+    { FFC_PARAM_TYPE_DSA, 2048, 224, "SHA1" },
+    { FFC_PARAM_TYPE_DSA, 2048, 256, "SHA224" },
+    { FFC_PARAM_TYPE_DSA, 3072, 256, "SHA224" },
+#endif
+};
+
+static int ffc_params_gen_short_digest_test(int idx)
+{
+    int ret = 0, res = 0;
+    FFC_PARAMS params;
+
+    ossl_ffc_params_init(&params);
+    ossl_ffc_set_digest(&params, ffc_short_digest_tests[idx].md, NULL);
+    if (!TEST_false(ossl_ffc_params_FIPS186_4_generate(NULL, &params,
+            ffc_short_digest_tests[idx].type,
+            ffc_short_digest_tests[idx].L,
+            ffc_short_digest_tests[idx].N,
+            &res, NULL))
+        || !TEST_int_eq(res, FFC_CHECK_INVALID_Q_VALUE)
+        || !TEST_ptr_null(params.p)
+        || !TEST_ptr_null(params.q))
+        goto err;
+
+    ret = 1;
+err:
+    ossl_ffc_params_cleanup(&params);
+    return ret;
+}
+
+/* A digest longer than N is allowed (q uses the least significant bits) */
+static int ffc_params_gen_long_digest_test(void)
+{
+    int ret = 0, res = -1;
+    FFC_PARAMS params;
+
+    ossl_ffc_params_init(&params);
+    ossl_ffc_set_digest(&params, "SHA256", NULL);
+    if (!TEST_true(ossl_ffc_params_FIPS186_4_generate(NULL, &params,
+            FFC_PARAM_TYPE_DH,
+            2048, 224, &res, NULL)))
+        goto err;
+    if (!TEST_int_eq(BN_num_bits(params.q), 224))
+        goto err;
+    if (!TEST_true(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
+            FFC_PARAM_TYPE_DH,
+            &res, NULL)))
         goto err;
 
     ret = 1;
@@ -745,6 +824,9 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_DH
     ADD_TEST(ffc_params_gen_test);
     ADD_TEST(ffc_params_gen_canonicalg_test);
+    ADD_ALL_TESTS(ffc_params_gen_short_digest_test,
+        OSSL_NELEM(ffc_short_digest_tests));
+    ADD_TEST(ffc_params_gen_long_digest_test);
     ADD_TEST(ffc_params_fips186_2_gen_validate_test);
     ADD_TEST(ffc_public_validate_test);
     ADD_TEST(ffc_private_validate_test);
