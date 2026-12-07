@@ -53,6 +53,7 @@ int dtls1_write_app_data_bytes(SSL *s, uint8_t type, const void *buf_,
 
     if (len > SSL3_RT_MAX_PLAIN_LENGTH) {
         ERR_raise(ERR_LIB_SSL, SSL_R_DTLS_MESSAGE_TOO_BIG);
+        sc->statem.error_state = ERROR_STATE_SSL;
         return -1;
     }
 
