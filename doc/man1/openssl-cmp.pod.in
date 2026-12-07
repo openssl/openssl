@@ -211,6 +211,9 @@ Level of verbosity for logging, error output, etc.
 0 = EMERG, 1 = ALERT, 2 = CRIT, 3 = ERR, 4 = WARN, 5 = NOTE,
 6 = INFO, 7 = DEBUG, 8 = TRACE.
 Defaults to 6 = INFO.
+At level 8 (TRACE), the contents of the certificate request (CRMF message
+or PKCS#10 CSR) to be sent in B<ir>, B<cr>, B<kur>, or B<p10cr> messages
+are printed, which can be helpful for debugging.
 
 =back
 
@@ -1553,6 +1556,9 @@ The B<-ta_in_ip_extracerts> quirk option was added in OpenSSL 4.0.
 The B<-engine> option was removed in OpenSSL 4.0.
 
 The B<-nonmatched_error_nonces> option was added in OpenSSL 4.1.
+
+Printing the contents of outgoing certificate requests
+at B<-verbosity> level 8 (TRACE) was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
