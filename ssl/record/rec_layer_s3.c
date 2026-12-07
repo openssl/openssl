@@ -272,6 +272,62 @@ static int tls_write_check_pending(SSL_CONNECTION *s, uint8_t type,
 }
 
 /*
+ * Schedule a KeyUpdate before an application write would leave too few
+ * TLS 1.3 AES-GCM records to send the KeyUpdate itself. The handshake message
+ * is five bytes and may span multiple records when split_send_fragment is
+ * small. If the update cannot be sent safely, fail before reaching the limit.
+ */
+static int tls13_maybe_key_update(SSL_CONNECTION *s, uint8_t type, size_t len)
+{
+    const EVP_CIPHER *ciph = s->s3.tmp.new_sym_enc;
+    uint64_t key_update_records, remaining, records, sequence;
+    size_t fragment;
+
+    if (type != SSL3_RT_APPLICATION_DATA || len == 0
+        || !SSL_CONNECTION_IS_TLS13(s)
+        || ciph == NULL
+        || (!EVP_CIPHER_is_a(ciph, "AES-128-GCM")
+            && !EVP_CIPHER_is_a(ciph, "AES-256-GCM"))
+        || s->rlayer.wrlmethod->get_sequence == NULL)
+        return 1;
+
+    if (!s->rlayer.wrlmethod->get_sequence(s->rlayer.wrl, &sequence)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+
+    fragment = ssl_get_split_send_fragment(s);
+    if (fragment == 0) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+    records = 1 + (len - 1) / fragment;
+    key_update_records = 1 + SSL3_HM_HEADER_LENGTH / fragment;
+
+    if (sequence >= TLS13_AES_GCM_USAGE_LIMIT
+        || records >= TLS13_AES_GCM_USAGE_LIMIT) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR,
+            SSL_R_AEAD_USAGE_LIMIT_REACHED);
+        return 0;
+    }
+    remaining = TLS13_AES_GCM_USAGE_LIMIT - sequence;
+
+    if (s->key_update == SSL_KEY_UPDATE_NONE
+        && (key_update_records > remaining
+            || records > remaining - key_update_records)) {
+        if (!SSL_is_init_finished(SSL_CONNECTION_GET_SSL(s))) {
+            /* KeyUpdate is unavailable while writing early data. */
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR,
+                SSL_R_AEAD_USAGE_LIMIT_REACHED);
+            return 0;
+        }
+        s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
+    }
+
+    return 1;
+}
+
+/*
  * Call this to write data in records of type 'type' It will return <= 0 if
  * not all data has been sent or non-blocking IO.
  */
@@ -316,6 +372,17 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
     s->rlayer.wnum = 0;
 
     /*
+     * Do not reassess an in-progress post-handshake message. Its old-key
+     * record may already have consumed the final sequence number while only
+     * a buffered BIO flush remains. TLS_ST_OK still permits a newly scheduled
+     * message, such as a session ticket, to be pre-empted by a KeyUpdate.
+     */
+    if (s->rlayer.wpend_tot == 0
+        && (!SSL_in_init(ssl) || s->statem.hand_state == TLS_ST_OK)
+        && !tls13_maybe_key_update(s, type, len - tot))
+        return -1;
+
+    /*
      * If we are supposed to be sending a KeyUpdate or NewSessionTicket then go
      * into init unless we have writes pending - in which case we should finish
      * doing that first.
@@ -336,6 +403,27 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
             return i;
         if (i == 0) {
             return -1;
+        }
+    }
+
+    if (s->rlayer.wpend_tot == 0) {
+        /*
+         * The handshake above may have consumed old-key records (for example,
+         * by sending a pending NewSessionTicket). Reassess the application
+         * write and immediately drive any KeyUpdate newly scheduled here.
+         */
+        if (!tls13_maybe_key_update(s, type, len - tot))
+            return -1;
+        if (s->key_update != SSL_KEY_UPDATE_NONE) {
+            ossl_statem_set_in_init(s, 1);
+            if (!ossl_statem_get_in_handshake(s)) {
+                i = s->handshake_func(ssl);
+                /* SSLfatal() already called */
+                if (i < 0)
+                    return i;
+                if (i == 0)
+                    return -1;
+            }
         }
     }
 
