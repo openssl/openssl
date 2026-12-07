@@ -314,6 +314,15 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
     OPENSSL_free(cred);
 }
 
+void SSL_CREDENTIAL_set_check_time_validity(SSL_CREDENTIAL *cred, int check)
+{
+    if (cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return;
+    }
+    cred->check_time_validity = check != 0;
+}
+
 int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
 {
     if (ctx == NULL || cred == NULL) {
