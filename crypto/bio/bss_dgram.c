@@ -103,6 +103,14 @@
 #endif
 #endif
 
+/*
+ * UDP GSO is done on the sendmmsg() path of dgram_sendmmsg() only, and needs a
+ * kernel which knows UDP_SEGMENT (Linux).
+ */
+#if M_METHOD == M_METHOD_RECVMMSG && defined(UDP_SEGMENT)
+#define DGRAM_GSO
+#endif
+
 #if defined(OPENSSL_SYS_WINDOWS)
 #define BIO_CMSG_SPACE(x) WSA_CMSG_SPACE(x)
 #define BIO_CMSG_FIRSTHDR(x) WSA_CMSG_FIRSTHDR(x)
@@ -386,7 +394,7 @@ static void dgram_update_local_addr(BIO *b)
         BIO_ADDR_clear(&data->local_addr);
 }
 
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
 /*
  * Detect whether UDP GSO (UDP_SEGMENT) may be used on this socket. An IP family
  * check is not sufficient: a non-UDP socket such as an ICMP "ping" socket shares
@@ -618,7 +626,7 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
         b->shutdown = (int)num;
         b->init = 1;
         dgram_update_local_addr(b);
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
         data->gso_capable = dgram_detect_gso_capable(b->num);
 #endif
         if (getpeername(b->num, (struct sockaddr *)&ss, &ss_len) == 0) {
@@ -1064,7 +1072,7 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
     } break;
 
     case BIO_CTRL_DGRAM_GET_GSO:
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
         ret = data->gso_capable && !data->gso_disabled;
 #else
         ret = 0;
@@ -1388,7 +1396,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     struct iovec iov[BIO_MAX_MSGS_PER_CALL];
     unsigned char control[BIO_MAX_MSGS_PER_CALL][BIO_CMSG_ALLOC_LEN] = { { 0 } };
     int have_local_enabled = data->local_addr_enabled;
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
     size_t gso_refused_run = 0;
 #endif
 #elif M_METHOD == M_METHOD_RECVMSG
@@ -1434,7 +1442,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     if (num_msg > BIO_MAX_MSGS_PER_CALL)
         num_msg = BIO_MAX_MSGS_PER_CALL;
 
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
     /*
      * UDP GSO: when the caller requests it with the internal flag
      * BIO_SENDMMSG_FLAG_GSO, coalesce a run of equal-size datagrams destined for
@@ -1576,7 +1584,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
             }
         }
     }
-#endif /* UDP_SEGMENT */
+#endif /* DGRAM_GSO */
 
     for (i = 0; i < num_msg; ++i) {
         translate_msg(b, &mh[i].msg_hdr, &iov[i],
@@ -1613,7 +1621,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         BIO_MSG_N(msg, stride, i).flags = 0;
     }
 
-#ifdef UDP_SEGMENT
+#ifdef DGRAM_GSO
     /*
      * The errors which refuse GSO have other causes too: a datagram that
      * cannot be sent at all, or an error which was pending on the socket. So

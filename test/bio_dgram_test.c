@@ -1479,6 +1479,21 @@ static int test_bio_dgram_gso_switch(void)
         || !TEST_int_eq(BIO_dgram_get_gso(b_late), dflt))
         goto err;
 
+    /*
+     * A BIO which says that it may use GSO does try to: the kernel then either
+     * takes the segmented send or refuses it, which the BIO reports. Where GSO
+     * misdelivers, what arrives cannot be checked.
+     */
+    if (dflt == 1 && test_dgram_gso_status() != TEST_DGRAM_GSO_MISDELIVERS) {
+        if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, BIO_SENDMMSG_FLAG_GSO,
+                &first_call, &first_flags))
+            goto err;
+        if ((first_call != 3 || first_flags != BIO_MSG_FLAG_GSO_REFUSED)
+            && (!TEST_size_t_eq(first_call, 2)
+                || !TEST_uint64_t_eq(first_flags, 0)))
+            goto err;
+    }
+
     /* Where GSO works, the setting decides whether a send uses it. */
     if (works) {
         if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, BIO_SENDMMSG_FLAG_GSO,
@@ -1748,7 +1763,7 @@ static int test_bio_dgram_gso_nonudp(void)
     BIO_MSG tx[2];
     unsigned char data[2][4] = { { 'a', 'a', 'a', 'a' }, { 'b', 'b', 'b', 'b' } };
     unsigned char rx_buf[4 * sizeof(data[0])];
-    size_t i, num_processed = 0;
+    size_t i, done, num_processed = 0;
 
     if (socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) != 0) {
         testresult = TEST_skip("AF_UNIX SOCK_DGRAM socketpair unavailable");
@@ -1773,10 +1788,12 @@ static int test_bio_dgram_gso_nonudp(void)
         tx[i].flags = 0;
     }
 
-    if (!TEST_true(BIO_sendmmsg(b1, tx, sizeof(BIO_MSG), OSSL_NELEM(tx),
-            BIO_SENDMMSG_FLAG_GSO, &num_processed))
-        || !TEST_size_t_eq(num_processed, OSSL_NELEM(tx)))
-        goto err;
+    for (done = 0; done < OSSL_NELEM(tx); done += num_processed)
+        if (!TEST_true(BIO_sendmmsg(b1, tx + done, sizeof(BIO_MSG),
+                OSSL_NELEM(tx) - done, BIO_SENDMMSG_FLAG_GSO,
+                &num_processed))
+            || !TEST_size_t_gt(num_processed, 0))
+            goto err;
 
     for (i = 0; i < OSSL_NELEM(tx); ++i)
         if (!gso_expect_dgram(b2, sv[1], data[i], sizeof(data[i]),
@@ -1870,18 +1887,64 @@ err:
  * The tests above are skipped where GSO is not used, so on their own they
  * cannot tell a datagram BIO that fails to use GSO from a kernel that does not
  * offer it. Close that gap: where the kernel does a segmented send correctly
- * when asked directly, a datagram BIO that is asked for GSO has to use it.
+ * when asked directly, a datagram BIO has to say that it may use GSO, and use
+ * it when asked to. The one exception is a build whose datagram BIO sends one
+ * datagram per call, as it does where sendmmsg() is not used: GSO is part of
+ * the sendmmsg() path, so such a BIO must say that it does not use GSO.
  */
 static int test_bio_dgram_gso_used(void)
 {
-    int kernel = gso_kernel_works();
+    int testresult = 0, r, kernel = gso_kernel_works();
+    int fd_tx = -1, fd_rx = -1;
+    BIO *b_tx = NULL, *b_rx = NULL;
+    BIO_ADDR *addr_tx = NULL, *addr_rx = NULL;
+    size_t first_call = 0;
+    uint64_t first_flags = 0;
 
     if (kernel < 0)
         return 0;
     if (kernel == 0)
         return TEST_skip("the kernel does not do UDP GSO here, or not correctly");
 
-    return TEST_int_eq(test_dgram_gso_status(), TEST_DGRAM_GSO_WORKS);
+    if (!TEST_ptr(addr_tx = BIO_ADDR_new())
+        || !TEST_ptr(addr_rx = BIO_ADDR_new()))
+        goto err;
+
+    if ((r = gso_loopback_socket(AF_INET, &fd_tx, addr_tx)) > 0)
+        r = gso_loopback_socket(AF_INET, &fd_rx, addr_rx);
+    if (r <= 0)
+        goto err;
+
+    if (!TEST_true(BIO_socket_nbio(fd_rx, 1))
+        || !TEST_ptr(b_tx = BIO_new_dgram(fd_tx, BIO_NOCLOSE))
+        || !TEST_ptr(b_rx = BIO_new_dgram(fd_rx, BIO_NOCLOSE)))
+        goto err;
+
+    /* How many datagrams does this BIO send in one call without GSO? */
+    if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, 0, &first_call,
+            &first_flags))
+        goto err;
+
+    if (first_call == 1) {
+        if (TEST_int_eq(BIO_dgram_get_gso(b_tx), 0)
+            && TEST_int_eq(test_dgram_gso_status(), TEST_DGRAM_GSO_UNUSED))
+            testresult = TEST_skip("the datagram BIO sends one datagram per call");
+        goto err;
+    }
+
+    testresult = TEST_size_t_eq(first_call, 3)
+        && TEST_int_eq(BIO_dgram_get_gso(b_tx), 1)
+        && TEST_int_eq(test_dgram_gso_status(), TEST_DGRAM_GSO_WORKS);
+err:
+    BIO_free(b_tx);
+    BIO_free(b_rx);
+    if (fd_tx >= 0)
+        BIO_closesocket(fd_tx);
+    if (fd_rx >= 0)
+        BIO_closesocket(fd_rx);
+    BIO_ADDR_free(addr_tx);
+    BIO_ADDR_free(addr_rx);
+    return testresult;
 }
 #endif /* UDP_SEGMENT */
 
