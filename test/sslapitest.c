@@ -20555,6 +20555,66 @@ end:
     return testresult;
 }
 
+/*
+ * A certificate whose SubjectPublicKeyInfo cannot be decoded must not leave a
+ * decode error on the error queue when the certificate security check
+ * tolerates the missing key.  Otherwise a caller that inspects the queue, such
+ * as SSL_get_error(), reports SSL_ERROR_SSL for a handshake that is merely
+ * waiting for more data.
+ */
+static int test_security_cert_chain_undecodable_pubkey(void)
+{
+    int testresult = 0;
+    char *certfile = NULL;
+    BIO *bio = NULL;
+    X509 *undecodable = NULL;
+    STACK_OF(X509) *chain = NULL;
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    SSL_CONNECTION *sc = NULL;
+
+    if (!TEST_ptr(certfile = test_mk_file_path(certsdir, "ee-cert.pem"))
+        || !TEST_ptr(bio = BIO_new_file(certfile, "r"))
+        /*
+         * Load with the default library context, which in this test binary has
+         * only the null provider loaded, so the public key cannot be decoded.
+         */
+        || !TEST_ptr(undecodable = PEM_read_bio_X509(bio, NULL, 0, NULL))
+        || !TEST_ptr_null(X509_get0_pubkey(undecodable)))
+        goto end;
+
+    /* Discard the decode error raised by the check above */
+    ERR_clear_error();
+
+    if (!TEST_ptr(chain = sk_X509_new_null())
+        || !TEST_true(sk_X509_push(chain, undecodable))
+        || !TEST_ptr(ctx = SSL_CTX_new_ex(libctx, NULL, TLS_server_method())))
+        goto end;
+
+    /*
+     * At security level 0 the default callback tolerates an unreadable key and
+     * the check succeeds.  It must do so without leaving a diagnostic behind.
+     */
+    SSL_CTX_set_security_level(ctx, 0);
+    if (!TEST_ptr(ssl = SSL_new(ctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL(ssl)))
+        goto end;
+    if (!TEST_int_eq(ssl_security_cert_chain(sc, chain, NULL), 1))
+        goto end;
+    if (!TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    sk_X509_free(chain);
+    X509_free(undecodable);
+    BIO_free(bio);
+    OPENSSL_free(certfile);
+    return testresult;
+}
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
 
 int setup_tests(void)
@@ -20759,6 +20819,7 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_ssl_build_cert_chain);
     ADD_TEST(test_ssl_ctx_build_cert_chain);
+    ADD_TEST(test_security_cert_chain_undecodable_pubkey);
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_empty_client_certificate, OSSL_NELEM(empty_client_cert_tests));
 #endif

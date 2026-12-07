@@ -4562,8 +4562,17 @@ static int ssl_security_cert_key(SSL_CONNECTION *s, SSL_CTX *ctx, X509 *x,
     int op)
 {
     int secbits = -1;
-    EVP_PKEY *pkey = X509_get0_pubkey(x);
+    EVP_PKEY *pkey;
 
+    /*
+     * The public key may legitimately be undecodable, for example when no
+     * provider that handles its algorithm is loaded.  That is tolerated here:
+     * the callback sees secbits == -1.  Do not let the probe leave a
+     * diagnostic queued, or callers that check the error queue will report a
+     * failure for a check that succeeded.
+     */
+    ERR_set_mark();
+    pkey = X509_get0_pubkey(x);
     if (pkey) {
         /*
          * If no parameters this will return -1 and fail using the default
@@ -4573,6 +4582,8 @@ static int ssl_security_cert_key(SSL_CONNECTION *s, SSL_CTX *ctx, X509 *x,
          */
         secbits = EVP_PKEY_get_security_bits(pkey);
     }
+    ERR_pop_to_mark();
+
     if (s != NULL)
         return ssl_security(s, op, secbits, 0, x);
     else
