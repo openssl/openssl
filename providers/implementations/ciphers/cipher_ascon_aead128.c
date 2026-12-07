@@ -265,6 +265,13 @@ static int ascon_aead128_update(void *vctx, unsigned char *out, size_t *outl,
         return 0;
     }
 
+    /* empty pt/ct does not end AAD, more AAD might follow */
+    if (inl == 0) {
+        if (outl != NULL)
+            *outl = 0;
+        return 1;
+    }
+
     if (ctx->direction == ENCRYPTION) {
         const uint8_t *plaintext = in;
         size_t plaintext_len = inl;
