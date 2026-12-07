@@ -1571,6 +1571,52 @@ err:
     return ret;
 }
 
+/*
+ * Apps and CMS ask the key for its default digest. Composite keys take no
+ * explicit digest, so the key must report an empty mandatory digest (which
+ * EVP turns into "UNDEF"), and the one-shot digest sign/verify API must work
+ * with the NULL digest that results.
+ */
+static int rfc10073_composite_mandatory_digest_test(int tst_id)
+{
+    int ret = 0;
+    const char *alg = rfc10073_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *sctx = NULL, *vctx = NULL;
+    char mdname[32] = "";
+    uint8_t *sig = NULL;
+    size_t sig_len = 0, msg_len = sizeof(test_msg) - 1;
+
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_int_eq(EVP_PKEY_get_default_digest_name(key, mdname,
+                            sizeof(mdname)),
+            2)
+        || !TEST_str_eq(mdname, "UNDEF"))
+        goto err;
+
+    if (!TEST_ptr(sctx = EVP_MD_CTX_new())
+        || !TEST_ptr(vctx = EVP_MD_CTX_new())
+        || !TEST_int_eq(EVP_DigestSignInit_ex(sctx, NULL, NULL, lib_ctx, NULL,
+                            key, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestSign(sctx, NULL, &sig_len, test_msg, msg_len), 1)
+        || !TEST_ptr(sig = OPENSSL_zalloc(sig_len))
+        || !TEST_int_eq(EVP_DigestSign(sctx, sig, &sig_len, test_msg, msg_len), 1)
+        || !TEST_int_eq(EVP_DigestVerifyInit_ex(vctx, NULL, NULL, lib_ctx, NULL,
+                            key, NULL),
+            1)
+        || !TEST_int_eq(EVP_DigestVerify(vctx, sig, sig_len, test_msg, msg_len), 1))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_MD_CTX_free(sctx);
+    EVP_MD_CTX_free(vctx);
+    OPENSSL_free(sig);
+    return ret;
+}
+
 /* =========================================================================
  * Test registration
  * ========================================================================= */
@@ -1638,6 +1684,9 @@ int setup_tests(void)
 
     /* Re-initialising a digest sign/verify context with a NULL key */
     ADD_ALL_TESTS(rfc10073_composite_digest_reinit_test, NUM_RFC10073_COMPOSITE_ALGS);
+
+    /* Empty mandatory digest, as reported to apps and CMS */
+    ADD_ALL_TESTS(rfc10073_composite_mandatory_digest_test, NUM_RFC10073_COMPOSITE_ALGS);
 
     return 1;
 }

@@ -42,6 +42,7 @@ static const OSSL_PARAM rfc10073_composite_export_params_list[] = {
                          (['OSSL_PKEY_PARAM_BITS',          'bits',    'int'],
                           ['OSSL_PKEY_PARAM_SECURITY_BITS', 'secbits', 'int'],
                           ['OSSL_PKEY_PARAM_MAX_SIZE',      'maxsize', 'int'],
+                          ['OSSL_PKEY_PARAM_MANDATORY_DIGEST', 'dgstp', 'utf8_string'],
                           ['OSSL_PKEY_PARAM_PUB_KEY',       'pubkey',  'octet_string'],
                           ['OSSL_PKEY_PARAM_PRIV_KEY',      'privkey', 'octet_string'],
                          )); -}
