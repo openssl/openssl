@@ -700,13 +700,20 @@ void test_random_seed(uint32_t sd);
  * TEST_DGRAM_GSO_MISDELIVERS: GSO is used, but what arrives is not what was
  * sent. User-mode emulation of a big-endian target on a little-endian host is
  * known to do this, as it hands the segment size to the kernel byte-swapped.
- *
- * Not thread safe: call it for the first time before starting any threads.
  */
 #define TEST_DGRAM_GSO_UNUSED 0
 #define TEST_DGRAM_GSO_WORKS 1
 #define TEST_DGRAM_GSO_MISDELIVERS 2
 int test_dgram_gso_status(void);
+
+/*
+ * To be called on every datagram BIO (BIO_s_datagram) which a test hands to
+ * QUIC, which uses GSO where it can: turns GSO off on the BIO where it is found
+ * to misdeliver, so that such an environment does not fail tests which are not
+ * about GSO, and does nothing anywhere else, so that GSO is used in the tests
+ * wherever it works. Returns 0 if GSO had to be turned off and could not be.
+ */
+int test_dgram_gso_guard(BIO *bio);
 
 /* Fake non-secure random number generator */
 typedef int fake_random_generate_cb(unsigned char *out, size_t outlen,

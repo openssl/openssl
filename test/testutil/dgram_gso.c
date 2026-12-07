@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 
 #include "../testutil.h"
@@ -110,17 +111,32 @@ end:
 }
 #endif
 
+static CRYPTO_ONCE gso_status_once = CRYPTO_ONCE_STATIC_INIT;
+static int gso_status = TEST_DGRAM_GSO_UNUSED;
+
+static void gso_status_init(void)
+{
+#if !defined(OPENSSL_NO_DGRAM) && !defined(OPENSSL_NO_SOCK)
+    gso_status = probe_dgram_gso();
+#endif
+}
+
 int test_dgram_gso_status(void)
 {
-    static int status = -1;
+    if (!CRYPTO_THREAD_run_once(&gso_status_once, gso_status_init))
+        return TEST_DGRAM_GSO_UNUSED;
 
-    if (status < 0) {
+    return gso_status;
+}
+
+int test_dgram_gso_guard(BIO *bio)
+{
+    if (test_dgram_gso_status() != TEST_DGRAM_GSO_MISDELIVERS)
+        return 1;
+
 #if !defined(OPENSSL_NO_DGRAM) && !defined(OPENSSL_NO_SOCK)
-        status = probe_dgram_gso();
+    return BIO_dgram_set_gso(bio, 0) == 1;
 #else
-        status = TEST_DGRAM_GSO_UNUSED;
+    return 1;
 #endif
-    }
-
-    return status;
 }

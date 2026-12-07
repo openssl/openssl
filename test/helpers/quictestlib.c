@@ -214,6 +214,9 @@ static int create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
             close(sfd);
             goto err;
         }
+        if (!TEST_true(test_dgram_gso_guard(cbio))
+            || !TEST_true(test_dgram_gso_guard(sbio)))
+            goto err;
 #else
         goto err;
 #endif

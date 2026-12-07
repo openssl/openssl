@@ -133,7 +133,8 @@ static int do_test(int use_thread_assist, int use_fake_time, int use_inject)
         if (!TEST_int_gt(BIO_ADDR_rawport(s_addr_), 0))
             goto err;
 
-        if (!TEST_ptr(s_net_bio = s_net_bio_own = BIO_new_dgram(s_fd, 0)))
+        if (!TEST_ptr(s_net_bio = s_net_bio_own = BIO_new_dgram(s_fd, 0))
+            || !TEST_true(test_dgram_gso_guard(s_net_bio)))
             goto err;
     }
 
@@ -178,7 +179,8 @@ static int do_test(int use_thread_assist, int use_fake_time, int use_inject)
         if (!TEST_true(BIO_socket_nbio(c_fd, 1)))
             goto err;
 
-        if (!TEST_ptr(c_net_bio = c_net_bio_own = BIO_new_dgram(c_fd, 0)))
+        if (!TEST_ptr(c_net_bio = c_net_bio_own = BIO_new_dgram(c_fd, 0))
+            || !TEST_true(test_dgram_gso_guard(c_net_bio)))
             goto err;
 
         if (!BIO_dgram_set_peer(c_net_bio, s_addr_))

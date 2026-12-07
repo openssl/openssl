@@ -5566,6 +5566,9 @@ static int test_quic_detect_peer_addr_v6(void)
         BIO_closesocket(ssock);
         goto out;
     }
+    if (!TEST_true(test_dgram_gso_guard(cbio))
+        || !TEST_true(test_dgram_gso_guard(sbio)))
+        goto out;
 
     /*
      * Setup out SSL contexts and objects
