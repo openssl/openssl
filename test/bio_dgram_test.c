@@ -507,6 +507,92 @@ static int test_bio_dgram(int idx)
         bio_dgram_cases[idx].local);
 }
 
+/*
+ * A UDP datagram without any payload is a valid datagram. Check that
+ * BIO_sendmmsg() sends one and that BIO_recvmmsg() reports it as a message of
+ * length zero, not as a failure. A datagram with payload follows it, so that
+ * "received an empty datagram" cannot be confused with "received nothing".
+ */
+static int test_bio_dgram_empty(void)
+{
+    int testresult = 0;
+    BIO *b1 = NULL, *b2 = NULL;
+    int fd1 = -1, fd2 = -1;
+    BIO_ADDR *addr1 = NULL, *addr2 = NULL;
+    struct in_addr ina;
+    union BIO_sock_info_u info2 = { 0 };
+    char tx_buf[1] = { 'x' }, rx_buf[2][16];
+    BIO_MSG tx_msg[2], rx_msg[2];
+    size_t i, num_processed = 0;
+
+    ina.s_addr = htonl(0x7f000001UL);
+
+    if (!TEST_ptr(addr1 = BIO_ADDR_new())
+        || !TEST_ptr(addr2 = BIO_ADDR_new())
+        || !TEST_int_eq(BIO_ADDR_rawmake(addr1, AF_INET, &ina, sizeof(ina), 0), 1)
+        || !TEST_int_eq(BIO_ADDR_rawmake(addr2, AF_INET, &ina, sizeof(ina), 0), 1))
+        goto err;
+
+    if (!TEST_int_ge(fd1 = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0), 0)
+        || !TEST_int_ge(fd2 = BIO_socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP, 0), 0))
+        goto err;
+
+    if (BIO_bind(fd1, addr1, 0) <= 0
+        || BIO_bind(fd2, addr2, 0) <= 0) {
+        testresult = TEST_skip("BIO_bind() failed - assuming it's an unavailable address family");
+        goto err;
+    }
+
+    info2.addr = addr2;
+    if (!TEST_int_gt(BIO_sock_info(fd2, BIO_SOCK_INFO_ADDRESS, &info2), 0)
+        || !TEST_int_gt(BIO_ADDR_rawport(addr2), 0))
+        goto err;
+
+    if (!TEST_ptr(b1 = BIO_new_dgram(fd1, 0))
+        || !TEST_ptr(b2 = BIO_new_dgram(fd2, 0)))
+        goto err;
+
+    /* First an empty datagram, then one carrying a single byte. */
+    for (i = 0; i < OSSL_NELEM(tx_msg); ++i) {
+        tx_msg[i].data = tx_buf;
+        tx_msg[i].data_len = i;
+        tx_msg[i].peer = addr2;
+        tx_msg[i].local = NULL;
+        tx_msg[i].flags = 0;
+    }
+    if (!TEST_true(do_sendmmsg(b1, tx_msg, OSSL_NELEM(tx_msg), 0, &num_processed))
+        || !TEST_size_t_eq(num_processed, OSSL_NELEM(tx_msg)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(rx_msg); ++i) {
+        memset(rx_buf[i], 0, sizeof(rx_buf[i]));
+        rx_msg[i].data = rx_buf[i];
+        rx_msg[i].data_len = sizeof(rx_buf[i]);
+        rx_msg[i].peer = NULL;
+        rx_msg[i].local = NULL;
+        rx_msg[i].flags = 0;
+    }
+    if (!TEST_true(do_recvmmsg(b2, rx_msg, OSSL_NELEM(rx_msg), 0, &num_processed))
+        || !TEST_size_t_eq(num_processed, OSSL_NELEM(rx_msg)))
+        goto err;
+
+    if (!TEST_size_t_eq(rx_msg[0].data_len, 0)
+        || !TEST_mem_eq(rx_msg[1].data, rx_msg[1].data_len, tx_buf, 1))
+        goto err;
+
+    testresult = 1;
+err:
+    BIO_free(b1);
+    BIO_free(b2);
+    if (fd1 >= 0)
+        BIO_closesocket(fd1);
+    if (fd2 >= 0)
+        BIO_closesocket(fd2);
+    BIO_ADDR_free(addr1);
+    BIO_ADDR_free(addr2);
+    return testresult;
+}
+
 #if !defined(OPENSSL_NO_CHACHA)
 static int random_data(const uint32_t *key, uint8_t *data, size_t data_len, size_t offset)
 {
@@ -1070,6 +1156,7 @@ int setup_tests(void)
 #if defined(SO_RCVTIMEO)
     ADD_TEST(test_bio_dgram_recv_timeout);
 #endif
+    ADD_TEST(test_bio_dgram_empty);
     ADD_ALL_TESTS(test_bio_dgram, OSSL_NELEM(bio_dgram_cases));
 #if !defined(OPENSSL_NO_CHACHA)
     ADD_ALL_TESTS(test_bio_dgram_pair, 3);
