@@ -452,6 +452,13 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
     if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, composite_key_get_max_size(key)))
         return 0;
 
+    /*
+     * The signature takes no explicit digest; an empty mandatory digest lets
+     * apps and CMS drop theirs and use the one-shot digest sign/verify API.
+     */
+    if (p.dgstp != NULL && !OSSL_PARAM_set_utf8_string(p.dgstp, ""))
+        return 0;
+
     if (p.privkey != NULL) {
         /* Build mldsaSeed(32) || tradSK from the composite key */
         const uint8_t *ml_dsa_seed = ossl_ml_dsa_key_get_seed(key->ml_dsa_key);
