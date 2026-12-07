@@ -1017,6 +1017,95 @@ err:
     return ret;
 }
 
+/*
+ * A credential whose leaf is expired or not yet valid is served only when
+ * check_time_validity is off.  Times are seconds from the current time.
+ */
+static const struct {
+    int check;
+    int not_before;
+    int not_after;
+    int served;
+} time_validity_tests[] = {
+    { 0, -7200, -3600, 1 },
+    { 1, -7200, -3600, 0 },
+    { 1, 3600, 7200, 0 },
+    { 1, -3600, 3600, 1 }
+};
+
+static int test_credential_time_validity(int idx)
+{
+    static const uint8_t requested[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_CREDENTIAL *cred = NULL;
+    X509 *x = NULL, *cred_cert = NULL, *peer = NULL;
+    EVP_PKEY *key = NULL, *cred_key = NULL;
+    const uint8_t *ids = NULL;
+    size_t ids_len = 0;
+    int ret = 0;
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3)
+    return TEST_skip("EC or TLS 1.3 is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_TLS1_3) */
+
+    if (!TEST_true(make_cert_and_key(&x, &key))
+        || !TEST_true(make_cert_and_key(&cred_cert, &cred_key))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(cred_cert),
+            time_validity_tests[idx].not_before))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(cred_cert),
+            time_validity_tests[idx].not_after))
+        || !TEST_int_gt(X509_sign(cred_cert, cred_key, EVP_sha256()), 0)
+        || !TEST_ptr(cred = make_served_credential(cred_cert, cred_key, tai_id,
+                         sizeof(tai_id))))
+        goto err;
+    SSL_CREDENTIAL_set_check_time_validity(cred,
+        time_validity_tests[idx].check);
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(NULL, NULL, TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(NULL, NULL, TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, x))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !TEST_true(SSL_CTX_add1_credential(sctx, cred)))
+        goto err;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL,
+            NULL))
+        || !TEST_true(SSL_set1_requested_trust_anchors(clientssl, requested,
+            sizeof(requested)))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(peer = SSL_get1_peer_certificate(clientssl)))
+        goto err;
+
+    /* An unused credential is neither served nor listed as available. */
+    SSL_get0_peer_available_trust_anchors(clientssl, &ids, &ids_len);
+    if (!time_validity_tests[idx].served) {
+        if (!TEST_size_t_eq(ids_len, 0)
+            || !TEST_int_eq(X509_cmp(peer, x), 0))
+            goto err;
+    } else if (!TEST_mem_eq(ids, ids_len, requested, sizeof(requested))
+        || !TEST_int_eq(X509_cmp(peer, cred_cert), 0)) {
+        goto err;
+    }
+
+    ret = 1;
+err:
+    X509_free(peer);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_CREDENTIAL_free(cred);
+    X509_free(x);
+    X509_free(cred_cert);
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(cred_key);
+    return ret;
+}
+
 /* A client that asked for no trust anchors is told of none. */
 static int test_available_trust_anchors_unasked(void)
 {
@@ -1251,6 +1340,8 @@ int setup_tests(void)
     ADD_TEST(test_parse_private_keys);
     ADD_TEST(test_available_trust_anchors);
     ADD_ALL_TESTS(test_credential_cert_sigalgs, OSSL_NELEM(cert_sigalgs_tests));
+    ADD_ALL_TESTS(test_credential_time_validity,
+        OSSL_NELEM(time_validity_tests));
     ADD_TEST(test_available_trust_anchors_unasked);
     ADD_TEST(test_matched_trust_anchor);
     ADD_TEST(test_requested_trust_anchors_from_server);
