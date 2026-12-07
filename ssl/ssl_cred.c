@@ -13,6 +13,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
+#include <openssl/posix_time.h>
 #include <openssl/ssl.h>
 #include <openssl/x509.h>
 
@@ -39,13 +40,16 @@ SSL_CREDENTIAL *ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE type)
  * Store the digest and key type NIDs of leaf's signature in *mdnid and
  * *pknid, or NID_undef in both when leaf does not parse or its signature
  * algorithm is not known, and in *is_mtc whether leaf is a Merkle Tree
- * Certificate.  Leaves the error queue as it was.
+ * Certificate.  Store leaf's notBefore and notAfter as POSIX times in
+ * *not_before and *not_after, or INT64_MAX and INT64_MIN when they cannot be
+ * read.  Leaves the error queue as it was.
  */
 static void leaf_signature_info(const CRYPTO_BUFFER *leaf, int *mdnid,
-    int *pknid, int *is_mtc)
+    int *pknid, int *is_mtc, int64_t *not_before, int64_t *not_after)
 {
     const unsigned char *der = CRYPTO_BUFFER_data(leaf);
     X509 *x;
+    struct tm tm;
 
     ERR_set_mark();
     x = d2i_X509(NULL, &der, (long)CRYPTO_BUFFER_len(leaf));
@@ -53,6 +57,14 @@ static void leaf_signature_info(const CRYPTO_BUFFER *leaf, int *mdnid,
     if (x == NULL || !X509_get_signature_info(x, mdnid, pknid, NULL, NULL)) {
         *mdnid = NID_undef;
         *pknid = NID_undef;
+    }
+    if (x == NULL
+        || !ASN1_TIME_to_tm(X509_get0_notBefore(x), &tm)
+        || !OPENSSL_tm_to_posix(&tm, not_before)
+        || !ASN1_TIME_to_tm(X509_get0_notAfter(x), &tm)
+        || !OPENSSL_tm_to_posix(&tm, not_after)) {
+        *not_before = INT64_MAX;
+        *not_after = INT64_MIN;
     }
     X509_free(x);
     ERR_pop_to_mark();
@@ -77,7 +89,8 @@ int ossl_ssl_credential_set1_cert_chain(SSL_CREDENTIAL *cred,
         }
         if (sk_CRYPTO_BUFFER_num(copy) > 0)
             leaf_signature_info(sk_CRYPTO_BUFFER_value(copy, 0), &mdnid,
-                &pknid, &is_mtc);
+                &pknid, &is_mtc, &cred->leaf_not_before,
+                &cred->leaf_not_after);
     }
     sk_CRYPTO_BUFFER_pop_free(cred->chain, CRYPTO_BUFFER_free);
     cred->chain = copy;
