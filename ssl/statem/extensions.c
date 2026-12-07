@@ -880,7 +880,9 @@ int extension_is_relevant(SSL_CONNECTION *s, unsigned int extctx,
         || (!is_version13 && (extctx & SSL_EXT_TLS1_3_ONLY) != 0
             && (thisctx & SSL_EXT_CLIENT_HELLO) == 0)
         || (s->server && !is_version13 && (extctx & SSL_EXT_TLS1_3_ONLY) != 0)
-        || (s->hit && (extctx & SSL_EXT_IGNORE_ON_RESUMPTION) != 0))
+        /* A deferred PSK may still resume, see tls_parse_ctos_psk() */
+        || ((s->hit || s->ext.psk_deferred)
+            && (extctx & SSL_EXT_IGNORE_ON_RESUMPTION) != 0))
         return 0;
     return 1;
 }
@@ -1739,6 +1741,14 @@ int tls_hrr_cookie_pending(const SSL_CONNECTION *s)
 static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 {
 #if !(defined(OPENSSL_NO_TLS1_3) && defined(OPENSSL_NO_DTLS1_3))
+    /*
+     * A deferred PSK is looked up only for the retried ClientHello, so it
+     * gets the cookie HelloRetryRequest even if a callback, such as the
+     * servername callback, has cleared SSL_OP_COOKIE_EXCHANGE since.
+     */
+    const int cookie_hrr = s->ext.psk_deferred
+        || (tls_hrr_cookie_required(s) && !s->ext.cookieok);
+
     if (!SSL_CONNECTION_IS_VERSION13(s))
         return 1;
 
@@ -1827,11 +1837,13 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
         }
 
         /*
-         * A key_share kept from the first ClientHello must not outlive a
-         * retried ClientHello that has none, or with a PSK-only key exchange
-         * the handshake secret is never generated.
+         * A key_share kept from the first ClientHello, or a group selected by
+         * the HelloRetryRequest, must not outlive a retried ClientHello that
+         * has no key_share. With a PSK-only key exchange the handshake secret
+         * would never be generated, or EncryptedExtensions would carry
+         * supported_groups.
          */
-        if (!sent && s->s3.peer_tmp != NULL) {
+        if (!sent) {
             EVP_PKEY_free(s->s3.peer_tmp);
             s->s3.peer_tmp = NULL;
             s->s3.group_id = 0;
@@ -1839,7 +1851,7 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 
         if (s->s3.peer_tmp != NULL) {
             /* We have a suitable key_share */
-            if (tls_hrr_cookie_required(s) && !s->ext.cookieok) {
+            if (cookie_hrr) {
                 if (s->hello_retry_request != SSL_HRR_NONE) {
                     /* We already sent an HRR and still have no valid cookie */
                     SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_COOKIE_MISMATCH);
@@ -1875,7 +1887,7 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
                 return 0;
             }
 
-            if (tls_hrr_cookie_required(s) && !s->ext.cookieok) {
+            if (cookie_hrr) {
                 if (s->hello_retry_request != SSL_HRR_NONE) {
                     /* We already sent an HRR and still have no valid cookie */
                     SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_COOKIE_MISMATCH);
@@ -1910,8 +1922,6 @@ static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 static int init_psk_kex_modes(SSL_CONNECTION *s, unsigned int context)
 {
     s->ext.psk_kex_mode = TLSEXT_KEX_MODE_FLAG_NONE;
-    /* Runs for every ClientHello, also one without a pre_shared_key */
-    s->ext.psk_deferred = 0;
     return 1;
 }
 

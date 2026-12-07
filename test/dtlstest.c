@@ -12,6 +12,9 @@
 #include <openssl/crypto.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#ifndef OPENSSL_NO_OCSP
+#include <openssl/ocsp.h>
+#endif
 
 #include "internal/nelem.h"
 #include "internal/ssl_unwrap.h"
@@ -757,6 +760,373 @@ static int test_cookie_exchange_deferred_psk(int idx)
 
     testresult = 1;
 end:
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/* Server callbacks and counters for the deferred PSK state tests */
+#define STATE_EXT_TYPE 0xffa5
+static int state_client_hellos = 0;
+static int state_cert_cb_calls = 0;
+static int state_cust_parse_calls = 0;
+static int state_not_resumable_calls = 0;
+static int state_ee_supported_groups = 0;
+
+static int state_client_hello_cb(SSL *s, int *al, void *arg)
+{
+    state_client_hellos++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+static int state_cert_cb(SSL *s, void *arg)
+{
+    state_cert_cb_calls++;
+    return 1;
+}
+
+static int state_cust_add_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char **out, size_t *outlen, X509 *x,
+    size_t chainidx, int *al, void *add_arg)
+{
+    static const unsigned char val = 0x42;
+
+    *out = &val;
+    *outlen = sizeof(val);
+    return 1;
+}
+
+/* An extension that a resumption ignores, and that is never acceptable */
+static int state_cust_parse_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char *in, size_t inlen, X509 *x,
+    size_t chainidx, int *al, void *parse_arg)
+{
+    state_cust_parse_calls++;
+    *al = SSL_AD_ACCESS_DENIED;
+    return 0;
+}
+
+static int state_not_resumable_cb(SSL *s, int is_forward_secure)
+{
+    state_not_resumable_calls++;
+    return 0;
+}
+
+static int state_clear_cookie_exchange_cb(SSL *s, int *al, void *arg)
+{
+    SSL_clear_options(s, SSL_OP_COOKIE_EXCHANGE);
+    return SSL_TLSEXT_ERR_OK;
+}
+
+#ifndef OPENSSL_NO_OCSP
+static int state_status_cb(SSL *s, void *arg)
+{
+    return SSL_TLSEXT_ERR_NOACK;
+}
+#endif
+
+/* Counts the supported_groups extensions in the server's EncryptedExtensions */
+static void state_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    PACKET pkt, exts, ext;
+    unsigned int type;
+
+    if (!write_p || content_type != SSL3_RT_HANDSHAKE
+        || !PACKET_buf_init(&pkt, buf, len)
+        || !PACKET_get_1(&pkt, &type)
+        || type != SSL3_MT_ENCRYPTED_EXTENSIONS
+        || !PACKET_forward(&pkt, DTLS1_HM_HEADER_LENGTH - 1)
+        || !PACKET_get_length_prefixed_2(&pkt, &exts))
+        return;
+    while (PACKET_get_net_2(&exts, &type)
+        && PACKET_get_length_prefixed_2(&exts, &ext))
+        if (type == TLSEXT_TYPE_supported_groups)
+            state_ee_supported_groups++;
+}
+
+/*
+ * SSL_clear() after a first ClientHello whose PSK was deferred must not carry
+ * the deferral into the next handshake on the same server object:
+ * 0: a certificate handshake without cookie exchange calls the certificate
+ *    callback and completes
+ * 1: a first ClientHello without a PSK, on a server without a certificate,
+ *    fails at once, without a HelloRetryRequest
+ */
+static int test_deferred_psk_ssl_clear(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0, ret;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, idx == 0 ? cert : NULL,
+            idx == 0 ? privkey : NULL)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+    SSL_CTX_set_cert_cb(sctx, state_cert_cb, NULL);
+    SSL_CTX_set_client_hello_cb(sctx, state_client_hello_cb, NULL);
+    deferred_psk_known = 1;
+
+    /* A PSK client that sends its first ClientHello and then goes away */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_ciphersuites(clientssl,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                         SHA256_DIGEST_LENGTH))
+        || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+            DTLS1_3_VERSION))
+        || !TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+        goto end;
+    deferred_srv_psk = deferred_psk;
+    SSL_set_psk_use_session_callback(clientssl, deferred_use_session_cb);
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    SSL_free(clientssl);
+    clientssl = NULL;
+
+    /* The next client offers no PSK */
+    if (!TEST_true(SSL_clear(serverssl)))
+        goto end;
+    if (idx == 0)
+        SSL_clear_options(serverssl, SSL_OP_COOKIE_EXCHANGE);
+    state_client_hellos = state_cert_cb_calls = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(state_cert_cb_calls, 1))
+            goto end;
+    } else {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                SSL_R_NO_SUITABLE_SIGNATURE_ALGORITHM)
+            || !TEST_int_eq(state_client_hellos, 1))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * A first ClientHello whose PSK is deferred until the cookie is valid must not
+ * change the state that the resumption on the second ClientHello uses. Each
+ * case resumes, unless noted otherwise:
+ * 0: a custom extension that a resumption ignores is not parsed
+ * 1: after a HelloRetryRequest that selected a group, a PSK-only key exchange
+ *    sends no supported_groups in EncryptedExtensions
+ * 2: the OCSP responder IDs of status_request are not kept
+ * 3: the not_resumable_session_cb is not called
+ * 4: a servername callback that clears SSL_OP_COOKIE_EXCHANGE
+ * 5: as 4 with an unknown PSK, so the server uses its certificate
+ * 6: a ticket resumption with max_fragment_length 512, which the session did
+ *    not negotiate
+ * 7: as 0 for a ticket resumption
+ */
+static int test_deferred_psk_first_hello_state(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    const unsigned int cust_context = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_ONLY;
+    int ticket = (idx >= 6), testresult = 0;
+#ifndef OPENSSL_NO_OCSP
+    STACK_OF(OCSP_RESPID) *ids = NULL;
+    OCSP_RESPID *id = NULL;
+    X509 *x509 = NULL;
+#endif
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_ECX)
+    if (idx == 1)
+        return TEST_skip("EC or ECX is disabled");
+#endif
+#ifdef OPENSSL_NO_OCSP
+    if (idx == 2)
+        return TEST_skip("OCSP is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_cert_cb(sctx, state_cert_cb, NULL);
+
+    if (ticket) {
+        /* A full handshake gets the ticket */
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                NULL, NULL))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+            goto end;
+        shutdown_ssl_connection(serverssl, clientssl);
+        serverssl = clientssl = NULL;
+    } else {
+        SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+        SSL_CTX_set_psk_use_session_callback(cctx, deferred_use_session_cb);
+        if (!TEST_true(SSL_CTX_set_ciphersuites(cctx,
+                "TLS_AES_128_GCM_SHA256")))
+            goto end;
+    }
+
+    switch (idx) {
+    case 0:
+    case 7:
+        if (!TEST_true(SSL_CTX_add_custom_ext(cctx, STATE_EXT_TYPE,
+                cust_context, state_cust_add_cb, NULL, NULL, NULL, NULL))
+            || !TEST_true(SSL_CTX_add_custom_ext(sctx, STATE_EXT_TYPE,
+                cust_context | SSL_EXT_IGNORE_ON_RESUMPTION, NULL, NULL,
+                NULL, state_cust_parse_cb, NULL)))
+            goto end;
+        break;
+    case 1:
+        /* The client's first key_share is for a group the server lacks */
+        SSL_CTX_set_options(sctx,
+            SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+        SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
+        SSL_CTX_set_msg_callback(sctx, state_msg_cb);
+        if (!TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384:P-256"))
+            || !TEST_true(SSL_CTX_set1_groups_list(cctx, "X25519:P-256")))
+            goto end;
+        break;
+#ifndef OPENSSL_NO_OCSP
+    case 2:
+        SSL_CTX_set_tlsext_status_cb(sctx, state_status_cb);
+        break;
+#endif
+    case 3:
+        SSL_CTX_set_not_resumable_session_callback(sctx,
+            state_not_resumable_cb);
+        break;
+    case 4:
+    case 5:
+        SSL_CTX_set_tlsext_servername_callback(sctx,
+            state_clear_cookie_exchange_cb);
+        break;
+    default:
+        break;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    if (ticket) {
+        if (!TEST_true(SSL_set_session(clientssl, sess)))
+            goto end;
+    } else {
+        if (!TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                          SHA256_DIGEST_LENGTH))
+            || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+                DTLS1_3_VERSION))
+            || !TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+            goto end;
+        deferred_srv_psk = deferred_psk;
+        deferred_psk_known = (idx != 5);
+    }
+
+    switch (idx) {
+#ifndef OPENSSL_NO_OCSP
+    case 2:
+        if (!TEST_ptr(ids = sk_OCSP_RESPID_new_null())
+            || !TEST_ptr(id = OCSP_RESPID_new())
+            || !TEST_ptr(x509 = load_cert_pem(cert, NULL))
+            || !TEST_true(OCSP_RESPID_set_by_name(id, x509))
+            || !TEST_int_gt(sk_OCSP_RESPID_push(ids, id), 0))
+            goto end;
+        id = NULL;
+        if (!TEST_true(SSL_set_tlsext_status_type(clientssl,
+                TLSEXT_STATUSTYPE_ocsp))
+            || !TEST_true(SSL_set_tlsext_status_ids(clientssl, ids)))
+            goto end;
+        ids = NULL;
+        break;
+#endif
+    case 4:
+    case 5:
+        if (!TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost")))
+            goto end;
+        break;
+    case 6:
+        if (!TEST_true(SSL_set_tlsext_max_fragment_length(clientssl,
+                TLSEXT_max_fragment_length_512)))
+            goto end;
+        break;
+    default:
+        break;
+    }
+
+    state_cert_cb_calls = state_cust_parse_calls = 0;
+    state_not_resumable_calls = state_ee_supported_groups = 0;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_session_reused(serverssl), idx != 5)
+        || !TEST_int_eq(state_cert_cb_calls, idx == 5)
+        || !TEST_int_eq(state_cust_parse_calls, 0)
+        || !TEST_int_eq(state_not_resumable_calls, 0)
+        || !TEST_int_eq(state_ee_supported_groups, 0)
+        /* A resumption does not keep the client's signature algorithms */
+        || !TEST_int_eq(SSL_get_sigalgs(serverssl, -1, NULL, NULL, NULL,
+                            NULL, NULL)
+                != 0,
+            idx == 5))
+        goto end;
+#ifndef OPENSSL_NO_OCSP
+    if (idx == 2) {
+        STACK_OF(OCSP_RESPID) *srv_ids = NULL;
+
+        SSL_get_tlsext_status_ids(serverssl, &srv_ids);
+        if (!TEST_ptr_null(srv_ids))
+            goto end;
+    }
+#endif
+
+    testresult = 1;
+end:
+#ifndef OPENSSL_NO_OCSP
+    sk_OCSP_RESPID_pop_free(ids, OCSP_RESPID_free);
+    OCSP_RESPID_free(id);
+    X509_free(x509);
+#endif
+    SSL_SESSION_free(sess);
     SSL_SESSION_free(deferred_psk);
     deferred_psk = NULL;
     SSL_SESSION_free(deferred_srv_psk);
@@ -3643,6 +4013,8 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_ALL_TESTS(test_cookie_exchange, 6);
     ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
+    ADD_ALL_TESTS(test_deferred_psk_ssl_clear, 2);
+    ADD_ALL_TESTS(test_deferred_psk_first_hello_state, 8);
     ADD_ALL_TESTS(test_cookie_exchange_raw_first_hello, 7);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
