@@ -37,13 +37,14 @@ OpenSSL 4.2
 
    *Dr Paul Dale*
 
- * QUIC now uses UDP Generic Segmentation Offload (GSO) on Linux when it sends
-   through a datagram BIO (`BIO_s_datagram()`): a run of equal-sized datagrams
-   destined for the same peer is submitted to the kernel as a single segmented
-   send, significantly increasing QUIC transmit throughput and reducing CPU
-   usage. Ordinary `sendmmsg()` is used where GSO is unavailable or refused by
-   the kernel. Applications can turn GSO off for a datagram BIO with the new
-   `BIO_dgram_set_gso()`; `BIO_dgram_get_gso()` reports whether it may be used.
+ * QUIC now uses UDP Generic Segmentation Offload (GSO) on Linux when it writes
+   directly to a datagram BIO (`BIO_s_datagram()`): a run of equal-sized
+   datagrams destined for the same peer is submitted to the kernel as a single
+   segmented send, significantly increasing QUIC transmit throughput and
+   reducing CPU usage. Ordinary `sendmmsg()` is used where GSO is unavailable
+   or refused by the kernel. Applications can turn GSO off for a datagram BIO
+   with the new `BIO_dgram_set_gso()`; `BIO_dgram_get_gso()` reports whether it
+   may be used.
 
    *Dimitris Soumis*
 

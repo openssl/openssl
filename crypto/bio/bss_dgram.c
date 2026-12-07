@@ -33,6 +33,13 @@
 #ifndef SOL_UDP
 #define SOL_UDP 17
 #endif
+#ifndef UDP_SEGMENT
+/*
+ * Missing from older C library headers. Whether the kernel knows it is found
+ * out at run time, see dgram_detect_gso_capable().
+ */
+#define UDP_SEGMENT 103
+#endif
 /* Keep a coalesced GSO buffer under the ~64 KiB UDP payload maximum. */
 #define OSSL_GSO_MAX_BYTES 61440
 /*
@@ -108,7 +115,7 @@
  * UDP GSO is done on the sendmmsg() path of dgram_sendmmsg() only, and needs a
  * kernel which knows UDP_SEGMENT (Linux).
  */
-#if M_METHOD == M_METHOD_RECVMMSG && defined(UDP_SEGMENT)
+#if M_METHOD == M_METHOD_RECVMMSG && defined(UDP_SEGMENT) && defined(SO_PROTOCOL)
 #define DGRAM_GSO
 #endif
 
@@ -1520,7 +1527,10 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
             struct iovec first_iov;
             struct iovec giov[BIO_MAX_MSGS_PER_CALL];
             unsigned char first_ctl[BIO_CMSG_ALLOC_LEN];
-            unsigned char gctl[CMSG_SPACE(sizeof(uint16_t))];
+            union {
+                struct cmsghdr align;
+                unsigned char buf[CMSG_SPACE(sizeof(uint16_t))];
+            } gctl;
             struct cmsghdr *cmsg;
             uint16_t seg16 = (uint16_t)seg;
             ossl_ssize_t l;
@@ -1544,9 +1554,9 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
             gmh.msg_iov = giov;
             gmh.msg_iovlen = run;
 
-            memset(gctl, 0, sizeof(gctl));
-            gmh.msg_control = gctl;
-            gmh.msg_controllen = sizeof(gctl);
+            memset(&gctl, 0, sizeof(gctl));
+            gmh.msg_control = gctl.buf;
+            gmh.msg_controllen = sizeof(gctl.buf);
             cmsg = CMSG_FIRSTHDR(&gmh);
             cmsg->cmsg_level = SOL_UDP;
             cmsg->cmsg_type = UDP_SEGMENT;
@@ -1563,8 +1573,11 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
 
             /*
              * The kernel did not take the segmented send. Whatever the reason,
-             * the datagrams go to the ordinary sendmmsg() path below, so the
-             * caller gets the result it would have got without GSO.
+             * the datagrams go to the ordinary sendmmsg() path below. The one
+             * difference from a send without GSO: an error which was pending
+             * on the socket, such as ECONNREFUSED after an ICMP message on a
+             * connected socket, was returned and cleared by the failed
+             * sendmsg(), so this call does not report it.
              *
              * EIO, EINVAL and EMSGSIZE are what the kernel answers when it
              * cannot segment for this socket or route: for instance where the
@@ -1624,11 +1637,13 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
 
 #ifdef DGRAM_GSO
     /*
-     * The errors which refuse GSO have other causes too: a datagram that
-     * cannot be sent at all, or an error which was pending on the socket. So
-     * GSO only counts as refused if the datagrams of the refused run have now
-     * been accepted as they are. The BIO remembers nothing: it is for the
-     * caller to stop asking.
+     * The errors which refuse GSO have other causes too. A datagram that
+     * cannot be sent at all fails again here, so GSO only counts as refused if
+     * the datagrams of the refused run have now been accepted as they are. An
+     * error which was pending on the socket cannot be told apart this way: an
+     * EMSGSIZE from an ICMP message on a connected socket costs the caller
+     * GSO, though no datagram. The BIO remembers nothing: it is for the caller
+     * to stop asking.
      */
     if (gso_refused_run > 0 && (size_t)ret >= gso_refused_run)
         BIO_MSG_N(msg, stride, 0).flags = BIO_MSG_FLAG_GSO_REFUSED;

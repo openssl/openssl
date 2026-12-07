@@ -934,15 +934,16 @@ again.
 GSO does not change what is sent on the network, and it does not change any
 option of the socket. An application which does not want it to be used, for
 example because a network driver or virtual network device in its environment
-does not handle it correctly, can turn it off by calling
-L<BIO_dgram_set_gso(3)> on the network BIO, which can be obtained using
-L<SSL_get_wbio(3)>:
+does not handle it correctly, or because it runs under a user-mode emulator
+which does not, can turn it off by calling L<BIO_dgram_set_gso(3)> on the
+network BIO, which can be obtained using L<SSL_get_wbio(3)>:
 
  BIO_dgram_set_gso(SSL_get_wbio(ssl), 0);
 
 The network BIO of a QUIC listener is shared by the connections it accepts, so
 this is done once, on the listener or on the BIO before it is passed to the
-listener.
+listener. It is best done before the BIO is in use, and must not be done while
+another thread may be using it, as in thread assisted mode.
 
 =head1 SEE ALSO
 

@@ -152,8 +152,8 @@ static int qtx_bio_is_dgram(BIO *bio)
  * forbid GSO on a datagram BIO at any time with BIO_dgram_set_gso(), and the
  * socket may not be able to do it, so the BIO is asked each time. A BIO that
  * does not know the question, such as an application's own BIO which uses the
- * datagram BIO's type, says no; finding that out must not leave an error
- * behind.
+ * datagram BIO's type, normally answers 0 and is then not asked for GSO;
+ * finding that out must not leave an error behind.
  */
 static int qtx_bio_allows_gso(OSSL_QTX *qtx)
 {

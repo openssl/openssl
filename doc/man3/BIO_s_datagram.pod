@@ -251,11 +251,15 @@ affected.
 
 The setting belongs to the BIO: it can be made before the BIO is given a socket
 and is kept if the BIO is given another one. A change applies to the datagrams
-sent after it. The call succeeds whether or not GSO is available, so an
-application does not need to know that before making it.
+sent after it. Like other controls, it must not be made while another thread
+may be using the BIO, for example while a QUIC connection or listener which uses
+the BIO is in thread assisted mode. The call succeeds whether or not GSO is
+available, so an application does not need to know that before making it.
 
 An application may want to forbid GSO where it is known not to work correctly,
-for example because of a defective network driver or virtual network device.
+for example because of a defective network driver or virtual network device,
+or under a user-mode emulator which passes the segment size to the kernel
+incorrectly, as QEMU does for big-endian programs on a little-endian host.
 
 =item BIO_dgram_get_gso (BIO_CTRL_DGRAM_GET_GSO)
 
