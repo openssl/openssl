@@ -392,8 +392,14 @@ static int aes_ocb_set_ctx_params(void *vctx, const OSSL_PARAM params[])
                 return 0;
             }
             if (p.tag->data_size != ctx->taglen) {
-                ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH);
-                return 0;
+                /* The nonce encodes the tag length so it is fixed once used */
+                if (ctx->iv_state == IV_STATE_COPIED
+                    || p.tag->data_size == 0
+                    || p.tag->data_size > OCB_MAX_TAG_LEN) {
+                    ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH);
+                    return 0;
+                }
+                ctx->taglen = p.tag->data_size;
             }
             memcpy(ctx->tag, p.tag->data, p.tag->data_size);
         }
