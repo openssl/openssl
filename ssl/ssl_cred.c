@@ -314,6 +314,15 @@ void SSL_CREDENTIAL_free(SSL_CREDENTIAL *cred)
     OPENSSL_free(cred);
 }
 
+void SSL_CREDENTIAL_set_must_match_issuer(SSL_CREDENTIAL *cred, int match)
+{
+    if (cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return;
+    }
+    cred->must_match_issuer = match != 0;
+}
+
 int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
 {
     if (ctx == NULL || cred == NULL) {
@@ -467,6 +476,7 @@ static int append_parsed_credential(STACK_OF(CRYPTO_BUFFER) *certs,
 
     if ((cred = ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE_X509)) == NULL)
         return 0;
+    cred->must_match_issuer = 1;
 
     if (!ossl_ssl_credential_set1_cert_chain(cred, certs)
         || !ossl_ssl_credential_set1_certificate_properties(cred,

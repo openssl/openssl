@@ -35,9 +35,9 @@ in the input.  Blocks of any other type are skipped.
 
 Each credential's private key is the key whose public key matches the leaf
 certificate's, found among the keys in the input and those in I<keys>, which
-may be NULL.  Each credential must have a matching key.  A credential parsed
-this way is only ever used when a negotiation mechanism, such as trust anchor
-identifiers, selects it; see L<SSL_CTX_add1_credential(3)>.
+may be NULL.  Each credential must have a matching key.  Each credential is
+set to be used only when the peer requested its issuer; see
+L<SSL_CREDENTIAL_set_must_match_issuer(3)>.
 
 SSL_parse_private_keys() reads PEM private keys from the B<BIO> I<in> and
 appends them to I<out_keys>.  It reads B<PRIVATE KEY>, B<EC PRIVATE KEY>, and
