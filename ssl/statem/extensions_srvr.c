@@ -798,7 +798,7 @@ static void check_overlap(SSL_CONNECTION *s,
         if (new_group_idx < group_idx) {
             group_idx = new_group_idx;
             *candidate_group_idx = current_group_idx;
-            *prio_group_idx = (int)group_idx;
+            *prio_group_idx = group_idx;
             *selected_group = prio_groups[group_idx];
         }
     }
