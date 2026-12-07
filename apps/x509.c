@@ -1286,6 +1286,8 @@ end_cert_loop:
     if (multi && ++k < sk_X509_num(certs))
         goto cert_loop;
 
+    if (BIO_flush(out) <= 0)
+        goto err;
     ret = 0;
     goto end;
 

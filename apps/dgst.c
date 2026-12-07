@@ -519,6 +519,8 @@ int dgst_main(int argc, char **argv)
             (void)BIO_reset(bmd);
         }
     }
+    if (BIO_flush(out) <= 0)
+        ret = EXIT_FAILURE;
 end:
     if (ret != EXIT_SUCCESS)
         ERR_print_errors(bio_err);
