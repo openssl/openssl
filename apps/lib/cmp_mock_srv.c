@@ -550,7 +550,7 @@ static OSSL_CMP_ITAV *process_genm_itav(mock_srv_ctx *ctx, int req_nid,
             return NULL;
 
         if (!OSSL_CRMF_CERTTEMPLATE_fill(reqtemp, NULL, NULL,
-                X509_get_issuer_name(ctx->refCert),
+                ctx->refCert == NULL ? NULL : X509_get_issuer_name(ctx->refCert),
                 NULL))
             goto crt_err;
 
