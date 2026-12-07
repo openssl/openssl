@@ -213,9 +213,13 @@ int tls_parse_ctos_maxfragmentlen(SSL_CONNECTION *s, PACKET *pkt,
      * RFC 6066: The negotiated length applies for the duration of the session
      * including session resumptions.
      *
-     * So we only set the value in case it is unspecified.
+     * So we only set the value in case it is unspecified. A deferred PSK may
+     * still resume, so a ClientHello that defers it does not set the value:
+     * final_maxfragmentlen() would apply it to the record layer, and the
+     * HelloRetryRequest then discards this session.
      */
-    if (s->session->ext.max_fragment_len_mode == TLSEXT_max_fragment_length_UNSPECIFIED)
+    if (!s->ext.psk_deferred
+        && s->session->ext.max_fragment_len_mode == TLSEXT_max_fragment_length_UNSPECIFIED)
         /*
          * Store it in session, so it'll become binding for us
          * and we'll include it in a next Server Hello.
@@ -317,8 +321,8 @@ int tls_parse_ctos_status_request(SSL_CONNECTION *s, PACKET *pkt,
 {
     PACKET responder_id_list, exts;
 
-    /* We ignore this in a resumption handshake */
-    if (s->hit)
+    /* We ignore this in a resumption handshake, or one that may still be */
+    if (s->hit || s->ext.psk_deferred)
         return 1;
 
     /* Not defined if we get one of these in a client Certificate */
@@ -840,8 +844,11 @@ int tls_parse_ctos_key_share(SSL_CONNECTION *s, PACKET *pkt,
         s->s3.group_id = 0;
     }
 
-    if (s->hit && (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE_DHE) == 0)
+    if (s->hit && (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE_DHE) == 0) {
+        /* Nor the group that a HelloRetryRequest selected */
+        s->s3.group_id = 0;
         return 1;
+    }
 
     if (!PACKET_as_length_prefixed_2(pkt, &key_share_list)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
@@ -2269,7 +2276,8 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
     int have_gen_cb = (sctx->gen_stateless_cookie_cb != NULL);
 #endif
 
-    if (!tls_hrr_cookie_required(s))
+    /* See final_key_share() for a deferred PSK */
+    if (!tls_hrr_cookie_required(s) && !s->ext.psk_deferred)
         return EXT_RETURN_NOT_SENT;
 
     if (!have_gen_cb) {
