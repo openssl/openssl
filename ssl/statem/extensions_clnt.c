@@ -939,7 +939,14 @@ EXT_RETURN tls_construct_ctos_key_share(SSL_CONNECTION *s, WPACKET *pkt,
     }
 
     tls1_get_requested_keyshare_groups(s, &pgroups, &num_groups);
-    if (num_groups == 1 && pgroups[0] == 0) { /* Indication that no * prefix was used */
+    if ((num_groups == 1 && pgroups[0] == 0) /* Indication that no * prefix was used */
+        || tls1_suiteb(s)) {
+        /*
+         * In Suite B mode tls1_get_supported_groups() replaces the configured
+         * groups with the Suite B ones, so the key share must be chosen from
+         * that list too: every key share has to be for a group offered in
+         * supported_groups (RFC 8446, section 4.2.8).
+         */
         tls1_get_supported_groups(s, &pgroups, &num_groups);
         add_only_one = 1;
     }
