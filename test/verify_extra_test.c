@@ -556,24 +556,28 @@ err:
  * that would exceed the bound fails with X509_V_ERR_UNSPECIFIED.
  */
 static const struct {
-    int dp_names; /* names in the certificate's only distribution point */
+    int dps; /* number of the certificate's distribution points */
+    int dp_names; /* names in each distribution point */
     int ian_names; /* names in the certificate's issuerAltName */
     int idp_names; /* names in the IDP of each CRL, -1 for none */
     int match; /* whether the last IDP name is the last DP or IAN name */
     int crls; /* number of identical candidate CRLs */
     int expected_err;
 } crl_scope_tests[] = {
-    { 10, 0, 10, 0, 1, X509_V_ERR_DIFFERENT_CRL_SCOPE },
-    { 200, 0, 200, 1, 1, X509_V_OK },
-    { 300, 0, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
-    { 300, 0, 300, 1, 1, X509_V_ERR_UNSPECIFIED },
-    { 0, 200, 200, 1, 1, X509_V_OK },
-    { 0, 300, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
+    { 1, 10, 0, 10, 0, 1, X509_V_ERR_DIFFERENT_CRL_SCOPE },
+    { 1, 200, 0, 200, 1, 1, X509_V_OK },
+    { 1, 300, 0, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
+    { 1, 300, 0, 300, 1, 1, X509_V_ERR_UNSPECIFIED },
+    { 0, 0, 200, 200, 1, 1, X509_V_OK },
+    { 0, 0, 300, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
     /* Within the bound for each CRL, but not for all of them together */
-    { 200, 0, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
-    { 0, 200, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
+    { 1, 200, 0, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
+    { 0, 0, 200, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
     /* An IDP without a distribution point name needs no name comparisons */
-    { 300, 0, -1, 0, 300, X509_V_OK },
+    { 1, 300, 0, -1, 0, 300, X509_V_OK },
+    /* Each pair of a distribution point and a CRL counts by itself */
+    { 150, 1, 0, 1, 0, 150, X509_V_ERR_DIFFERENT_CRL_SCOPE },
+    { 200, 1, 0, 1, 0, 200, X509_V_ERR_UNSPECIFIED },
 };
 
 /*
@@ -619,7 +623,7 @@ static DIST_POINT_NAME *make_dpname(GENERAL_NAMES *gens)
 }
 
 static X509 *make_crl_scope_cert(EVP_PKEY *key, const X509_NAME *issuer,
-    const X509_NAME *subject, int ca, int dp_names, int ian_names)
+    const X509_NAME *subject, int ca, int dps, int dp_names, int ian_names)
 {
     X509 *x = X509_new();
     X509V3_CTX v3ctx;
@@ -627,7 +631,7 @@ static X509 *make_crl_scope_cert(EVP_PKEY *key, const X509_NAME *issuer,
     CRL_DIST_POINTS *crldp = NULL;
     DIST_POINT *dp = NULL;
     GENERAL_NAMES *ian = NULL;
-    int ok = 0;
+    int i, ok = 0;
 
     if (x == NULL
         || !X509_set_version(x, X509_VERSION_3)
@@ -652,13 +656,16 @@ static X509 *make_crl_scope_cert(EVP_PKEY *key, const X509_NAME *issuer,
             || !X509_add_ext(x, ext, -1))
             goto end;
     }
-    if (dp_names > 0) {
-        if ((crldp = sk_DIST_POINT_new_null()) == NULL
-            || (dp = DIST_POINT_new()) == NULL
-            || (dp->distpoint = make_dpname(make_names(dp_names, 0, 0))) == NULL
-            || !sk_DIST_POINT_push(crldp, dp))
+    if (dps > 0) {
+        if ((crldp = sk_DIST_POINT_new_null()) == NULL)
             goto end;
-        dp = NULL;
+        for (i = 0; i < dps; i++) {
+            if ((dp = DIST_POINT_new()) == NULL
+                || (dp->distpoint = make_dpname(make_names(dp_names, 0, 0))) == NULL
+                || !sk_DIST_POINT_push(crldp, dp))
+                goto end;
+            dp = NULL;
+        }
         if (X509_add1_ext_i2d(x, NID_crl_distribution_points, crldp, 0, 0) != 1)
             goto end;
     }
@@ -701,7 +708,7 @@ static X509_CRL *make_crl_scope_crl(EVP_PKEY *key, const X509_NAME *issuer,
         || !X509_CRL_set1_nextUpdate(crl, tm))
         goto end;
     if (idp_names < 0)
-        idp->onlyuser = 1;
+        idp->onlyuser = 0xff;
     else if ((idp->distpoint = make_dpname(make_names(idp_names, 1, match))) == NULL)
         goto end;
     if (X509_CRL_add1_ext_i2d(crl, NID_issuing_distribution_point, idp, 1, 0) != 1
@@ -737,8 +744,9 @@ static int test_crl_scope_names(int idx)
         || !TEST_ptr(leaf_name = X509_NAME_new())
         || !TEST_true(X509_NAME_add_entry_by_txt(leaf_name, "CN", MBSTRING_ASC,
             (const unsigned char *)"Scope Leaf", -1, -1, 0))
-        || !TEST_ptr(root = make_crl_scope_cert(key, root_name, root_name, 1, 0, 0))
+        || !TEST_ptr(root = make_crl_scope_cert(key, root_name, root_name, 1, 0, 0, 0))
         || !TEST_ptr(leaf = make_crl_scope_cert(key, root_name, leaf_name, 0,
+                         crl_scope_tests[idx].dps,
                          crl_scope_tests[idx].dp_names,
                          crl_scope_tests[idx].ian_names))
         || !TEST_ptr(crls = sk_X509_CRL_new_null()))
