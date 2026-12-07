@@ -442,7 +442,7 @@ static int test_exec_IR_ses_poll_total_timeout(void)
         OSSL_CMP_PKISTATUS_trans);
 }
 
-static int num_always_waiting;
+static int num_reqs;
 
 /*
  * Transfer callback acting as a misbehaving server: any error message is
@@ -458,7 +458,7 @@ static OSSL_CMP_MSG *transfer_always_waiting(OSSL_CMP_CTX *ctx,
     OSSL_CMP_PKISI *si;
     OSSL_CMP_MSG *rsp;
 
-    if (++num_always_waiting > 10) /* do not let the test run out of stack */
+    if (++num_reqs > 10) /* do not let the test run out of stack */
         return NULL;
     if (!OSSL_CMP_CTX_set1_transactionID(srv_cmp_ctx, hdr->transactionID)
         || !ossl_cmp_ctx_set1_recipNonce(srv_cmp_ctx, hdr->senderNonce)
@@ -481,7 +481,7 @@ static int test_exec_IR_ses_poll_always_waiting(void)
     SETUP_TEST_FIXTURE(CMP_SES_TEST_FIXTURE, set_up);
     fixture->req_type = OSSL_CMP_PKIBODY_IR;
     fixture->expected = OSSL_CMP_PKISTATUS_rejected_by_client;
-    num_always_waiting = 0;
+    num_reqs = 0;
     if (!TEST_true(OSSL_CMP_CTX_set_transfer_cb(fixture->cmp_ctx,
             transfer_always_waiting))) {
         tear_down(fixture);
@@ -489,7 +489,7 @@ static int test_exec_IR_ses_poll_always_waiting(void)
     }
     EXECUTE_TEST(execute_exec_certrequest_ses_test, tear_down);
     /* just ir, pollReq, and error */
-    return result && TEST_int_eq(num_always_waiting, 3);
+    return result && TEST_int_eq(num_reqs, 3);
 }
 
 static int test_exec_CR_ses(int implicit_confirm, int granted, int reject)
