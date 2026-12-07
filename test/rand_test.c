@@ -190,6 +190,14 @@ err:
 
 static int fips_health_tests(void)
 {
+    /*
+     * openssl-3.5.9 does not contain commit 59675bdd7cee "fips: update
+     * continuous RNG test critical values", so it has lower cutoffs for RCT
+     * and APT, that correspond to 2**-20 type I error probability,
+     * and not 2**-40.
+     */
+    const unsigned rct_cutoff = fips_provider_version_ge(NULL, 3, 5, 10) ? 8 : 5;
+    const unsigned apt_cutoff = fips_provider_version_ge(NULL, 3, 5, 10) ? 35 : 25;
     uint8_t buf[1000];
     size_t i;
 
@@ -201,8 +209,8 @@ static int fips_health_tests(void)
 
     /* Verify RCT accepts seven equal bytes and rejects eight */
     memset(buf, 200, 8);
-    if (!TEST_true(fips_health_test_one(buf, 7, 7))
-        || !TEST_false(fips_health_test_one(buf, 8, 8)))
+    if (!TEST_true(fips_health_test_one(buf, rct_cutoff - 1, rct_cutoff - 1))
+        || !TEST_false(fips_health_test_one(buf, rct_cutoff, rct_cutoff)))
         return 0;
 
     /*
@@ -211,7 +219,7 @@ static int fips_health_tests(void)
      */
     for (i = 0; i < 512; i++)
         buf[i] = 1 + i % 255;
-    for (i = 0; i < 34; i++)
+    for (i = 0; i < apt_cutoff - 1; i++)
         buf[15 * i] = 0;
     if (!TEST_true(fips_health_test_one(buf, 512, 512)))
         return 0;
