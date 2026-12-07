@@ -1148,11 +1148,14 @@ static int test_bio_dgram_gso(void)
             goto err;
     }
 
+#ifdef UDP_SEGMENT
     /*
      * A batch that ends with an empty datagram must still deliver it. An empty
      * datagram cannot be represented by buffer concatenation, so it must not be
      * folded into a GSO segment and silently dropped: here two full datagrams
-     * coalesce and the trailing empty one is sent on its own.
+     * coalesce and the trailing empty one is sent on its own. This is only
+     * checked where GSO can be used, because not every other send method is
+     * able to send an empty datagram.
      */
     {
         BIO_MSG m3[3], r3[3];
@@ -1187,6 +1190,7 @@ static int test_bio_dgram_gso(void)
             || !TEST_size_t_eq(r3[2].data_len, 0))
             goto err;
     }
+#endif /* UDP_SEGMENT */
 
     testresult = 1;
 err:

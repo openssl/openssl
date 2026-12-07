@@ -1658,7 +1658,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         sysflags,
         msg[0].peer != NULL ? BIO_ADDR_sockaddr(msg[0].peer) : NULL,
         msg[0].peer != NULL ? BIO_ADDR_sockaddr_size(msg[0].peer) : 0);
-    if (ret < 0) { /* 0 is a valid send of an empty datagram */
+    if (ret <= 0) {
         ERR_raise(ERR_LIB_SYS, get_last_socket_error());
         *num_processed = 0;
         return 0;
@@ -1903,7 +1903,7 @@ static int dgram_recvmmsg(BIO *b, BIO_MSG *msg,
         sysflags,
         msg[0].peer != NULL ? &msg[0].peer->sa : NULL,
         msg[0].peer != NULL ? &slen : NULL);
-    if (ret < 0) { /* 0 is a valid receive of an empty datagram */
+    if (ret <= 0) {
         ERR_raise(ERR_LIB_SYS, get_last_socket_error());
         *num_processed = 0;
         return 0;
