@@ -146,9 +146,16 @@ static int asn1_item_print_ctx(BIO *out, const ASN1_VALUE **fld, int indent,
         parg.pctx = pctx;
     }
 
-    if (((it->itype != ASN1_ITYPE_PRIMITIVE)
-            || (it->utype != V_ASN1_BOOLEAN))
-        && *fld == NULL) {
+    /*
+     * BOOLEAN, LONG & ZLONG store the value directly in the struct,
+     * not as a pointer, so *fld == NULL is not a valid check.
+     */
+    int embedded = (it->itype == ASN1_ITYPE_PRIMITIVE) &&
+                    (it->utype == V_ASN1_BOOLEAN ||
+                    it == ASN1_ITEM_rptr(LONG) || 
+                    it == ASN1_ITEM_rptr(ZLONG));
+
+    if (!embedded && *fld == NULL) {
         if (pctx->flags & ASN1_PCTX_FLAGS_SHOW_ABSENT) {
             if (!nohdr && !asn1_print_fsname(out, indent, fname, sname, pctx))
                 return 0;
