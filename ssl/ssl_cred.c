@@ -476,6 +476,7 @@ static int append_parsed_credential(STACK_OF(CRYPTO_BUFFER) *certs,
 
     if ((cred = ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE_X509)) == NULL)
         return 0;
+    cred->must_match_issuer = 1;
 
     if (!ossl_ssl_credential_set1_cert_chain(cred, certs)
         || !ossl_ssl_credential_set1_certificate_properties(cred,
