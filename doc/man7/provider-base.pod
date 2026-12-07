@@ -26,7 +26,7 @@ provider-base
 
  OPENSSL_CORE_CTX *core_get_libctx(const OSSL_CORE_HANDLE *handle);
  void core_new_error(const OSSL_CORE_HANDLE *handle);
- void core_new_error_handle(const OSSL_CORE_HANDLE, ERR_HANDLE **hdl);
+ void core_new_error_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl);
  void core_set_error_debug(const OSSL_CORE_HANDLE *handle,
                            const char *file, int line, const char *func);
  void core_set_error_debug_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl,
