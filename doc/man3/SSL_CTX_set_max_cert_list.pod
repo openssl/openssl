@@ -57,6 +57,9 @@ memory actually required by the data sent by the peer.
 If the maximum certificate chain size allowed is exceeded, the handshake will
 fail with an SSL_R_EXCESSIVE_MESSAGE_SIZE error.
 
+The maximum can also be set with the B<MaxCertList> command of
+L<SSL_CONF_cmd(3)>.
+
 =head1 RETURN VALUES
 
 SSL_CTX_set_max_cert_list() and SSL_set_max_cert_list() return the previously
@@ -68,11 +71,11 @@ set value.
 =head1 SEE ALSO
 
 L<ssl(7)>, L<SSL_new(3)>,
-L<SSL_CTX_set_verify(3)>
+L<SSL_CTX_set_verify(3)>, L<SSL_CONF_cmd(3)>
 
 =head1 COPYRIGHT
 
-Copyright 2001-2020 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2001-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy

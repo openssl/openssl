@@ -448,6 +448,12 @@ packet level, and so cannot be done at the record level.  Given that, when the
 config file is created, there is no knowledge of what kind of SSL objects are
 being created, this option is silently ignored for QUIC objects.
 
+=item B<MaxCertList>
+
+Sets the maximum size in bytes allowed for the peer's certificate chain, as
+done by L<SSL_CTX_set_max_cert_list(3)> and L<SSL_set_max_cert_list(3)>.
+The value is a nonnegative decimal number.
+
 =item B<SignatureAlgorithms>
 
 This sets the supported signature algorithms for (D)TLSv1.2 and (D)TLSv1.3.

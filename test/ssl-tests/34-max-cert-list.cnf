@@ -1,0 +1,112 @@
+# Generated with generate_ssl_tests.pl
+
+num_tests = 4
+
+test-0 = 0-max-cert-list-client-large
+test-1 = 1-max-cert-list-client-too-small
+test-2 = 2-max-cert-list-server-large
+test-3 = 3-max-cert-list-server-too-small
+# ===========================================================
+
+[0-max-cert-list-client-large]
+ssl_conf = 0-max-cert-list-client-large-ssl
+
+[0-max-cert-list-client-large-ssl]
+server = 0-max-cert-list-client-large-server
+client = 0-max-cert-list-client-large-client
+
+[0-max-cert-list-client-large-server]
+Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
+CipherString = DEFAULT
+PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
+
+[0-max-cert-list-client-large-client]
+CipherString = DEFAULT
+MaxCertList = 1048576
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
+VerifyMode = Peer
+
+[test-0]
+ExpectedResult = Success
+
+
+# ===========================================================
+
+[1-max-cert-list-client-too-small]
+ssl_conf = 1-max-cert-list-client-too-small-ssl
+
+[1-max-cert-list-client-too-small-ssl]
+server = 1-max-cert-list-client-too-small-server
+client = 1-max-cert-list-client-too-small-client
+
+[1-max-cert-list-client-too-small-server]
+Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
+CipherString = DEFAULT
+PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
+
+[1-max-cert-list-client-too-small-client]
+CipherString = DEFAULT
+MaxCertList = 1
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
+VerifyMode = Peer
+
+[test-1]
+ExpectedResult = ClientFail
+
+
+# ===========================================================
+
+[2-max-cert-list-server-large]
+ssl_conf = 2-max-cert-list-server-large-ssl
+
+[2-max-cert-list-server-large-ssl]
+server = 2-max-cert-list-server-large-server
+client = 2-max-cert-list-server-large-client
+
+[2-max-cert-list-server-large-server]
+Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
+CipherString = DEFAULT
+MaxCertList = 1048576
+PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/root-cert.pem
+VerifyMode = Require
+
+[2-max-cert-list-server-large-client]
+Certificate = ${ENV::TEST_CERTS_DIR}/ee-client-chain.pem
+CipherString = DEFAULT
+PrivateKey = ${ENV::TEST_CERTS_DIR}/ee-key.pem
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
+VerifyMode = Peer
+
+[test-2]
+ExpectedResult = Success
+
+
+# ===========================================================
+
+[3-max-cert-list-server-too-small]
+ssl_conf = 3-max-cert-list-server-too-small-ssl
+
+[3-max-cert-list-server-too-small-ssl]
+server = 3-max-cert-list-server-too-small-server
+client = 3-max-cert-list-server-too-small-client
+
+[3-max-cert-list-server-too-small-server]
+Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
+CipherString = DEFAULT
+MaxCertList = 1
+PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/root-cert.pem
+VerifyMode = Require
+
+[3-max-cert-list-server-too-small-client]
+Certificate = ${ENV::TEST_CERTS_DIR}/ee-client-chain.pem
+CipherString = DEFAULT
+PrivateKey = ${ENV::TEST_CERTS_DIR}/ee-key.pem
+VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
+VerifyMode = Peer
+
+[test-3]
+ExpectedResult = ServerFail
+
+

@@ -48,6 +48,12 @@ OpenSSL 4.2
 
    *Viktor Dukhovni*
 
+ * Added the `MaxCertList` `SSL_CONF` command, which sets the maximum size of
+   the peer's certificate chain from a configuration file. The default is
+   unchanged.
+
+   *Marco Gianvecchio*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
