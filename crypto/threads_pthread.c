@@ -701,6 +701,8 @@ static void *init_contention_data(void)
     char fname[sizeof(fname_fmt) + sizeof(int) * 3];
 
     traces = OPENSSL_zalloc(sizeof(struct stack_traces));
+    if (traces == NULL)
+        return NULL;
 
     snprintf(fname, sizeof(fname), fname_fmt, get_tid());
 
