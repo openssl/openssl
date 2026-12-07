@@ -54,6 +54,17 @@ int bread_conv(BIO *bio, char *data, size_t datal, size_t *read);
  */
 #define BIO_SENDMMSG_FLAG_GSO ((uint64_t)1 << 63)
 
+/*
+ * Internal flag for the flags field of a BIO_MSG, on return from a
+ * BIO_sendmmsg() call which was made with BIO_SENDMMSG_FLAG_GSO. The datagram
+ * BIO sets it in the first message of the call, and in no other, when the
+ * kernel refused a segmented send of datagrams which it then accepted as
+ * separate datagrams in the same call: this socket or route cannot do GSO, and
+ * asking for it again is likely to cost another system call for nothing. The
+ * BIO itself keeps no memory of this.
+ */
+#define BIO_MSG_FLAG_GSO_REFUSED ((uint64_t)1 << 63)
+
 /* Internal BIO flags */
 
 #define BIO_FLAGS_AUTO_EOF 0x80

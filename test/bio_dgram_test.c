@@ -1365,14 +1365,16 @@ err:
 }
 
 /*
- * Sends two datagrams of one size followed by a larger one, asking for GSO,
- * and checks that all three arrive. The larger datagram cannot be part of the
- * same segmented send as the two before it, so the first BIO_sendmmsg() call
- * processes exactly two messages if it used GSO and all three if it did not.
- * That number is stored in |*first_call|.
+ * Sends two datagrams of one size followed by a larger one with the flags
+ * |sflags|, and checks that all three arrive. The larger datagram cannot be
+ * part of the same segmented send as the two before it, so the first
+ * BIO_sendmmsg() call processes exactly two messages if it used GSO and all
+ * three if it did not. That number is stored in |*first_call|, and the flags
+ * which that call left in its first message in |*first_flags|. No other
+ * message may come back with a flag.
  */
 static int gso_send_three(BIO *b_tx, BIO_ADDR *peer, BIO *b_rx, int fd_rx,
-    size_t *first_call)
+    uint64_t sflags, size_t *first_call, uint64_t *first_flags)
 {
     unsigned char data[4 * GSO_SEG], rx_buf[2 * sizeof(data)];
     BIO_MSG msg[3];
@@ -1391,12 +1393,16 @@ static int gso_send_three(BIO *b_tx, BIO_ADDR *peer, BIO *b_rx, int fd_rx,
 
     for (done = 0; done < OSSL_NELEM(msg); done += num_processed) {
         if (!TEST_true(BIO_sendmmsg(b_tx, msg + done, sizeof(BIO_MSG),
-                OSSL_NELEM(msg) - done, BIO_SENDMMSG_FLAG_GSO,
-                &num_processed))
+                OSSL_NELEM(msg) - done, sflags, &num_processed))
             || !TEST_size_t_gt(num_processed, 0))
             return 0;
-        if (done == 0)
+        if (done == 0) {
             *first_call = num_processed;
+            *first_flags = msg[0].flags;
+        }
+        for (i = done == 0 ? 1 : done; i < done + num_processed; ++i)
+            if (!TEST_uint64_t_eq(msg[i].flags, 0))
+                return 0;
     }
 
     for (i = 0; i < OSSL_NELEM(msg); ++i)
@@ -1419,6 +1425,7 @@ static int test_bio_dgram_gso_switch(void)
     BIO *b_tx = NULL, *b_rx = NULL, *b_late = NULL;
     BIO_ADDR *addr_tx = NULL, *addr_rx = NULL;
     size_t first_call = 0;
+    uint64_t first_flags = 0;
 
     if (!TEST_ptr(addr_tx = BIO_ADDR_new())
         || !TEST_ptr(addr_rx = BIO_ADDR_new()))
@@ -1467,14 +1474,20 @@ static int test_bio_dgram_gso_switch(void)
 
     /* Where GSO works, the setting decides whether a send uses it. */
     if (works) {
-        if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, &first_call)
+        if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, BIO_SENDMMSG_FLAG_GSO,
+                &first_call, &first_flags)
             || !TEST_size_t_eq(first_call, 2)
+            || !TEST_uint64_t_eq(first_flags, 0)
             || !TEST_int_eq(BIO_dgram_set_gso(b_tx, 0), 1)
-            || !gso_send_three(b_tx, addr_rx, b_rx, fd_rx, &first_call)
+            || !gso_send_three(b_tx, addr_rx, b_rx, fd_rx,
+                BIO_SENDMMSG_FLAG_GSO, &first_call, &first_flags)
             || !TEST_size_t_eq(first_call, 3)
+            || !TEST_uint64_t_eq(first_flags, 0)
             || !TEST_int_eq(BIO_dgram_set_gso(b_tx, 1), 1)
-            || !gso_send_three(b_tx, addr_rx, b_rx, fd_rx, &first_call)
-            || !TEST_size_t_eq(first_call, 2))
+            || !gso_send_three(b_tx, addr_rx, b_rx, fd_rx,
+                BIO_SENDMMSG_FLAG_GSO, &first_call, &first_flags)
+            || !TEST_size_t_eq(first_call, 2)
+            || !TEST_uint64_t_eq(first_flags, 0))
             goto err;
     } else {
         TEST_note("UDP GSO is not in working order here: only the settings were checked");
@@ -1493,6 +1506,126 @@ err:
     BIO_ADDR_free(addr_rx);
     return testresult;
 }
+
+#if defined(UDP_SEGMENT) && defined(SO_NO_CHECK)
+/*
+ * The kernel can refuse a segmented send of datagrams which it accepts when
+ * they are sent one by one: it does so, for one, on a socket whose UDP
+ * checksums have been turned off. The BIO then sends the datagrams one by one
+ * in the same call, and tells the caller that asking for GSO was no use by
+ * setting BIO_MSG_FLAG_GSO_REFUSED in the flags of the first message. It keeps
+ * no memory of this itself. A send which fails both ways is an error like any
+ * other, and is not put down to GSO.
+ */
+static int test_bio_dgram_gso_refused(void)
+{
+    int testresult = 0, r, on = 1, off = 0;
+    int fd_tx = -1, fd_rx = -1;
+    BIO *b_tx = NULL, *b_rx = NULL;
+    BIO_ADDR *addr_tx = NULL, *addr_rx = NULL, *addr_port0 = NULL;
+    struct in_addr ina;
+    unsigned char data[2 * GSO_SEG] = { 0 }, rx_buf[4 * GSO_SEG];
+    BIO_MSG msg[2];
+    size_t i, first_call = 0, num_processed = 0;
+    uint64_t first_flags = 0;
+    const char *reason = gso_skip_reason();
+
+    if (reason != NULL)
+        return TEST_skip("%s", reason);
+
+    ina.s_addr = htonl(0x7f000001UL);
+    if (!TEST_ptr(addr_tx = BIO_ADDR_new())
+        || !TEST_ptr(addr_rx = BIO_ADDR_new())
+        || !TEST_ptr(addr_port0 = BIO_ADDR_new())
+        || !TEST_true(BIO_ADDR_rawmake(addr_port0, AF_INET, &ina, sizeof(ina),
+            0)))
+        goto err;
+
+    if ((r = gso_loopback_socket(AF_INET, &fd_tx, addr_tx)) > 0)
+        r = gso_loopback_socket(AF_INET, &fd_rx, addr_rx);
+    if (r < 0)
+        testresult = TEST_skip("address family unavailable");
+    if (r <= 0)
+        goto err;
+
+    if (!TEST_true(BIO_socket_nbio(fd_rx, 1))
+        || !TEST_ptr(b_tx = BIO_new_dgram(fd_tx, BIO_NOCLOSE))
+        || !TEST_ptr(b_rx = BIO_new_dgram(fd_rx, BIO_NOCLOSE)))
+        goto err;
+
+    /*
+     * Refused: all three datagrams go out in the first call, by the ordinary
+     * path, and arrive, and the first message says why GSO did not happen. The
+     * BIO goes on believing that its socket can do GSO, and so a second call
+     * fares the same.
+     */
+    if (!TEST_int_eq(setsockopt(fd_tx, SOL_SOCKET, SO_NO_CHECK, &on,
+                         sizeof(on)),
+            0))
+        goto err;
+
+    for (i = 0; i < 2; ++i)
+        if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, BIO_SENDMMSG_FLAG_GSO,
+                &first_call, &first_flags)
+            || !TEST_size_t_eq(first_call, 3)
+            || !TEST_uint64_t_eq(first_flags, BIO_MSG_FLAG_GSO_REFUSED)
+            || !TEST_int_eq(BIO_dgram_get_gso(b_tx), 1))
+            goto err;
+
+    /* Nothing is reported to a caller who did not ask for GSO. */
+    if (!gso_send_three(b_tx, addr_rx, b_rx, fd_rx, 0, &first_call,
+            &first_flags)
+        || !TEST_size_t_eq(first_call, 3)
+        || !TEST_uint64_t_eq(first_flags, 0))
+        goto err;
+
+    /* With the checksums back on, the same BIO uses GSO again. */
+    if (!TEST_int_eq(setsockopt(fd_tx, SOL_SOCKET, SO_NO_CHECK, &off,
+                         sizeof(off)),
+            0)
+        || !gso_send_three(b_tx, addr_rx, b_rx, fd_rx, BIO_SENDMMSG_FLAG_GSO,
+            &first_call, &first_flags)
+        || !TEST_size_t_eq(first_call, 2)
+        || !TEST_uint64_t_eq(first_flags, 0))
+        goto err;
+
+    /*
+     * Nothing can be sent to port 0, with GSO or without. The kernel answers
+     * both attempts with an error which it also uses to refuse GSO, but as the
+     * ordinary path fails too, this is an error and no refusal of GSO.
+     */
+    for (i = 0; i < OSSL_NELEM(msg); ++i) {
+        msg[i].data = data + i * GSO_SEG;
+        msg[i].data_len = GSO_SEG;
+        msg[i].peer = addr_port0;
+        msg[i].local = NULL;
+        msg[i].flags = 0;
+    }
+
+    ERR_set_mark();
+    r = BIO_sendmmsg(b_tx, msg, sizeof(BIO_MSG), OSSL_NELEM(msg),
+        BIO_SENDMMSG_FLAG_GSO, &num_processed);
+    ERR_pop_to_mark();
+    if (!TEST_false(r)
+        || !TEST_size_t_eq(num_processed, 0)
+        || !TEST_uint64_t_eq(msg[0].flags, 0)
+        || !gso_expect_nothing(b_rx, rx_buf, sizeof(rx_buf)))
+        goto err;
+
+    testresult = 1;
+err:
+    BIO_free(b_tx);
+    BIO_free(b_rx);
+    if (fd_tx >= 0)
+        BIO_closesocket(fd_tx);
+    if (fd_rx >= 0)
+        BIO_closesocket(fd_rx);
+    BIO_ADDR_free(addr_tx);
+    BIO_ADDR_free(addr_rx);
+    BIO_ADDR_free(addr_port0);
+    return testresult;
+}
+#endif
 
 #ifdef UDP_SEGMENT
 /*
@@ -1761,6 +1894,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_bio_dgram, OSSL_NELEM(bio_dgram_cases));
     ADD_ALL_TESTS(test_bio_dgram_gso, OSSL_NELEM(gso_cases) * GSO_NUM_AF);
     ADD_TEST(test_bio_dgram_gso_switch);
+#if defined(UDP_SEGMENT) && defined(SO_NO_CHECK)
+    ADD_TEST(test_bio_dgram_gso_refused);
+#endif
 #ifdef UDP_SEGMENT
     ADD_TEST(test_bio_dgram_gso_used);
     ADD_TEST(test_bio_dgram_gso_segsize);

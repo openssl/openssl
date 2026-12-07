@@ -5663,17 +5663,26 @@ out:
  * side asks of its datagram BIO when it sends. QUIC must ask for GSO whenever
  * it has more than one datagram to send and the BIO says that GSO may be used,
  * and must never ask for it otherwise: in particular not once the application
- * has turned it off with BIO_dgram_set_gso(). What the BIO does when it is
- * asked is the subject of test/bio_dgram_test.c.
+ * has turned it off with BIO_dgram_set_gso(), and not once the BIO has
+ * reported that the kernel refused it. What the BIO does when it is asked is
+ * the subject of test/bio_dgram_test.c.
  */
 #define GSO_E2E_LEN (64 * 1024)
 #define GSO_E2E_SECONDS 60
+
+/* What a side is expected to have asked of its BIO: see gso_e2e_check(). */
+#define GSO_E2E_UNKNOWN (-1)
+#define GSO_E2E_NEVER 0
+#define GSO_E2E_ALWAYS 1
+#define GSO_E2E_REFUSED 2
 
 struct gso_e2e_watch {
     size_t multi; /* BIO_sendmmsg() calls made with more than one datagram */
     size_t multi_gso; /* those of them which asked for GSO */
     size_t single_gso; /* calls with a single datagram which asked for GSO */
     size_t other; /* calls which had any other flag set */
+    size_t refused; /* calls from which the BIO reported GSO as refused */
+    size_t gso_after_refused; /* calls which asked for GSO after that */
 };
 
 static long gso_e2e_watch_cb(BIO *b, int oper, const char *argp, size_t len,
@@ -5682,11 +5691,21 @@ static long gso_e2e_watch_cb(BIO *b, int oper, const char *argp, size_t len,
     struct gso_e2e_watch *w = (void *)BIO_get_callback_arg(b);
     const BIO_MMSG_CB_ARGS *args = (const void *)argp;
 
+    if (oper == (BIO_CB_SENDMMSG | BIO_CB_RETURN)) {
+        if (ret > 0 && *args->msgs_processed > 0
+            && (args->msg[0].flags & BIO_MSG_FLAG_GSO_REFUSED) != 0)
+            ++w->refused;
+        return ret;
+    }
+
     if (oper != BIO_CB_SENDMMSG)
         return ret;
 
     if ((args->flags & ~BIO_SENDMMSG_FLAG_GSO) != 0)
         ++w->other;
+
+    if ((args->flags & BIO_SENDMMSG_FLAG_GSO) != 0 && w->refused > 0)
+        ++w->gso_after_refused;
 
     if (args->num_msg > 1) {
         ++w->multi;
@@ -5700,24 +5719,35 @@ static long gso_e2e_watch_cb(BIO *b, int oper, const char *argp, size_t len,
 }
 
 /*
- * Checks what a BIO was asked for since |w| was last cleared. |expect_gso| is
- * 1 if every call with more than one datagram must have asked for GSO, 0 if
- * none may have, and -1 if that cannot be told.
+ * Checks what a BIO was asked for since |w| was last cleared:
+ *
+ * GSO_E2E_NEVER: no call may have asked for GSO;
+ * GSO_E2E_ALWAYS: every call with more than one datagram must have;
+ * GSO_E2E_REFUSED: calls must have asked for it until the BIO reported that
+ *     the kernel refused it, which must have happened, and none after that;
+ * GSO_E2E_UNKNOWN: nothing can be said about the number of requests.
  */
-static int gso_e2e_check(const struct gso_e2e_watch *w, int expect_gso)
+static int gso_e2e_check(const struct gso_e2e_watch *w, int expect)
 {
     if (!TEST_size_t_eq(w->single_gso, 0)
-        || !TEST_size_t_eq(w->other, 0))
+        || !TEST_size_t_eq(w->other, 0)
+        || !TEST_size_t_eq(w->gso_after_refused, 0))
         return 0;
 
-    if (expect_gso == 0)
-        return TEST_size_t_eq(w->multi_gso, 0);
-
-    if (expect_gso == 1)
+    switch (expect) {
+    case GSO_E2E_NEVER:
+        return TEST_size_t_eq(w->multi_gso, 0)
+            && TEST_size_t_eq(w->refused, 0);
+    case GSO_E2E_ALWAYS:
         return TEST_size_t_gt(w->multi, 0)
-            && TEST_size_t_eq(w->multi_gso, w->multi);
-
-    return 1;
+            && TEST_size_t_eq(w->multi_gso, w->multi)
+            && TEST_size_t_eq(w->refused, 0);
+    case GSO_E2E_REFUSED:
+        return TEST_size_t_gt(w->multi_gso, 0)
+            && TEST_size_t_eq(w->refused, 1);
+    default:
+        return 1;
+    }
 }
 
 static int gso_e2e_in_time(OSSL_TIME deadline)
@@ -5838,6 +5868,8 @@ static int gso_e2e_transfer(SSL *listener, SSL *sconn, SSL **sstream,
  * idx 0: GSO is left as it is by default, then turned off and on again while
  *        the connection is in use.
  * idx 1: GSO is turned off on both BIOs before they are given to QUIC.
+ * idx 2: the kernel refuses GSO on the server's socket, as it does for a
+ *        socket whose UDP checksums are turned off.
  */
 static int test_quic_gso(int idx)
 {
@@ -5851,10 +5883,20 @@ static int test_quic_gso(int idx)
     int status = test_dgram_gso_status();
     int ret = 0, rc, serr, connected = 0, s_expect, c_expect;
     OSSL_TIME deadline;
+#ifdef SO_NO_CHECK
+    int sfd = INVALID_SOCKET, on = 1;
+#endif
 
     /* The data would not arrive: see test_dgram_gso_status(). */
     if (idx == 0 && status == TEST_DGRAM_GSO_MISDELIVERS)
         return TEST_skip("UDP GSO delivers the wrong datagrams here");
+
+    if (idx == 2 && status != TEST_DGRAM_GSO_WORKS)
+        return TEST_skip("UDP GSO is not in working order here");
+#ifndef SO_NO_CHECK
+    if (idx == 2)
+        return TEST_skip("No way of having UDP GSO refused here");
+#endif
 
     memset(&swatch, 0, sizeof(swatch));
     memset(&cwatch, 0, sizeof(cwatch));
@@ -5862,6 +5904,15 @@ static int test_quic_gso(int idx)
     if (!TEST_ptr(sbio = gso_e2e_new_dgram(&saddr))
         || !TEST_ptr(cbio = gso_e2e_new_dgram(&caddr)))
         goto err;
+
+#ifdef SO_NO_CHECK
+    if (idx == 2
+        && (!TEST_int_gt(BIO_get_fd(sbio, &sfd), 0)
+            || !TEST_int_eq(setsockopt(sfd, SOL_SOCKET, SO_NO_CHECK,
+                                (void *)&on, sizeof(on)),
+                0)))
+        goto err;
+#endif
 
     BIO_set_callback_ex(sbio, gso_e2e_watch_cb);
     BIO_set_callback_arg(sbio, (char *)&swatch);
@@ -5877,21 +5928,28 @@ static int test_quic_gso(int idx)
      * What to expect of each side: nothing can be said about the number of
      * requests where GSO may be used but is not in working order.
      */
-    s_expect = c_expect = -1;
+    s_expect = c_expect = GSO_E2E_UNKNOWN;
     if (BIO_dgram_get_gso(sbio) <= 0)
-        s_expect = 0;
+        s_expect = GSO_E2E_NEVER;
     else if (status == TEST_DGRAM_GSO_WORKS)
-        s_expect = 1;
+        s_expect = GSO_E2E_ALWAYS;
     if (BIO_dgram_get_gso(cbio) <= 0)
-        c_expect = 0;
+        c_expect = GSO_E2E_NEVER;
     else if (status == TEST_DGRAM_GSO_WORKS)
-        c_expect = 1;
+        c_expect = GSO_E2E_ALWAYS;
 
-    if (idx == 1 && (!TEST_int_eq(s_expect, 0) || !TEST_int_eq(c_expect, 0)))
+    if (idx == 1
+        && (!TEST_int_eq(s_expect, GSO_E2E_NEVER)
+            || !TEST_int_eq(c_expect, GSO_E2E_NEVER)))
         goto err;
-    if (idx == 0 && status == TEST_DGRAM_GSO_WORKS
-        && (!TEST_int_eq(s_expect, 1) || !TEST_int_eq(c_expect, 1)))
+    if (idx != 1 && status == TEST_DGRAM_GSO_WORKS
+        && (!TEST_int_eq(s_expect, GSO_E2E_ALWAYS)
+            || !TEST_int_eq(c_expect, GSO_E2E_ALWAYS)))
         goto err;
+
+    /* The BIO cannot know beforehand that the kernel is going to refuse. */
+    if (idx == 2)
+        s_expect = GSO_E2E_REFUSED;
 
     if (!TEST_ptr(sctx = create_server_ctx())
         || !TEST_ptr(cctx = create_client_ctx())
@@ -5964,13 +6022,27 @@ static int test_quic_gso(int idx)
     if (!TEST_size_t_gt(swatch.multi, 0))
         goto err;
 
+    if (idx == 2) {
+        /*
+         * The connection remembers the refusal. The BIO does not, and goes on
+         * saying that its socket can do GSO.
+         */
+        memset(&swatch, 0, sizeof(swatch));
+        if (!TEST_true(gso_e2e_transfer(listener, sconn, &sstream, cstream,
+                2))
+            || !TEST_true(gso_e2e_check(&swatch, GSO_E2E_NEVER))
+            || !TEST_size_t_gt(swatch.multi, 0)
+            || !TEST_int_eq(BIO_dgram_get_gso(SSL_get_wbio(sconn)), 1))
+            goto err;
+    }
+
     if (idx == 0) {
         /* Off, on a connection which has been using it ... */
         memset(&swatch, 0, sizeof(swatch));
         if (!TEST_int_eq(BIO_dgram_set_gso(SSL_get_wbio(sconn), 0), 1)
             || !TEST_true(gso_e2e_transfer(listener, sconn, &sstream, cstream,
                 2))
-            || !TEST_true(gso_e2e_check(&swatch, 0))
+            || !TEST_true(gso_e2e_check(&swatch, GSO_E2E_NEVER))
             || !TEST_size_t_gt(swatch.multi, 0))
             goto err;
 
@@ -6701,7 +6773,7 @@ int setup_tests(void)
     ADD_TEST(test_quic_detect_peer_addr_v6);
 #endif
     ADD_TEST(test_quic_peer_addr_v4);
-    ADD_ALL_TESTS(test_quic_gso, 2);
+    ADD_ALL_TESTS(test_quic_gso, 3);
     ADD_MFAIL_NO_CHECK_TEST(test_quic_handshake_multipkt_mfail);
     ADD_ALL_TESTS(test_ech, 2);
     ADD_TEST(test_quic_resize_txe);

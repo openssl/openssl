@@ -70,6 +70,15 @@ struct ossl_qtx_st {
      */
     unsigned int bio_is_dgram : 1;
 
+    /*
+     * Set when the datagram BIO has reported that the kernel refused UDP GSO
+     * for datagrams of ours which it then accepted one by one. What makes the
+     * kernel refuse, such as IPsec on the route to the peer, does not go away
+     * from one send to the next, and every further attempt would cost a
+     * system call for nothing: so GSO is not asked for again until bio is set.
+     */
+    unsigned int gso_refused : 1;
+
     /* QLOG instance retrieval callback if in use, or NULL. */
     QLOG *(*get_qlog_cb)(void *arg);
     void *get_qlog_cb_arg;
@@ -150,7 +159,7 @@ static int qtx_bio_allows_gso(OSSL_QTX *qtx)
 {
     int ret;
 
-    if (!qtx->bio_is_dgram)
+    if (!qtx->bio_is_dgram || qtx->gso_refused)
         return 0;
 
     ERR_set_mark();
@@ -1014,6 +1023,11 @@ int ossl_qtx_flush_net(OSSL_QTX *qtx)
 
         ERR_clear_last_mark();
 
+        /* The datagrams were sent, but not by GSO: see gso_refused. */
+        if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
+            && (msg[0].flags & BIO_MSG_FLAG_GSO_REFUSED) != 0)
+            qtx->gso_refused = 1;
+
         /*
          * Remove everything which was successfully sent from the pending queue.
          */
@@ -1052,6 +1066,7 @@ void ossl_qtx_set_bio(OSSL_QTX *qtx, BIO *bio)
 
     qtx->bio = bio;
     qtx->bio_is_dgram = qtx_bio_is_dgram(bio);
+    qtx->gso_refused = 0;
 
     if (bio != NULL) {
         /*

@@ -397,8 +397,9 @@ typedef struct bio_msg_st {
 } BIO_MSG;
 
 /*
- * internal BIO, flags argument of BIO_sendmmsg():
+ * internal BIO, flags argument of BIO_sendmmsg() and flags field of BIO_MSG:
  * # define BIO_SENDMMSG_FLAG_GSO                  ((uint64_t)1 << 63)
+ * # define BIO_MSG_FLAG_GSO_REFUSED               ((uint64_t)1 << 63)
  */
 
 typedef struct bio_mmsg_cb_args_st {

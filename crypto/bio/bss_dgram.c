@@ -1380,6 +1380,9 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     struct iovec iov[BIO_MAX_MSGS_PER_CALL];
     unsigned char control[BIO_MAX_MSGS_PER_CALL][BIO_CMSG_ALLOC_LEN] = { { 0 } };
     int have_local_enabled = data->local_addr_enabled;
+#ifdef UDP_SEGMENT
+    size_t gso_refused_run = 0;
+#endif
 #elif M_METHOD == M_METHOD_RECVMSG
     int sysflags;
     bio_dgram_data *data = (bio_dgram_data *)b->ptr;
@@ -1440,7 +1443,8 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
      * - the flag unset, an incapable socket, a lone message, mixed sizes or
      * peers, an empty or over-size message, a per-message local address, or a
      * failed GSO send - falls through to the ordinary sendmmsg() path without
-     * changing any state.
+     * changing any state. A caller whose GSO send the kernel refused is told
+     * so with BIO_MSG_FLAG_GSO_REFUSED.
      */
     if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
         && data->gso_capable
@@ -1535,12 +1539,29 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
                 *num_processed = run;
                 return 1;
             }
+
             /*
-             * A GSO send may still fail for transient reasons (e.g. EAGAIN) or
-             * because this path cannot segment. Either way fall through to the
-             * ordinary sendmmsg() path for this call without changing any state,
-             * so transient failures are retried on the next call.
+             * The kernel did not take the segmented send. Whatever the reason,
+             * the datagrams go to the ordinary sendmmsg() path below, so the
+             * caller gets the result it would have got without GSO.
+             *
+             * EIO, EINVAL and EMSGSIZE are what the kernel answers when it
+             * cannot segment for this socket or route: for instance where the
+             * route is subject to IPsec, where UDP checksums are turned off on
+             * the socket, or where a segment does not fit the path MTU. That
+             * is not going to change from one send to the next, so the caller
+             * is told about it, see below. Any other error, such as EAGAIN,
+             * says nothing about GSO.
              */
+            switch (get_last_socket_error()) {
+            case EIO:
+            case EINVAL:
+            case EMSGSIZE:
+                gso_refused_run = run;
+                break;
+            default:
+                break;
+            }
         }
     }
 #endif /* UDP_SEGMENT */
@@ -1579,6 +1600,18 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         BIO_MSG_N(msg, stride, i).data_len = mh[i].msg_len;
         BIO_MSG_N(msg, stride, i).flags = 0;
     }
+
+#ifdef UDP_SEGMENT
+    /*
+     * The errors which refuse GSO have other causes too: a datagram that
+     * cannot be sent at all, or an error which was pending on the socket. So
+     * GSO only counts as refused if the datagrams of the refused run have now
+     * been accepted as they are. The BIO remembers nothing: it is for the
+     * caller to stop asking.
+     */
+    if (gso_refused_run > 0 && (size_t)ret >= gso_refused_run)
+        BIO_MSG_N(msg, stride, 0).flags = BIO_MSG_FLAG_GSO_REFUSED;
+#endif
 
     *num_processed = (size_t)ret;
     return 1;

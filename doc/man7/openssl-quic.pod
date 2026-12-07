@@ -926,6 +926,11 @@ L<BIO_s_datagram(3)> using L<SSL_set_bio(3)> or similar functions. It is not
 used with any other kind of BIO, including a filter BIO placed on top of a
 L<BIO_s_datagram(3)>.
 
+The kernel may refuse to send datagrams in this way, which it does for example
+where the route to the peer is subject to IPsec. The datagrams are then sent
+individually instead, and the connection concerned does not attempt to use GSO
+again.
+
 GSO does not change what is sent on the network, and it does not change any
 option of the socket. An application which does not want it to be used, for
 example because a network driver or virtual network device in its environment
