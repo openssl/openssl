@@ -2436,6 +2436,11 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     s->hit = 0;
+    /*
+     * Reset here, not in an extension init callback: those do not run for
+     * TLS 1.3-only extensions before the version is negotiated.
+     */
+    s->ext.psk_deferred = 0;
 
     if (!ssl_cache_cipherlist(s, &clienthello->ciphersuites)
         || !ossl_bytes_to_cipher_list(s, &clienthello->ciphersuites, &ciphers, &scsvs, 1)) {
@@ -3043,17 +3048,20 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
                 }
                 s->s3.tmp.new_cipher = cipher;
             }
-            if (!s->hit) {
+            if (s->ext.psk_deferred) {
                 /*
-                 * For a deferred PSK, final_key_share() has made the cookie
-                 * HelloRetryRequest the next message. It carries no
-                 * certificate and no signature, so a PSK-only server need
-                 * not hold a certificate for it. The ClientHello that
-                 * carries the valid cookie selects the credential as usual.
+                 * final_key_share() has made the cookie HelloRetryRequest
+                 * the next message. It carries no certificate and no
+                 * signature, so a PSK-only server need not hold a
+                 * certificate for it, and the PSK may still resume. The
+                 * ClientHello that carries the valid cookie decides both.
                  */
-                if (!(s->ext.psk_deferred
-                        && s->hello_retry_request == SSL_HRR_PENDING)
-                    && !tls_choose_sigalg(s, 1)) {
+                if (!ossl_assert(s->hello_retry_request == SSL_HRR_PENDING)) {
+                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+                    goto err;
+                }
+            } else if (!s->hit) {
+                if (!tls_choose_sigalg(s, 1)) {
                     /* SSLfatal already called */
                     goto err;
                 }
@@ -3216,6 +3224,7 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
         SSL_SESSION_free(s->session);
         s->session = NULL;
         s->hit = 0;
+        s->ext.psk_deferred = 0;
 
         /*
          * Re-initialise the Transcript Hash. We're going to prepopulate it with
