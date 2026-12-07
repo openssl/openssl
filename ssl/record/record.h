@@ -24,6 +24,9 @@
 
 #define SEQ_NUM_SIZE 8
 
+/* floor(2^24.5), the TLS 1.3 AES-GCM per-key record limit from RFC 9846 */
+#define TLS13_AES_GCM_USAGE_LIMIT UINT64_C(23726566)
+
 typedef struct tls_record_st {
     void *rechandle;
     int version;
