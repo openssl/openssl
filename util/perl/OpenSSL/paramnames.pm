@@ -253,6 +253,7 @@ my %params = (
     'OSSL_KDF_PARAM_CONSTANT' =>     "constant",                 # octet string
     'OSSL_KDF_PARAM_PKCS12_ID' =>    "id",                       # int
     'OSSL_KDF_PARAM_KBKDF_USE_L' =>          "use-l",            # int
+    'OSSL_KDF_PARAM_KBKDF_USE_K0' =>         "use-k0",           # int
     'OSSL_KDF_PARAM_KBKDF_USE_SEPARATOR' =>  "use-separator",    # int
     'OSSL_KDF_PARAM_KBKDF_R' =>      "r",                        # int
     'OSSL_KDF_PARAM_X942_ACVPINFO' =>        "acvp-info",
@@ -876,7 +877,7 @@ sub generate_decoder_from_trie {
     my $strcmp = $case_sensitive ? 'strcmp' : 'strcasecmp';
     my $field;
 
-    if ($trieref->{'suffix'}) {
+    if (exists $trieref->{'suffix'}) {
         my $suf = $trieref->{'suffix'};
 
         $field = $identmap->{$trieref->{'name'}};

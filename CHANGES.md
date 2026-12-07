@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added the optional `use-k0` parameter to KBKDF to enable the CMAC
+   counter-mode key-control mitigation specified in NIST SP 800-108r1.
+   The option is disabled by default.
+
+   *Nikolaos Sioulas*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

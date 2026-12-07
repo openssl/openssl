@@ -1,5 +1,5 @@
 /*
- * Copyright 2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2025-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the \"License\").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -22,6 +22,7 @@ use OpenSSL::paramnames qw(produce_param_decoder);
                           ['OSSL_KDF_PARAM_MODE',                'mode',   'utf8_string'],
                           ['OSSL_KDF_PARAM_PROPERTIES',          'propq',  'utf8_string'],
                           ['OSSL_KDF_PARAM_KBKDF_USE_L',         'use_l',  'int'],
+                          ['OSSL_KDF_PARAM_KBKDF_USE_K0',        'use_k0', 'int'],
                           ['OSSL_KDF_PARAM_KBKDF_USE_SEPARATOR', 'sep',    'int'],
                           ['OSSL_KDF_PARAM_KBKDF_R',             'r',      'int'],
                           ['OSSL_KDF_PARAM_FIPS_KEY_CHECK',      'ind_k',  'int', 'fips'],

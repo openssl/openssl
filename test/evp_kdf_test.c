@@ -3055,6 +3055,68 @@ static int test_kdf_kbkdf_fixedinfo(void)
     EVP_KDF_CTX_free(kctx);
     return ret;
 }
+
+static int test_kdf_kbkdf_k0_reset(void)
+{
+    unsigned char key[16] = { 0 };
+    unsigned char original[16], derived[16];
+    int use_k0 = 1, ret = 0;
+    OSSL_PARAM setup[] = {
+        OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_MAC, "CMAC", 0),
+        OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_CIPHER, "AES128", 0),
+        OSSL_PARAM_octet_string(OSSL_KDF_PARAM_KEY, key, sizeof(key)),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM option[] = {
+        OSSL_PARAM_int(OSSL_KDF_PARAM_KBKDF_USE_K0, &use_k0),
+        OSSL_PARAM_END
+    };
+    EVP_KDF_CTX *kctx = get_kdfbyname("KBKDF");
+
+    if (!TEST_ptr(kctx)
+        || !TEST_int_gt(EVP_KDF_derive(kctx, original, sizeof(original), setup), 0)
+        || !TEST_int_gt(EVP_KDF_derive(kctx, derived, sizeof(derived), option), 0)
+        || !TEST_mem_ne(original, sizeof(original), derived, sizeof(derived)))
+        goto end;
+
+    use_k0 = 0;
+    if (!TEST_int_gt(EVP_KDF_derive(kctx, derived, sizeof(derived), option), 0)
+        || !TEST_mem_eq(original, sizeof(original), derived, sizeof(derived)))
+        goto end;
+
+    use_k0 = 1;
+    if (!TEST_int_gt(EVP_KDF_CTX_set_params(kctx, option), 0))
+        goto end;
+    EVP_KDF_CTX_reset(kctx);
+    ret = TEST_int_gt(EVP_KDF_derive(kctx, derived, sizeof(derived), setup), 0)
+        && TEST_mem_eq(original, sizeof(original), derived, sizeof(derived));
+end:
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
+
+static int test_kdf_kbkdf_k0_counter_limit(void)
+{
+    unsigned char key[16] = { 0 };
+    unsigned char out[255 * 16 + 1];
+    int r = 8, use_k0 = 1, ret;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_MAC, "CMAC", 0),
+        OSSL_PARAM_utf8_string(OSSL_KDF_PARAM_CIPHER, "AES128", 0),
+        OSSL_PARAM_octet_string(OSSL_KDF_PARAM_KEY, key, sizeof(key)),
+        OSSL_PARAM_int(OSSL_KDF_PARAM_KBKDF_R, &r),
+        OSSL_PARAM_int(OSSL_KDF_PARAM_KBKDF_USE_K0, &use_k0),
+        OSSL_PARAM_END
+    };
+    EVP_KDF_CTX *kctx = get_kdfbyname("KBKDF");
+
+    /* The eight-bit counter can encode exactly 255 AES-CMAC output blocks. */
+    ret = TEST_ptr(kctx)
+        && TEST_int_gt(EVP_KDF_derive(kctx, out, sizeof(out) - 1, params), 0)
+        && TEST_int_le(EVP_KDF_derive(kctx, out, sizeof(out), NULL), 0);
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
 #endif /* OPENSSL_NO_CMAC */
 
 static int test_kdf_kbkdf_kmac(void)
@@ -3925,6 +3987,10 @@ int setup_tests(void)
     ADD_TEST(test_kdf_kbkdf_8009_prf2);
 #if !defined(OPENSSL_NO_CMAC)
     ADD_TEST(test_kdf_kbkdf_fixedinfo);
+    if (fips_provider_version_ge(NULL, 4, 2, 0)) {
+        ADD_TEST(test_kdf_kbkdf_k0_reset);
+        ADD_TEST(test_kdf_kbkdf_k0_counter_limit);
+    }
 #endif
     if (fips_provider_version_ge(NULL, 3, 1, 0))
         ADD_TEST(test_kdf_kbkdf_kmac);
