@@ -80,6 +80,33 @@ err:
     return ret;
 }
 
+/*
+ * X509_to_X509_REQ() relies on X509_REQ_new() setting the mandatory
+ * PKCS#10 version.  Check the returned request directly, before any
+ * DER round trip can mask the problem.
+ */
+static int test_x509_to_x509_req_version(void)
+{
+    X509 *cert = NULL;
+    X509_REQ *req = NULL;
+    EVP_PKEY *pkey = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
+        || !TEST_ptr(cert = X509_new())
+        || !TEST_true(X509_set_pubkey(cert, pkey))
+        || !TEST_ptr(req = X509_to_X509_REQ(cert, pkey, EVP_sha256()))
+        || !TEST_long_eq(X509_REQ_get_version(req), X509_REQ_VERSION_1)
+        || !TEST_int_gt(X509_REQ_verify(req, pkey), 0))
+        goto err;
+    ret = 1;
+err:
+    X509_REQ_free(req);
+    X509_free(cert);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 static int add_ext(STACK_OF(X509_EXTENSION) *sk, int nid, char *value)
 {
     X509_EXTENSION *ex;
@@ -169,6 +196,7 @@ int setup_tests(void)
         return 0;
 
     ADD_TEST(test_x509_req_new_version);
+    ADD_TEST(test_x509_to_x509_req_version);
     ADD_TEST(test_x509_req_detect_invalid_version);
     ADD_TEST(test_x509_req_add_exts);
     return 1;
