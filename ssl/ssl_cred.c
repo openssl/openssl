@@ -479,8 +479,13 @@ static int append_parsed_credential(STACK_OF(CRYPTO_BUFFER) *certs,
 
     if (!ossl_ssl_credential_set1_cert_chain(cred, certs)
         || !ossl_ssl_credential_set1_certificate_properties(cred,
-            CRYPTO_BUFFER_data(properties), CRYPTO_BUFFER_len(properties))
-        || sk_SSL_CREDENTIAL_push(out, cred) <= 0) {
+            CRYPTO_BUFFER_data(properties), CRYPTO_BUFFER_len(properties))) {
+        SSL_CREDENTIAL_free(cred);
+        return 0;
+    }
+    cred->must_match_issuer = cred->trust_anchor_id != NULL
+        || cred->group_count > 0;
+    if (sk_SSL_CREDENTIAL_push(out, cred) <= 0) {
         SSL_CREDENTIAL_free(cred);
         return 0;
     }
