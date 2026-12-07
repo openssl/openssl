@@ -506,8 +506,8 @@ static int gcm_cipher_internal(PROV_GCM_CTX *ctx, unsigned char *out,
                 goto err;
             }
         } else {
-            /* The input is ciphertext OR plaintext */
-            if (hw->cipherupdate(ctx, in, len, out) == 0) {
+            /* empty pt/ct does not end AAD, more AAD might follow */
+            if (len > 0 && hw->cipherupdate(ctx, in, len, out) == 0) {
                 ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
                 goto err;
             }
