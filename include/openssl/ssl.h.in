@@ -2971,6 +2971,13 @@ SSL_CREDENTIAL *SSL_CREDENTIAL_dup_ref(const SSL_CREDENTIAL *cred);
 __owur int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred);
 
 /**
+ * @brief Append a credential to the connection's credentials, in preference
+ * order.
+ * @see SSL_add1_credential(3), SSL_CTX_add1_credential(3)
+ */
+__owur int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred);
+
+/**
  * @brief Parse PEM certificates carrying certificate property lists into
  * credentials.
  * @see SSL_parse_certificates_with_properties(3)

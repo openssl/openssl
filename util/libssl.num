@@ -642,3 +642,4 @@ SSL_get0_proof_params                   ?	4_2_0	EXIST::FUNCTION:
 SSL_CTX_add1_requested_trust_anchors    ?	4_2_0	EXIST::FUNCTION:
 SSL_add1_requested_trust_anchors        ?	4_2_0	EXIST::FUNCTION:
 SSL_CREDENTIAL_dup_ref                  ?	4_2_0	EXIST::FUNCTION:
+SSL_add1_credential                     ?	4_2_0	EXIST::FUNCTION:

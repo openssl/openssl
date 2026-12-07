@@ -18,6 +18,7 @@
 
 #include "internal/pool.h"
 #include "internal/refcount.h"
+#include "internal/ssl_unwrap.h"
 
 #include "ssl_local.h"
 
@@ -342,6 +343,30 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
         return 0;
     if (sk_SSL_CREDENTIAL_push(ctx->cert->credentials, cred) <= 0) {
         SSL_CREDENTIAL_free(cred);
+        ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
+        return 0;
+    }
+    return 1;
+}
+
+int SSL_add1_credential(SSL *ssl, const SSL_CREDENTIAL *cred)
+{
+    SSL_CONNECTION *sc;
+    SSL_CREDENTIAL *ref;
+
+    if (ssl == NULL || cred == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    if ((sc = SSL_CONNECTION_FROM_SSL(ssl)) == NULL)
+        return 0;
+    if (sc->cert->credentials == NULL
+        && (sc->cert->credentials = sk_SSL_CREDENTIAL_new_null()) == NULL)
+        return 0;
+    if ((ref = SSL_CREDENTIAL_dup_ref(cred)) == NULL)
+        return 0;
+    if (sk_SSL_CREDENTIAL_push(sc->cert->credentials, ref) <= 0) {
+        SSL_CREDENTIAL_free(ref);
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         return 0;
     }

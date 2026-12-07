@@ -182,6 +182,60 @@ err:
     return ret;
 }
 
+static int test_ssl_credentials(void)
+{
+    SSL_CTX *ctx = NULL, *ctx2 = NULL;
+    SSL *ssl = NULL;
+    SSL_CONNECTION *sc;
+    SSL_CREDENTIAL *cred1 = NULL, *cred2 = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(TLS_server_method()))
+        || !TEST_ptr(ctx2 = SSL_CTX_new(TLS_server_method()))
+        || !TEST_ptr(cred1 = make_credential())
+        || !TEST_ptr(cred2 = make_credential())
+        || !TEST_true(SSL_CTX_add1_credential(ctx, cred1))
+        || !TEST_true(SSL_CTX_add1_credential(ctx2, cred1))
+        || !TEST_ptr(ssl = SSL_new(ctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL(ssl)))
+        goto err;
+
+    /* NULL arguments are rejected. */
+    if (!TEST_false(SSL_add1_credential(NULL, cred2))
+        || !TEST_false(SSL_add1_credential(ssl, NULL)))
+        goto err;
+
+    /* A new SSL starts with its SSL_CTX's credentials. */
+    if (!TEST_int_eq(sk_SSL_CREDENTIAL_num(sc->cert->credentials), 1)
+        || !TEST_ptr_eq(sk_SSL_CREDENTIAL_value(sc->cert->credentials, 0),
+            cred1))
+        goto err;
+
+    /* A credential added to the SSL is appended there only. */
+    if (!TEST_true(SSL_add1_credential(ssl, cred2))
+        || !TEST_int_eq(sk_SSL_CREDENTIAL_num(sc->cert->credentials), 2)
+        || !TEST_ptr_eq(sk_SSL_CREDENTIAL_value(sc->cert->credentials, 1),
+            cred2)
+        || !TEST_int_eq(sk_SSL_CREDENTIAL_num(ctx->cert->credentials), 1))
+        goto err;
+
+    /* Changing the SSL_CTX replaces the SSL's credentials. */
+    if (!TEST_ptr_eq(SSL_set_SSL_CTX(ssl, ctx2), ctx2)
+        || !TEST_int_eq(sk_SSL_CREDENTIAL_num(sc->cert->credentials), 1)
+        || !TEST_ptr_eq(sk_SSL_CREDENTIAL_value(sc->cert->credentials, 0),
+            cred1))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_free(ssl);
+    SSL_CREDENTIAL_free(cred1);
+    SSL_CREDENTIAL_free(cred2);
+    SSL_CTX_free(ctx);
+    SSL_CTX_free(ctx2);
+    return ret;
+}
+
 /*
  * CertificatePropertyList parser vectors, ported from BoringSSL's
  * CredentialCertProperties test.
@@ -1248,6 +1302,7 @@ int setup_tests(void)
 {
     ADD_TEST(test_credential_object);
     ADD_TEST(test_ctx_credentials);
+    ADD_TEST(test_ssl_credentials);
     ADD_ALL_TESTS(test_certificate_properties, OSSL_NELEM(cpl_tests));
     ADD_TEST(test_parse_bundled_key);
     ADD_TEST(test_parse_separate_key);
