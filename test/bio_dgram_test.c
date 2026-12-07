@@ -22,7 +22,7 @@
 #include "internal/bio_addr.h"
 
 #if defined(OPENSSL_SYS_LINUX)
-#include <netinet/udp.h> /* UDP_SEGMENT, for the GSO edge-case test */
+#include <netinet/udp.h> /* UDP_SEGMENT, for the GSO tests */
 #ifndef SOL_UDP
 #define SOL_UDP 17
 #endif
@@ -1184,6 +1184,7 @@ static int gso_expect_nothing(BIO *b, unsigned char *buf, size_t buf_len)
 
 #define GSO_TO_B (1 << 0) /* Send to the second receiver, not the first */
 #define GSO_LOCAL (1 << 1) /* Name the local address to send from */
+#define GSO_COPY (1 << 2) /* Name the first receiver by an equal copy */
 
 struct gso_case {
     const char *desc;
@@ -1217,6 +1218,9 @@ static const struct gso_case gso_cases[] = {
         { { 2, GSO_SEG }, { 1, 0 } }, { 2, 1 } },
     { "change of peer", 0,
         { { 2, GSO_SEG }, { 2, GSO_SEG, GSO_TO_B } }, { 2, 2 } },
+    /* As in QUIC, where each message has its own copy of the address. */
+    { "same peer in another address object", 0,
+        { { 2, GSO_SEG }, { 2, GSO_SEG, GSO_COPY } }, { 4 } },
     { "local address inside a run", 0,
         { { 2, GSO_SEG }, { 1, GSO_SEG, GSO_LOCAL }, { 1, GSO_SEG } }, { 2, 2 } },
     { "local address on the first message", 0,
@@ -1232,10 +1236,13 @@ static const struct gso_case gso_cases[] = {
      * A segmented send carries at most 64 segments, and the IP and UDP headers
      * must fit into what those segments could hold as well, because older
      * kernels count them as data: so 68 bytes less than 64 times the size of
-     * a segment.
+     * a segment. With 34 bytes, 62 segments and 68 bytes are exactly 64 times
+     * 34 bytes.
      */
     { "more segments than one send carries, 16 bytes each", 0,
         { { 70, 16 } }, { 59, 11 } },
+    { "more segments than one send carries, 34 bytes each", 0,
+        { { 70, 34 } }, { 62, 8 } },
     { "more segments than one send carries, 64 bytes each", 0,
         { { 70, GSO_SEG } }, { 62, 8 } },
 };
@@ -1254,7 +1261,7 @@ static int test_bio_dgram_gso(int idx)
     const char *reason = gso_skip_reason();
     int fd_tx = -1, fd_rx[2] = { -1, -1 };
     BIO *b_tx = NULL, *b_rx[2] = { NULL, NULL };
-    BIO_ADDR *addr_tx = NULL, *addr_rx[2] = { NULL, NULL };
+    BIO_ADDR *addr_tx = NULL, *addr_rx[2] = { NULL, NULL }, *addr_copy = NULL;
     BIO_MSG msg[GSO_MAX_MSG];
     size_t len[GSO_MAX_MSG];
     int to_b[GSO_MAX_MSG];
@@ -1289,6 +1296,7 @@ static int test_bio_dgram_gso(int idx)
 
     if (!TEST_true(BIO_socket_nbio(fd_rx[0], 1))
         || !TEST_true(BIO_socket_nbio(fd_rx[1], 1))
+        || !TEST_ptr(addr_copy = BIO_ADDR_dup(addr_rx[0]))
         || !TEST_ptr(b_tx = BIO_new_dgram(fd_tx, BIO_NOCLOSE))
         || !TEST_ptr(b_rx[0] = BIO_new_dgram(fd_rx[0], BIO_NOCLOSE))
         || !TEST_ptr(b_rx[1] = BIO_new_dgram(fd_rx[1], BIO_NOCLOSE)))
@@ -1302,6 +1310,8 @@ static int test_bio_dgram_gso(int idx)
             len[num_msg] = c->group[g].len;
             to_b[num_msg] = (c->group[g].how & GSO_TO_B) != 0;
             msg[num_msg].peer = c->connected ? NULL : addr_rx[to_b[num_msg]];
+            if (!c->connected && (c->group[g].how & GSO_COPY) != 0)
+                msg[num_msg].peer = addr_copy;
             msg[num_msg].local = NULL;
             if ((c->group[g].how & GSO_LOCAL) != 0) {
                 msg[num_msg].local = addr_tx;
@@ -1366,6 +1376,7 @@ err:
     BIO_ADDR_free(addr_tx);
     BIO_ADDR_free(addr_rx[0]);
     BIO_ADDR_free(addr_rx[1]);
+    BIO_ADDR_free(addr_copy);
     OPENSSL_free(tx_buf);
     OPENSSL_free(rx_buf);
     return testresult;
@@ -1663,8 +1674,8 @@ static int test_bio_dgram_gso_segsize(void)
     BIO_ADDR *addr1 = NULL, *addr2 = NULL;
     struct in_addr ina;
     union BIO_sock_info_u info2 = { 0 };
-    BIO_MSG tx_msg[4], rx_msg[4];
-    unsigned char tx_buf[4][128], rx_buf[4][128];
+    BIO_MSG tx_msg[4];
+    unsigned char tx_buf[4][128], rx_buf[2048]; /* more than is ever sent */
     const int sentinel = 1400;
     int segnow = -1;
     socklen_t sl = sizeof(segnow);
@@ -1703,7 +1714,8 @@ static int test_bio_dgram_gso_segsize(void)
     if (!TEST_int_gt(BIO_sock_info(fd2, BIO_SOCK_INFO_ADDRESS, &info2), 0))
         goto err;
 
-    if (!TEST_ptr(b1 = BIO_new_dgram(fd1, 0))
+    if (!TEST_true(BIO_socket_nbio(fd2, 1))
+        || !TEST_ptr(b1 = BIO_new_dgram(fd1, 0))
         || !TEST_ptr(b2 = BIO_new_dgram(fd2, 0)))
         goto err;
 
@@ -1715,20 +1727,21 @@ static int test_bio_dgram_gso_segsize(void)
         tx_msg[i].local = NULL;
         tx_msg[i].flags = 0;
     }
-    if (!TEST_true(do_sendmmsg(b1, tx_msg, 4, BIO_SENDMMSG_FLAG_GSO,
-            &num_processed))
-        || !TEST_size_t_eq(num_processed, 4))
+    /* One call, one segmented send of all four. */
+    if (!TEST_true(BIO_sendmmsg(b1, tx_msg, sizeof(BIO_MSG), OSSL_NELEM(tx_msg),
+            BIO_SENDMMSG_FLAG_GSO, &num_processed))
+        || !TEST_size_t_eq(num_processed, OSSL_NELEM(tx_msg)))
         goto err;
 
-    for (i = 0; i < 4; ++i) {
-        rx_msg[i].data = rx_buf[i];
-        rx_msg[i].data_len = 128;
-        rx_msg[i].peer = NULL;
-        rx_msg[i].local = NULL;
-        rx_msg[i].flags = 0;
-    }
-    if (!TEST_true(do_recvmmsg(b2, rx_msg, 4, 0, &num_processed))
-        || !TEST_size_t_eq(num_processed, 4))
+    /*
+     * Each datagram arrives as itself: the segment size came with the send.
+     * Had the socket's 1400 been used, all four would arrive as one.
+     */
+    for (i = 0; i < OSSL_NELEM(tx_msg); ++i)
+        if (!gso_expect_dgram(b2, fd2, tx_buf[i], sizeof(tx_buf[i]), rx_buf,
+                sizeof(rx_buf)))
+            goto err;
+    if (!gso_expect_nothing(b2, rx_buf, sizeof(rx_buf)))
         goto err;
 
     /* The sending socket's UDP_SEGMENT default must be unchanged. */

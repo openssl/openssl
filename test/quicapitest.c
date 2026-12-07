@@ -5725,7 +5725,9 @@ static long gso_e2e_watch_cb(BIO *b, int oper, const char *argp, size_t len,
  * Checks what a BIO was asked for since |w| was last cleared:
  *
  * GSO_E2E_NEVER: no call may have asked for GSO;
- * GSO_E2E_ALWAYS: every call with more than one datagram must have;
+ * GSO_E2E_ALWAYS: every call with more than one datagram must have, if there
+ *     was any (a client may send its handshake in one datagram at a time,
+ *     depending on the key exchange groups it offers);
  * GSO_E2E_REFUSED: calls must have asked for it until the BIO reported that
  *     the kernel refused it, which must have happened, and none after that;
  * GSO_E2E_UNKNOWN: nothing can be said about the number of requests.
@@ -5742,8 +5744,7 @@ static int gso_e2e_check(const struct gso_e2e_watch *w, int expect)
         return TEST_size_t_eq(w->multi_gso, 0)
             && TEST_size_t_eq(w->refused, 0);
     case GSO_E2E_ALWAYS:
-        return TEST_size_t_gt(w->multi, 0)
-            && TEST_size_t_eq(w->multi_gso, w->multi)
+        return TEST_size_t_eq(w->multi_gso, w->multi)
             && TEST_size_t_eq(w->refused, 0);
     case GSO_E2E_REFUSED:
         return TEST_size_t_gt(w->multi_gso, 0)

@@ -83,7 +83,7 @@ static int probe_dgram_gso(void)
     /* GSO was used. Did the two datagrams arrive as they were sent? */
     status = TEST_DGRAM_GSO_MISDELIVERS;
     for (i = 0; i < 2; ++i) {
-        if (BIO_socket_wait(fd[1], 1, time(NULL) + 2) <= 0)
+        if (BIO_socket_wait(fd[1], 1, time(NULL) + 5) <= 0)
             goto end;
 
         rx_msg.data = rx_buf;
