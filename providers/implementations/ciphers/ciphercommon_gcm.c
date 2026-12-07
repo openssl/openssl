@@ -67,6 +67,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         return 0;
 
     ctx->enc = enc;
+    ctx->unapproved = 0;
 
     if (iv != NULL) {
         if (ivlen == 0 || ivlen > sizeof(ctx->iv)) {
@@ -244,6 +245,10 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_SET_PARAMETER);
             return 0;
         }
+#if defined(FIPS_MODULE)
+        if (!gcm_fips_taglen_approved(sz))
+            ctx->unapproved = 1;
+#endif /* defined(FIPS_MODULE) */
     }
 
     if (p.ivgen != NULL)
@@ -258,12 +263,13 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
     /*
      * Externally supplied IVs are permitted but not approved for encryption.
      * Approved tag lengths are 4, 8, and 12 through 16 bytes.
-     * For encryption, requesting only a prefix of the generated tag does not
-     * change the tag length used by the operation.
+     * For encryption, retrieving the tag at an unapproved length makes the
+     * operation unapproved.
      */
     if (!OSSL_FIPS_IND_GET_PARAM_CONDITIONAL(p.ind,
             (!ctx->enc || ctx->iv_gen_rand)
-                && gcm_fips_taglen_approved(ctx->taglen)))
+                && gcm_fips_taglen_approved(ctx->taglen)
+                && !ctx->unapproved))
         return 0;
 
     return 1;
