@@ -585,11 +585,13 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx)
                 ARGON2_POS p;
                 if (l >= ctx->threads) {
                     void *thr = t[l - ctx->threads];
-                    if (ossl_crypto_thread_join(thr, NULL) == 0)
-                        goto fail;
-                    t[l - ctx->threads] = NULL;
-                    if (ossl_crypto_thread_clean(thr) == 0)
-                        goto fail;
+                    if (thr != NULL) {
+                        if (ossl_crypto_thread_join(thr, NULL) == 0)
+                            goto fail;
+                        t[l - ctx->threads] = NULL;
+                        if (ossl_crypto_thread_clean(thr) == 0)
+                            goto fail;
+                    }
                 }
 
                 p.pass = r;
@@ -599,14 +601,49 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx)
 
                 t_data[l].ctx = ctx;
                 memcpy(&(t_data[l].pos), &p, sizeof(ARGON2_POS));
-                t[l] = ossl_crypto_thread_start(ctx->libctx, &fill_segment_thr,
+
+                /*
+                 * Do not use ossl_crypto_thread_start() here: it waits
+                 * indefinitely for a free pool slot, and slots are only
+                 * released by ossl_crypto_thread_join().  When several
+                 * derivations run concurrently, each of them can hold
+                 * part of the pool while waiting for the rest, so none
+                 * of them ever joins a worker and all of them hang.
+                 * Use the non-blocking variant instead: if no slot is
+                 * available, reap the oldest in-flight worker (joining
+                 * it frees a slot) and retry; if nothing is in flight,
+                 * the pool is exhausted by other users, so run this
+                 * segment inline rather than wait.
+                 */
+                t[l] = ossl_crypto_thread_try_start(ctx->libctx,
+                    &fill_segment_thr,
                     (void *)&t_data[l]);
-                if (t[l] == NULL) {
-                    goto fail;
+                while (t[l] == NULL) {
+                    uint32_t oldest;
+                    void *thr;
+
+                    for (oldest = 0; oldest < l; ++oldest)
+                        if (t[oldest] != NULL)
+                            break;
+                    if (oldest == l) {
+                        fill_segment(ctx, r, l, (uint8_t)s);
+                        break;
+                    }
+                    thr = t[oldest];
+                    if (ossl_crypto_thread_join(thr, NULL) == 0)
+                        goto fail;
+                    t[oldest] = NULL;
+                    if (ossl_crypto_thread_clean(thr) == 0)
+                        goto fail;
+                    t[l] = ossl_crypto_thread_try_start(ctx->libctx,
+                        &fill_segment_thr,
+                        (void *)&t_data[l]);
                 }
             }
             for (l = ctx->lanes - ctx->threads; l < ctx->lanes; ++l) {
                 void *thr = t[l];
+                if (thr == NULL)
+                    continue;
                 if (ossl_crypto_thread_join(thr, NULL) == 0)
                     goto fail;
                 t[l] = NULL;
@@ -1121,10 +1158,20 @@ static int kdf_argon2_derive(void *vctx, unsigned char *out, size_t outlen,
             ctx->threads);
         return 0;
 #else
-        if (ctx->threads > ossl_get_avail_threads(ctx->libctx)) {
+        /*
+         * Compare against the pool size, not the number of threads
+         * currently available: availability fluctuates with unrelated
+         * concurrent work, so checking it here races with other
+         * derivations (rejecting requests that could be served) and does
+         * not reserve anything.  fill_mem_blocks_mt() copes with a
+         * momentarily exhausted pool by degrading to fewer workers.
+         */
+        uint64_t max_threads = ossl_get_max_threads(ctx->libctx);
+
+        if (ctx->threads > max_threads) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE,
-                "requested %u threads, available: %u",
-                ctx->threads, ossl_get_avail_threads(ctx->libctx));
+                "requested %u threads, pool size: %" PRIu64,
+                ctx->threads, max_threads);
             return 0;
         }
 #endif
