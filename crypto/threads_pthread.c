@@ -704,6 +704,8 @@ static void *init_contention_data(void)
     const char *dir;
 
     traces = OPENSSL_zalloc(sizeof(struct stack_traces));
+    if (traces == NULL)
+        return NULL;
 
     log_dir = getenv("OPENSSL_LOCK_CONTENTION_DIR");
     dir = (log_dir != NULL && log_dir[0] != '\0') ? log_dir : ".";
