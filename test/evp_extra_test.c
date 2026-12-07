@@ -7218,8 +7218,11 @@ static int ccm_tag_without_payload(EVP_CIPHER_CTX *ctx, const unsigned char *iv,
 }
 
 /*
- * A reused CCM encryption context must compute the tag of a message without
- * a payload update (idx 0: empty, idx 1: AAD only), not keep the last one.
+ * A reused CCM context must compute the tag of an encrypted message without a
+ * payload update (even idx: empty, odd idx: AAD only), whatever the context
+ * did before (idx / 2): 0, encrypted a message; 1, was set up for decryption
+ * with a tag; 2, failed a decryption; 3, was set up for decryption with the
+ * message's IV, and is switched to encryption without a new key or IV.
  */
 static int test_ccm_reinit_tag_without_payload(int idx)
 {
@@ -7235,7 +7238,9 @@ static int test_ccm_reinit_tag_without_payload(int idx)
     };
     static const unsigned char msg[] = "first message";
     static const unsigned char aad[] = "second message header";
-    const unsigned char *aad2 = idx == 0 ? NULL : aad;
+    static const unsigned char tag[12] = { 0 };
+    const unsigned char *aad2 = idx % 2 == 0 ? NULL : aad;
+    int prev = idx / 2;
     unsigned char out[sizeof(msg)], fresh[12], reused[12];
     EVP_CIPHER_CTX *ctx = NULL;
     EVP_CIPHER *cipher = NULL;
@@ -7247,19 +7252,33 @@ static int test_ccm_reinit_tag_without_payload(int idx)
         goto err;
     }
 
-    /* The second message on a fresh context */
+    /* The message on a fresh context */
     if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
         || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
         || !ccm_tag_without_payload(ctx, iv2, aad2, sizeof(aad), fresh))
         goto err;
     EVP_CIPHER_CTX_free(ctx);
 
-    /* The same message on a context that first encrypted another one */
-    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
-        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv1, NULL))
-        || !TEST_true(EVP_EncryptUpdate(ctx, out, &outl, msg, sizeof(msg)))
-        || !TEST_true(EVP_EncryptFinal_ex(ctx, out, &outl))
-        || !ccm_tag_without_payload(ctx, iv2, aad2, sizeof(aad), reused)
+    /* The same message on a context used before */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto err;
+    if (prev == 0) {
+        if (!TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv1, NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx, out, &outl, msg, sizeof(msg)))
+            || !TEST_true(EVP_EncryptFinal_ex(ctx, out, &outl)))
+            goto err;
+    } else {
+        if (!TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key,
+                prev == 3 ? iv2 : iv1, NULL))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                sizeof(tag), (void *)tag),
+                0)
+            || (prev == 2
+                && !TEST_false(EVP_DecryptUpdate(ctx, out, &outl, msg, sizeof(msg)))))
+            goto err;
+    }
+    if (!ccm_tag_without_payload(ctx, prev == 3 ? NULL : iv2, aad2, sizeof(aad),
+            reused)
         || !TEST_mem_eq(reused, sizeof(reused), fresh, sizeof(fresh)))
         goto err;
 
@@ -9816,7 +9835,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_reinit_seq, OSSL_NELEM(evp_reinit_tests));
     ADD_ALL_TESTS(test_evp_updated_iv, OSSL_NELEM(evp_updated_iv_tests));
     ADD_TEST(test_ccm_get_iv_with_large_buffer);
-    ADD_ALL_TESTS(test_ccm_reinit_tag_without_payload, 2);
+    ADD_ALL_TESTS(test_ccm_reinit_tag_without_payload, 8);
 
     ADD_ALL_TESTS(test_ivlen_change, OSSL_NELEM(ivlen_change_ciphers));
     ADD_ALL_TESTS(test_iv_reuse, OSSL_NELEM(iv_state_ciphers));
