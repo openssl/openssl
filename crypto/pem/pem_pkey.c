@@ -13,6 +13,7 @@
 #include "internal/deprecated.h"
 
 #include <stdio.h>
+#include "crypto/decoder.h"
 #include <openssl/buffer.h>
 #include <openssl/objects.h>
 #include <openssl/evp.h>
@@ -212,6 +213,21 @@ err:
     return ret;
 }
 
+/**
+ * @brief Read a selected PEM key with direct routing and compatibility fallback.
+ *
+ * All exits clear cached password data and remove the temporary BIO wrapper.
+ * A successful direct read skips both compatibility decoders.
+ *
+ * @param bp borrowed input BIO; a temporary replay filter may be added
+ * @param x optional destination key pointer, replaced according to the read API
+ * @param cb password callback, or NULL for the default PEM callback
+ * @param u borrowed password callback argument
+ * @param libctx library context for provider fetches, or NULL
+ * @param propq provider property query, or NULL
+ * @param selection requested private key, public key or parameters
+ * @returns decoded key on success, NULL on failure.
+ */
 static EVP_PKEY *pem_read_bio_key(BIO *bp, EVP_PKEY **x,
     pem_password_cb *cb, void *u,
     OSSL_LIB_CTX *libctx,
@@ -236,9 +252,25 @@ static EVP_PKEY *pem_read_bio_key(BIO *bp, EVP_PKEY **x,
 
     if (!ossl_pw_set_pem_password_cb(&pwdata, cb, u)
         || !ossl_pw_enable_passphrase_caching(&pwdata))
-        goto err;
+        goto end;
 
     ERR_set_mark();
+    {
+        int fast = ossl_decoder_try_read_pem_direct(bp, selection, libctx, propq, &ret);
+
+        if (fast == 1) {
+            if (x != NULL) {
+                EVP_PKEY_free(*x);
+                *x = ret;
+            }
+            ERR_pop_to_mark();
+            goto end;
+        }
+        if (fast == 0 || BIO_seek(bp, pos) < 0) {
+            ERR_clear_last_mark();
+            goto end;
+        }
+    }
     ret = pem_read_bio_key_decoder(bp, x, ossl_pw_pem_password, &pwdata,
         libctx, propq, selection);
     if (ret == NULL
@@ -252,7 +284,7 @@ static EVP_PKEY *pem_read_bio_key(BIO *bp, EVP_PKEY **x,
     else
         ERR_pop_to_mark();
 
-err:
+end:
     ossl_pw_clear_passphrase_data(&pwdata);
     if (new_bio != NULL) {
         BIO_pop(new_bio);

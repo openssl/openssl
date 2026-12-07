@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include "crypto/decoder.h"
 #include <stdlib.h>
 #include "internal/cryptlib.h"
 #include <openssl/x509.h>
@@ -86,6 +87,21 @@ EVP_PKEY *EVP_PKCS82PKEY_ex(const PKCS8_PRIV_KEY_INFO *p8, OSSL_LIB_CTX *libctx,
         || encoded_data == NULL)
         return NULL;
 
+    {
+        const X509_ALGOR *alg;
+        int fast;
+
+        if (!PKCS8_pkey_get0(NULL, NULL, NULL, &alg, p8)) {
+            OPENSSL_clear_free(encoded_data, encoded_len);
+            return NULL;
+        }
+        fast = ossl_decoder_try_decode_direct(libctx, propq, alg, encoded_data,
+            encoded_len, EVP_PKEY_KEYPAIR, "PrivateKeyInfo", NULL, &pkey);
+        if (fast != OSSL_DECODER_DIRECT_FALLBACK) {
+            OPENSSL_clear_free(encoded_data, encoded_len);
+            return pkey;
+        }
+    }
     p8_data = encoded_data;
     len = encoded_len;
     selection = EVP_PKEY_KEYPAIR | EVP_PKEY_KEY_PARAMETERS;
