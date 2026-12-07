@@ -1230,9 +1230,9 @@ static const struct gso_case gso_cases[] = {
         { { 20, 4096 } }, { 15, 5 } },
     /*
      * A segmented send carries at most 64 segments, and the IP and UDP headers
-     * must fit into what those segments could hold as well, because kernels
-     * before Linux 5.16 count them as data: so 68 bytes less than 64 times the
-     * size of a segment.
+     * must fit into what those segments could hold as well, because older
+     * kernels count them as data: so 68 bytes less than 64 times the size of
+     * a segment.
      */
     { "more segments than one send carries, 16 bytes each", 0,
         { { 70, 16 } }, { 59, 11 } },

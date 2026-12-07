@@ -36,10 +36,11 @@
 /* Keep a coalesced GSO buffer under the ~64 KiB UDP payload maximum. */
 #define OSSL_GSO_MAX_BYTES 61440
 /*
- * The kernel splits one send into at most 64 segments (128 since Linux 6.9),
- * and before Linux 5.16 it counted the IP and UDP headers as data when it
- * checked that. Leaving room for the largest IPv4 header and the UDP header
- * keeps a segmented send within what every kernel accepts.
+ * One segmented send carries at most 64 segments (128 since Linux 6.9). Until
+ * Linux 5.16, and in stable kernels without the fix, the kernel counted the IP
+ * and UDP headers as data when it checked that. Leaving room for the largest
+ * IPv4 header and the UDP header keeps a segmented send within what every
+ * kernel accepts.
  */
 #define OSSL_GSO_MAX_SEGS 64
 #define OSSL_GSO_HDR_MAX (60 + 8)
