@@ -64,8 +64,11 @@ struct ossl_qtx_st {
     /* TX BIO. */
     BIO *bio;
 
-    /* Whether bio can use UDP GSO; refreshed whenever bio is set. */
-    int gso_capable;
+    /*
+     * Whether bio is a datagram BIO (BIO_s_datagram), the only kind of BIO that
+     * is ever asked for UDP GSO. Refreshed whenever bio is set.
+     */
+    unsigned int bio_is_dgram : 1;
 
     /* QLOG instance retrieval callback if in use, or NULL. */
     QLOG *(*get_qlog_cb)(void *arg);
@@ -122,18 +125,38 @@ struct ossl_qtx_st {
 };
 
 /*
- * Returns 1 if it is safe to pass BIO_SENDMMSG_FLAG_GSO to bio. We only do so for
- * the built-in datagram BIO: it is known to accept the flag and performs its own
- * GSO capability detection on the socket. We deliberately do NOT probe via a
- * control request: a filter BIO forwards an unknown control to the datagram BIO
- * beneath it and would report "capable", yet the filter itself may reject a
- * nonzero flags argument (the documented contract was that it be zero), which
- * would break connection setup. Only the BIO we actually hand the flag to can
- * tell us it is safe, so we require that BIO to be the datagram BIO itself.
+ * UDP GSO is only ever requested from the datagram BIO (BIO_s_datagram), and
+ * only when we write to it directly. A BIO of any other type is passed zero
+ * flags, as it always was. Asking such a BIO whether it allows GSO would not
+ * tell us enough: a filter BIO passes a control it does not know on to the
+ * BIO beneath it, which may well be a datagram BIO that says yes, while the
+ * filter itself was only ever promised a flags argument of zero and may
+ * reject, or not pass on, anything else.
  */
-static int qtx_bio_gso_capable(BIO *bio)
+static int qtx_bio_is_dgram(BIO *bio)
 {
     return bio != NULL && BIO_method_type(bio) == BIO_TYPE_DGRAM;
+}
+
+/*
+ * Returns 1 if the BIO is to be asked for UDP GSO now. The application can
+ * forbid GSO on a datagram BIO at any time with BIO_dgram_set_gso(), and the
+ * socket may not be able to do it, so the BIO is asked each time. A BIO that
+ * does not know the question, such as an application's own BIO which uses the
+ * datagram BIO's type, says no; finding that out must not leave an error
+ * behind.
+ */
+static int qtx_bio_allows_gso(OSSL_QTX *qtx)
+{
+    int ret;
+
+    if (!qtx->bio_is_dgram)
+        return 0;
+
+    ERR_set_mark();
+    ret = BIO_dgram_get_gso(qtx->bio) > 0;
+    ERR_pop_to_mark();
+    return ret;
 }
 
 /* Instantiates a new QTX. */
@@ -151,7 +174,7 @@ OSSL_QTX *ossl_qtx_new(const OSSL_QTX_ARGS *args)
     qtx->libctx = args->libctx;
     qtx->propq = args->propq;
     qtx->bio = args->bio;
-    qtx->gso_capable = qtx_bio_gso_capable(args->bio);
+    qtx->bio_is_dgram = qtx_bio_is_dgram(args->bio);
     qtx->mdpl = args->mdpl;
     /* We update this if possible when we get a BIO. */
     qtx->mtu = QTX_DEFAULT_MTU;
@@ -937,6 +960,7 @@ int ossl_qtx_flush_net(OSSL_QTX *qtx)
     size_t wr, i, total_written = 0;
     TXE *txe;
     int res;
+    uint64_t flags;
 
     if (ossl_list_txe_head(&qtx->pending) == NULL)
         return QTX_FLUSH_NET_RES_OK; /* Nothing to send. */
@@ -954,17 +978,18 @@ int ossl_qtx_flush_net(OSSL_QTX *qtx)
             /* Nothing to send. */
             break;
 
-        ERR_set_mark();
         /*
-         * The QUIC stack owns this socket and never sets UDP_SEGMENT, UDP_CORK or
-         * MSG_MORE on it, so it is safe to request UDP GSO - but only when the
-         * write BIO is the built-in datagram BIO (gso_capable), which is known to
-         * accept the flag. Any other BIO (a filter or an application's custom BIO)
-         * is sent zero flags, exactly as before, so it cannot be broken by an
-         * unexpected flag value.
+         * With more than one datagram to send, ask the BIO for UDP GSO if it
+         * allows that: datagrams of one size for one peer, which is what a
+         * connection sending in bulk produces, can then go to the kernel in a
+         * single segmented send.
          */
-        res = BIO_sendmmsg(qtx->bio, msg, sizeof(BIO_MSG), i,
-            qtx->gso_capable ? BIO_SENDMMSG_FLAG_GSO : 0, &wr);
+        flags = 0;
+        if (i > 1 && qtx_bio_allows_gso(qtx))
+            flags |= BIO_SENDMMSG_FLAG_GSO;
+
+        ERR_set_mark();
+        res = BIO_sendmmsg(qtx->bio, msg, sizeof(BIO_MSG), i, flags, &wr);
         if (res && wr == 0) {
             /*
              * Treat 0 messages sent as a transient error and just stop for now.
@@ -1026,7 +1051,7 @@ void ossl_qtx_set_bio(OSSL_QTX *qtx, BIO *bio)
     unsigned int mtu;
 
     qtx->bio = bio;
-    qtx->gso_capable = qtx_bio_gso_capable(bio);
+    qtx->bio_is_dgram = qtx_bio_is_dgram(bio);
 
     if (bio != NULL) {
         /*

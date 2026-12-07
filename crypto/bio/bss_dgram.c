@@ -1055,6 +1055,19 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
         pd->value.fd = b->num;
     } break;
 
+    case BIO_CTRL_DGRAM_GET_GSO:
+#ifdef UDP_SEGMENT
+        ret = data->gso_capable && !data->gso_disabled;
+#else
+        ret = 0;
+#endif
+        break;
+
+    case BIO_CTRL_DGRAM_SET_GSO:
+        /* Kept on every platform, so that applications need no #ifdef. */
+        data->gso_disabled = (num == 0);
+        break;
+
     default:
         ret = 0;
         break;
@@ -1431,6 +1444,7 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
      */
     if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
         && data->gso_capable
+        && !data->gso_disabled
         && num_msg >= 2
         && BIO_MSG_N(msg, stride, 0).local == NULL
         && BIO_MSG_N(msg, stride, 0).data_len > 0) {

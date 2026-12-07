@@ -41,7 +41,9 @@ OpenSSL 4.2
    through a datagram BIO (L<BIO_s_datagram(3)>): a run of equal-sized datagrams
    destined for the same peer is submitted to the kernel as a single segmented
    send, significantly increasing QUIC transmit throughput and reducing CPU
-   usage. Ordinary sendmmsg(2) is used where GSO is unavailable.
+   usage. Ordinary sendmmsg(2) is used where GSO is unavailable. Applications
+   can turn this off for a datagram BIO with the new `BIO_dgram_set_gso()`, and
+   `BIO_dgram_get_gso()` reports whether it may be used.
 
    *Dimitris Soumis*
 
