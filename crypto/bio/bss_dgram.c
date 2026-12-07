@@ -35,6 +35,14 @@
 #endif
 /* Keep a coalesced GSO buffer under the ~64 KiB UDP payload maximum. */
 #define OSSL_GSO_MAX_BYTES 61440
+/*
+ * The kernel splits one send into at most 64 segments (128 since Linux 6.9),
+ * and before Linux 5.16 it counted the IP and UDP headers as data when it
+ * checked that. Leaving room for the largest IPv4 header and the UDP header
+ * keeps a segmented send within what every kernel accepts.
+ */
+#define OSSL_GSO_MAX_SEGS 64
+#define OSSL_GSO_HDR_MAX (60 + 8)
 #endif
 
 #if OPENSSL_USE_IPV6 && !defined(IPPROTO_IPV6)
@@ -1439,12 +1447,14 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
      * Coalescing is additionally gated on data->gso_capable, detected once when
      * the fd was set: the socket must be a UDP socket on a UDP_SEGMENT-capable
      * kernel, otherwise a UDP_SEGMENT control message would be silently ignored
-     * and the datagrams concatenated into one. Anything that cannot be coalesced
-     * - the flag unset, an incapable socket, a lone message, mixed sizes or
+     * and the datagrams concatenated into one. The application can forbid it
+     * with BIO_dgram_set_gso(). Anything that cannot be coalesced - the flag
+     * unset, an incapable socket, GSO forbidden, a lone message, mixed sizes or
      * peers, an empty or over-size message, a per-message local address, or a
      * failed GSO send - falls through to the ordinary sendmmsg() path without
-     * changing any state. A caller whose GSO send the kernel refused is told
-     * so with BIO_MSG_FLAG_GSO_REFUSED.
+     * changing any state. A run which is too long for one segmented send is
+     * sent in part, and the rest by the caller's next call. A caller whose GSO
+     * send the kernel refused is told so with BIO_MSG_FLAG_GSO_REFUSED.
      */
     if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
         && data->gso_capable
@@ -1479,7 +1489,9 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
                     || memcmp(sa0, sak, ps0) != 0)
                     break;
             }
-            if (total + m->data_len > OSSL_GSO_MAX_BYTES)
+            if (total + m->data_len > OSSL_GSO_MAX_BYTES
+                || total + m->data_len + OSSL_GSO_HDR_MAX
+                    > seg * OSSL_GSO_MAX_SEGS)
                 break;
             if (m->data_len == seg) {
                 ++run;

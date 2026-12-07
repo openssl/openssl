@@ -1228,9 +1228,16 @@ static const struct gso_case gso_cases[] = {
         { { 40, 2048 } }, { 30, 10 } },
     { "more than one send carries, 4096 bytes each", 0,
         { { 20, 4096 } }, { 15, 5 } },
-    /* One call takes at most 64 messages, which is also 64 segments. */
-    { "more messages than one call takes", 0,
-        { { 70, 16 } }, { 64, 6 } },
+    /*
+     * A segmented send carries at most 64 segments, and the IP and UDP headers
+     * must fit into what those segments could hold as well, because kernels
+     * before Linux 5.16 count them as data: so 68 bytes less than 64 times the
+     * size of a segment.
+     */
+    { "more segments than one send carries, 16 bytes each", 0,
+        { { 70, 16 } }, { 59, 11 } },
+    { "more segments than one send carries, 64 bytes each", 0,
+        { { 70, GSO_SEG } }, { 62, 8 } },
 };
 
 #if OPENSSL_USE_IPV6
