@@ -661,19 +661,21 @@ static int pkcs7_missing_optional_content_test(void)
     X509_CRL *crl = NULL;
     int ret = 0;
 
-# define CHECK_NO_CONTENT(call) do {                                     \
-        ERR_clear_error();                                                \
-        if (!TEST_false(call)                                             \
-            || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),             \
-                            PKCS7_R_NO_CONTENT))                          \
-            goto end;                                                    \
+#define CHECK_NO_CONTENT(call)                               \
+    do {                                                     \
+        ERR_clear_error();                                   \
+        if (!TEST_false(call)                                \
+            || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()), \
+                PKCS7_R_NO_CONTENT))                         \
+            goto end;                                        \
     } while (0)
-# define CHECK_NO_CONTENT_PTR(call) do {                                 \
-        ERR_clear_error();                                                \
-        if (!TEST_ptr_null(call)                                          \
-            || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),             \
-                            PKCS7_R_NO_CONTENT))                          \
-            goto end;                                                    \
+#define CHECK_NO_CONTENT_PTR(call)                           \
+    do {                                                     \
+        ERR_clear_error();                                   \
+        if (!TEST_ptr_null(call)                             \
+            || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()), \
+                PKCS7_R_NO_CONTENT))                         \
+            goto end;                                        \
     } while (0)
 
     if (!TEST_ptr(si = PKCS7_SIGNER_INFO_new())
@@ -721,8 +723,8 @@ end:
     X509_free(cert);
     X509_CRL_free(crl);
     return ret;
-# undef CHECK_NO_CONTENT
-# undef CHECK_NO_CONTENT_PTR
+#undef CHECK_NO_CONTENT
+#undef CHECK_NO_CONTENT_PTR
 }
 
 int setup_tests(void)
