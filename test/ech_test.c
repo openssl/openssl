@@ -9,6 +9,7 @@
 
 #include <openssl/ssl.h>
 #include <openssl/hpke.h>
+#include <openssl/trace.h>
 #include "testutil.h"
 #include "helpers/ssltestlib.h"
 #include "internal/packet.h"
@@ -2588,6 +2589,73 @@ end:
     return res;
 }
 
+#if !defined(OPENSSL_NO_TRACE) && !defined(OSSL_ECH_SUPERVERBOSE)
+static int test_ech_trace_no_inner_name(void)
+{
+    int res = 0, trace_connected = 0;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    BIO *trace = NULL;
+    char *cinner = NULL, *couter = NULL, *sinner = NULL, *souter = NULL;
+    char *trace_data = NULL, *trace_text = NULL;
+    long trace_len;
+    /* Repetition ensures a marker survives wrapping in an ASCII buffer dump. */
+    const char *inner_name = "traceprivtraceprivtracepriv.example";
+    const char *outer_name = "public.example";
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            outer_name, hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, inner_name))
+        || !TEST_ptr(trace = BIO_new(BIO_s_mem()))
+        || !TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_TLS, trace)))
+        goto end;
+    trace_connected = 1;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    if (!TEST_int_eq(SSL_ech_get1_status(clientssl, &cinner, &couter),
+            SSL_ECH_STATUS_SUCCESS)
+        || !TEST_int_eq(SSL_ech_get1_status(serverssl, &sinner, &souter),
+            SSL_ECH_STATUS_SUCCESS)
+        || !TEST_str_eq(cinner, inner_name)
+        || !TEST_str_eq(sinner, inner_name)
+        || !TEST_str_eq(couter, outer_name)
+        || !TEST_str_eq(souter, outer_name))
+        goto end;
+    trace_len = BIO_get_mem_data(trace, &trace_data);
+    if (!TEST_long_gt(trace_len, 0)
+        || !TEST_ptr(trace_text = OPENSSL_strndup(trace_data, (size_t)trace_len)))
+        goto end;
+    res = TEST_ptr_null(strstr(trace_text, "tracepriv"));
+end:
+    if (trace_connected)
+        res &= TEST_true(OSSL_trace_set_channel(OSSL_TRACE_CATEGORY_TLS, NULL));
+    else
+        BIO_free(trace);
+    OPENSSL_free(trace_text);
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_ECHSTORE_free(es);
+    return res;
+}
+#endif
+
 static unsigned char sni_cb_random[SSL3_RANDOM_SIZE];
 static int sni_cb_random_cnt = 0;
 
@@ -2830,6 +2898,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_no_inner, suite_combos);
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);
+#if !defined(OPENSSL_NO_TRACE) && !defined(OSSL_ECH_SUPERVERBOSE)
+    ADD_TEST(test_ech_trace_no_inner_name);
+#endif
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);

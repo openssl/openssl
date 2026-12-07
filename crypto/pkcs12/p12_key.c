@@ -1,5 +1,5 @@
 /*
- * Copyright 1999-2024 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 1999-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -111,9 +111,6 @@ int PKCS12_key_gen_uni_ex(unsigned char *pass, int passlen, unsigned char *salt,
     OSSL_TRACE_BEGIN(PKCS12_KEYGEN)
     {
         BIO_printf(trc_out, "PKCS12_key_gen_uni_ex(): ID %d, ITER %d\n", id, iter);
-        BIO_printf(trc_out, "Password (length %d):\n", passlen);
-        BIO_hex_string(trc_out, 0, passlen, pass, passlen);
-        BIO_printf(trc_out, "\n");
         BIO_printf(trc_out, "Salt (length %d):\n", saltlen);
         BIO_hex_string(trc_out, 0, saltlen, salt, saltlen);
         BIO_printf(trc_out, "\n");
@@ -125,8 +122,6 @@ int PKCS12_key_gen_uni_ex(unsigned char *pass, int passlen, unsigned char *salt,
         OSSL_TRACE_BEGIN(PKCS12_KEYGEN)
         {
             BIO_printf(trc_out, "Output KEY (length %d)\n", n);
-            BIO_hex_string(trc_out, 0, n, out, n);
-            BIO_printf(trc_out, "\n");
         }
         OSSL_TRACE_END(PKCS12_KEYGEN);
     }

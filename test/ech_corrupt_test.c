@@ -11,6 +11,7 @@
 #include "helpers/ssltestlib.h"
 #include "testutil.h"
 #include <openssl/ech.h>
+#include <openssl/trace.h>
 #include <internal/ech_helpers.h>
 #include <internal/packet.h>
 
@@ -1075,13 +1076,16 @@ static int ech_get_sh_offsets(const unsigned char *sh,
     OSSL_TRACE_BEGIN(TLS)
     {
         BIO_printf(trc_out, "orig SH/ECH type: %4x\n", *echtype);
+        BIO_printf(trc_out, "orig SH:\n");
+        BIO_dump_indent(trc_out, sh, (int)sh_len, 4);
+        BIO_printf(trc_out, "orig SH session_id:\n");
+        BIO_dump_indent(trc_out, sh + sessid_offset, (int)sessid_len, 4);
+        BIO_printf(trc_out, "orig SH exts:\n");
+        BIO_dump_indent(trc_out, sh + *exts, (int)extlens, 4);
+        BIO_printf(trc_out, "orig SH/ECH:\n");
+        BIO_dump_indent(trc_out, sh + *echoffset, (int)echlen, 4);
     }
     OSSL_TRACE_END(TLS);
-    ossl_ech_pbuf("orig SH", (unsigned char *)sh, sh_len);
-    ossl_ech_pbuf("orig SH session_id", (unsigned char *)sh + sessid_offset,
-        sessid_len);
-    ossl_ech_pbuf("orig SH exts", (unsigned char *)sh + *exts, extlens);
-    ossl_ech_pbuf("orig SH/ECH ", (unsigned char *)sh + *echoffset, echlen);
 #endif
     return 1;
 }

@@ -493,8 +493,7 @@ static int tls1_mac(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *rec, unsigned char *md
     {
         BIO_printf(trc_out, "seq:\n");
         BIO_dump_indent(trc_out, seq, 8, 4);
-        BIO_printf(trc_out, "rec:\n");
-        BIO_dump_indent(trc_out, rec->data, (int)rec->length, 4);
+        BIO_printf(trc_out, "record length: %zu\n", rec->length);
     }
     OSSL_TRACE_END(TLS);
 
