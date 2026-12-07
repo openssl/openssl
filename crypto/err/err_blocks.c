@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "internal/e_os.h"
 #include <openssl/err.h>
 #include "err_local.h"
 
