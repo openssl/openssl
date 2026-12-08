@@ -303,7 +303,11 @@ static unsigned long x509_cert_lh_hash(const X509 *cert)
 
     memcpy(&h, cert->fingerprint, sizeof(h));
 
+#if ULONG_MAX > 0xFFFFFFFFUL
+    return (unsigned long)h;
+#else
     return (unsigned long)(h ^ (h >> 32));
+#endif
 }
 
 /**
