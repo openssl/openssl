@@ -893,7 +893,7 @@ static WRITE_TRAN ossl_statem_server13_write_transition(SSL_CONNECTION *s)
          */
         if (s->num_tickets <= s->sent_tickets
             || ((s->options & SSL_OP_NO_TICKET) != 0
-                && (SSL_CONNECTION_GET_CTX(s)->session_cache_mode & SSL_SESS_CACHE_SERVER)
+                && (s->session_ctx->session_cache_mode & SSL_SESS_CACHE_SERVER)
                     == 0)
             || s->ext.psk_kex_mode == TLSEXT_KEX_MODE_FLAG_NONE
             || ((s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0))
@@ -2291,7 +2291,67 @@ err:
     return MSG_PROCESS_ERROR;
 }
 
-static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
+/*
+ * Collect the ClientHello extensions again, after a callback that may have
+ * switched the connection to another SSL_CTX.
+ *
+ * The collected extensions are indexed by the custom extensions of the SSL_CTX
+ * in use when they were collected, and the new SSL_CTX may have a different
+ * set.  Nothing is done when the SSL_CTX has not been switched since they
+ * were last collected, or when neither set has any custom extensions.
+ *
+ * The built-in extensions keep their positions.  Those already parsed stay
+ * marked as parsed, so that they are not parsed a second time.
+ *
+ * Custom extensions do not keep their positions, and their parsed state is
+ * not carried over.  This must therefore not be called once any custom
+ * extension has been parsed, which first happens in
+ * tls_parse_all_extensions().
+ *
+ * It is called twice for each ClientHello: after the ClientHello callback,
+ * and again after the session lookup, immediately before
+ * tls_parse_all_extensions().  The collected extensions are freed when
+ * processing of the ClientHello ends, so it is not called after that.
+ *
+ * Returns 1 on success, or 0 on error with SSLfatal() already called.
+ */
+static int recollect_client_hello_exts(SSL_CONNECTION *s,
+    CLIENTHELLO_MSG *clienthello)
+{
+    PACKET extensions = clienthello->extensions;
+    void (*debug_cb)(SSL *, int, int, const unsigned char *, int, void *)
+        = s->ext.debug_cb;
+    RAW_EXTENSION *old = clienthello->pre_proc_exts;
+    size_t i;
+    int ret;
+
+    if (!clienthello->ctx_switched)
+        return 1;
+    clienthello->ctx_switched = 0;
+    if (clienthello->pre_proc_exts_len == TLSEXT_IDX_num_builtins
+        && s->cert->custext.meths_count == 0)
+        return 1;
+
+    clienthello->pre_proc_exts = NULL;
+    clienthello->pre_proc_exts_len = 0;
+    /*
+     * The first collection has already initialised the built-in extensions
+     * and passed the extensions to the debug callback.
+     */
+    s->ext.debug_cb = NULL;
+    ret = tls_collect_extensions(s, &extensions, SSL_EXT_CLIENT_HELLO,
+        &clienthello->pre_proc_exts,
+        &clienthello->pre_proc_exts_len, 0);
+    s->ext.debug_cb = debug_cb;
+    if (ret) {
+        for (i = 0; i < TLSEXT_IDX_num_builtins; i++)
+            clienthello->pre_proc_exts[i].parsed = old[i].parsed;
+    }
+    OPENSSL_free(old);
+    return ret;
+}
+
+static int early_post_process_client_hello(SSL_CONNECTION *s)
 {
     unsigned int j;
     int i, al = SSL_AD_INTERNAL_ERROR;
@@ -2299,12 +2359,18 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
     unsigned long id;
 #ifndef OPENSSL_NO_COMP
     SSL_COMP *comp = NULL;
+    const STACK_OF(SSL_COMP) *comp_methods;
 #endif
     const SSL_CIPHER *c;
     STACK_OF(SSL_CIPHER) *ciphers = NULL;
     STACK_OF(SSL_CIPHER) *scsvs = NULL;
     CLIENTHELLO_MSG *clienthello = s->clienthello;
     DOWNGRADE dgrd = DOWNGRADE_NONE;
+    /*
+     * After the ClientHello callback, sctx is used only to choose the DTLS
+     * cookie verifier, even if the callback has replaced the SSL_CTX. See
+     * tls_early_post_process_client_hello().
+     */
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
     SSL *ussl = SSL_CONNECTION_GET_USER_SSL(s);
@@ -2330,33 +2396,11 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
     /*
      * The callback may have switched to an SSL_CTX with a different set of
      * custom extensions, possibly in an earlier call that returned
-     * SSL_CLIENT_HELLO_RETRY. The collected extensions are indexed by the
-     * custom extensions in use when they were collected, so collect them
-     * again unless neither set has any.
+     * SSL_CLIENT_HELLO_RETRY.
      */
-    if (clienthello->pre_proc_exts_len != TLSEXT_IDX_num_builtins
-        || s->cert->custext.meths_count != 0) {
-        PACKET extensions = clienthello->extensions;
-        void (*debug_cb)(SSL *, int, int, const unsigned char *, int, void *)
-            = s->ext.debug_cb;
-        int ret;
-
-        OPENSSL_free(clienthello->pre_proc_exts);
-        clienthello->pre_proc_exts = NULL;
-        clienthello->pre_proc_exts_len = 0;
-        /*
-         * The first collection has already initialised the built-in
-         * extensions and passed the extensions to the debug callback.
-         */
-        s->ext.debug_cb = NULL;
-        ret = tls_collect_extensions(s, &extensions, SSL_EXT_CLIENT_HELLO,
-            &clienthello->pre_proc_exts,
-            &clienthello->pre_proc_exts_len, 0);
-        s->ext.debug_cb = debug_cb;
-        if (!ret) {
-            /* SSLfatal already been called */
-            goto err;
-        }
+    if (!recollect_client_hello_exts(s, clienthello)) {
+        /* SSLfatal() already called */
+        goto err;
     }
 
     /* Set up the client_random */
@@ -2610,6 +2654,17 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
     if (s->options & SSL_OP_SAFARI_ECDHE_ECDSA_BUG)
         ssl_check_for_safari(s, clienthello);
 
+    /*
+     * The callbacks called since the extensions were last collected, such as
+     * the PSK callbacks and the ticket key and decrypt callbacks, may also
+     * have switched to another SSL_CTX.  No custom extension has been parsed
+     * yet.
+     */
+    if (!recollect_client_hello_exts(s, clienthello)) {
+        /* SSLfatal() already called */
+        goto err;
+    }
+
     /* TLS extensions */
     if (!tls_parse_all_extensions(s, SSL_EXT_CLIENT_HELLO,
             clienthello->pre_proc_exts, NULL, 0, 1)) {
@@ -2692,8 +2747,8 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
 
     /*
      * Worst case, we will use the NULL compression, but if we have other
-     * options, we will now look for them.  We have complen-1 compression
-     * algorithms from the client, starting at q.
+     * options, we will now look for them. Fetch the current context's methods
+     * after ssl_allow_compression(), which can invoke the security callback.
      */
     s->s3.tmp.new_compression = NULL;
     if (SSL_CONNECTION_IS_VERSION13(s)) {
@@ -2720,9 +2775,10 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
                 SSL_R_INCONSISTENT_COMPRESSION);
             goto err;
         }
-        /* Look for resumed compression method */
-        for (m = 0; m < sk_SSL_COMP_num(sctx->comp_methods); m++) {
-            comp = sk_SSL_COMP_value(sctx->comp_methods, m);
+        /* Look for the resumed compression method in the current SSL_CTX. */
+        comp_methods = SSL_CONNECTION_GET_CTX(s)->comp_methods;
+        for (m = 0; m < sk_SSL_COMP_num(comp_methods); m++) {
+            comp = sk_SSL_COMP_value(comp_methods, m);
             if (comp_id == comp->id) {
                 s->s3.tmp.new_compression = comp;
                 break;
@@ -2745,14 +2801,15 @@ static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
         }
     } else if (s->hit) {
         comp = NULL;
-    } else if (ssl_allow_compression(s) && sctx->comp_methods) {
+    } else if (ssl_allow_compression(s)
+        && (comp_methods = SSL_CONNECTION_GET_CTX(s)->comp_methods) != NULL) {
         /* See if we have a match */
         int m, nn, v, done = 0;
         unsigned int o;
 
-        nn = sk_SSL_COMP_num(sctx->comp_methods);
+        nn = sk_SSL_COMP_num(comp_methods);
         for (m = 0; m < nn; m++) {
-            comp = sk_SSL_COMP_value(sctx->comp_methods, m);
+            comp = sk_SSL_COMP_value(comp_methods, m);
             v = comp->id;
             for (o = 0; o < clienthello->compressions_len; o++) {
                 if (v == clienthello->compressions[o]) {
@@ -2816,6 +2873,30 @@ err:
     s->clienthello = NULL;
 
     return 0;
+}
+
+/*
+ * The callbacks run while the ClientHello is processed can replace the
+ * SSL_CTX with SSL_set_SSL_CTX() and free the one in use on entry. The
+ * reference taken here keeps that SSL_CTX alive until this call returns.
+ *
+ * Its verify callback checks the DTLS cookie: DTLSv1_listen() keeps no
+ * copy of the cookie in the connection, and the replacement SSL_CTX may
+ * have no verify callback. After SSL_CLIENT_HELLO_RETRY, the next call
+ * enters with the replacement SSL_CTX and uses its verify callback.
+ */
+static int tls_early_post_process_client_hello(SSL_CONNECTION *s)
+{
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+    int ret;
+
+    if (!SSL_CTX_up_ref(sctx)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+    ret = early_post_process_client_hello(s);
+    SSL_CTX_free(sctx);
+    return ret;
 }
 
 /*
@@ -2979,7 +3060,17 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
                 int rv = s->cert->cert_cb(ussl, s->cert->cert_cb_arg);
 
                 if (rv == 0) {
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_CERT_CB_ERROR);
+                    /*
+                     * A callback failure is normally an internal error.  If
+                     * the client offered only unknown PSK identities and there
+                     * is no certificate to fall back on, use decrypt_error as
+                     * if a binder had failed.  See tls_parse_ctos_psk().  The
+                     * reason stays SSL_R_CERT_CB_ERROR.
+                     */
+                    if (s->ext.psk_unknown_identity && !ssl_has_any_cert(s))
+                        SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_CERT_CB_ERROR);
+                    else
+                        SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_CERT_CB_ERROR);
                     goto err;
                 }
                 if (rv < 0) {
@@ -3004,6 +3095,17 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
                 OSSL_USDT_data(s, { "tls::ciphersuite", OSSL_USDT_WORD(SSL_CIPHER_get_protocol_id(s->s3.tmp.new_cipher)) });
             }
             if (!s->hit) {
+                if (s->ext.psk_unknown_identity && !ssl_has_any_cert(s)) {
+                    /*
+                     * No certificate to fall back on: use decrypt_error to
+                     * keep the alert the same as if the binder failed.
+                     * See RFC9846 Appendix F.6.  Note we make no attempt to
+                     * do this in constant time compared to verifying the
+                     * binder.  None of this code is constant time anyway.
+                     */
+                    SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_NO_CERTIFICATE_SET);
+                    goto err;
+                }
                 if (!tls_choose_sigalg(s, 1)) {
                     /* SSLfatal already called */
                     goto err;
@@ -3248,9 +3350,13 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
 #ifndef OPENSSL_NO_ECH
     /*
      * Calculate the ECH-accept server random to indicate that
-     * we're accepting ECH, if that's the case
+     * we're accepting ECH, if that's the case. ECH is only confirmed
+     * if TLSv1.3 is negotiated (RFC 9849, section 7.2): below that
+     * the last 8 bytes of the server random may hold the downgrade
+     * sentinel, which must not be overwritten.
      */
     if (s->ext.ech.attempted_type == TLSEXT_TYPE_ech
+        && usetls13
         && (s->ext.ech.backend == 1
             || (s->ext.ech.es != NULL && s->ext.ech.success == 1))) {
         unsigned char acbuf[8];

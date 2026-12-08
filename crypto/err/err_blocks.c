@@ -87,11 +87,12 @@ void ERR_vset_error(int lib, int reason, const char *fmt, va_list args)
 
         if (buf != NULL) {
             printed_len = vsnprintf(buf, buf_size, fmt, args);
-        }
-        if (printed_len < 0 || (size_t)printed_len >= buf_size)
-            printed_len = 0;
-        if (buf != NULL)
+            if (printed_len < 0)
+                printed_len = 0;
+            else if ((size_t)printed_len >= buf_size)
+                printed_len = (int)(buf_size - 1);
             buf[printed_len] = '\0';
+        }
 
         /*
          * Try to reduce the size, but only if we maximized above.  If that

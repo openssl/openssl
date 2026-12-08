@@ -450,6 +450,32 @@ static int test_error_string(void)
     return test;
 }
 
+/* Error data longer than ERR_MAX_DATA_SIZE is truncated, not discarded. */
+static int test_truncated_data(void)
+{
+    char long_str[2 * ERR_MAX_DATA_SIZE];
+    const char *data = NULL;
+    int flags = 0;
+    int res = 0;
+
+    memset(long_str, 'x', sizeof(long_str) - 1);
+    long_str[sizeof(long_str) - 1] = '\0';
+
+    ERR_raise_data(ERR_LIB_NONE, ERR_R_INTERNAL_ERROR, "%s", long_str);
+    ERR_peek_error_data(&data, &flags);
+    if (!TEST_ptr(data)
+        || !TEST_size_t_eq(strlen(data), ERR_MAX_DATA_SIZE - 1)
+        || !TEST_mem_eq(data, ERR_MAX_DATA_SIZE - 1,
+            long_str, ERR_MAX_DATA_SIZE - 1)
+        || !TEST_int_eq(flags, ERR_TXT_STRING | ERR_TXT_MALLOCED))
+        goto err;
+
+    res = 1;
+err:
+    ERR_clear_error();
+    return res;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(preserves_system_error);
@@ -463,5 +489,6 @@ int setup_tests(void)
     ADD_TEST(test_clear_error);
     ADD_TEST(test_error_reason);
     ADD_TEST(test_error_string);
+    ADD_TEST(test_truncated_data);
     return 1;
 }
