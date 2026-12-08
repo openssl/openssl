@@ -18,6 +18,11 @@ gen() {
              -extfile $CONF -extensions $3
 }
 
+gen_ts() {
+    $OPENSSL x509 -CA tsroot.pem -new -days 36524 -force_pubkey $1 -subj "$2" \
+             -extfile $CONF -extensions $3
+}
+
 gen_short() {
     $OPENSSL x509 -CA smroot.pem -new -days 1 -force_pubkey $1 -subj "$2" \
              -extfile $CONF -extensions $3
@@ -26,6 +31,12 @@ gen_short() {
 # Root CA: create certificate directly
 CN="Test S/MIME RSA Root" $OPENSSL req -config ca.cnf -x509 -noenc \
 	-keyout smroot.pem -out smroot.pem -key ../certs/ca-key.pem -days 36524
+
+# Independent Root CA used only to issue TSA (timestamping) certificates, so
+# that the TSA PKI hierarchy can be tested/trusted independently of the
+# hierarchy used for code signing / S/MIME end entity certificates.
+CN="Test Timestamping Root" $OPENSSL req -config ca.cnf -x509 -noenc \
+	-keyout tsroot.pem -out tsroot.pem -key ../certs/ca-key2.pem -days 36524
 
 # EE RSA certificates with respective extensions
 cp ../certs/ee-key.pem smrsa1.pem
@@ -97,6 +108,8 @@ $OPENSSL genpkey -algorithm ML-KEM-768 -out sm_mlkem768.pem
 gen sm_mlkem768.pem "/CN=Test SMIME EE ML-KEM-768" kem_cert >>sm_mlkem768.pem
 
 # EE RSA timestamp signing end entity certificate with respective extensions
-# this is needed to test CAdES Baseline-T (and higher) functionality
+# this is needed to test CAdES Baseline-T (and higher) functionality.
+# Issued under the independent tsroot.pem hierarchy (not smroot.pem) so that
+# TSA trust can be verified separately from the signer's trust.
 cp ../certs/ee-key.pem tsrsa1.pem
-gen tsrsa1.pem "/CN=Test Timestamping EE RSA" timestamp_cert >> tsrsa1.pem
+gen_ts tsrsa1.pem "/CN=Test Timestamping EE RSA" timestamp_cert >> tsrsa1.pem

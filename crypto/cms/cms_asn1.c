@@ -382,6 +382,7 @@ static int cms_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
 
     case ASN1_OP_FREE_POST:
         OPENSSL_free(cms->ctx.propq);
+        X509_STORE_free(cms->tsa_verify_store);
         break;
     }
     return 1;

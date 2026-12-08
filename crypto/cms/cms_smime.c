@@ -343,6 +343,17 @@ err:
     return r;
 }
 
+int CMS_set1_tsa_verify_store(CMS_ContentInfo *cms, X509_STORE *store)
+{
+    if (cms == NULL)
+        return 0;
+    if (store != NULL && !X509_STORE_up_ref(store))
+        return 0;
+    X509_STORE_free(cms->tsa_verify_store);
+    cms->tsa_verify_store = store;
+    return 1;
+}
+
 /* This strongly overlaps with PKCS7_verify() */
 int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
     X509_STORE *store, BIO *dcont, BIO *out, unsigned int flags)
@@ -432,6 +443,7 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
      */
     if (cadesVerify) {
         int num, j;
+        X509_STORE *tsa_store = (cms->tsa_verify_store != NULL) ? cms->tsa_verify_store : store;
 
         for (i = 0; i < scount; i++) {
             si = sk_CMS_SignerInfo_value(sinfos, i);
@@ -454,7 +466,7 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
                      * If successful, a valid signing time is available
                      */
                     if (!ossl_cms_handle_CAdES_SignatureTimestampToken(attr,
-                            store, si->signature, &verification_time))
+                            tsa_store, si->signature, &verification_time))
                         goto err;
                     vt = &verification_time;
                     break;

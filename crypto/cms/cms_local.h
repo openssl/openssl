@@ -76,6 +76,14 @@ struct CMS_ContentInfo_st {
      *   and records its position in the string rather than filling it.
      */
     int contentIncomplete;
+    /*
+     * Optional independent trust store used to verify the TSA signer
+     * certificate chain embedded in a CAdES-Baseline-T (or higher)
+     * timeStampToken unsigned attribute. If NULL, CMS_verify() falls back
+     * to using the same store that is used for CMS signer verification.
+     * Set via CMS_set1_tsa_verify_store().
+     */
+    X509_STORE *tsa_verify_store;
 };
 
 DEFINE_STACK_OF(CMS_CertificateChoices)

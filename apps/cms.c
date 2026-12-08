@@ -126,6 +126,9 @@ typedef enum OPTION_choice {
     OPT_NOCAPATH,
     OPT_NOCAFILE,
     OPT_NOCASTORE,
+    OPT_TSA_CAFILE,
+    OPT_TSA_CAPATH,
+    OPT_TSA_CASTORE,
     OPT_CONTENT,
     OPT_PRINT,
     OPT_NAMEOPT,
@@ -305,6 +308,12 @@ const OPTIONS cms_options[] = {
         "Do not load certificates from the default certificates directory" },
     { "no-CAstore", OPT_NOCASTORE, '-',
         "Do not load certificates from the default certificates store" },
+    { "tsa_CAfile", OPT_TSA_CAFILE, '<',
+        "File with trusted CA certs for the CAdES TSA signer (-verify -cades only)" },
+    { "tsa_CApath", OPT_TSA_CAPATH, '/',
+        "Dir with trusted CA certs for the CAdES TSA signer (-verify -cades only)" },
+    { "tsa_CAstore", OPT_TSA_CASTORE, ':',
+        "URI of store with trusted CA certs for the CAdES TSA signer (-verify -cades only)" },
 
     OPT_SECTION("Output"),
     { "keyid", OPT_KEYID, '-', "Use subject key identifier" },
@@ -391,9 +400,11 @@ int cms_main(int argc, char **argv)
     STACK_OF(X509) *encerts = sk_X509_new_null(), *other = NULL;
     X509 *cert = NULL, *recip = NULL, *signer = NULL, *originator = NULL;
     X509_STORE *store = NULL;
+    X509_STORE *tsa_store = NULL;
     X509_VERIFY_PARAM *vpm = X509_VERIFY_PARAM_new();
     char *certfile = NULL, *keyfile = NULL, *contfile = NULL;
     const char *CAfile = NULL, *CApath = NULL, *CAstore = NULL;
+    const char *tsa_CAfile = NULL, *tsa_CApath = NULL, *tsa_CAstore = NULL;
     char *certsoutfile = NULL, *digestname = NULL, *wrapname = NULL;
     char *sigoutfile = NULL;
     int noCAfile = 0, noCApath = 0, noCAstore = 0;
@@ -618,6 +629,15 @@ int cms_main(int argc, char **argv)
             break;
         case OPT_NOCASTORE:
             noCAstore = 1;
+            break;
+        case OPT_TSA_CAFILE:
+            tsa_CAfile = opt_arg();
+            break;
+        case OPT_TSA_CAPATH:
+            tsa_CApath = opt_arg();
+            break;
+        case OPT_TSA_CASTORE:
+            tsa_CAstore = opt_arg();
             break;
         case OPT_IN:
             infile = opt_arg();
@@ -1144,6 +1164,19 @@ int cms_main(int argc, char **argv)
         X509_STORE_set_verify_cb(store, cms_cb);
         if (vpmtouched)
             X509_STORE_set1_param(store, vpm);
+
+        if (operation == SMIME_VERIFY && (flags & CMS_CADES) != 0
+            && (tsa_CAfile != NULL || tsa_CApath != NULL
+                || tsa_CAstore != NULL)) {
+            /* omitted components load nothing: keep TSA store independent */
+            if ((tsa_store = setup_verify(tsa_CAfile, 1, tsa_CApath, 1,
+                     tsa_CAstore, 1))
+                == NULL)
+                goto end;
+            X509_STORE_set_verify_cb(tsa_store, cms_cb);
+            if (vpmtouched)
+                X509_STORE_set1_param(tsa_store, vpm);
+        }
     }
 
     ret = 3;
@@ -1486,6 +1519,10 @@ int cms_main(int argc, char **argv)
                 indata, out, flags))
             goto end;
     } else if (operation == SMIME_VERIFY) {
+        if (tsa_store != NULL && !CMS_set1_tsa_verify_store(cms, tsa_store)) {
+            BIO_puts(bio_err, "Error setting TSA verify store\n");
+            goto end;
+        }
         if (CMS_verify(cms, other, store, indata, out, flags) > 0) {
             BIO_printf(bio_err, "%s Verification successful\n",
                 (flags & CMS_CADES) != 0 ? "CAdES" : "CMS");
@@ -1661,6 +1698,7 @@ end:
         recip_opt = topt;
     }
     X509_STORE_free(store);
+    X509_STORE_free(tsa_store);
     X509_free(cert);
     X509_free(recip);
     X509_free(signer);

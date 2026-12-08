@@ -40,9 +40,10 @@ plan tests => 1;
 my $smrsa1024 = catfile($smdir, "smrsa1024.pem");
 my $smrsa1 = catfile($smdir, "smrsa1.pem");
 my $smroot = catfile($smdir, "smroot.pem");
+my $tsroot = catfile($smdir, "tsroot.pem");
 
 subtest "CMS code signing with CAdES Baseline-T test" => sub {
-    plan tests => 12;
+    plan tests => 13;
     my $tmp_sig_file = "tmp_signature.p7s";
     my $dgst_sig_file = "signature.bin";
     my $sig_file = "signature.p7s";
@@ -66,7 +67,7 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
 
     ok(run(app(["openssl", "ts", "-reply", "-config", $catsacnf,
                    "-queryfile", $req_file,
-                   "-chain", catfile($smdir, "smroot.pem"), # overrides "cert" in config file
+                   "-chain", $tsroot, # overrides "cert" in config file
                    "-signer", catfile($smdir, "tsrsa1.pem"),
                    "-inkey", catfile($smdir, "tsrsa1.pem"),
                    "-out", $resp_file])),
@@ -76,7 +77,7 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
     # response. Therefore the reply has to be tested explicitly.
     ok(run(app(["openssl", "ts", "-verify", "-config", $catsacnf,
                    "-data", $dgst_sig_file,
-                   "-CAfile", catfile($smdir, "smroot.pem"),
+                   "-CAfile", $tsroot,
                    "-in", $resp_file])),
         "accept verify timestamp response for signature digest");
 
@@ -88,7 +89,8 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
 
     ok(run(app(["openssl", "cms", "-verify", "-cades", "-binary",
                     "-in", $sig_file, "-inform", "DER",
-                    "-CAfile", catfile($smdir, "smroot.pem"),
+                    "-CAfile", $smroot,
+                    "-tsa_CAfile", $tsroot,
                     "-purpose", "codesign",
                     "-content", $smcont])),
        "accept verify CMS signature with code signing certificate for purpose code signing in CAdES Baseline-T");
@@ -98,7 +100,7 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
 
     ok(run(app(["openssl", "ts", "-reply", "-config", $catsacnf,
                    "-queryfile", $req_file,
-                   "-chain", catfile($smdir, "smroot.pem"), # overrides "cert" in config file
+                   "-chain", $tsroot, # overrides "cert" in config file
                    "-signer", catfile($smdir, "tsrsa1.pem"),
                    "-inkey", catfile($smdir, "tsrsa1.pem"),
                    "-out", $resp_file, "-token_out"])),
@@ -108,7 +110,7 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
     # response. Therefore the reply has to be tested explicitly.
     ok(run(app(["openssl", "ts", "-verify", "-config", $catsacnf,
                    "-data", $dgst_sig_file,
-                   "-CAfile", catfile($smdir, "smroot.pem"),
+                   "-CAfile", $tsroot,
                    "-in", $resp_file, "-token_in"])),
         "accept verify timestamp response for signature digest");
 
@@ -120,10 +122,21 @@ subtest "CMS code signing with CAdES Baseline-T test" => sub {
 
     ok(run(app(["openssl", "cms", "-verify", "-cades", "-binary",
                     "-in", $sig_file, "-inform", "DER",
-                    "-CAfile", catfile($smdir, "smroot.pem"),
+                    "-CAfile", $smroot,
+                    "-tsa_CAfile", $tsroot,
                     "-purpose", "codesign",
                     "-content", $smcont])),
        "accept verify CMS signature with code signing certificate for purpose code signing in CAdES Baseline-T");
+
+    # verifying with only the signer's -CAfile (not trusting the independent
+    # TSA root via -tsa_CAfile) must fail, proving the TSA trust store is
+    # genuinely independent of the CMS signer trust store
+    ok(!run(app(["openssl", "cms", "-verify", "-cades", "-binary",
+                    "-in", $sig_file, "-inform", "DER",
+                    "-CAfile", $smroot,
+                    "-purpose", "codesign",
+                    "-content", $smcont])),
+       "fail verify CMS signature in CAdES Baseline-T when the TSA root is not supplied via -tsa_CAfile");
 
     # test signature with an already expired certificate but with CAdES B-T
     # Shall fail without -cades but succeed with -cades
