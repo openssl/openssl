@@ -63,8 +63,8 @@ void aesni_decrypt(const unsigned char *in, unsigned char *out,
  * optimizers is what prevents the cleanup call and stores from being
  * eliminated as dead. Do not replace it with a compiler-visible C function.
  */
-void ossl_aes_vaes_cleanup(void *key_schedule, size_t num_keys);
-int ossl_aes_vaes_cleanup_eligible(void);
+void ossl_avx512_cleanup(void *blocks, size_t num_blocks);
+int ossl_avx512_cleanup_eligible(void);
 
 /* Portable compiler abstractions for inlining and ISA target selection */
 #define OSSL_VAES512_STRINGIFY_IMPL_(a) #a
@@ -351,7 +351,7 @@ static inline __m512i ctr_init4(const unsigned char *iv, __m512i swap)
         }                                                                          \
                                                                                    \
         /* Erase the broadcast schedule and the volatile vector register bank. */  \
-        ossl_aes_vaes_cleanup(rk, NR + 1);                                         \
+        ossl_avx512_cleanup(rk, NR + 1);                                           \
     }
 
 DEFINE_CTR_BLOCK(10) /* AES-128 */
@@ -483,7 +483,7 @@ void ossl_aes_ctr_vaes(const unsigned char *in, unsigned char *out,
 /* CPU feature check. */
 int ossl_aes_ctr_vaes_eligible(void)
 {
-    return ossl_aes_vaes_cleanup_eligible()
+    return ossl_avx512_cleanup_eligible()
         && ossl_vaes512_cpu_capable();
 }
 
@@ -666,7 +666,7 @@ OSSL_VAES512_DEFINE_DECRYPT(14) /* AES-256 */
             _mm_storeu_si128((__m128i *)iv, saved_iv);                              \
                                                                                     \
         /* Erase the broadcast schedule and the volatile vector register bank. */   \
-        ossl_aes_vaes_cleanup(rk, NR + 1);                                          \
+        ossl_avx512_cleanup(rk, NR + 1);                                            \
     }
 
 DEFINE_CBC_DECRYPT(10) /* AES-128 */
@@ -712,7 +712,7 @@ void ossl_aes_cbc_vaes_decrypt(const unsigned char *in, unsigned char *out,
 /* CPU feature check. */
 int ossl_aes_cbc_vaes_eligible(void)
 {
-    return ossl_aes_vaes_cleanup_eligible()
+    return ossl_avx512_cleanup_eligible()
         && ossl_vaes512_cpu_capable();
 }
 
