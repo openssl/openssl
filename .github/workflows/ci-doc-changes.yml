@@ -7,7 +7,14 @@
 
 name: Documentation and Installability CI
 
-on: [pull_request, push]
+on:
+  pull_request:
+  push:
+    branches-ignore:
+      - 'queue/**'  # tested by merge-queue.yml
+    tags:
+      - '**'
+  workflow_call:
 
 permissions:
   contents: read
