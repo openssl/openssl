@@ -14,8 +14,13 @@ on:
       - '.github/workflows/windows_comp.yml'
       - '.github/actions/**'
   push:
+    branches-ignore:
+      - 'queue/**'  # tested by merge-queue.yml
+    tags:
+      - '**'
     paths:
       - '**.c'
+  workflow_call:
 
 permissions:
   contents: read
