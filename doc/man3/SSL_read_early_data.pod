@@ -300,6 +300,10 @@ When the PSK remains usable for the handshake but 0-RTT specifically is not
 viable, the client silently omits the early data and completes an ordinary
 1-RTT handshake; SSL_get_early_data_status() then reports
 SSL_EARLY_DATA_REJECTED.
+The same happens when a session negotiated with TLSv1.2 or below has been set
+for resumption via L<SSL_set_session(3)>: the client then offers no TLSv1.3 PSK,
+not even an external one, and does not call the PSK callbacks to obtain one (see
+L<SSL_CTX_set_psk_use_session_callback(3)>).
 When more than one PSK is available, the maximum early data value that applies
 is that of this first-offered PSK.
 Note that even when the client does send early data the server may still reject
