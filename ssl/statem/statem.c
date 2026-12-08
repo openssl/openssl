@@ -249,15 +249,20 @@ int ossl_statem_check_finish_init(SSL_CONNECTION *s, int sending)
 {
     /*
      * A client that suppressed 0-RTT keeps SSL_write_early_data() reporting
-     * success while the application streams early data. Any ordinary read,
-     * write, or handshake call waits for the handshake to complete and so ends
-     * that sequence: clear the suppressed flag, after which a further
-     * SSL_write_early_data() returns the normal error instead of masking a
-     * state-machine mistake. The internal SSL_connect() calls made by
-     * SSL_write_early_data() either run in the CONNECTING state, and so are
-     * excluded, or set the flag again afterwards.
+     * success while the application streams early data. An ordinary write or
+     * handshake call ends that sequence: clear the suppressed flag, after
+     * which a further SSL_write_early_data() returns the normal error instead
+     * of masking a state-machine mistake.
+     *
+     * Reads do not end the sequence, since the application may interleave
+     * SSL_read_ex() with SSL_write_early_data() calls.
+     *
+     * The internal SSL_connect() calls made by SSL_write_early_data() either
+     * run in the CONNECTING state, and so are excluded, or set the flag again
+     * afterwards.
      */
     if (!s->server
+        && sending != 0
         && s->ext.early_data_suppressed
         && s->early_data_state == SSL_EARLY_DATA_NONE)
         s->ext.early_data_suppressed = 0;
