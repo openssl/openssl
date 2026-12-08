@@ -1425,10 +1425,13 @@ EXT_RETURN tls_construct_ctos_padding(SSL_CONNECTION *s, WPACKET *pkt,
     }
 
     /*
-     * If we're going to send a PSK then that will be written out after this
-     * extension, so we need to calculate how long it is going to be.
+     * If we're going to send a resumption PSK then that will be written out
+     * after this extension, so we need to calculate how long it is going to
+     * be.  Whether the ticket is offered was decided earlier, in
+     * tls_construct_ctos_early_data().
      */
-    if (s->session->ssl_version == TLS1_3_VERSION
+    if (s->ext.psk_resumption_offered
+        && s->session->ssl_version == TLS1_3_VERSION
         && s->session->ext.ticklen != 0
         && s->session->cipher != NULL) {
         const EVP_MD *md = ssl_md(SSL_CONNECTION_GET_CTX(s),
