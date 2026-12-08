@@ -39,6 +39,12 @@ on:
         description: 'Internal: openssl-ci-bot check-run ID. Leave empty for a normal manual run.'
         required: false
         type: string
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml when it calls this workflow.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -46,7 +52,7 @@ run-name: >-
   ${{ github.event.inputs.pr && format('ci-dispatch pr={0} head={1} check_run_id={2}', github.event.inputs.pr, github.event.inputs.head_sha, github.event.inputs.check_run_id) || github.workflow }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.pr || github.run_id }}
+  group: riscv-more-cross-compiles.yml-${{ github.event.inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -70,9 +76,10 @@ jobs:
     # push event commit message contains '[riscv ci]'
     # cron job
     # manual dispatch
+    # merge queue call
     needs: [validate-dispatch-inputs]
     if: >-
-      (contains(github.event.pull_request.title, 'riscv') || contains(github.event.pull_request.title, 'RISC-V') || contains(github.event.pull_request.body, '[riscv ci]') || contains(github.event.head_commit.message, '[riscv ci]') || (github.event_name == 'schedule' && github.repository_owner == 'openssl') || github.event_name == 'workflow_dispatch') &&
+      (inputs.merge_queue || contains(github.event.pull_request.title, 'riscv') || contains(github.event.pull_request.title, 'RISC-V') || contains(github.event.pull_request.body, '[riscv ci]') || contains(github.event.head_commit.message, '[riscv ci]') || (github.event_name == 'schedule' && github.repository_owner == 'openssl') || github.event_name == 'workflow_dispatch') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:

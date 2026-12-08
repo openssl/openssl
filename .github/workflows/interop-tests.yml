@@ -24,7 +24,7 @@ on:
   workflow_call:
     inputs:
       merge_queue:
-        description: 'Set by merge-queue.yml to skip the jobs a candidate does not run.'
+        description: 'Set by merge-queue.yml when it calls this workflow.'
         type: boolean
         default: false
 
