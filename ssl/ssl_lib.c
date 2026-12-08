@@ -4999,8 +4999,7 @@ void ssl_update_cache(SSL_CONNECTION *s, int mode)
      * Do not cache (on the server) these sessions that are not resumable
      * (clients can set SSL_VERIFY_PEER without needing a sid_ctx set).
      */
-    if (s->server && s->session->sid_ctx_length == 0
-        && (s->verify_mode & SSL_VERIFY_PEER) != 0)
+    if (s->server && ssl_session_lacks_sid_ctx(s))
         return;
 
     i = s->session_ctx->session_cache_mode;
