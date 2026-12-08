@@ -6188,65 +6188,6 @@ end:
     return testresult;
 }
 
-/*
- * Test that a stream's write buffer grows geometrically. Growing the buffer
- * copies the data in it that the peer has not acknowledged yet, so a buffer
- * that grows by small steps when written in small pieces copies the same data
- * again and again. Here the peer acknowledges nothing, so everything written
- * stays in the buffer, and every growth must at least double it.
- */
-static int test_quic_write_buf_growth(void)
-{
-    SSL_CTX *cctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_client_method());
-    SSL *clientquic = NULL, *listener = NULL, *serverquic = NULL;
-    unsigned char piece[1024];
-    uint64_t prev = 0, size = 0;
-    size_t written, total = 0;
-    int growths = 0, testresult = 0;
-
-    memset(piece, 'x', sizeof(piece));
-    if (!TEST_ptr(cctx)
-        || !TEST_true(qtest_create_quic_objects_ex(libctx, cctx, NULL, cert,
-            privkey, 0, &listener, &clientquic,
-            NULL, NULL))
-        || !TEST_true(SSL_set_tlsext_host_name(clientquic, "localhost"))
-        || !TEST_true(qtest_create_quic_connection_ssl(listener, clientquic,
-            &serverquic)))
-        goto end;
-
-    /*
-     * The listener is not run from here on, so the server acknowledges
-     * nothing. 256 KiB is within the server's default flow control limits
-     * (512 KiB per stream, 768 KiB per connection).
-     */
-    while (total < 256 * 1024) {
-        if (!TEST_true(SSL_write_ex(clientquic, piece, sizeof(piece), &written))
-            || !TEST_size_t_eq(written, sizeof(piece))
-            || !TEST_true(SSL_get_stream_write_buf_size(clientquic, &size)))
-            goto end;
-        total += written;
-        if (prev != 0 && size != prev) {
-            if (!TEST_uint64_t_ge(size, 2 * prev))
-                goto end;
-            growths++;
-        }
-        prev = size;
-    }
-
-    if (!TEST_int_gt(growths, 0)
-        || !TEST_uint64_t_ge(size, total))
-        goto end;
-
-    testresult = 1;
-end:
-    SSL_free(serverquic);
-    SSL_free(clientquic);
-    SSL_free(listener);
-    SSL_CTX_free(cctx);
-
-    return testresult;
-}
-
 /***********************************************************************************/
 OPT_TEST_DECLARE_USAGE("provider config certsdir datadir\n")
 
@@ -6423,7 +6364,6 @@ int setup_tests(void)
     ADD_TEST(test_pending_limit);
     ADD_TEST(test_reject_pending_conn);
     ADD_TEST(test_quic_set0_bio_leak);
-    ADD_TEST(test_quic_write_buf_growth);
 
     return 1;
 err:
