@@ -20,8 +20,6 @@ on:
   push:
     branches-ignore:
       - 'queue/**'  # tested by merge-queue.yml
-    tags:
-      - '**'
     paths-ignore:
       - 'doc/**'
       - '*.md'
