@@ -2019,6 +2019,71 @@ static int test_tls13_ticket_cipher_retire_full_handshake(void)
     return test;
 }
 
+static int counted_psk_use_calls = 0;
+
+static int counted_psk_use_cb(SSL *ssl, const EVP_MD *md,
+    const unsigned char **id, size_t *idlen, SSL_SESSION **sess)
+{
+    counted_psk_use_calls++;
+    return ext_psk_use_cb(ssl, md, id, idlen, sess);
+}
+
+static int enable_counted_psk(SSL *cssl, SSL *sssl)
+{
+    counted_psk_use_calls = 0;
+    SSL_set_psk_use_session_callback(cssl, counted_psk_use_cb);
+    SSL_set_psk_find_session_callback(sssl, ext_psk_find_cb);
+    return 1;
+}
+
+/*
+ * A client resuming a TLS 1.2 session sends no pre_shared_key extension, so
+ * the psk_use_session callback is not consulted for an external PSK.  Early
+ * data is then suppressed, and with the server now willing to negotiate
+ * TLS 1.3, a full handshake results.
+ */
+static int test_tls13_tls12_session_external_psk_early_data(void)
+{
+    SSL_CTX *c = NULL, *s = NULL;
+    struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
+    struct tls13_channel resumed = { .c.ssl = NULL, .s.ssl = NULL };
+    SSL_SESSION *sess = NULL;
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), TLS_client_method(),
+               TLS1_2_VERSION, TLS1_3_VERSION, &s, &c, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(ticket_enable(s))
+        && TEST_true(ticket_enable(c))
+        && TEST_true(SSL_CTX_set_max_early_data(s, SSL3_RT_MAX_PLAIN_LENGTH))
+        && TEST_true(SSL_CTX_set_options(s, SSL_OP_NO_ANTI_REPLAY) != 0)
+        && TEST_true(tls_channel_init(c, s, &initial))
+        && TEST_true(SSL_set_max_proto_version(initial.s.ssl, TLS1_2_VERSION))
+        && TEST_true(create_ssl_connection(initial.s.ssl, initial.c.ssl, 0))
+        && TEST_true(tls_shutdown(&initial))
+        && TEST_ptr(sess = SSL_get1_session(initial.c.ssl))
+        && TEST_int_eq(SSL_SESSION_get_protocol_version(sess), TLS1_2_VERSION)
+        && TEST_true(SSL_SESSION_is_resumable(sess))
+        && TEST_true(tls_channel_init(c, s, &resumed))
+        && TEST_true(SSL_set_session(resumed.c.ssl, sess))
+        && TEST_true(enable_counted_psk(resumed.c.ssl, resumed.s.ssl))
+        && TEST_true(tls_early_data_retry(&resumed))
+        && TEST_int_eq(counted_psk_use_calls, 0)
+        && TEST_int_eq(SSL_get_early_data_status(resumed.c.ssl),
+            SSL_EARLY_DATA_REJECTED)
+        && TEST_int_eq(SSL_version(resumed.c.ssl), TLS1_3_VERSION)
+        && TEST_false(SSL_session_reused(resumed.c.ssl))
+        && TEST_uint_eq(resumed.c.stats.ch_has_psk, 0)
+        && TEST_uint_eq(resumed.c.stats.ch_has_early_data, 0);
+
+    SSL_SESSION_free(sess);
+    tls_channel_fini(&initial);
+    tls_channel_fini(&resumed);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    return test;
+}
+
 /*
  * TLS 1.3 external PSK from the callback dropped when no offered ciphersuite
  * carries its digest: it is treated as if the callback returned nothing, so no
@@ -3227,6 +3292,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_ticket_alpn_mismatch_suppress_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_external_psk_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_full_handshake);
+    ADD_TEST(test_tls13_tls12_session_external_psk_early_data);
     ADD_TEST(test_tls13_external_psk_digest_not_offered);
     ADD_TEST(test_tls13_external_psk_no_master_key);
     ADD_TEST(test_tls13_ticket_sni_session_ctx);
