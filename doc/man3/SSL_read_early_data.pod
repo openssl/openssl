@@ -117,10 +117,16 @@ complete the handshake by calling a function such as L<SSL_connect(3)> or
 L<SSL_do_handshake(3)>. Alternatively you can call a standard write function
 such as L<SSL_write_ex(3)>, which will transparently complete the connection and
 write the requested data.
-Once the client has completed the handshake or written ordinary application
-data, it has left the early data write sequence, and a subsequent
+Once the client has called a function such as L<SSL_connect(3)> or
+L<SSL_do_handshake(3)>, or has written ordinary application data, it has
+left the early data write sequence, and any subsequent
 SSL_write_early_data() call fails; calling it at that point is a programming
 error.
+Calls to L<SSL_read_ex(3)> or L<SSL_read(3)> do not end the sequence.
+When the client does not send the early data (see L</NOTES>), such a call
+may complete the handshake, and SSL_write_early_data() then continues to
+succeed, without sending anything, until the client ends the sequence as
+above.
 
 A server may choose to ignore early data that has been sent to it. Once the
 connection has been completed you can determine whether the server accepted or
