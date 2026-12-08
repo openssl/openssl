@@ -21,6 +21,12 @@ on:
         description: 'Internal: openssl-ci-bot check-run ID. Leave empty for a normal manual run.'
         required: false
         type: string
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml to skip the jobs a candidate does not run.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -47,6 +53,7 @@ jobs:
 
   test:
     needs: [validate-dispatch-inputs]
+    name: test (${{ matrix.COMPONENT }})
     if: |
       (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       !cancelled() &&
@@ -61,10 +68,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        COMPONENT: [gnutls, nss]
+        COMPONENT: [nss]
     env:
       COMPONENT: ${{ matrix.COMPONENT }}
-    steps:
+    steps: &interop_test_steps
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
@@ -101,11 +108,39 @@ jobs:
           tmt --feeling-safe run -av plans -n interop tests -f "tag: interop-openssl & tag: interop-$COMPONENT" provision -h local execute -h tmt --interactive
           openssl version
           echo "Finished - important to prevent unwanted output truncating"
+
+  # Over 30 minutes, so a merge queue candidate skips it.
+  test-long:
+    needs: [validate-dispatch-inputs]
+    name: test (${{ matrix.COMPONENT }})
+    if: |
+      !inputs.merge_queue &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    container:
+      image: docker.io/fedora:43
+      options: --sysctl net.ipv6.conf.lo.disable_ipv6=0
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        COMPONENT: [gnutls]
+    env:
+      COMPONENT: ${{ matrix.COMPONENT }}
+    steps: *interop_test_steps
+
   openssh_interop:
     needs: [validate-dispatch-inputs]
+    # Builds master and the release branches, not this checkout, so a merge
+    # queue candidate skips it.
     if: |
       (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       inputs.pr == '' &&
+      !inputs.merge_queue &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     name: "openssh interop ${{ matrix.branch.openssl }}"
