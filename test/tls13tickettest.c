@@ -1845,13 +1845,27 @@ static int test_tls13_ticket_cipher_mismatch_suppress_early_data(void)
 }
 
 /*
- * With 0-RTT suppressed, the application may still interleave SSL_read_ex()
- * with further SSL_write_early_data() calls, as with early data that is sent.
- * Only an ordinary write ends the early data sequence.
+ * When the client suppresses 0-RTT, the application does not know this until
+ * it checks SSL_get_early_data_status().  Until it ends the early data
+ * sequence with an ordinary write or handshake call, SSL_write_early_data()
+ * keeps reporting success, as it would after a server rejected the early data.
+ * Reads do not end the sequence, as they do not with 0-RTT that *is* sent.
+ *
+ * Here 0-RTT is suppressed because the ticket's cipher is no longer offered.
+ * The client's first read processes the server's flight and sends the client's
+ * Finished.  The server replies:
+ *
+ * idx == 0: after reading the client's Finished, with SSL_write_ex().
+ * idx == 1: before that, as 0.5-RTT data, with SSL_write_early_data().  The
+ *           client sent no early data, so this is like the banner of a
+ *           protocol in which the server speaks first.
+ *
+ * Either way, the reads before and after the reply must not end the sequence.
  */
-static int test_tls13_suppressed_early_data_read_interleave(void)
+static int test_tls13_suppressed_early_data_read_interleave(int idx)
 {
     const unsigned char m[] = "message";
+    const unsigned char reply[] = "reply";
     unsigned char buf[256];
     SSL_CTX *c = NULL, *s = NULL;
     struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
@@ -1877,21 +1891,79 @@ static int test_tls13_suppressed_early_data_read_interleave(void)
         && TEST_true(SSL_CTX_set_ciphersuites(s, "TLS_AES_128_CCM_SHA256"))
         && TEST_true(SSL_CTX_set_ciphersuites(c, "TLS_AES_128_CCM_SHA256"))
         && TEST_true(tls_channel_init(c, s, &resumed))
-        && TEST_true(SSL_set_session(resumed.c.ssl, sess))
-        && TEST_true(tls_early_data_retry(&resumed))
-        && TEST_int_eq(SSL_get_early_data_status(resumed.c.ssl),
-            SSL_EARLY_DATA_REJECTED)
-        /* Nothing to read yet: the read must not end the sequence. */
-        && TEST_false(SSL_read_ex(resumed.c.ssl, buf, sizeof(buf), &r))
-        && TEST_int_eq(SSL_get_error(resumed.c.ssl, 0), SSL_ERROR_WANT_READ)
-        && TEST_true(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
-        && TEST_size_t_eq(w, sizeof(m))
-        /* An ordinary write does end it. */
-        && TEST_true(SSL_write_ex(resumed.c.ssl, m, sizeof(m), &w))
-        && TEST_false(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
-        && TEST_true(SSL_read_ex(resumed.s.ssl, buf, sizeof(buf), &r))
-        && TEST_mem_eq(buf, r, m, sizeof(m));
+        && TEST_true(SSL_set_session(resumed.c.ssl, sess));
+    if (test == 0)
+        goto end;
+    test = 0;
 
+    /*
+     * The ClientHello is sent without early_data.  With 0-RTT suppressed the
+     * client does not stop there to let the application write early data, it
+     * goes on to wait for the ServerHello.
+     */
+    if (!TEST_false(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+        || !TEST_int_eq(SSL_get_error(resumed.c.ssl, 0), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /*
+     * No early data to read: the server sends its flight, up to its Finished,
+     * and pauses before reading the client's Finished.
+     */
+    if (!TEST_int_eq(SSL_read_early_data(resumed.s.ssl, buf, sizeof(buf), &r),
+            SSL_READ_EARLY_DATA_FINISH)
+        || !TEST_size_t_eq(r, 0))
+        goto end;
+
+    /*
+     * The client's first read processes the server's flight and sends the
+     * client's Finished.  It returns the 0.5-RTT reply if there is one.
+     */
+    if (idx == 1) {
+        if (!TEST_true(SSL_write_early_data(resumed.s.ssl, reply, sizeof(reply), &w))
+            || !TEST_true(SSL_read_ex(resumed.c.ssl, buf, sizeof(buf), &r))
+            || !TEST_mem_eq(buf, r, reply, sizeof(reply)))
+            goto end;
+    } else {
+        if (!TEST_false(SSL_read_ex(resumed.c.ssl, buf, sizeof(buf), &r))
+            || !TEST_int_eq(SSL_get_error(resumed.c.ssl, 0), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+
+    /* The read did not end the sequence. */
+    if (!TEST_true(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+        || !TEST_size_t_eq(w, sizeof(m)))
+        goto end;
+
+    /*
+     * The server reads the client's Finished, completing the handshake, and
+     * replies.  The client's read of the reply also does not end the sequence.
+     */
+    if (idx == 0
+        && (!TEST_int_gt(SSL_accept(resumed.s.ssl), 0)
+            || !TEST_true(SSL_write_ex(resumed.s.ssl, reply, sizeof(reply), &w))
+            || !TEST_true(SSL_read_ex(resumed.c.ssl, buf, sizeof(buf), &r))
+            || !TEST_mem_eq(buf, r, reply, sizeof(reply))
+            || !TEST_true(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+            || !TEST_size_t_eq(w, sizeof(m))))
+        goto end;
+
+    /*
+     * An ordinary write ends the sequence, after which SSL_write_early_data()
+     * fails.  None of the early data was sent, only the ordinary write reaches
+     * the server.
+     */
+    if (!TEST_true(SSL_write_ex(resumed.c.ssl, m, sizeof(m), &w))
+        || !TEST_false(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+        || !TEST_true(SSL_read_ex(resumed.s.ssl, buf, sizeof(buf), &r))
+        || !TEST_mem_eq(buf, r, m, sizeof(m))
+        || !TEST_int_eq(SSL_get_early_data_status(resumed.c.ssl),
+            SSL_EARLY_DATA_REJECTED)
+        || !TEST_true(SSL_session_reused(resumed.c.ssl)))
+        goto end;
+
+    test = 1;
+
+end:
     SSL_SESSION_free(sess);
     tls_channel_fini(&initial);
     tls_channel_fini(&resumed);
@@ -3280,7 +3352,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_aged_ticket_external_psk_early_data);
     ADD_TEST(test_tls13_external_psk_sid_ctx_not_shared);
     ADD_TEST(test_tls13_ticket_cipher_mismatch_suppress_early_data);
-    ADD_TEST(test_tls13_suppressed_early_data_read_interleave);
+    ADD_ALL_TESTS(test_tls13_suppressed_early_data_read_interleave, 2);
     ADD_TEST(test_tls13_ticket_alpn_mismatch_suppress_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_external_psk_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_full_handshake);
