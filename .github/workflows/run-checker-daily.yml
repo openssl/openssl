@@ -25,6 +25,12 @@ on:
         description: 'Internal: openssl-ci-bot check-run ID. Leave empty for a normal manual run.'
         required: false
         type: string
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml to skip the jobs a candidate does not run.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -429,7 +435,12 @@ jobs:
 
   memory_sanitizer_slh_dsa:
     needs: [validate-dispatch-inputs]
-    if: *upstream_or_dispatch
+    # Over 30 minutes, so a merge queue candidate skips it.
+    if: |
+      !inputs.merge_queue &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
     - *checkout
