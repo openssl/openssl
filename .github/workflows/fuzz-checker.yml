@@ -7,7 +7,13 @@
 
 name: Fuzz-checker CI
 
-on: [push]
+on:
+  push:
+    branches-ignore:
+      - 'queue/**'  # tested by merge-queue.yml
+    tags:
+      - '**'
+  workflow_call:
 
 permissions:
   contents: read
