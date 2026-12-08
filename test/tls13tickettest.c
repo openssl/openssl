@@ -1845,6 +1845,62 @@ static int test_tls13_ticket_cipher_mismatch_suppress_early_data(void)
 }
 
 /*
+ * With 0-RTT suppressed, the application may still interleave SSL_read_ex()
+ * with further SSL_write_early_data() calls, as with early data that is sent.
+ * Only an ordinary write ends the early data sequence.
+ */
+static int test_tls13_suppressed_early_data_read_interleave(void)
+{
+    const unsigned char m[] = "message";
+    unsigned char buf[256];
+    SSL_CTX *c = NULL, *s = NULL;
+    struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
+    struct tls13_channel resumed = { .c.ssl = NULL, .s.ssl = NULL };
+    SSL_SESSION *sess = NULL;
+    size_t w = 0, r = 0;
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), TLS_client_method(),
+               TLS1_3_VERSION, TLS1_3_VERSION, &s, &c, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(ticket_enable(s))
+        && TEST_true(ticket_enable(c))
+        && TEST_true(SSL_CTX_set_max_early_data(s, SSL3_RT_MAX_PLAIN_LENGTH))
+        && TEST_true(SSL_CTX_set_options(s, SSL_OP_NO_ANTI_REPLAY) != 0)
+        && TEST_true(SSL_CTX_set_ciphersuites(s, "TLS_AES_128_GCM_SHA256"))
+        && TEST_true(SSL_CTX_set_ciphersuites(c, "TLS_AES_128_GCM_SHA256"))
+        && TEST_true(tls_channel_init(c, s, &initial))
+        && TEST_true(create_ssl_connection(initial.s.ssl, initial.c.ssl, 0))
+        && TEST_true(tls_shutdown(&initial))
+        && TEST_ptr(sess = SSL_get1_session(initial.c.ssl))
+        /* Same digest, different cipher: 0-RTT is suppressed. */
+        && TEST_true(SSL_CTX_set_ciphersuites(s, "TLS_AES_128_CCM_SHA256"))
+        && TEST_true(SSL_CTX_set_ciphersuites(c, "TLS_AES_128_CCM_SHA256"))
+        && TEST_true(tls_channel_init(c, s, &resumed))
+        && TEST_true(SSL_set_session(resumed.c.ssl, sess))
+        && TEST_true(tls_early_data_retry(&resumed))
+        && TEST_int_eq(SSL_get_early_data_status(resumed.c.ssl),
+            SSL_EARLY_DATA_REJECTED)
+        /* Nothing to read yet: the read must not end the sequence. */
+        && TEST_false(SSL_read_ex(resumed.c.ssl, buf, sizeof(buf), &r))
+        && TEST_int_eq(SSL_get_error(resumed.c.ssl, 0), SSL_ERROR_WANT_READ)
+        && TEST_true(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+        && TEST_size_t_eq(w, sizeof(m))
+        /* An ordinary write does end it. */
+        && TEST_true(SSL_write_ex(resumed.c.ssl, m, sizeof(m), &w))
+        && TEST_false(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
+        && TEST_true(SSL_read_ex(resumed.s.ssl, buf, sizeof(buf), &r))
+        && TEST_mem_eq(buf, r, m, sizeof(m));
+
+    SSL_SESSION_free(sess);
+    tls_channel_fini(&initial);
+    tls_channel_fini(&resumed);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    return test;
+}
+
+/*
  * TLS 1.3 0-RTT suppressed when the ticket's ALPN is no longer offered.
  *
  * The ticket recorded ALPN "goodalpn"; the resumption offers only "otheralpn".
@@ -3224,6 +3280,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_aged_ticket_external_psk_early_data);
     ADD_TEST(test_tls13_external_psk_sid_ctx_not_shared);
     ADD_TEST(test_tls13_ticket_cipher_mismatch_suppress_early_data);
+    ADD_TEST(test_tls13_suppressed_early_data_read_interleave);
     ADD_TEST(test_tls13_ticket_alpn_mismatch_suppress_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_external_psk_early_data);
     ADD_TEST(test_tls13_ticket_cipher_retire_full_handshake);
