@@ -34,7 +34,7 @@ default_tsa = tsa_config1       # the default TSA section
 # These are used by the TSA reply generation only.
 dir             = .                     # TSA root directory
 serial          = $dir/tsa_serial       # The current serial number (mandatory)
-certs           = $dir/smroot.pem    # Certificate chain to include
+certs           = $dir/tsroot.pem    # Certificate chain to include
 signer_digest  = sha256             # Signing digest to use. (Optional)
 default_policy  = tsa_policy1           # Policy if request did not specify it
                                         # (optional)

@@ -315,7 +315,7 @@ int TS_RESP_verify_token(TS_VERIFY_CTX *ctx, PKCS7 *token)
  * carried out that are specified in the context:
  *      - Verifies the signature of the TS_TST_INFO.
  *      - Checks the version number of the response.
- *      - Check if the requested and returned policies math.
+ *      - Check if the requested and returned policies match.
  *      - Check if the message imprints are the same.
  *      - Check if the nonces are the same.
  *      - Check if the TSA name matches the signer.

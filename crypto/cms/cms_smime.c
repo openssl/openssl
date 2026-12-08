@@ -357,6 +357,17 @@ err:
     return r;
 }
 
+int CMS_set1_tsa_verify_store(CMS_ContentInfo *cms, X509_STORE *store)
+{
+    if (cms == NULL)
+        return 0;
+    if (store != NULL && !X509_STORE_up_ref(store))
+        return 0;
+    X509_STORE_free(cms->tsa_verify_store);
+    cms->tsa_verify_store = store;
+    return 1;
+}
+
 /* This strongly overlaps with PKCS7_verify() */
 int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
     X509_STORE *store, BIO *dcont, BIO *out, unsigned int flags)

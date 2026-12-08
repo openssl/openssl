@@ -3313,6 +3313,7 @@ CMS_SignerInfo_set1_signer_cert                         CMS
 CMS_SignerInfo_get0_signer_id                           CMS
 CMS_SignerInfo_cert_cmp                                 CMS
 CMS_set1_signers_certs                                  CMS
+CMS_set1_tsa_verify_store                               CMS
 CMS_SignerInfo_get0_algs                                CMS
 CMS_SignerInfo_get0_signature                           CMS
 CMS_SignerInfo_sign                                     CMS
