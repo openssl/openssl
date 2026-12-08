@@ -11,8 +11,6 @@ on:
   push:
     branches-ignore:
       - 'queue/**'  # tested by merge-queue.yml
-    tags:
-      - '**'
   workflow_call:
 
 permissions:

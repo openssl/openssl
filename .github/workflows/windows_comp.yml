@@ -16,8 +16,6 @@ on:
   push:
     branches-ignore:
       - 'queue/**'  # tested by merge-queue.yml
-    tags:
-      - '**'
     paths:
       - '**.c'
   workflow_call:

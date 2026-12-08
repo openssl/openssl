@@ -13,8 +13,6 @@ on:
   push:
     branches-ignore:
       - 'queue/**'  # tested by merge-queue.yml
-    tags:
-      - '**'
   schedule:
     - cron: '05 03 * * *'
   workflow_dispatch:
