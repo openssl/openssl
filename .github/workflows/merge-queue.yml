@@ -9,7 +9,8 @@
 # pushed as queue/pr-N.  The jobs listed in gate's needs are the required
 # set.  merge_queue: true lets a called workflow pick the jobs a
 # candidate runs: it skips those over 30 minutes and enables the RISC-V
-# and AArch64 extension jobs.
+# and AArch64 extension jobs.  Each caller job is named after the
+# workflow file it calls; the Actions statistics collector relies on it.
 name: Merge queue
 
 on:
