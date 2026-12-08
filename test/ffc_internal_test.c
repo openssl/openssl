@@ -211,6 +211,12 @@ static int ffc_params_validate_g_unverified_test(void)
             &res, NULL)))
         goto err;
 
+    /* Partial validation of p, q and g does not use the digest */
+    ossl_ffc_set_digest(&params, "SHA1", NULL);
+    if (!TEST_true(ossl_ffc_params_simple_validate(NULL, &params, FFC_PARAM_TYPE_DSA, &res)))
+        goto err;
+    ossl_ffc_set_digest(&params, "SHA256", NULL);
+
     /* incorrect g */
     BN_add_word(g1, 1);
     if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
@@ -412,11 +418,9 @@ static const struct {
     { FFC_PARAM_TYPE_DH, 2048, 256, "SHA224" },
     { FFC_PARAM_TYPE_DH, 2048, 256, "SHA512-224" },
     { FFC_PARAM_TYPE_DH, 2048, 256, "SHA3-224" },
-#ifndef OPENSSL_NO_DSA
     { FFC_PARAM_TYPE_DSA, 2048, 224, "SHA1" },
     { FFC_PARAM_TYPE_DSA, 2048, 256, "SHA224" },
     { FFC_PARAM_TYPE_DSA, 3072, 256, "SHA224" },
-#endif
 };
 
 static int ffc_params_gen_short_digest_test(int idx)
