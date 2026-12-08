@@ -1143,6 +1143,21 @@ static int tls13_digest_offered(SSL_CONNECTION *s, const SSL_CIPHER *cipher)
 }
 
 /*
+ * PSKs are offered only when s->session is a (D)TLS 1.3 or later session:
+ * either a new session, which takes the highest version we offer, or a
+ * TLS 1.3 session we are trying to resume.  With an older session loaded for
+ * resumption, no PSK is offered at all, not even an external one.
+ */
+static int tls13_session_allows_psk(SSL_CONNECTION *s)
+{
+    int isdtls = SSL_CONNECTION_IS_DTLS(s);
+    const int version1_3 = isdtls ? DTLS1_3_VERSION : TLS1_3_VERSION;
+
+    return s->session != NULL
+        && PROTOCOL_VERSION_CMP(isdtls, s->session->ssl_version, version1_3) >= 0;
+}
+
+/*
  * Mirrors the ticket-resumption gating checks in tls_construct_ctos_psk() so
  * that early_data is only advertised when the resumption PSK will actually
  * be sent.
@@ -1151,10 +1166,8 @@ static int tls13_check_resumption_psk(SSL_CONNECTION *s, const EVP_MD *handmd)
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     const EVP_MD *mdres;
-    const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION : TLS1_3_VERSION;
 
-    if (s->session == NULL
-        || s->session->ssl_version != version1_3
+    if (!tls13_session_allows_psk(s)
         || s->session->ext.ticklen == 0
         || s->session->cipher == NULL)
         return 0;
@@ -1234,6 +1247,7 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
     const EVP_MD *handmd = NULL;
     SSL *ussl = SSL_CONNECTION_GET_USER_SSL(s);
     const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION : TLS1_3_VERSION;
+    int psk_wanted;
 
     s->ext.tick_age_checked = 0;
 
@@ -1275,7 +1289,15 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
     if (s->hello_retry_request == SSL_HRR_PENDING)
         handmd = ssl_handshake_md(s);
 
-    if (s->psk_use_session_cb != NULL
+    /*
+     * With a session older than TLS 1.3 loaded no pre_shared_key extension is
+     * sent, see tls13_session_allows_psk(), so don't ask the application for
+     * an external PSK that would only be dropped.
+     */
+    psk_wanted = tls13_session_allows_psk(s);
+
+    if (psk_wanted
+        && s->psk_use_session_cb != NULL
         && (!s->psk_use_session_cb(ussl, handmd, &id, &idlen, &psksess)
             || (psksess != NULL
                 && (psksess->ssl_version != version1_3
@@ -1286,7 +1308,7 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
     }
 
 #ifndef OPENSSL_NO_PSK
-    if (psksess == NULL && s->psk_client_callback != NULL) {
+    if (psk_wanted && psksess == NULL && s->psk_client_callback != NULL) {
         unsigned char psk[PSK_MAX_PSK_LEN];
         size_t psklen = 0;
 
@@ -1469,7 +1491,6 @@ EXT_RETURN tls_construct_ctos_psk(SSL_CONNECTION *s, WPACKET *pkt,
     const EVP_MD *handmd = NULL, *mdres = NULL, *mdpsk = NULL;
     int dores = 0;
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
-    const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION : TLS1_3_VERSION;
 
     s->ext.tick_identity = 0;
 
@@ -1477,7 +1498,7 @@ EXT_RETURN tls_construct_ctos_psk(SSL_CONNECTION *s, WPACKET *pkt,
      * If this is an incompatible or new session then we have nothing to resume
      * so don't add this extension.
      */
-    if (s->session->ssl_version != version1_3
+    if (!tls13_session_allows_psk(s)
         || (s->session->ext.ticklen == 0 && s->psksession == NULL))
         return EXT_RETURN_NOT_SENT;
 
