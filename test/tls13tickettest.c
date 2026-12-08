@@ -2942,6 +2942,76 @@ static int test_tls13_ticket_sni_session_ctx(void)
 }
 
 /*
+ * A ticket carries its session's id context, set when the session is created,
+ * before the servername callback runs.  A callback that switches to an SSL_CTX
+ * with a different sid_ctx changes the connection's sid_ctx, but not the
+ * session's.  With SSL_VERIFY_PEER set, resuming a ticket with no sid_ctx fails
+ * the handshake, so the server must decide from the session's sid_ctx:
+ *
+ * idx 0, 2: the original context has a sid_ctx and the new one has none.  The
+ *           ticket carries the original sid_ctx and resumes, so it must be
+ *           issued.
+ * idx 1, 3: the original context has no sid_ctx and the new one has one.  The
+ *           ticket would carry an empty sid_ctx, so it must not be issued, and
+ *           the next handshake must fall back to a full handshake.
+ *
+ * idx 0, 1 use TLS 1.3 tickets, idx 2, 3 TLS 1.2 tickets.
+ */
+static int test_tls13_ticket_sni_sid_ctx(int idx)
+{
+    static const unsigned char sid_ctx[] = "sid_ctx";
+    int version = idx < 2 ? TLS1_3_VERSION : TLS1_2_VERSION;
+    int issued = (idx & 1) == 0;
+    SSL_CTX *c = NULL, *s = NULL, *vhost = NULL;
+    struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
+    struct tls13_channel resumed = { .c.ssl = NULL, .s.ssl = NULL };
+    SSL_SESSION *sess = NULL;
+    unsigned int sid_ctx_len = 0;
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), TLS_client_method(),
+               version, version, &s, &c, cert, pkey))
+        && TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), NULL,
+            version, version, &vhost, NULL, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(ticket_enable(s))
+        && TEST_true(ticket_enable(c))
+        && TEST_true(SSL_CTX_set_session_id_context(issued ? s : vhost,
+            sid_ctx, sizeof(sid_ctx)))
+        && TEST_true(SSL_CTX_set_tlsext_servername_callback(s, sni_switch_cb))
+        && TEST_true(SSL_CTX_set_tlsext_servername_arg(s, vhost));
+    if (test == 0)
+        goto end;
+    SSL_CTX_set_verify(s, SSL_VERIFY_PEER, NULL);
+
+    test = TEST_true(tls_channel_init(c, s, &initial))
+        && TEST_true(SSL_set_tlsext_host_name(initial.c.ssl, "vhost.example"))
+        && TEST_true(create_ssl_connection(initial.s.ssl, initial.c.ssl, 0))
+        && TEST_ptr_eq(SSL_get_SSL_CTX(initial.s.ssl), vhost)
+        /* The session keeps the sid_ctx of the original context. */
+        && TEST_ptr(SSL_SESSION_get0_id_context(SSL_get_session(initial.s.ssl),
+            &sid_ctx_len))
+        && TEST_uint_eq(sid_ctx_len, issued ? sizeof(sid_ctx) : 0)
+        && TEST_true(tls_shutdown(&initial))
+        && TEST_ptr(sess = SSL_get1_session(initial.c.ssl))
+        && TEST_int_eq(SSL_SESSION_has_ticket(sess), issued)
+        && TEST_true(tls_channel_init(c, s, &resumed))
+        && TEST_true(SSL_set_tlsext_host_name(resumed.c.ssl, "vhost.example"))
+        && TEST_true(SSL_set_session(resumed.c.ssl, sess))
+        && TEST_true(create_ssl_connection(resumed.s.ssl, resumed.c.ssl, 0))
+        && TEST_int_eq(SSL_session_reused(resumed.c.ssl), issued);
+
+end:
+    SSL_SESSION_free(sess);
+    tls_channel_fini(&initial);
+    tls_channel_fini(&resumed);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    SSL_CTX_free(vhost);
+    return test;
+}
+
+/*
  * A client psk_use_session callback that returns a session with no master key
  * must be rejected (SSL_ERROR_SSL), not used to build a binder from an empty
  * secret.
@@ -3429,6 +3499,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_external_psk_digest_not_offered);
     ADD_TEST(test_tls13_external_psk_no_master_key);
     ADD_TEST(test_tls13_ticket_sni_session_ctx);
+    ADD_ALL_TESTS(test_tls13_ticket_sni_sid_ctx, 4);
     ADD_ALL_TESTS(test_tls13_ticket_unknown_late_cert, 2);
     ADD_ALL_TESTS(test_tls13_psk_unknown_identity_alert, 4);
     ADD_ALL_TESTS(test_tls13_psk_unknown_identity_callbacks, 3);

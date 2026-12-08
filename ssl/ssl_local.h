@@ -2990,6 +2990,21 @@ static ossl_inline int ssl_has_any_cert(const SSL_CONNECTION *s)
     return 0;
 }
 
+/*
+ * A server must not cache or issue a ticket for a session that has no
+ * sid_ctx when SSL_VERIFY_PEER is set: resuming it fails the handshake in
+ * ssl_get_prev_session().  The test uses the session's sid_ctx, which a
+ * ticket carries, and not the connection's, which a servername callback
+ * that switches the SSL_CTX can change after the session is created.
+ *
+ * Returns 1 if the session must not be offered for resumption, 0 otherwise.
+ */
+static ossl_inline int ssl_session_lacks_sid_ctx(const SSL_CONNECTION *s)
+{
+    return (s->verify_mode & SSL_VERIFY_PEER) != 0
+        && s->session->sid_ctx_length == 0;
+}
+
 static ossl_inline void tls1_get_peer_groups(SSL_CONNECTION *s,
     const uint16_t **pgroups,
     size_t *pgroupslen)

@@ -915,16 +915,15 @@ static WRITE_TRAN ossl_statem_server13_write_transition(SSL_CONNECTION *s)
          * resumption_count = 0), this implementation does not currently
          * interpret or enforce those parameters.
          *
-         * Also skip issuance when SSL_VERIFY_PEER is set with no sid_ctx
-         * configured: any ticket minted here would be rejected by
-         * ssl_get_prev_session() in that configuration.
+         * Also skip issuance when SSL_VERIFY_PEER is set and the session has
+         * no sid_ctx, see ssl_session_lacks_sid_ctx().
          */
         if (s->num_tickets <= s->sent_tickets
             || ((s->options & SSL_OP_NO_TICKET) != 0
                 && (s->session_ctx->session_cache_mode & SSL_SESS_CACHE_SERVER)
                     == 0)
             || s->ext.psk_kex_mode == TLSEXT_KEX_MODE_FLAG_NONE
-            || ((s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0))
+            || ssl_session_lacks_sid_ctx(s))
             next_state = TLS_ST_OK;
         else
             next_state = TLS_ST_SW_SESSION_TICKET;

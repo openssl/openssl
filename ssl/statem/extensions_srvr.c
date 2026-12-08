@@ -1871,14 +1871,12 @@ EXT_RETURN tls_construct_stoc_session_ticket(SSL_CONNECTION *s, WPACKET *pkt,
     size_t chainidx)
 {
     /*
-     * Don't tell the client to expect a NewSessionTicket when any
-     * ticket we'd mint would be rejected by ssl_get_prev_session()
-     * whenever SSL_VERIFY_PEER is set with no sid_ctx configured (see
-     * the checks there).  In TLS 1.2, once promised the ticket MUST
-     * be sent.
+     * Don't tell the client to expect a NewSessionTicket for a session that
+     * can't be resumed, see ssl_session_lacks_sid_ctx().  In TLS 1.2, once
+     * promised the ticket MUST be sent.
      */
     if (!s->ext.ticket_expected || !tls_use_ticket(s)
-        || ((s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0)) {
+        || ssl_session_lacks_sid_ctx(s)) {
         s->ext.ticket_expected = 0;
         return EXT_RETURN_NOT_SENT;
     }
