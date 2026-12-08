@@ -108,6 +108,9 @@ Verification options:
 [B<-cades>]
 [B<-verify_partial>]
 [B<-verify_retcode>]
+[B<-tsa_CAfile> I<file>]
+[B<-tsa_CApath> I<directory>]
+[B<-tsa_CAstore> I<uri>]
 {- $OpenSSL::safe::opt_trust_synopsis -}
 
 Output options:
@@ -633,6 +636,22 @@ aspect(s).
 =item B<-verify_retcode>
 
 Exit nonzero on verification failure.
+
+=item B<-tsa_CAfile> I<file>, B<-tsa_CApath> I<directory>, B<-tsa_CAstore> I<uri>
+
+Use an independent trust store, separate from the one configured via
+B<-CAfile>/B<-CApath>/B<-CAstore>, when verifying the certificate chain of
+the TSA (timestamp authority) that signed the timeStampToken unsigned
+attribute embedded in a CAdES Baseline-T (or higher) signature. This
+allows the CMS signer and the timestamping authority to belong to
+different PKI hierarchies. These options only take effect with
+B<-verify> B<-cades>; they have no effect with B<-verify_receipt> or
+when B<-cades> is not given.
+
+If none of B<-tsa_CAfile>, B<-tsa_CApath>, and B<-tsa_CAstore> is given,
+the TSA certificate chain is verified against the same trust store as
+the CMS signer. If at least one of them is given, the TSA trust store
+is built exclusively from the components that were explicitly specified.
 
 {- $OpenSSL::safe::opt_trust_item -}
 

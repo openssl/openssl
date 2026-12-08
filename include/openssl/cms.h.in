@@ -184,6 +184,16 @@ int CMS_EncryptedData_set1_key(CMS_ContentInfo *cms, const EVP_CIPHER *ciph,
 int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
     X509_STORE *store, BIO *dcont, BIO *out, unsigned int flags);
 
+/**
+ * @brief Set an independent trust store to be used when verifying the TSA
+ * signer certificate chain embedded in a CAdES-Baseline-T (or higher)
+ * timeStampToken unsigned attribute during CMS_verify() with CMS_CADES set.
+ * If not set (or set to NULL), CMS_verify() falls back to using the same
+ * store that is passed to CMS_verify() for CMS signer verification.
+ * @see CMS_set1_tsa_verify_store(3)
+ */
+int CMS_set1_tsa_verify_store(CMS_ContentInfo *cms, X509_STORE *store);
+
 int CMS_verify_receipt(CMS_ContentInfo *rcms, CMS_ContentInfo *ocms,
     const STACK_OF(X509) *certs, X509_STORE *store, unsigned int flags);
 
