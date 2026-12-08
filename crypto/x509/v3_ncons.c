@@ -818,8 +818,6 @@ static int nc_uri(ASN1_IA5STRING *uri, ASN1_IA5STRING *base)
      * MUST be rejected. IPv6 and IPvFuture literals are enclosed in '[]'.
      */
     if (*host == '\0' || *host == '[' || ossl_a2i_ipadd(ipout, host) != 0) {
-        ERR_raise_data(ERR_LIB_X509V3, X509_V_ERR_UNSUPPORTED_NAME_SYNTAX,
-            "x509: URI authority is not a DNS name: %s", host);
         ret = X509_V_ERR_UNSUPPORTED_NAME_SYNTAX;
         goto end;
     }

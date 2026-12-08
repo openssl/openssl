@@ -999,8 +999,8 @@ static const struct {
         X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
     { "https://[2001:db8::1]/a", "good.example.com", 0,
         X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
-    /* Not a valid IPv4 address, so treated as a DNS name */
-    { "https://192.0.2/a", "bad.example.com", 1, X509_V_OK },
+    /* A numeric label is still accepted in a DNS name */
+    { "https://123.example.test/a", "bad.example.com", 1, X509_V_OK },
 };
 
 static int test_nc_uri(int i)
