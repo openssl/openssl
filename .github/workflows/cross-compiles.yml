@@ -27,6 +27,12 @@ on:
       - 'funding.json'
       - 'LICENSE.txt'
       - 'VERSION.dat'
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml to skip the jobs a candidate does not run.'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -93,33 +99,10 @@ jobs:
             target: linux-alpha-gcc,
             fips: no
           }, {
-            arch: arm-linux-gnueabi,
-            label: armel,
-            libs: libc6-dev-armel-cross,
-            target: linux-armv4,
-            fips: no,
-            tests: -test_includes -test_store -test_x509_store
-          }, {
             arch: arm-linux-gnueabihf,
             label: armhf,
             libs: libc6-dev-armhf-cross,
             target: linux-armv4,
-            fips: no,
-            tests: -test_includes -test_store -test_x509_store
-          }, {
-            # gcc hppa seems to have some potential compiler issues
-            # with -O2 on this platform, reduce optimization to -01
-            arch: hppa-linux-gnu,
-            label: hppa-static,
-            libs: libc6-dev-hppa-cross,
-            target: -static -O1 -mlong-calls linux-generic32,
-            fips: no,
-            tests: -test_includes -test_store -test_x509_store
-          }, {
-            arch: m68k-linux-gnu,
-            label: m68k-static,
-            libs: libc6-dev-m68k-cross,
-            target: -static -m68040 linux-latomic -Wno-stringop-overflow,
             fips: no,
             tests: -test_includes -test_store -test_x509_store
           }, {
@@ -298,13 +281,6 @@ jobs:
             tests: test_internal_ml_kem test_evp_extra_ml_kem test_ml_kem_codecs test_internal_ml_dsa test_ml_dsa test_ml_dsa_codecs test_evp*,
             nm_check: "yes",
             label: s390x-clang-z10-vx-on-fips
-          }, {
-            arch: sh4-linux-gnu,
-            label: sh4,
-            libs: libc6-dev-sh4-cross,
-            target: no-async linux-latomic,
-            fips: no,
-            tests: -test_includes -test_store -test_x509_store
           },
 
           # These build with shared libraries but they crash when run
@@ -346,7 +322,7 @@ jobs:
           }
         ]
     runs-on: ubuntu-24.04
-    steps:
+    steps: &cross_compilation_steps
     - uses: actions/checkout@v6
       with:
         persist-credentials: false
@@ -520,3 +496,51 @@ jobs:
         name: "cross-compiles@${{ matrix.platform.label || matrix.platform.arch }}"
         path: artifacts.tar.gz
         if-no-files-found: ignore
+
+  # The QEMU test runs of these entries take over 30 minutes, so a merge
+  # queue candidate skips them.  Fields as in cross-compilation.
+  cross-compilation-long:
+    name: cross-compilation (${{ matrix.platform.label || matrix.platform.arch }})
+    if: ${{ !inputs.merge_queue }}
+    # Run the full test suite on push, and on pull requests labelled with
+    # 'extended tests'.  Other pull requests only run the EVP tests.
+    env:
+      EXTENDED: ${{ github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'extended tests') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [
+          {
+            arch: arm-linux-gnueabi,
+            label: armel,
+            libs: libc6-dev-armel-cross,
+            target: linux-armv4,
+            fips: no,
+            tests: -test_includes -test_store -test_x509_store
+          }, {
+            # gcc hppa seems to have some potential compiler issues
+            # with -O2 on this platform, reduce optimization to -01
+            arch: hppa-linux-gnu,
+            label: hppa-static,
+            libs: libc6-dev-hppa-cross,
+            target: -static -O1 -mlong-calls linux-generic32,
+            fips: no,
+            tests: -test_includes -test_store -test_x509_store
+          }, {
+            arch: m68k-linux-gnu,
+            label: m68k-static,
+            libs: libc6-dev-m68k-cross,
+            target: -static -m68040 linux-latomic -Wno-stringop-overflow,
+            fips: no,
+            tests: -test_includes -test_store -test_x509_store
+          }, {
+            arch: sh4-linux-gnu,
+            label: sh4,
+            libs: libc6-dev-sh4-cross,
+            target: no-async linux-latomic,
+            fips: no,
+            tests: -test_includes -test_store -test_x509_store
+          }
+        ]
+    runs-on: ubuntu-24.04
+    steps: *cross_compilation_steps
