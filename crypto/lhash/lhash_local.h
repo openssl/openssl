@@ -13,6 +13,7 @@
 #include <openssl/lhash.h>
 
 #include "internal/tsan_assist.h"
+#include "crypto/siphash.h"
 
 struct lhash_node_st {
     void *data;
@@ -36,6 +37,9 @@ struct lhash_st {
     unsigned long down_load; /* load times 256 */
     unsigned long num_items;
     int error;
+    /* Set by ossl_lh_set_keyed(): mix each hash under key before use */
+    int keyed;
+    unsigned char key[SIPHASH_KEY_SIZE];
 };
 
 #endif /* !defined(OSSL_LIBCRYPTO_LHASH_LHASH_LOCAL_H) */

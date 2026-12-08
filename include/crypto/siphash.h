@@ -29,6 +29,25 @@ int SipHash_Init(SIPHASH *ctx, const unsigned char *k,
 void SipHash_Update(SIPHASH *ctx, const unsigned char *in, size_t inlen);
 int SipHash_Final(SIPHASH *ctx, unsigned char *out, size_t outlen);
 
+/**
+ * @brief Hash a byte string with keyed SipHash-2-4 for an LHASH table.
+ *
+ * Use this for a table whose keys an attacker can choose. An unkeyed or
+ * fixed-key hash lets the attacker compute bucket placement offline and
+ * push every key into one chain (hash flooding). Draw @p key at random,
+ * for instance once per table with RAND_bytes_ex(), and keep it secret.
+ *
+ * The result is the 64-bit SipHash-2-4 digest read as a little-endian
+ * integer, folded to 32 bits where unsigned long is 32 bits wide.
+ *
+ * @param key the SipHash key, SIPHASH_KEY_SIZE bytes
+ * @param data the bytes to hash, may be NULL if @p len is 0
+ * @param len the number of bytes in @p data
+ * @returns the hash of @p data under @p key
+ */
+unsigned long ossl_lh_siphash(const unsigned char *key, const void *data,
+    size_t len);
+
 /* Based on https://131002.net/siphash C reference implementation */
 
 struct siphash_st {
