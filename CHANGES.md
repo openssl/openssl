@@ -180,6 +180,14 @@ OpenSSL 4.2
 
    *Dmitry Belyavskiy*
 
+ * Added verification of a TLS peer's certificate through the alternate
+   certificates it embeds, as per [draft-davidben-lamps-turducken-certs-02].
+   The end entity certificate of the verified chain is the one that was
+   verified, which may be an alternate, and verify callbacks are called for
+   each certificate tried.
+
+   *Bob Beck*
+
  * `X509_OBJECT_up_ref_count()` has been deprecated. Despite its name,
    `X509_OBJECT_up_ref_count()` does not reference count the `X509_OBJECT`
    itself.  With `X509_OBJECT` being opaque, there is nothing useful
@@ -187,6 +195,13 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/32823 -->
 
    *Daniel Kubec*
+
+ * Added `X509_get_num_alternate_certificates()` and
+   `X509_get_alternate_certificate()`, which reconstruct the
+   alternate certificates embedded in a certificate, as per
+   draft-davidben-lamps-turducken-certs-02.
+
+   *Bob Beck*
 
  * Added optimized ML-KEM implementation for x86 platforms that support the
    AVX2 vector instruction set.
@@ -24785,4 +24800,5 @@ ndif
 [SP 800-208]: https://csrc.nist.gov/pubs/sp/800/208/final
 [TCG Credential Profiles specification Version 1.2, Section 3.2.7]: https://trustedcomputinggroup.org/wp-content/uploads/Credential_Profiles_V1.2_Level2_Revision8.pdf#page=35
 [tls-hybrid-sm2-mlkem]: https://datatracker.ietf.org/doc/html/draft-yang-tls-hybrid-sm2-mlkem-03#name-iana-considerations
+[draft-davidben-lamps-turducken-certs-02]: https://datatracker.ietf.org/doc/html/draft-davidben-lamps-turducken-certs-02
 [draft-rosomakho-tls-ecdhe-mlkem512-00]: https://datatracker.ietf.org/doc/html/draft-rosomakho-tls-ecdhe-mlkem512-00.html
