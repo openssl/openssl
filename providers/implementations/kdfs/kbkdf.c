@@ -171,9 +171,10 @@ static void *kbkdf_dup(void *vctx)
 
     dest = kbkdf_new(src->provctx);
     if (dest != NULL) {
-        dest->ctx_init = EVP_MAC_CTX_dup(src->ctx_init);
-        if (dest->ctx_init == NULL
-            || !ossl_prov_memdup(src->ki, src->ki_len,
+        if (src->ctx_init != NULL
+            && (dest->ctx_init = EVP_MAC_CTX_dup(src->ctx_init)) == NULL)
+            goto err;
+        if (!ossl_prov_memdup(src->ki, src->ki_len,
                 &dest->ki, &dest->ki_len)
             || !ossl_prov_memdup(src->label, src->label_len,
                 &dest->label, &dest->label_len)
