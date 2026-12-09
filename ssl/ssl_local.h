@@ -1527,6 +1527,13 @@ struct ssl_connection_st {
             STACK_OF(X509) *pending_peer_chain;
             EVP_PKEY *pending_peer_rpk;
             /*
+             * The leaf certificate of credential, parsed when
+             * SSL_get_certificate() first asks for it, and the credential
+             * it was parsed from.
+             */
+            X509 *credential_x509;
+            const SSL_CREDENTIAL *credential_x509_from;
+            /*
              * The credential we use, when a negotiation mechanism such as
              * trust anchor identifiers selects one.  When NULL the legacy
              * CERT_PKEY path above is used instead.
