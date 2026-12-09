@@ -139,15 +139,7 @@ static int chacha20_poly1305_get_ctx_params(void *vctx, OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_TAG_NOT_SET);
             return 0;
         }
-        if (p.tag->data == NULL) {
-            sz = ctx->tag_len == 0 ? POLY1305_BLOCK_SIZE : ctx->tag_len;
-        } else {
-            sz = p.tag->data_size;
-            if (sz == 0 || sz > POLY1305_BLOCK_SIZE) {
-                ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH);
-                return 0;
-            }
-        }
+        sz = ctx->tag_len == 0 ? POLY1305_BLOCK_SIZE : ctx->tag_len;
         if (!OSSL_PARAM_set_octet_string(p.tag, ctx->tag, sz)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_SET_PARAMETER);
             return 0;
