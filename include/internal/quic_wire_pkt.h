@@ -358,6 +358,9 @@ typedef struct quic_pkt_hdr_st {
      */
     unsigned int reserved : 2;
 
+    /* [i0h] Encode a Length below 64 in 2 bytes. Cleared when decoding. */
+    unsigned int len_2b : 1;
+
     /* [L] Version field. Valid if (type != 1RTT). */
     uint32_t version;
 
