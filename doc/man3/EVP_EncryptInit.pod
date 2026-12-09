@@ -1532,20 +1532,24 @@ at a time, and the block size is returned.
 Regardless of the returned size, it is safe to pass unpadded data to an
 EVP_CipherUpdate() call in a single operation.
 
-For GCM outside TLS record mode, EVP_Cipher() with non-NULL I<in> and I<out>
-and an I<inl> of zero returns 0 on an active context and preserves any partial
-AAD block. This call can be made between AAD fragments. Passing NULL for
-I<in> requests finalization.
-
-In OCB mode, pass a non-NULL I<in> and a NULL I<out> to EVP_Cipher() to
-supply AAD. As with EVP_CipherUpdate(), partial AAD blocks are buffered,
-so a call that completes no block returns zero.
-
 =head2 GCM and OCB Modes
 
 In GCM mode all AAD must be supplied before any plaintext or ciphertext is
 processed. An AAD update made after payload data fails and reports
 B<PROV_R_UPDATE_CALL_OUT_OF_ORDER>.
+
+In GCM mode, an EVP_Cipher() call with non-NULL I<in> and I<out> and an
+I<inl> of zero can be made between AAD fragments. It returns 0 (no bytes
+written) and preserves any pending AAD. The call fails (returns -1) if no key
+has been set or the operation has already been finalized. Decryption also
+requires an IV. Passing NULL for I<in> requests finalization. These conventions
+apply outside TLS record processing, which is selected by setting
+B<EVP_CTRL_AEAD_TLS1_AAD> for the current record.
+
+In OCB mode, pass a non-NULL I<in> and a NULL I<out> to EVP_Cipher() to
+supply AAD. The return value counts the AAD bytes in blocks completed by the
+call, including bytes buffered by an earlier call. A partial block is buffered,
+so a call that completes no block returns 0 even though it accepted the input.
 
 The following I<ctrl>s are supported in GCM and OCB modes.
 
@@ -1682,9 +1686,11 @@ operation succeeded.
 
 =head2 ChaCha20-Poly1305
 
-Outside TLS record mode, EVP_Cipher() with non-NULL I<in> and I<out> and an
-I<inl> of zero returns 0 on a keyed context and preserves any pending AAD.
-Passing NULL for I<in> requests finalization.
+An EVP_Cipher() call with non-NULL I<in> and I<out> and an I<inl> of zero
+returns 0 (no bytes written) and preserves any pending AAD. The call fails
+(returns -1) if no key has been set. Passing NULL for I<in> requests
+finalization. These conventions apply outside TLS record processing, which is
+selected by setting B<EVP_CTRL_AEAD_TLS1_AAD> for the current record.
 
 The following I<ctrl>s are supported for the ChaCha20-Poly1305 AEAD algorithm.
 
