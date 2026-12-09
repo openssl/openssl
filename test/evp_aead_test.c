@@ -584,11 +584,8 @@ err:
  *
  * Encrypt must give the reference ciphertext and tag, and decrypt must
  * accept the reference tag.
- *
- * CCM, SIV and GCM-SIV are skipped. They take the whole payload in a single
- * call, so the empty call is the message and no AAD can follow it.
  */
-static int test_evp_aead_empty_payload(int idx)
+static int test_evp_aead_empty_payload_streaming(int idx)
 {
     const AEAD_DATA *info = &aead_list[idx];
     EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
@@ -610,13 +607,6 @@ static int test_evp_aead_empty_payload(int idx)
     uint8_t pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
 
     int i = 0, len = 0, finlen = 0, testresult = 0;
-
-    /* single-call payload: the empty call would be the message, see above */
-    if (info->mode == EVP_CIPH_CCM_MODE
-        || info->mode == EVP_CIPH_SIV_MODE
-        || info->mode == EVP_CIPH_GCM_SIV_MODE)
-        return TEST_skip("Cipher %s skipped, payload is a single call",
-            info->name);
 
     for (i = 0; i < info->keylen; i++)
         key[i] = (uint8_t)(0xA0 + i);
@@ -681,6 +671,113 @@ err:
     EVP_CIPHER_CTX_free(ctx_enc);
     EVP_CIPHER_CTX_free(ctx_dec);
     return testresult;
+}
+
+/*-
+ * Two-pass modes take the whole payload in a single call, so for them
+ * EVP_Cipher(ctx, out, in, 0) is the message, and it is the empty message.
+ *
+ * Reference: Init, (CCM len), AAD, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * after the AAD, then one more AAD update.
+ *
+ * Encrypt must give the reference tag, and decrypt must accept it. Both must
+ * refuse the AAD after the call: on decrypt, it would not be authenticated.
+ */
+static int test_evp_aead_empty_payload_twopass(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data";
+    static const uint8_t msg[] = "";
+    uint8_t ct[EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, (CCM len), AAD, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call, then late AAD */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_false(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct, 0), 0)
+        || !TEST_false(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt, &finlen))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
+/* CCM, SIV and GCM-SIV are two-pass, the other modes stream the payload */
+static int test_evp_aead_empty_payload(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+
+    if (info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_SIV_MODE
+        || info->mode == EVP_CIPH_GCM_SIV_MODE)
+        return test_evp_aead_empty_payload_twopass(idx);
+    return test_evp_aead_empty_payload_streaming(idx);
 }
 
 /*
