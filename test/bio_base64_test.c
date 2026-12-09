@@ -809,6 +809,43 @@ done:
     return ok;
 }
 
+/*
+ * After a decoding error the base64 BIO no longer reads from the next BIO, so
+ * it must not keep reporting that BIO's stale retry state.
+ */
+static int test_bio_base64_no_retry_after_error(void)
+{
+    BIO *b64 = NULL, *mem = NULL;
+    char buf[16];
+    int ok = 0;
+
+    if (!TEST_ptr(b64 = BIO_new(BIO_f_base64()))
+        || !TEST_ptr(mem = BIO_new(BIO_s_mem())))
+        goto done;
+    BIO_push(b64, mem);
+
+    /* An empty memory BIO asks to retry */
+    if (!TEST_int_gt(BIO_puts(mem, "QUJD\n"), 0)
+        || !TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), 3)
+        || !TEST_mem_eq(buf, 3, "ABC", 3)
+        || !TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0)
+        || !TEST_true(BIO_should_retry(b64)))
+        goto done;
+
+    /* Invalid input, then EOF */
+    if (!TEST_int_gt(BIO_puts(mem, "!\n"), 0)
+        || !TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0))
+        goto done;
+    BIO_set_mem_eof_return(mem, 0);
+    ok = TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0)
+        && TEST_false(BIO_should_retry(b64));
+
+done:
+    BIO_free(b64);
+    BIO_free(mem);
+    return ok;
+}
+
 int setup_tests(void)
 {
     int numidx;
@@ -868,6 +905,7 @@ int setup_tests(void)
         B64_WRITE_INJECT_COUNT * 2 * B64_WRITE_SCENARIO_COUNT
             * B64_WRITE_TEST_INPUT_COUNT);
     ADD_TEST(test_bio_base64_no_nl);
+    ADD_TEST(test_bio_base64_no_retry_after_error);
     return 1;
 }
 
