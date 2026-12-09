@@ -536,6 +536,77 @@ Deterministic B<ML-DSA> signing should only be used in tests.
 
 See L<EVP_SIGNATURE-ML-DSA(7)> for additional details about the ML-DSA algorithms and their implementation.
 
+=head1 ML-DSA COMPOSITE ALGORITHMS
+
+The composite ML-DSA algorithms (ML-DSA-44-RSA2048-PSS-SHA256,
+ML-DSA-65-ECDSA-P384-SHA512, ML-DSA-87-ECDSA-P384-SHA512,
+ML-DSA-87-RSA4096-PSS-SHA512 and ML-DSA-87-ECDSA-P521-SHA512) are post-quantum
+signature algorithms combining ML-DSA with RSA-PSS or ECDSA, as described in
+RFC 10073. The message is pre-hashed internally with the hash named in the
+algorithm name, so no digest can be specified: the B<-digest> option and
+B<-pkeyopt> I<digest>:I<value> are not supported.
+When using these algorithms with pkeyutl, the following options are available:
+
+=over 4
+
+=item B<-sign>
+
+Sign the input data using a composite private key. For example:
+
+  $ openssl pkeyutl -sign -in file.txt -inkey composite.pem -out sig
+
+=item B<-verify>
+
+Verify the signature using a composite public key. For example:
+
+  $ openssl pkeyutl -verify -in file.txt -inkey composite.pem -sigfile sig
+
+=item B<-pkeyopt> I<opt>:I<value>
+
+Additional options for composite signing and verification:
+
+=over 4
+
+=item B<context-string>:I<string>
+
+Specifies a context string of at most 255 bytes for both signing and
+verification operations. The context string must be the same for verification
+to succeed. For example:
+
+  $ openssl pkeyutl -sign -in file.txt -inkey composite.pem -out sig -pkeyopt context-string:mycontext
+  $ openssl pkeyutl -verify -in file.txt -inkey composite.pem -sigfile sig -pkeyopt context-string:mycontext
+
+=item B<hexcontext-string>:I<string>
+
+Specifies a context string in hex format, allowing binary control values. For example:
+
+  $ openssl pkeyutl -sign -in file.txt -inkey composite.pem -out sig -pkeyopt hexcontext-string:6d79636f6e74657874
+
+=item B<rfc10073-composite-prehash>:I<value>
+
+If I<value> is C<1>, the input is taken to be the already computed pre-hash
+of the message instead of the message itself, and the internal hashing step is
+skipped. The input must then be exactly 32 bytes for the ML-DSA-44 variants and
+64 bytes for the ML-DSA-65 and ML-DSA-87 variants. The default is C<0>.
+For example, for an ML-DSA-65 variant, where the pre-hash is SHA-512:
+
+  $ openssl dgst -sha512 -binary file.txt > file.ph
+  $ openssl pkeyutl -sign -in file.ph -inkey composite.pem -out sig -pkeyopt rfc10073-composite-prehash:1
+
+The same option must be given when verifying such a signature.
+It cannot be combined with streaming signing or verification.
+
+=back
+
+=back
+
+The ML-DSA specific options B<message-encoding>, B<mu>, B<deterministic>,
+B<test-entropy> and B<hextest-entropy> are not supported by the composite
+algorithms.
+
+See L<EVP_SIGNATURE-RFC10073-COMPOSITE(7)> for additional details about the
+composite algorithms and their implementation.
+
 =head1 ML-KEM-512, ML-KEM-768 AND ML-KEM-1024 ALGORITHMS
 
 The ML-KEM algorithms support encapsulation and decapsulation only.
