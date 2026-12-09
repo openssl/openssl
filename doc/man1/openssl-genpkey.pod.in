@@ -99,7 +99,10 @@ algorithms, or the portion of the C<IDs> field before the C<@> symbol for
 provided algorithms.
 
 Valid built-in algorithm names for private key generation are RSA, RSA-PSS, EC,
-X25519, X448, ED25519, ED448, ML-DSA and ML-KEM.
+X25519, X448, ED25519, ED448, ML-DSA, ML-KEM and the composite ML-DSA
+algorithms ML-DSA-44-RSA2048-PSS-SHA256, ML-DSA-65-ECDSA-P384-SHA512,
+ML-DSA-87-ECDSA-P384-SHA512, ML-DSA-87-RSA4096-PSS-SHA512 and
+ML-DSA-87-ECDSA-P521-SHA512.
 
 Valid built-in algorithm names for parameter generation (see the B<-genparam>
 option) are DH, DSA and EC.
@@ -242,6 +245,26 @@ option may compromise the secret key, it is best avoided, tests-aside.
 See L<EVP_PKEY-ML-DSA(7)> for more detail.
 
 =back
+
+=head2 ML-DSA Composite Key Generation Options
+
+=over 4
+
+=item B<properties>:I<query>
+
+This specifies the property query used when fetching the algorithms needed to
+generate and use the key, such as the digests of the ML-DSA component and the
+implementations of the RSA or EC component. For example:
+
+  $ openssl genpkey -algorithm ML-DSA-65-ECDSA-P384-SHA512 -pkeyopt properties:provider=default -out key.pem
+
+=back
+
+The ML-DSA composite algorithms have no other key generation options. In
+particular, the B<hexseed> option of B<ML-DSA> is not supported, and the
+parameters of the RSA or EC component are fixed by the algorithm name.
+
+See L<EVP_PKEY-RFC10073-COMPOSITE(7)> for more detail.
 
 =head2 ML-KEM Key Generation Options
 
