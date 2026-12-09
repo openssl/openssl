@@ -33,11 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
- * Added 4 composite post-quantum signature algorithms combining ML-DSA with
+ * Added 5 composite post-quantum signature algorithms combining ML-DSA with
    RSA-PSS or ECDSA as defined in
    [RFC 10073](https://datatracker.ietf.org/doc/html/rfc10073):
-   id-MLDSA44-RSA2048-PSS-SHA256, id-MLDSA44-ECDSA-P256-SHA256,
-   id-MLDSA87-ECDSA-P384-SHA512, id-MLDSA87-RSA4096-PSS-SHA512.
+   id-MLDSA44-RSA2048-PSS-SHA256, id-MLDSA65-ECDSA-P384-SHA512,
+   id-MLDSA87-ECDSA-P384-SHA512, id-MLDSA87-RSA4096-PSS-SHA512,
+   id-MLDSA87-ECDSA-P521-SHA512.
    These algorithms are available in the default provider only.
 
    *Felipe Ventura*

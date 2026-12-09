@@ -6,9 +6,10 @@
 
 EVP_PKEY-RFC10073-COMPOSITE, EVP_KEYMGMT-RFC10073-COMPOSITE,
 EVP_PKEY-ML-DSA-44-RSA2048-PSS-SHA256,
-EVP_PKEY-ML-DSA-44-ECDSA-P256-SHA256,
+EVP_PKEY-ML-DSA-65-ECDSA-P384-SHA512,
 EVP_PKEY-ML-DSA-87-ECDSA-P384-SHA512,
-EVP_PKEY-ML-DSA-87-RSA4096-PSS-SHA512
+EVP_PKEY-ML-DSA-87-RSA4096-PSS-SHA512,
+EVP_PKEY-ML-DSA-87-ECDSA-P521-SHA512
 - EVP_PKEY composite ML-DSA keytype and algorithm support
 
 =head1 DESCRIPTION
@@ -21,7 +22,7 @@ The intent is to provide protection against attacks on either component
 algorithm: an attacker must break both the post-quantum and the classical
 component to forge a signature or recover a private key.
 
-Four composite algorithms are currently implemented in OpenSSL's default
+Five composite algorithms are currently implemented in OpenSSL's default
 provider (they are not available in the FIPS or base providers):
 
 =over 4
@@ -33,12 +34,12 @@ SHA-256, MGF1 with SHA-256 and a 32-byte salt for the classical component.
 The corresponding OID is C<1.3.6.1.5.5.7.6.37>
 (C<id-mldsa44-rsa2048-pss-sha256>).
 
-=item B<ML-DSA-44-ECDSA-P256-SHA256>
+=item B<ML-DSA-65-ECDSA-P384-SHA512>
 
-Combines B<ML-DSA-44> with an B<EC> key on the B<P-256> (C<prime256v1>)
-curve, using ECDSA with SHA-256 for the classical component.
-The corresponding OID is C<1.3.6.1.5.5.7.6.40>
-(C<id-mldsa44-ecdsa-p256-sha256>).
+Combines B<ML-DSA-65> with an B<EC> key on the B<P-384> (C<secp384r1>)
+curve, using ECDSA with SHA-384 for the classical component.
+The corresponding OID is C<1.3.6.1.5.5.7.6.46>
+(C<id-mldsa65-ecdsa-p384-sha512>).
 
 =item B<ML-DSA-87-ECDSA-P384-SHA512>
 
@@ -54,15 +55,24 @@ SHA-384, MGF1 with SHA-384 and a 48-byte salt for the classical component.
 The corresponding OID is C<1.3.6.1.5.5.7.6.53>
 (C<id-mldsa87-rsa4096-pss-sha512>).
 
+=item B<ML-DSA-87-ECDSA-P521-SHA512>
+
+Combines B<ML-DSA-87> with an B<EC> key on the B<P-521> (C<secp521r1>)
+curve, using ECDSA with SHA-512 for the classical component.
+The corresponding OID is C<1.3.6.1.5.5.7.6.54>
+(C<id-mldsa87-ecdsa-p521-sha512>).
+
 =back
 
 The hash named at the end of each algorithm name (B<SHA-256> for the
-B<ML-DSA-44> variants, B<SHA-512> for the B<ML-DSA-87> variants) is used to
+B<ML-DSA-44> variants, B<SHA-512> for the B<ML-DSA-65> and B<ML-DSA-87>
+variants) is used to
 compute PH(M), the pre-hash of the message that both component signatures
 are ultimately computed over (see L<EVP_SIGNATURE-RFC10073-COMPOSITE(7)>).
 
-Support for the ECDSA composite algorithms, B<ML-DSA-44-ECDSA-P256-SHA256> and
-B<ML-DSA-87-ECDSA-P384-SHA512>, requires B<EC> to be enabled at build time, so
+Support for the ECDSA composite algorithms, B<ML-DSA-65-ECDSA-P384-SHA512>,
+B<ML-DSA-87-ECDSA-P384-SHA512> and B<ML-DSA-87-ECDSA-P521-SHA512>, requires
+B<EC> to be enabled at build time, so
 they are not available with B<no-ec>. See
 L</CONFORMING TO> and L<openssl(1)/Configuration Options> for related
 B<no-ec> and B<no-rfc10073-composite> build options.
@@ -130,13 +140,15 @@ for buffer sizing.
 =item "security-bits" (B<OSSL_PKEY_PARAM_SECURITY_BITS>) <integer>
 
 The security strength of the composite key in bits, computed as the
-minimum of the B<ML-DSA> collision strength (128 bits for B<ML-DSA-44>, 256
-bits for B<ML-DSA-87>) and the security strength of the classical component.
+minimum of the B<ML-DSA> collision strength (128 bits for B<ML-DSA-44>, 192
+bits for B<ML-DSA-65>, 256 bits for B<ML-DSA-87>) and the security strength of
+the classical component.
 For the algorithms currently defined, this evaluates to 112 bits for
-B<ML-DSA-44-RSA2048-PSS-SHA256>, 128 bits for
-B<ML-DSA-44-ECDSA-P256-SHA256>, 192 bits for
-B<ML-DSA-87-ECDSA-P384-SHA512> and 152 bits for
-B<ML-DSA-87-RSA4096-PSS-SHA512>, in each case the security strength of the
+B<ML-DSA-44-RSA2048-PSS-SHA256>, 192 bits for
+B<ML-DSA-65-ECDSA-P384-SHA512>, 192 bits for
+B<ML-DSA-87-ECDSA-P384-SHA512>, 152 bits for
+B<ML-DSA-87-RSA4096-PSS-SHA512> and 256 bits for
+B<ML-DSA-87-ECDSA-P521-SHA512>, in each case the security strength of the
 classical component.
 
 =item "max-size" (B<OSSL_PKEY_PARAM_MAX_SIZE>) <integer>
@@ -169,7 +181,7 @@ L<RFC 10073|https://datatracker.ietf.org/doc/html/rfc10073>:
 =item Public key: I<mldsaPK> || I<tradPK>
 
 I<mldsaPK> is the fixed-size B<ML-DSA> public key (1312 bytes for
-B<ML-DSA-44>, 2592 bytes for B<ML-DSA-87>).
+B<ML-DSA-44>, 1952 bytes for B<ML-DSA-65>, 2592 bytes for B<ML-DSA-87>).
 I<tradPK> is the classical public key, encoded as:
 
 =over 4
@@ -202,8 +214,9 @@ parameters are verified against those required by the composite algorithm
 name: an B<RSA> component must be exactly 2048 bits for
 B<ML-DSA-44-RSA2048-PSS-SHA256> and exactly 4096 bits for
 B<ML-DSA-87-RSA4096-PSS-SHA512>, and an B<EC> component must be on the
-B<P-256> curve for B<ML-DSA-44-ECDSA-P256-SHA256> and on the B<P-384> curve
-for B<ML-DSA-87-ECDSA-P384-SHA512>. Keys whose classical
+B<P-384> curve for B<ML-DSA-65-ECDSA-P384-SHA512> and
+B<ML-DSA-87-ECDSA-P384-SHA512>, and on the B<P-521> curve
+for B<ML-DSA-87-ECDSA-P521-SHA512>. Keys whose classical
 component does not match are rejected.
 
 =head1 CONFORMING TO
@@ -225,7 +238,7 @@ An B<EVP_PKEY> context can be obtained by calling:
 
 A composite key can be generated like this:
 
-    pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-44-ECDSA-P256-SHA256");
+    pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-65-ECDSA-P384-SHA512");
 
 The encoded public key can be extracted from a key by calling:
 

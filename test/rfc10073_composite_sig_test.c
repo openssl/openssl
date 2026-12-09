@@ -102,9 +102,10 @@ err:
 /* Table of ml dsa composite algorithm names */
 static const char *rfc10073_composite_alg_names[] = {
     "ML-DSA-44-RSA2048-PSS-SHA256",
-    "ML-DSA-44-ECDSA-P256-SHA256",
+    "ML-DSA-65-ECDSA-P384-SHA512",
     "ML-DSA-87-ECDSA-P384-SHA512",
     "ML-DSA-87-RSA4096-PSS-SHA512",
+    "ML-DSA-87-ECDSA-P521-SHA512",
 };
 #define NUM_RFC10073_COMPOSITE_ALGS (int)(sizeof(rfc10073_composite_alg_names) / sizeof(rfc10073_composite_alg_names[0]))
 
@@ -1193,7 +1194,7 @@ err:
  * A caller may compute PH(M) itself (e.g. on another machine) and hand it
  * to sign()/verify() in place of the raw message, by setting
  * OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH.  PH(M) uses SHA-256 for the
- * ML-DSA-44 variants and SHA-512 for the ML-DSA-87 variants.  This must produce
+ * ML-DSA-44 variants and SHA-512 for the ML-DSA-65 and ML-DSA-87 variants.  This must produce
  * a signature
  * that verifies both via the same flag and via a normal, independently
  * computed PH(M); it must also be interchangeable with a signature made the

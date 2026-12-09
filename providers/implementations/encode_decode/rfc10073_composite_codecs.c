@@ -43,12 +43,12 @@ static const RFC10073_COMPOSITE_VARIANT rfc10073_composite_variants[] = {
         "COMPSIG-MLDSA44-RSA2048-PSS-SHA256", EVP_PKEY_ML_DSA_44,
         RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 2048, NULL,
         "SHA-256", 32, "SHA-256", 32 },
-    { "ML-DSA-44-ECDSA-P256-SHA256", NID_ML_DSA_44_ECDSA_P256_SHA256,
-        ossl_der_oid_id_mldsa44_ecdsa_p256_sha256,
-        DER_OID_SZ_id_mldsa44_ecdsa_p256_sha256,
-        "COMPSIG-MLDSA44-ECDSA-P256-SHA256", EVP_PKEY_ML_DSA_44,
-        RFC10073_COMPOSITE_CLASSIC_ECDSA, 0, "P-256",
-        "SHA-256", 32, "SHA-256", 0 },
+    { "ML-DSA-65-ECDSA-P384-SHA512", NID_ML_DSA_65_ECDSA_P384_SHA512,
+        ossl_der_oid_id_mldsa65_ecdsa_p384_sha512,
+        DER_OID_SZ_id_mldsa65_ecdsa_p384_sha512,
+        "COMPSIG-MLDSA65-ECDSA-P384-SHA512", EVP_PKEY_ML_DSA_65,
+        RFC10073_COMPOSITE_CLASSIC_ECDSA, 0, "P-384",
+        "SHA-512", 64, "SHA-384", 0 }, /* ecdsa-with-SHA384 */
     { "ML-DSA-87-ECDSA-P384-SHA512", NID_ML_DSA_87_ECDSA_P384_SHA512,
         ossl_der_oid_id_mldsa87_ecdsa_p384_sha512,
         DER_OID_SZ_id_mldsa87_ecdsa_p384_sha512,
@@ -61,6 +61,12 @@ static const RFC10073_COMPOSITE_VARIANT rfc10073_composite_variants[] = {
         "COMPSIG-MLDSA87-RSA4096-PSS-SHA512", EVP_PKEY_ML_DSA_87,
         RFC10073_COMPOSITE_CLASSIC_RSA_PSS, 4096, NULL,
         "SHA-512", 64, "SHA-384", 48 },
+    { "ML-DSA-87-ECDSA-P521-SHA512", NID_ML_DSA_87_ECDSA_P521_SHA512,
+        ossl_der_oid_id_mldsa87_ecdsa_p521_sha512,
+        DER_OID_SZ_id_mldsa87_ecdsa_p521_sha512,
+        "COMPSIG-MLDSA87-ECDSA-P521-SHA512", EVP_PKEY_ML_DSA_87,
+        RFC10073_COMPOSITE_CLASSIC_ECDSA, 0, "P-521",
+        "SHA-512", 64, "SHA-512", 0 }, /* ecdsa-with-SHA512 */
 };
 
 const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_name(const char *name)
