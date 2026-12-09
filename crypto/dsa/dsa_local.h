@@ -70,6 +70,18 @@ struct dsa_method {
     int (*dsa_keygen)(DSA *dsa);
 };
 
+/**
+ * @brief Apply the secret check to a DSA private key.
+ * The width of the private key is that of q. Nothing is checked when the
+ * check is disabled, when priv_key or q is absent, or when q is zero or
+ * wider than DSA parameter generation produces.
+ * @param priv_key the private key, or NULL
+ * @param q the subgroup order, or NULL
+ * @returns 0 with ERR_R_SECRET_NOT_KEY_MATERIAL raised if the check rejects
+ * priv_key, 1 otherwise
+ */
+int ossl_dsa_secret_check_priv(const BIGNUM *priv_key, const BIGNUM *q);
+
 DSA_SIG *ossl_dsa_do_sign_int(const unsigned char *dgst, int dlen, DSA *dsa,
     unsigned int nonce_type, const char *digestname,
     OSSL_LIB_CTX *libctx, const char *propq);

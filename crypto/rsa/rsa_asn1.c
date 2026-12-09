@@ -38,6 +38,8 @@ static int rsa_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         *pval = NULL;
         return 2;
     } else if (operation == ASN1_OP_D2I_POST) {
+        if (!ossl_rsa_secret_check_d(((RSA *)*pval)->d, ((RSA *)*pval)->n))
+            return 0;
         if (((RSA *)*pval)->version != RSA_ASN1_VERSION_MULTI) {
             /* not a multi-prime key, skip */
             return 1;
