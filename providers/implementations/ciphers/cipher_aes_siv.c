@@ -221,24 +221,7 @@ static int aes_siv_set_ctx_params(void *vctx, const OSSL_PARAM params[])
     if (ctx == NULL || !aes_siv_set_ctx_params_decoder(params, &p))
         return 0;
 
-    if (p.tag != NULL) {
-        if (ctx->enc)
-            return 1;
-        if (p.tag->data_type != OSSL_PARAM_OCTET_STRING
-            || !ctx->hw->settag(ctx, p.tag->data, p.tag->data_size)) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
-            return 0;
-        }
-    }
-
-    if (p.speed != NULL) {
-        if (!OSSL_PARAM_get_uint(p.speed, &speed)) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
-            return 0;
-        }
-        ctx->hw->setspeed(ctx, (int)speed);
-    }
-
+    /* lengths first: the tag handling below can return early */
     if (p.keylen != NULL) {
         size_t keylen;
 
@@ -264,6 +247,25 @@ static int aes_siv_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             return 0;
         }
     }
+
+    if (p.tag != NULL) {
+        if (ctx->enc)
+            return 1;
+        if (p.tag->data_type != OSSL_PARAM_OCTET_STRING
+            || !ctx->hw->settag(ctx, p.tag->data, p.tag->data_size)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
+            return 0;
+        }
+    }
+
+    if (p.speed != NULL) {
+        if (!OSSL_PARAM_get_uint(p.speed, &speed)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
+            return 0;
+        }
+        ctx->hw->setspeed(ctx, (int)speed);
+    }
+
     sctx->final_ret = -1;
 
     return 1;
