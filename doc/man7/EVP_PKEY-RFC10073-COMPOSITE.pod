@@ -150,6 +150,18 @@ B<ML-DSA-87-RSA4096-PSS-SHA512> and 256 bits for
 B<ML-DSA-87-ECDSA-P521-SHA512>, in each case the security strength of the
 classical component.
 
+L<RFC 10073|https://datatracker.ietf.org/doc/html/rfc10073> section 10.1
+("Rationale for Choices") explains that the composite pairings favour
+commonly deployed classical algorithms, so that post-quantum protection can be
+added on top of existing hardened and certified implementations, rather than
+matching the security level of the two components exactly. The classical
+component can therefore be weaker than the B<ML-DSA> component. The RFC also
+notes that there is no academic consensus on comparing "bits of security"
+against classical adversaries with "qubits of security" against quantum
+adversaries. The value reported here is the minimum of the two component
+strengths as computed by OpenSSL, and does not claim that the two components
+are equivalent.
+
 =item "max-size" (B<OSSL_PKEY_PARAM_MAX_SIZE>) <integer>
 
 An upper bound on the size, in bytes, of a signature produced by this key,
