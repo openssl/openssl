@@ -435,7 +435,8 @@ jobs:
 
   memory_sanitizer_slh_dsa:
     needs: [validate-dispatch-inputs]
-    # Over 30 minutes, so a merge queue candidate skips it.
+    # *upstream_or_dispatch plus !inputs.merge_queue: over 30 minutes, so a
+    # merge queue candidate skips it.
     if: |
       !inputs.merge_queue &&
       (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
