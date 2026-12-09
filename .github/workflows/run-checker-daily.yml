@@ -490,7 +490,12 @@ jobs:
 
   fuzz_tests_mfail_deep:
     needs: [validate-dispatch-inputs]
-    if: *inputs_valid
+    # *inputs_valid plus !inputs.merge_queue: over 30 minutes, so a merge
+    # queue candidate skips it.
+    if: |
+      !inputs.merge_queue &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
