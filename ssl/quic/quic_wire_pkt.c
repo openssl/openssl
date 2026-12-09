@@ -211,6 +211,7 @@ int ossl_quic_wire_decode_pkt_hdr(PACKET *pkt,
     hdr->partial = partial;
     hdr->unused = 0;
     hdr->reserved = 0;
+    hdr->len_2b = 0;
 
     if ((b0 & 0x80) == 0) {
         /* Short header. */
@@ -466,12 +467,24 @@ int ossl_quic_wire_decode_pkt_hdr(PACKET *pkt,
     return 1;
 }
 
+/* Encoded size of the Length field, honouring a len_2b request. */
+static size_t pkt_hdr_len_enclen(const QUIC_PKT_HDR *hdr)
+{
+    size_t enclen = ossl_quic_vlint_encode_len(hdr->len + hdr->pn_len);
+
+    if (hdr->len_2b && enclen == 1)
+        enclen = 2;
+
+    return enclen;
+}
+
 int ossl_quic_wire_encode_pkt_hdr(WPACKET *pkt,
     size_t short_conn_id_len,
     const QUIC_PKT_HDR *hdr,
     QUIC_PKT_HDR_PTRS *ptrs)
 {
-    unsigned char b0;
+    unsigned char b0, *lenbuf;
+    size_t len_enclen;
     size_t off_start, off_sample, off_pn;
     unsigned char *start = WPACKET_get_curr(pkt);
 
@@ -593,8 +606,15 @@ int ossl_quic_wire_encode_pkt_hdr(WPACKET *pkt,
             return 1;
         }
 
-        if (!WPACKET_quic_write_vlint(pkt, hdr->len + hdr->pn_len)
-            || !WPACKET_get_total_written(pkt, &off_pn)
+        len_enclen = pkt_hdr_len_enclen(hdr);
+        if (len_enclen == 0
+            || !WPACKET_allocate_bytes(pkt, len_enclen, &lenbuf))
+            return 0;
+
+        ossl_quic_vlint_encode_n(lenbuf, hdr->len + hdr->pn_len,
+            (int)len_enclen);
+
+        if (!WPACKET_get_total_written(pkt, &off_pn)
             || !WPACKET_memcpy(pkt, hdr->pn, hdr->pn_len))
             return 0;
     }
@@ -666,7 +686,7 @@ size_t ossl_quic_wire_get_encoded_pkt_hdr_len(size_t short_conn_id_len,
         }
 
         if (!ossl_quic_pkt_type_must_be_last(hdr->type)) {
-            enclen = ossl_quic_vlint_encode_len(hdr->len + hdr->pn_len);
+            enclen = pkt_hdr_len_enclen(hdr);
             if (!enclen)
                 return 0;
 
