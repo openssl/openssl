@@ -2261,8 +2261,10 @@ retry:
             t->err = "TEST_MAC_ERR";
             goto err;
         }
-        if (!mac_check_fips_approved(ctx, t))
+        if (!mac_check_fips_approved(ctx, t)) {
+            t->err = "FIPS_INDICATOR_ERROR";
             goto err;
+        }
     }
     /* FIPS(3.0.0): can't reinitialise MAC contexts #18100 */
     if (reinit-- && fips_provider_version_gt(libctx, 3, 0, 0)) {
@@ -2556,8 +2558,10 @@ static int decapsulate(EVP_TEST *t, EVP_PKEY_CTX *ctx, const char *op,
         t->err = "TEST_DECAPSULATE_ERROR";
         goto err;
     }
-    if (!pkey_check_fips_approved(ctx, t))
+    if (!pkey_check_fips_approved(ctx, t)) {
+        t->err = "FIPS_INDICATOR_ERROR";
         goto err;
+    }
     if (!TEST_mem_eq(out, outlen, expected, expectedlen)) {
         t->err = "TEST_SECRET_MISMATCH";
         goto ok;
@@ -3110,8 +3114,10 @@ static int pkey_test_run(EVP_TEST *t)
             got, got_len))
         goto err;
 
-    if (pkey_check_fips_approved(expected->ctx, t) <= 0)
+    if (pkey_check_fips_approved(expected->ctx, t) <= 0) {
+        t->err = "FIPS_INDICATOR_ERROR";
         goto err;
+    }
 
 err:
     OPENSSL_free(got);
