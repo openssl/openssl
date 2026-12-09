@@ -113,6 +113,13 @@ OpenSSL 4.2
 
    *Shane Lontis*
 
+ * Fixed `CMS_encrypt()` accepting AES-CFB1 and AES-CFB8 while encoding them
+   with the AES-CFB128 identifier. These ciphers are now rejected because CMS
+   cannot identify them unambiguously.
+   <!-- https://github.com/openssl/openssl/issues/33537 -->
+
+   *Alaric Dailey*
+
  * Added the BoringSSL `X509_set1_signature_algo()` and
    `X509_set1_signature_value()` functions to set the signature algorithm
    and signature value of a certificate.
