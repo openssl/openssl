@@ -286,7 +286,6 @@ static int chacha20_poly1305_cipher(void *vctx, unsigned char *out,
     const unsigned char *in, size_t inl)
 {
     PROV_CIPHER_CTX *ctx = (PROV_CIPHER_CTX *)vctx;
-    const PROV_CHACHA20_POLY1305_CTX *cctx = vctx;
     PROV_CIPHER_HW_CHACHA20_POLY1305 *hw = (PROV_CIPHER_HW_CHACHA20_POLY1305 *)ctx->hw;
 
     if (!ossl_prov_is_running())
@@ -301,11 +300,6 @@ static int chacha20_poly1305_cipher(void *vctx, unsigned char *out,
         ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
         return 0;
     }
-
-    /* An empty payload must leave any partial AAD block for the next update. */
-    if (out != NULL && in != NULL && inl == 0
-        && cctx->tls_payload_length == NO_TLS_PAYLOAD_LENGTH)
-        return ossl_cipher_generic_stream_update(ctx, out, outl, outsize, in, inl);
 
     if (!hw->aead_cipher(ctx, out, outl, in, inl))
         return 0;
