@@ -888,19 +888,14 @@ static WRITE_TRAN ossl_statem_server13_write_transition(SSL_CONNECTION *s)
          * interpret or enforce those parameters.
          *
          * Also skip issuance when SSL_VERIFY_PEER is set and the session has
-         * no sid_ctx: resuming such a ticket fails the handshake in
-         * ssl_get_prev_session().  The ticket carries the session's sid_ctx,
-         * set when the session was created.  The connection's sid_ctx can
-         * differ, as a servername callback that switches the SSL_CTX may
-         * change it later.
+         * no sid_ctx, see ssl_session_lacks_sid_ctx().
          */
         if (s->num_tickets <= s->sent_tickets
             || ((s->options & SSL_OP_NO_TICKET) != 0
                 && (s->session_ctx->session_cache_mode & SSL_SESS_CACHE_SERVER)
                     == 0)
             || s->ext.psk_kex_mode == TLSEXT_KEX_MODE_FLAG_NONE
-            || ((s->verify_mode & SSL_VERIFY_PEER) != 0
-                && s->session->sid_ctx_length == 0))
+            || ssl_session_lacks_sid_ctx(s))
             next_state = TLS_ST_OK;
         else
             next_state = TLS_ST_SW_SESSION_TICKET;
