@@ -254,11 +254,52 @@ err:
 #endif
 }
 
+/*
+ * BIO_f_linebuffer() must keep the bytes it reports as written when the next
+ * BIO asks to retry, and deliver them on a later flush.
+ */
+static int test_linebuffer_write_retry(void)
+{
+    static const char data[] = "a\nc\n";
+    BIO *lb = NULL, *wbio = NULL, *rbio = NULL;
+    char out[sizeof(data)];
+    size_t i, acked = 0, got = 0;
+    int ok = 0, tries;
+
+    /* A one-byte transport that is only drained once everything is written */
+    if (!TEST_true(BIO_new_bio_pair(&wbio, 1, &rbio, 1))
+        || !TEST_ptr(lb = BIO_new(BIO_f_linebuffer())))
+        goto err;
+    BIO_push(lb, wbio);
+
+    for (i = 0; i < sizeof(data) - 1; i++)
+        if (BIO_write(lb, data + i, 1) == 1)
+            acked++;
+
+    for (tries = 0; tries < 10; tries++) {
+        int flushed = BIO_flush(lb) == 1;
+
+        while (got < sizeof(out) && BIO_read(rbio, out + got, 1) == 1)
+            got++;
+        if (flushed)
+            break;
+    }
+
+    ok = TEST_size_t_eq(acked, sizeof(data) - 1)
+        && TEST_mem_eq(out, got, data, acked);
+err:
+    BIO_free(lb);
+    BIO_free(wbio);
+    BIO_free(rbio);
+    return ok;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(old_style_read_without_eof_ctrl);
     ADD_TEST(old_style_read_with_eof_ctrl);
     ADD_TEST(new_style_read_ex);
     ADD_TEST(test_short_file_write);
+    ADD_TEST(test_linebuffer_write_retry);
     return 1;
 }
