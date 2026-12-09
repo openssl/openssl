@@ -21,12 +21,9 @@ BEGIN {
 use lib srctop_dir('Configurations');
 use lib bldtop_dir('.');
 
-my $no_ec = disabled('ec');
-
 plan skip_all => 'ML DSA Composite signatures are not supported in this build'
     if disabled('rfc10073-composite');
 
-# Remove EC-dependent ml dsa composites when EC is disabled
 my @rfc10073_composite_pems = (
     [ "ML-DSA-44-RSA2048-PSS-SHA256", "testrfc10073composite44-rsa2048pss",
       "draft-mldsa44-rsa2048pss" ],
@@ -39,7 +36,6 @@ my @rfc10073_composite_pems = (
     [ "ML-DSA-87-ECDSA-P521-SHA512",  "testrfc10073composite87-ecdsa-p521",
       "draft-mldsa87-ecdsa-p521" ],
 );
-@rfc10073_composite_pems = grep { $_->[0] !~ /ECDSA/ } @rfc10073_composite_pems if $no_ec;
 
 # 1 require_ok
 # + N x (2 tconversion subtests + 2 text checks x 2 tests + 2 draft checks x 2 tests

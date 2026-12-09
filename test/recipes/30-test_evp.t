@@ -195,15 +195,12 @@ push @defltfiles, qw(evppkey_ecx_kem.txt) unless $no_ecx;
 push @defltfiles, qw(evppkey_dsa_rfc6979.txt) unless ($no_dsa || $no_determinstic_nonce);
 push @defltfiles, qw(evppkey_sm2.txt) unless $no_sm2;
 # ML DSA Composite algorithms are not in the FIPS provider — default provider only.
-# The data is split by classical algorithm; the ECDSA files are skipped in no-ec builds.
 push @defltfiles, qw(
                       evppkey_rfc10073_composite_keygen_rsa.txt
                       evppkey_rfc10073_composite_sigver_rsa.txt
-                     ) unless $no_rfc10073_composite;
-push @defltfiles, qw(
                       evppkey_rfc10073_composite_keygen_ec.txt
                       evppkey_rfc10073_composite_sigver_ec.txt
-                     ) unless $no_rfc10073_composite || $no_ec;
+                     ) unless $no_rfc10073_composite;
 push @defltfiles, qw(evpciph_aes_gcm_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_aes_siv.txt) unless $no_siv;
 push @defltfiles, qw(evpciph_ascon_aead128.txt) unless $no_ascon128;
