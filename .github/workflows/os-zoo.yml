@@ -565,6 +565,8 @@ jobs:
 
   openbsd-x86_64:
     runs-on: ubuntu-latest
+    # make test sometimes stalls here (#33722); a good run takes under 20 minutes.
+    timeout-minutes: 30
     needs: [validate-dispatch-inputs]
     if: *upstream_or_dispatch
     steps:
