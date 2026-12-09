@@ -3127,6 +3127,7 @@ end:
  * Test 0: 2^14 bytes
  * Test 1: 512 bytes, with a Max Fragment Length of 512
  * Test 2: 513 bytes, with a Max Fragment Length of 512
+ * Test 3: 100 bytes padded to 600, with a Max Fragment Length of 512
  */
 static int test_dtls13_max_record(int idx)
 {
@@ -3148,11 +3149,14 @@ static int test_dtls13_max_record(int idx)
         return 0;
 
     if (idx > 0) {
-        msglen = 511 + idx;
+        msglen = idx == 3 ? 100 : 511 + idx;
         if (!TEST_true(SSL_CTX_set_tlsext_max_fragment_length(cctx,
                 TLSEXT_max_fragment_length_512)))
             goto end;
     }
+
+    if (idx == 3 && !TEST_true(SSL_CTX_set_block_padding(cctx, 600)))
+        goto end;
 
     if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
         || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
@@ -3164,13 +3168,22 @@ static int test_dtls13_max_record(int idx)
             goto end;
         clientsc->session->ext.max_fragment_len_mode
             = TLSEXT_max_fragment_length_DISABLED;
+    } else if (idx == 3) {
+        /*
+         * The sender does not pad beyond its own Max Fragment Length, so lift
+         * it in the client's write record layer.
+         */
+        if (!TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(cssl)))
+            goto end;
+        clientsc->rlayer.wrlmethod->set_max_frag_len(clientsc->rlayer.wrl,
+            SSL3_RT_MAX_PLAIN_LENGTH);
     }
 
     if (!TEST_true(SSL_write_ex(cssl, msg, msglen, &len))
         || !TEST_size_t_eq(len, msglen))
         goto end;
 
-    if (idx == 2) {
+    if (idx >= 2) {
         if (!TEST_false(SSL_read_ex(sssl, buf, sizeof(buf), &len))
             || !TEST_int_eq(SSL_get_error(sssl, 0), SSL_ERROR_SSL)
             || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
@@ -3311,7 +3324,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_ccm8_not_offered);
     ADD_TEST(test_dtls13_ack_read_timeout);
     ADD_ALL_TESTS(test_dtls13_early_data_retransmit, 2);
-    ADD_ALL_TESTS(test_dtls13_max_record, 3);
+    ADD_ALL_TESTS(test_dtls13_max_record, 4);
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_client_retransmit);

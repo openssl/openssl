@@ -281,6 +281,15 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
      * Length setting. A DTLS 1.3 record still has its content type here, which
      * post_process_record() removes later: "the full encoded TLSInnerPlaintext
      * MUST NOT exceed 2^14 + 1 octets" (RFC 8446 section 5.4).
+     *
+     * For a negotiated Max Fragment Length the same section says the limit
+     * "applies to the full plaintext, including the content type and padding",
+     * so allowing one more byte is not what it says. It is done anyway because
+     * OpenSSL sends as much data as the limit (RFC 6066) in a record, in TLS 1.3
+     * as in DTLS 1.3, and its TLS 1.3 receiver accepts that.
+     *
+     * The check stays before the padding is removed so that padding cannot take
+     * a record over the limit.
      */
     if (rl->version == DTLS1_3_VERSION
         && DTLS13_UNI_HDR_FIX_BITS_IS_SET(rr->type))
