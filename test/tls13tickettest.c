@@ -1866,6 +1866,7 @@ static int test_tls13_suppressed_early_data_read_interleave(int idx)
 {
     const unsigned char m[] = "message";
     const unsigned char reply[] = "reply";
+    const unsigned char ordinary[] = "ordinary";
     unsigned char buf[256];
     SSL_CTX *c = NULL, *s = NULL;
     struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
@@ -1950,12 +1951,15 @@ static int test_tls13_suppressed_early_data_read_interleave(int idx)
     /*
      * An ordinary write ends the sequence, after which SSL_write_early_data()
      * fails.  None of the early data was sent, only the ordinary write reaches
-     * the server.
+     * the server, and nothing follows it.
      */
-    if (!TEST_true(SSL_write_ex(resumed.c.ssl, m, sizeof(m), &w))
+    if (!TEST_true(SSL_write_ex(resumed.c.ssl, ordinary, sizeof(ordinary), &w))
         || !TEST_false(SSL_write_early_data(resumed.c.ssl, m, sizeof(m), &w))
         || !TEST_true(SSL_read_ex(resumed.s.ssl, buf, sizeof(buf), &r))
-        || !TEST_mem_eq(buf, r, m, sizeof(m))
+        || !TEST_mem_eq(buf, r, ordinary, sizeof(ordinary))
+        || !TEST_false(SSL_has_pending(resumed.s.ssl))
+        || !TEST_false(SSL_read_ex(resumed.s.ssl, buf, sizeof(buf), &r))
+        || !TEST_int_eq(SSL_get_error(resumed.s.ssl, 0), SSL_ERROR_WANT_READ)
         || !TEST_int_eq(SSL_get_early_data_status(resumed.c.ssl),
             SSL_EARLY_DATA_REJECTED)
         || !TEST_true(SSL_session_reused(resumed.c.ssl)))
