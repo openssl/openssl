@@ -1167,7 +1167,7 @@ static int test_client_credential_selected(int idx)
     SSL *serverssl = NULL, *clientssl = NULL;
     SSL_CREDENTIAL *cred = NULL;
     SSL_CONNECTION *csc;
-    X509 *x = NULL, *cx = NULL, *peer;
+    X509 *x = NULL, *cx = NULL, *peer, *own;
     EVP_PKEY *key = NULL, *ckey = NULL;
     int ret = 0;
 
@@ -1221,6 +1221,24 @@ static int test_client_credential_selected(int idx)
         || !TEST_int_eq(SSL_peer_matched_trust_anchor(serverssl), 1)) {
         goto err;
     }
+
+    /*
+     * Each side reports the certificate and key it used: the client its
+     * credential's, if it chose one, and the server its default's.
+     */
+    if (idx == 1) {
+        if (!TEST_ptr_null(SSL_get_certificate(clientssl))
+            || !TEST_ptr_null(SSL_get_privatekey(clientssl)))
+            goto err;
+    } else if (!TEST_ptr(own = SSL_get_certificate(clientssl))
+        || !TEST_int_eq(X509_cmp(own, cx), 0)
+        || !TEST_ptr_eq(SSL_get_certificate(clientssl), own)
+        || !TEST_ptr_eq(SSL_get_privatekey(clientssl), ckey)) {
+        goto err;
+    }
+    if (!TEST_ptr_eq(SSL_get_certificate(serverssl), x)
+        || !TEST_ptr_eq(SSL_get_privatekey(serverssl), key))
+        goto err;
 
     ret = 1;
 err:
