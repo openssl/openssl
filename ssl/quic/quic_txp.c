@@ -457,8 +457,6 @@ static int txp_pkt_init(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp,
     uint32_t enc_level, uint32_t archetype,
     size_t running_total);
 static void txp_pkt_cleanup(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp);
-static int txp_pkt_postgen_update_pkt_overhead(struct txp_pkt *pkt,
-    OSSL_QUIC_TX_PACKETISER *txp);
 static int txp_pkt_append_padding(struct txp_pkt *pkt,
     OSSL_QUIC_TX_PACKETISER *txp, size_t num_bytes);
 static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp, struct txp_pkt *pkt,
@@ -972,7 +970,6 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
                     && !pkt[enc_level].h.done_implicit)
                     pad_el = enc_level;
 
-                txp_pkt_postgen_update_pkt_overhead(&pkt[enc_level], txp);
                 total_dgram_size += pkt[enc_level].geom.pkt_overhead
                     + pkt[enc_level].h.bytes_appended;
             }
@@ -1021,8 +1018,7 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
         /*
          * The RFC 9000 s. 8.1 limit applies to bytes sent on the wire, so the
          * packet overhead (header, PN, AEAD tag) is charged along with the
-         * payload. Without a padding pass pkt_overhead is still the
-         * pre-generation estimate, which can only overstate the charge.
+         * payload.
          */
         if (!ossl_quic_tx_packetiser_check_unvalidated_credit(txp,
                 pkt[enc_level].h.bytes_appended
@@ -1358,6 +1354,7 @@ static int txp_determine_geometry(OSSL_QUIC_TX_PACKETISER *txp,
     phdr->partial = 0;
     phdr->fixed = 1;
     phdr->reserved = 0;
+    phdr->len_2b = 1;
     phdr->version = txp->args.protocol_version;
     phdr->dst_conn_id = txp->args.cur_dcid;
     phdr->src_conn_id = txp->args.cur_scid;
@@ -1370,17 +1367,11 @@ static int txp_determine_geometry(OSSL_QUIC_TX_PACKETISER *txp,
      * length of the payload depends on the room in the datagram after fitting
      * the header, which depends on the size of the header.
      *
-     * In general, it does not matter if a packet is slightly shorter (because
-     * e.g. we predicted use of a 2-byte length field, but ended up only needing
-     * a 1-byte length field). However this does matter for Initial packets
-     * which must be at least 1200 bytes, which is also the assumed default MTU;
-     * therefore in many cases Initial packets will be padded to 1200 bytes,
-     * which means if we overestimated the header size, we will be short by a
-     * few bytes and the server will ignore the packet for being too short. In
-     * this case, however, such packets always *will* be padded to meet 1200
-     * bytes, which requires a 2-byte length field, so we don't actually need to
-     * worry about this. Thus we estimate the header length assuming a 2-byte
-     * length field here, which should in practice work well in all cases.
+     * Thus we estimate the header length assuming a 2-byte length field here
+     * and always encode the field in at least 2 bytes (len_2b), even for a
+     * packet short enough for a 1-byte length field. This keeps the estimate
+     * exact for packets of less than 16384 bytes, which the padding of a
+     * datagram to an exact size relies on.
      */
     phdr->len = OSSL_QUIC_VLINT_2B_MAX - phdr->pn_len;
 
@@ -1778,48 +1769,6 @@ static void txp_pkt_cleanup(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp)
         ossl_quic_txpim_pkt_release(txp->args.txpim, pkt->tpkt);
         pkt->tpkt = NULL;
     }
-}
-
-static int txp_pkt_postgen_update_pkt_overhead(struct txp_pkt *pkt,
-    OSSL_QUIC_TX_PACKETISER *txp)
-{
-    /*
-     * After we have staged and generated our packets, but before we commit
-     * them, it is possible for the estimated packet overhead (packet header +
-     * AEAD tag size) to shrink slightly because we generated a short packet
-     * whose which can be represented in fewer bytes as a variable-length
-     * integer than we were (pessimistically) budgeting for. We need to account
-     * for this to ensure that we get our padding calculation exactly right.
-     *
-     * Update pkt_overhead to be accurate now that we know how much data is
-     * going in a packet.
-     */
-    size_t hdr_len, ciphertext_len;
-
-    if (pkt->h.enc_level == QUIC_ENC_LEVEL_INITIAL)
-        /*
-         * Don't update overheads for the INITIAL EL - we have not finished
-         * appending padding to it and would potentially miscalculate the
-         * correct padding if we now update the pkt_overhead field to switch to
-         * e.g. a 1-byte length field in the packet header. Since we are padding
-         * to QUIC_MIN_INITIAL_DGRAM_LEN which requires a 2-byte length field,
-         * this is guaranteed to be moot anyway. See comment in
-         * txp_determine_geometry for more information.
-         */
-        return 1;
-
-    if (!ossl_qtx_calculate_ciphertext_payload_len(txp->args.qtx, pkt->h.enc_level,
-            pkt->h.bytes_appended,
-            &ciphertext_len))
-        return 0;
-
-    pkt->phdr.len = ciphertext_len;
-
-    hdr_len = ossl_quic_wire_get_encoded_pkt_hdr_len(pkt->phdr.dst_conn_id.id_len,
-        &pkt->phdr);
-
-    pkt->geom.pkt_overhead = hdr_len + ciphertext_len - pkt->h.bytes_appended;
-    return 1;
 }
 
 static void on_confirm_notify(uint64_t frame_type, uint64_t stream_id,
