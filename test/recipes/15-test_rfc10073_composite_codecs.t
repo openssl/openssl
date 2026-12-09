@@ -30,12 +30,14 @@ plan skip_all => 'ML DSA Composite signatures are not supported in this build'
 my @rfc10073_composite_pems = (
     [ "ML-DSA-44-RSA2048-PSS-SHA256", "testrfc10073composite44-rsa2048pss",
       "draft-mldsa44-rsa2048pss" ],
-    [ "ML-DSA-44-ECDSA-P256-SHA256",  "testrfc10073composite44-ecdsa-p256",
-      "draft-mldsa44-ecdsa-p256" ],
+    [ "ML-DSA-65-ECDSA-P384-SHA512",  "testrfc10073composite65-ecdsa-p384",
+      "draft-mldsa65-ecdsa-p384" ],
     [ "ML-DSA-87-ECDSA-P384-SHA512",  "testrfc10073composite87-ecdsa-p384",
       "draft-mldsa87-ecdsa-p384" ],
     [ "ML-DSA-87-RSA4096-PSS-SHA512", "testrfc10073composite87-rsa4096pss",
       "draft-mldsa87-rsa4096pss" ],
+    [ "ML-DSA-87-ECDSA-P521-SHA512",  "testrfc10073composite87-ecdsa-p521",
+      "draft-mldsa87-ecdsa-p521" ],
 );
 @rfc10073_composite_pems = grep { $_->[0] !~ /ECDSA/ } @rfc10073_composite_pems if $no_ec;
 
@@ -127,7 +129,10 @@ sub nonminimal_seq {
 foreach my $entry (@rfc10073_composite_pems) {
     my ($alg, $base, $draft) = @$entry;
     my $is_ec = $alg =~ /ECDSA/;
-    my $mldsa_pk_len = $alg =~ /ML-DSA-44/ ? 1312 : 2592;
+    my %mldsa_pk_lens = ("ML-DSA-44" => 1312, "ML-DSA-65" => 1952,
+                         "ML-DSA-87" => 2592);
+    my ($mldsa_level) = $alg =~ /^(ML-DSA-\d+)/;
+    my $mldsa_pk_len = $mldsa_pk_lens{$mldsa_level};
     my $mldsa_seed_len = 32;
 
     subtest "$alg conversions -- pkcs8" => sub {
