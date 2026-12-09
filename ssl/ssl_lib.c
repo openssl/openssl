@@ -4923,12 +4923,17 @@ SSL_CTX *SSL_CTX_new_ex(OSSL_LIB_CTX *libctx, const char *propq,
                 keylog_bio = get_sslkeylog_bio(keylogfile);
                 if (keylog_bio == NULL) {
                     OSSL_TRACE(TLS, "Unable to create keylog bio\n");
+                    CRYPTO_THREAD_unlock(keylog_lock);
                     goto out;
                 }
                 BIO_set_callback_ex(keylog_bio, check_keylog_bio_free);
             } else {
                 /* up our refcount for the already-created case */
-                BIO_up_ref(keylog_bio);
+                if (!BIO_up_ref(keylog_bio)) {
+                    OSSL_TRACE(TLS, "Unable to up the keylog bio refcount\n");
+                    CRYPTO_THREAD_unlock(keylog_lock);
+                    goto out;
+                }
             }
             /* If we have a bio now, assign the callback handler */
             if (keylog_bio != NULL)

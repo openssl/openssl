@@ -20636,6 +20636,57 @@ end:
 
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
 
+#if !defined(OPENSSL_NO_SSLKEYLOG) && !defined(OPENSSL_SYS_WINDOWS) \
+    && !defined(OPENSSL_NO_TLS1_3)
+/*
+ * A failure to open the SSLKEYLOGFILE must not leave the global keylog lock
+ * held: a later context that has a usable key log file must still log.
+ */
+static int test_sslkeylog_open_failure(void)
+{
+    static const char logname[] = "sslkeylog-open-failure.txt";
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    BIO *in = NULL;
+    char buf[8];
+    int testresult = 0;
+
+    if (!TEST_int_eq(setenv("SSLKEYLOGFILE", "/nonexistent-dir/sslkeylog", 1), 0)
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(libctx, NULL, TLS_client_method())))
+        goto end;
+    SSL_CTX_free(cctx);
+    cctx = NULL;
+
+    remove(logname);
+    if (!TEST_int_eq(setenv("SSLKEYLOGFILE", logname, 1), 0)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION,
+            TLS1_3_VERSION, &sctx, &cctx, cert,
+            privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* Secrets must have been logged to the second, valid, file. */
+    if (!TEST_ptr(in = BIO_new_file(logname, "r"))
+        || !TEST_int_gt(BIO_read(in, buf, sizeof(buf)), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    unsetenv("SSLKEYLOGFILE");
+    BIO_free(in);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    remove(logname);
+    return testresult;
+}
+#endif
+
 int setup_tests(void)
 {
     char *modulename;
@@ -20951,6 +21002,10 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_info_callback, 6);
 #endif
     ADD_ALL_TESTS(test_ssl_pending, 2);
+#if !defined(OPENSSL_NO_SSLKEYLOG) && !defined(OPENSSL_SYS_WINDOWS) \
+    && !defined(OPENSSL_NO_TLS1_3)
+    ADD_TEST(test_sslkeylog_open_failure);
+#endif
     ADD_ALL_TESTS(test_ssl_get_shared_ciphers, OSSL_NELEM(shared_ciphers_data));
     ADD_ALL_TESTS(test_ticket_callbacks, 24);
     ADD_ALL_TESTS(test_tls_clienthello_cb_server_random, 2);
