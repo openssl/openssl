@@ -70,10 +70,9 @@ variants) is used to
 compute PH(M), the pre-hash of the message that both component signatures
 are ultimately computed over (see L<EVP_SIGNATURE-RFC10073-COMPOSITE(7)>).
 
-Support for the ECDSA composite algorithms, B<ML-DSA-65-ECDSA-P384-SHA512>,
-B<ML-DSA-87-ECDSA-P384-SHA512> and B<ML-DSA-87-ECDSA-P521-SHA512>, requires
-B<EC> to be enabled at build time, so
-they are not available with B<no-ec>. See
+The composite algorithms need both B<ML-DSA> and B<EC> (for the ECDSA
+variants and the shared key handling), so they are all disabled together
+when either B<no-ml-dsa> or B<no-ec> is given. See
 L</CONFORMING TO> and L<openssl(1)/Configuration Options> for related
 B<no-ec> and B<no-rfc10073-composite> build options.
 
