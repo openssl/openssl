@@ -810,14 +810,27 @@ done:
 }
 
 /*
- * After a decoding error the base64 BIO no longer reads from the next BIO, so
- * it must not keep reporting that BIO's stale retry state.
+ * Ways the input can end after a read that asked to retry. Once the base64 BIO
+ * has seen the end it no longer reads from the next BIO, so it must not report
+ * that BIO's retry state, nor the result of the earlier retried read.
  */
-static int test_bio_base64_no_retry_after_error(void)
+static const struct {
+    const char *tail; /* written after the retry */
+    const char *out; /* decoded from the tail */
+    int end; /* result of every later read */
+} b64_end_cases[] = {
+    { "-----END FOO-----\n", "", 0 }, /* soft EOF */
+    { "QQ==\n", "A", 0 }, /* padding */
+    { "!\n", "", -1 }, /* decoding error */
+};
+
+static int test_bio_base64_end_after_retry(int idx)
 {
     BIO *b64 = NULL, *mem = NULL;
+    const char *out = b64_end_cases[idx].out;
+    int outlen = (int)strlen(out);
     char buf[16];
-    int ok = 0;
+    int i, ok = 0;
 
     if (!TEST_ptr(b64 = BIO_new(BIO_f_base64()))
         || !TEST_ptr(mem = BIO_new(BIO_s_mem())))
@@ -829,17 +842,21 @@ static int test_bio_base64_no_retry_after_error(void)
         || !TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), 3)
         || !TEST_mem_eq(buf, 3, "ABC", 3)
         || !TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0)
-        || !TEST_true(BIO_should_retry(b64)))
+        || !TEST_true(BIO_should_retry(b64))
+        || !TEST_int_gt(BIO_puts(mem, b64_end_cases[idx].tail), 0))
         goto done;
 
-    /* Invalid input, then EOF */
-    if (!TEST_int_gt(BIO_puts(mem, "!\n"), 0)
-        || !TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0))
+    if (outlen > 0
+        && (!TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), outlen)
+            || !TEST_mem_eq(buf, outlen, out, outlen)))
         goto done;
-    BIO_set_mem_eof_return(mem, 0);
-    ok = TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0)
-        && TEST_false(BIO_should_retry(b64));
 
+    for (i = 0; i < 2; i++)
+        if (!TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), b64_end_cases[idx].end)
+            || !TEST_false(BIO_should_retry(b64)))
+            goto done;
+
+    ok = 1;
 done:
     BIO_free(b64);
     BIO_free(mem);
@@ -905,7 +922,7 @@ int setup_tests(void)
         B64_WRITE_INJECT_COUNT * 2 * B64_WRITE_SCENARIO_COUNT
             * B64_WRITE_TEST_INPUT_COUNT);
     ADD_TEST(test_bio_base64_no_nl);
-    ADD_TEST(test_bio_base64_no_retry_after_error);
+    ADD_ALL_TESTS(test_bio_base64_end_after_retry, OSSL_NELEM(b64_end_cases));
     return 1;
 }
 
