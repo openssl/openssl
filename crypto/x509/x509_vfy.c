@@ -10,6 +10,7 @@
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include "internal/deprecated.h"
 
+#include <assert.h>
 #include <stdio.h>
 #include <time.h>
 #include <errno.h>
@@ -593,9 +594,18 @@ static int check_purpose(X509_STORE_CTX *ctx, X509 *x, int purpose, int depth,
             return 1;
         case 0:
             break;
-        default:
+        case -1: /* invalid certificate or unknown purpose */
+            break;
+        case 2: /* S/MIME leaf with only the Netscape SSL client type */
+        case 3: /* v1 self-signed root without basicConstraints */
+        case 4: /* keyCertSign CA without basicConstraints */
+        case 5: /* Netscape CA type without basicConstraints */
             if ((ctx->param->flags & X509_V_FLAG_X509_STRICT) == 0)
                 return 1;
+            break;
+        default: /* not a defined return value */
+            assert(0);
+            break;
         }
         break;
     }
