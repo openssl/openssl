@@ -3646,6 +3646,8 @@ int mem_bio_to_file(BIO *in, const char *filename, int format, int private)
     rv = BIO_write(out, mem_buffer->data, (int)mem_buffer->length);
     if (rv < 0 || (size_t)rv != mem_buffer->length)
         BIO_printf(bio_err, "Error writing to output file: '%s'\n", filename);
+    else if (BIO_flush(out) <= 0)
+        BIO_printf(bio_err, "Error flushing output file: '%s'\n", filename);
     else
         ret = 1;
 end:
