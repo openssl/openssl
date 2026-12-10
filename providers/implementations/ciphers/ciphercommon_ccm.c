@@ -226,6 +226,17 @@ static int ccm_init(void *vctx, const unsigned char *key, size_t keylen,
     if (!ossl_prov_is_running())
         return 0;
 
+    /*
+     * The tag is the expected one when decrypting and the computed one when
+     * encrypting, so it never carries over a change of direction. A new key
+     * or IV starts a new message: its length must be set again and, when
+     * encrypting, its tag computed again. A decryption keeps its expected tag.
+     */
+    if (ctx->enc != enc || (enc && (key != NULL || iv != NULL)))
+        ctx->tag_set = 0;
+    if (key != NULL || iv != NULL)
+        ctx->len_set = 0;
+
     ctx->enc = enc;
 
     if (iv != NULL) {

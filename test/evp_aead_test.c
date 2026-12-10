@@ -2250,6 +2250,123 @@ err:
     return testresult;
 }
 
+/*
+ * Encrypt a message without a payload update on |ctx|, which has its cipher:
+ * empty, or AAD-only if |aad| is not NULL. Store its tag in |tag|.
+ */
+static int aead_tag_no_payload(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const unsigned char *key, const unsigned char *iv,
+    const unsigned char *aad, int aadlen, unsigned char *tag)
+{
+    OSSL_PARAM params[2];
+    unsigned char out[EVP_MAX_BLOCK_LENGTH];
+    int len = 0;
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    params[1] = OSSL_PARAM_construct_end();
+
+    return TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key, iv, NULL))
+        && (aad == NULL
+            || ((info->mode != EVP_CIPH_CCM_MODE
+                    || TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, NULL, 0)))
+                && TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, aad, aadlen))))
+        && TEST_true(EVP_EncryptFinal_ex(ctx, out, &len))
+        && TEST_true(EVP_CIPHER_CTX_get_params(ctx, params));
+}
+
+/*
+ * A reused context must compute the tag of a message encrypted without a
+ * payload update, empty or AAD-only, as a fresh context does, whatever the
+ * context did before:
+ * 0: encrypted another message;
+ * 1: was set up for decryption with a tag;
+ * 2: failed a decryption;
+ * 3: was set up for decryption with the message's IV, and is switched to
+ *    encryption without a new key or IV.
+ */
+static int test_evp_aead_reinit_tag_no_payload(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx = NULL;
+    OSSL_PARAM params[2];
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv1[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char iv2[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char fresh[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char reused[EVPTEST_TAG_LEN_MAX] = { 0 };
+    static const unsigned char msg[] = "first message";
+    static const unsigned char aad[] = "header of the next message";
+    unsigned char out[sizeof(msg) + EVP_MAX_BLOCK_LENGTH];
+    const unsigned char *aad2;
+    int i, prev, len = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++) {
+        iv1[i] = (unsigned char)(0xB0 + i);
+        iv2[i] = (unsigned char)(0xC0 + i);
+    }
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    params[1] = OSSL_PARAM_construct_end();
+
+    for (i = 0; i < 8; i++) {
+        prev = i / 2;
+        aad2 = i % 2 == 0 ? NULL : aad;
+
+        /* the message on a fresh context */
+        EVP_CIPHER_CTX_free(ctx);
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, NULL, NULL, NULL))
+            || !aead_tag_no_payload(ctx, info, key, iv2, aad2, sizeof(aad),
+                fresh))
+            goto err;
+
+        /* the same message on a context used before */
+        EVP_CIPHER_CTX_free(ctx);
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+            goto err;
+        if (prev == 0) {
+            if (!TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv1, NULL))
+                || (info->mode == EVP_CIPH_CCM_MODE
+                    && !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, NULL,
+                        sizeof(msg))))
+                || !TEST_true(EVP_EncryptUpdate(ctx, out, &len, msg, sizeof(msg)))
+                || !TEST_true(EVP_EncryptFinal_ex(ctx, out + len, &len)))
+                goto err;
+        } else {
+            if (!TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, key,
+                    prev == 3 ? iv2 : iv1, params)))
+                goto err;
+            if (prev == 2
+                && ((info->mode == EVP_CIPH_CCM_MODE
+                        && !TEST_true(EVP_DecryptUpdate(ctx, NULL, &len, NULL,
+                            sizeof(msg))))
+                    || !TEST_false(EVP_DecryptUpdate(ctx, out, &len, msg,
+                                       sizeof(msg))
+                            > 0
+                        && EVP_DecryptFinal_ex(ctx, out + len, &len) > 0)))
+                goto err;
+            ERR_clear_error();
+        }
+        if (!aead_tag_no_payload(ctx, info, NULL, prev == 3 ? NULL : iv2,
+                aad2, sizeof(aad), reused)
+            || !TEST_mem_eq(reused, info->taglen, fresh, info->taglen)) {
+            TEST_info("%s: %s message after previous operation %d", info->name,
+                aad2 == NULL ? "empty" : "AAD-only", prev);
+            goto err;
+        }
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2272,6 +2389,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_get_tag_pairwise, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_reinit, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_reinit_tag_no_payload, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_final_no_tag, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_enc_retval, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_dec_retval, OSSL_NELEM(aead_list));
