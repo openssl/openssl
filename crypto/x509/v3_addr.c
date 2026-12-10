@@ -717,6 +717,25 @@ static int IPAddressFamily_cmp(const IPAddressFamily *const *a_,
     return a->length - b->length;
 }
 
+/*
+ * Returns the entry of |blocks| with the same address family as |f|,
+ * or NULL if there is none.
+ */
+static IPAddressFamily *addr_find_family(const IPAddrBlocks *blocks,
+    const IPAddressFamily *f)
+{
+    int i;
+
+    for (i = 0; i < sk_IPAddressFamily_num(blocks); i++) {
+        IPAddressFamily *cur = sk_IPAddressFamily_value(blocks, i);
+        const IPAddressFamily *cmp_cur = cur;
+
+        if (IPAddressFamily_cmp(&cmp_cur, &f) == 0)
+            return cur;
+    }
+    return NULL;
+}
+
 static int IPAddressFamily_check_len(const IPAddressFamily *f)
 {
     if (f->addressFamily->length < 2 || f->addressFamily->length > 3)
@@ -1254,13 +1273,9 @@ int X509v3_addr_subset(IPAddrBlocks *a, IPAddrBlocks *b)
         return 1;
     if (b == NULL || X509v3_addr_inherits(a) || X509v3_addr_inherits(b))
         return 0;
-    (void)sk_IPAddressFamily_set_cmp_func(b, IPAddressFamily_cmp);
-    sk_IPAddressFamily_sort(b);
-    /* Could sort a here too and get O(|a|) running time instead of O(|a| ln |b|) */
     for (i = 0; i < sk_IPAddressFamily_num(a); i++) {
         IPAddressFamily *fa = sk_IPAddressFamily_value(a, i);
-        int j = sk_IPAddressFamily_find(b, fa);
-        IPAddressFamily *fb = sk_IPAddressFamily_value(b, j);
+        IPAddressFamily *fb = addr_find_family(b, fa);
 
         if (fb == NULL)
             return 0;
@@ -1331,14 +1346,12 @@ static int addr_validate_path_internal(X509_STORE_CTX *ctx,
     }
     if (!X509v3_addr_is_canonical(ext))
         validation_err(X509_V_ERR_INVALID_EXTENSION);
-    (void)sk_IPAddressFamily_set_cmp_func(ext, IPAddressFamily_cmp);
     if ((child = sk_IPAddressFamily_dup(ext)) == NULL) {
         ERR_raise(ERR_LIB_X509V3, ERR_R_CRYPTO_LIB);
         if (ctx != NULL)
             ctx->error = X509_V_ERR_OUT_OF_MEM;
         goto done;
     }
-    sk_IPAddressFamily_sort(child);
 
     /*
      * Now walk up the chain.  No cert may list resources that its
@@ -1362,13 +1375,9 @@ static int addr_validate_path_internal(X509_STORE_CTX *ctx,
             }
             continue;
         }
-        (void)sk_IPAddressFamily_set_cmp_func(x->rfc3779_addr,
-            IPAddressFamily_cmp);
-        sk_IPAddressFamily_sort(x->rfc3779_addr);
         for (j = 0; j < sk_IPAddressFamily_num(child); j++) {
             IPAddressFamily *fc = sk_IPAddressFamily_value(child, j);
-            int k = sk_IPAddressFamily_find(x->rfc3779_addr, fc);
-            IPAddressFamily *fp = sk_IPAddressFamily_value(x->rfc3779_addr, k);
+            IPAddressFamily *fp = addr_find_family(x->rfc3779_addr, fc);
 
             if (fp == NULL) {
                 if (fc->ipAddressChoice->type == IPAddressChoice_addressesOrRanges) {
@@ -1404,7 +1413,7 @@ static int addr_validate_path_internal(X509_STORE_CTX *ctx,
                 goto done;
 
             if (fp->ipAddressChoice->type == IPAddressChoice_inherit
-                && sk_IPAddressFamily_find(child, fp) >= 0)
+                && addr_find_family(child, fp) != NULL)
                 validation_err(X509_V_ERR_UNNESTED_RESOURCE);
         }
     }
