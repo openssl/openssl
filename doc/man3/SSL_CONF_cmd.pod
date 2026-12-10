@@ -216,6 +216,14 @@ hybrid algorithm B<X25519MLKEM768> is first in this default list.
 It mitigates against threats from future quantum computers while
 still providing state-of-the-art classical key exchange protection.
 
+Care is required when configuring a list that combines hybrid and classical
+groups for a TLS 1.3 server. A colon-separated list such as
+C<X25519MLKEM768:X25519> permits a classical key exchange even with a
+hybrid-capable client if it sends only a classical key share.
+Use C<X25519MLKEM768/X25519> to prefer hybrid key exchange while retaining
+classical fallback for clients that do not support the hybrid group.
+See L<SSL_CTX_set1_groups_list(3)/EXAMPLES> for details.
+
 Further details regarding post-quantum algorithm considerations are documented
 in the HISTORY section below.
 
