@@ -1275,6 +1275,21 @@ int X509v3_addr_subset(IPAddrBlocks *a, IPAddrBlocks *b)
 }
 
 /*
+ * Reports a non-canonical extension in |x| at depth |depth| to the
+ * verify callback.  Returns 1 if the callback accepts the extension,
+ * and 0 if it does not or there is no |ctx|.
+ */
+static int addr_report_invalid(X509_STORE_CTX *ctx, int depth, X509 *x)
+{
+    if (ctx == NULL)
+        return 0;
+    ctx->error = X509_V_ERR_INVALID_EXTENSION;
+    ctx->error_depth = depth;
+    ctx->current_cert = x;
+    return ctx->verify_cb(0, ctx) != 0;
+}
+
+/*
  * Validation error handling via callback.
  */
 #define validation_err(_err_)            \
@@ -1329,8 +1344,10 @@ static int addr_validate_path_internal(X509_STORE_CTX *ctx,
         if ((ext = x->rfc3779_addr) == NULL)
             return 1; /* Return success */
     }
-    if (!X509v3_addr_is_canonical(ext))
-        validation_err(X509_V_ERR_INVALID_EXTENSION);
+    if (!X509v3_addr_is_canonical(ext)) {
+        ret = addr_report_invalid(ctx, i, x);
+        goto done;
+    }
     (void)sk_IPAddressFamily_set_cmp_func(ext, IPAddressFamily_cmp);
     if ((child = sk_IPAddressFamily_dup(ext)) == NULL) {
         ERR_raise(ERR_LIB_X509V3, ERR_R_CRYPTO_LIB);
@@ -1346,8 +1363,10 @@ static int addr_validate_path_internal(X509_STORE_CTX *ctx,
      */
     for (i++; i < sk_X509_num(chain); i++) {
         x = sk_X509_value(chain, i);
-        if (!X509v3_addr_is_canonical(x->rfc3779_addr))
-            validation_err(X509_V_ERR_INVALID_EXTENSION);
+        if (!X509v3_addr_is_canonical(x->rfc3779_addr)) {
+            ret = addr_report_invalid(ctx, i, x);
+            goto done;
+        }
         if (x->rfc3779_addr == NULL) {
             for (j = 0; j < sk_IPAddressFamily_num(child); j++) {
                 IPAddressFamily *fc = sk_IPAddressFamily_value(child, j);
