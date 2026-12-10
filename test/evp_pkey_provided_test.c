@@ -2280,6 +2280,33 @@ end:
     return ret;
 }
 
+/*
+ * A size query (str == NULL) for a parameter whose value is the empty string
+ * must succeed and report a length of 0.  "mandatory-digest" of an EdDSA key
+ * is such a parameter.
+ */
+static int test_get_utf8_string_param_empty(void)
+{
+    EVP_PKEY *pkey = NULL;
+    size_t len = 1;
+    int ret = 0;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519"))
+        || !TEST_true(EVP_PKEY_get_utf8_string_param(pkey,
+                            OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL, 0, &len))
+        || !TEST_size_t_eq(len, 0)
+        || !TEST_true(EVP_PKEY_get_utf8_string_param(pkey,
+                            OSSL_PKEY_PARAM_MANDATORY_DIGEST, NULL,
+                            sizeof("x"), &len))
+        || !TEST_size_t_eq(len, 0))
+        goto err;
+
+    ret = 1;
+ err:
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 int setup_tests(void)
 {
     if (!test_skip_common_options()) {
@@ -2309,6 +2336,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_fromdata_ecx, 4 * 3);
 #endif
     ADD_ALL_TESTS(test_fromdata_ec, 3);
+    ADD_TEST(test_get_utf8_string_param_empty);
     ADD_TEST(test_ec_dup_no_operation);
     ADD_TEST(test_ec_dup_keygen_operation);
 #endif
