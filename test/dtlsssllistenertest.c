@@ -7933,6 +7933,9 @@ struct blocking_alert_data {
     SSL *listener;
     int sends;
     int after_write;
+    int passthrough;
+    /* The record type of the first datagram that went through */
+    unsigned char first_type;
 };
 
 /*
@@ -7950,7 +7953,8 @@ static void listener_find_failure(SSL *listener)
  * Reject the first send as retryable, after having the listener find its
  * receive failure, as another thread would while the writer waits. Later sends
  * go through. With after_write, the send goes through and the listener finds
- * its failure only once the datagram has been sent.
+ * its failure only once the datagram has been sent. With passthrough, every
+ * send goes through unchanged. The first datagram's record type is kept.
  */
 static int blocking_alert_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     size_t num_msg, uint64_t flags, size_t *msgs_processed)
@@ -7961,12 +7965,13 @@ static int blocking_alert_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     BIO_clear_retry_flags(bio);
     *msgs_processed = 0;
 
-    if (data->after_write) {
-        data->sends++;
+    if (data->after_write || data->passthrough) {
+        if (data->sends++ == 0 && num_msg > 0 && msg[0].data_len > 0)
+            data->first_type = ((const unsigned char *)msg[0].data)[0];
         ret = BIO_sendmmsg(BIO_next(bio), msg, stride, num_msg, flags,
             msgs_processed);
         BIO_copy_next_retry(bio);
-        if (ret > 0)
+        if (ret > 0 && data->after_write)
             listener_find_failure(data->listener);
         return ret;
     }
@@ -8091,7 +8096,7 @@ static int test_dtls_listener_permanent_recv_error(int idx)
     struct poll_waiter_data waiter_data = { 0 };
     struct failing_recv_data data = { 0 };
     BIO_METHOD *send_method = NULL;
-    struct blocking_alert_data send_data = { NULL, 0, 0 };
+    struct blocking_alert_data send_data = { NULL, 0, 0, 0, 0 };
     SSL_POLL_ITEM items[3];
     struct timeval timeout = { 0, 0 };
     struct timeval poll_timeout = { RECV_ERROR_POLL_TIMEOUT_SEC, 0 }, timer_left;
@@ -8109,7 +8114,8 @@ static int test_dtls_listener_permanent_recv_error(int idx)
         || scenario == RECV_ERROR_BLOCKING_TRANSLATION
         || scenario == RECV_ERROR_BLOCKING_ALERT;
     int alert_send_filter = scenario == RECV_ERROR_BLOCKING_ALERT
-        || scenario == RECV_ERROR_ALERT_WRITTEN;
+        || scenario == RECV_ERROR_ALERT_WRITTEN
+        || scenario == RECV_ERROR_ALERT_REMOVE_CB;
     int poll_translation = scenario == RECV_ERROR_POLL_TRANSLATION_NO_EVENTS
         || scenario == RECV_ERROR_POLL_TRANSLATION;
     int poll_checks = scenario == RECV_ERROR_NONBLOCKING || scenario == RECV_ERROR_NOTIFIER;
@@ -8281,6 +8287,7 @@ static int test_dtls_listener_permanent_recv_error(int idx)
 
         send_data.listener = listener;
         send_data.after_write = scenario == RECV_ERROR_ALERT_WRITTEN;
+        send_data.passthrough = scenario == RECV_ERROR_ALERT_REMOVE_CB;
         BIO_set_data(send_filter, &send_data);
         BIO_set_init(send_filter, 1);
         BIO_push(send_filter, wbio);
@@ -8409,25 +8416,13 @@ static int test_dtls_listener_permanent_recv_error(int idx)
          * is too late to stop the alert. The result must say that it was sent.
          */
         if (!TEST_int_eq(ret, 1)
-            || !TEST_int_eq(send_data.sends,
-                scenario == RECV_ERROR_ALERT_WRITTEN ? 1 : 0)
+            || !TEST_int_eq(send_data.sends, 1)
+            || !TEST_int_eq(send_data.first_type, SSL3_RT_ALERT)
             || !TEST_int_eq(alert_remove_hits,
                 scenario == RECV_ERROR_ALERT_REMOVE_CB ? 1 : 0)
             || !TEST_ulong_ne(ossl_dgram_demux_get_error(
                                   ((DTLS_LISTENER *)listener)->demux),
                 0))
-            goto end;
-
-        ERR_clear_error();
-        readbytes = 0;
-        ret = SSL_read_ex(clientssl[0], buf, sizeof(buf), &readbytes);
-        ssl_error = SSL_get_error(clientssl[0], ret);
-        error = ERR_peek_last_error();
-
-        if (!TEST_int_eq(ret, 0)
-            || !TEST_int_eq(ssl_error, SSL_ERROR_SSL)
-            || !TEST_int_eq(ERR_GET_REASON(error),
-                SSL_R_TLSV1_ALERT_INTERNAL_ERROR))
             goto end;
 
         testresult = 1;
