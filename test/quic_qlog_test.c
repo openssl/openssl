@@ -7,7 +7,9 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <string.h>
 #include "internal/qlog.h"
+#include "internal/qlog_event_helpers.h"
 #include "testutil.h"
 
 /*
@@ -151,6 +153,64 @@ err:
     return testresult;
 }
 
+/*
+ * A frame type encoded as a non-minimal variable-length integer, such as
+ * 0x40 0x00, decodes as 0 (PADDING) but does not start with a zero byte.
+ * Logging a received packet starting with such a frame must log it as an
+ * unknown frame and return, rather than log it forever.
+ */
+static int test_qlog_nonminimal_padding(void)
+{
+    static const unsigned char payload[] = { 0x40, 0x00, 0x01 };
+    static const char expected_frames[]
+        = "\"frames\":[{\"frame_type\":\"unknown\",\"frame_type_value\":0,"
+          "\"raw\":{\"data\":\"400001\"},\"length\":3}]";
+    int testresult = 0;
+    QLOG_TRACE_INFO qti = { 0 };
+    QLOG *qlog;
+    BIO *bio;
+    QUIC_PKT_HDR hdr = { 0 };
+    OSSL_QTX_IOVEC iovec;
+    char *buf = NULL, *str = NULL;
+    size_t buf_len = 0;
+
+    qti.odcid.id_len = 1;
+    qti.odcid.id[0] = 0x55;
+
+    if (!TEST_ptr(qlog = ossl_qlog_new(&qti)))
+        goto err;
+
+    if (!TEST_true(ossl_qlog_set_event_type_enabled(qlog,
+            QLOG_EVENT_TYPE_transport_packet_received, 1)))
+        goto err;
+
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem())))
+        goto err;
+
+    if (!TEST_true(ossl_qlog_set_sink_bio(qlog, bio)))
+        goto err;
+
+    hdr.type = QUIC_PKT_TYPE_1RTT;
+    iovec.buf = payload;
+    iovec.buf_len = sizeof(payload);
+    ossl_qlog_event_transport_packet_received(qlog, &hdr, 0, &iovec, 1, 0);
+
+    if (!TEST_true(ossl_qlog_flush(qlog)))
+        goto err;
+
+    buf_len = BIO_get_mem_data(bio, &buf);
+    if (!TEST_size_t_gt(buf_len, 0)
+        || !TEST_ptr(str = OPENSSL_strndup(buf, buf_len))
+        || !TEST_ptr(strstr(str, expected_frames)))
+        goto err;
+
+    testresult = 1;
+err:
+    OPENSSL_free(str);
+    ossl_qlog_free(qlog);
+    return testresult;
+}
+
 struct filter_spec {
     const char *filter;
     int expect_ok;
@@ -243,6 +303,7 @@ err:
 int setup_tests(void)
 {
     ADD_TEST(test_qlog);
+    ADD_TEST(test_qlog_nonminimal_padding);
     ADD_ALL_TESTS(test_qlog_filter, OSSL_NELEM(filters));
     return 1;
 }
