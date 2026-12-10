@@ -1645,9 +1645,11 @@ size_t OSSL_FXN_mod_exp_simple_ctx_size_from_sizes(
  *
  * @note This path is constant-time with respect to the exponent's value:
  *       fixed-width windows over the exponent's full width, a fixed-size
- *       power table, and value-masked table selection.  What may leak is
- *       limited to the operand widths and the modulus; see the
- *       constant-time profile note in crypto/fxn/fxn_exp.c.
+ *       power table, and value-masked table selection, or, where they
+ *       apply, the RSAZ kernels, which are alike in this.  What may leak
+ *       is limited to the operand widths and properties of the modulus
+ *       (its parity and whether its top bit is set), not its value; see
+ *       the constant-time profile note in crypto/fxn/fxn_exp.c.
  */
 int OSSL_FXN_mod_exp_mont(OSSL_FXN *r, const OSSL_FXN *a, const OSSL_FXN *p,
     const OSSL_FXN *m, OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *in_mont);
@@ -1690,6 +1692,95 @@ size_t OSSL_FXN_mod_exp_mont_ctx_size_from_nums(const OSSL_FXN *r,
  */
 size_t OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(size_t r_dsize,
     size_t a_dsize, size_t p_dsize, size_t m_dsize, size_t in_mont_dsize);
+
+/**
+ * Calculate two independent exponentiations  r1 = a1^p1 mod m1  and
+ * r2 = a2^p2 mod m2, with the semantics of OSSL_FXN_mod_exp_mont() for
+ * each, mirroring BN_mod_exp_mont_consttime_x2().  On processors with
+ * AVX512_IFMA or AVX-IFMA, moduli of the same 1024, 1536 or 2048 bits with
+ * exponents of the moduli's widths are exponentiated together, which is
+ * notably faster; this suits the two prime-modulus exponentiations of an
+ * RSA CRT private-key operation.
+ *
+ * @param[out]  r1        The OSSL_FXN for the first result.  It must not
+ *                        alias |r2|, |m1| or |m2|.
+ * @param[in]   a1        The first base.
+ * @param[in]   p1        The first exponent.
+ * @param[in]   m1        The first modulus.  Must be odd and non-zero.
+ * @param[in]   in_mont1  A reusable Montgomery context for |m1|, or NULL.
+ *                        When non-NULL it is borrowed and its modulus
+ *                        must be |m1|.
+ * @param[out]  r2        The OSSL_FXN for the second result.  It must not
+ *                        alias |r1|, |m1| or |m2|.
+ * @param[in]   a2        The second base.
+ * @param[in]   p2        The second exponent.
+ * @param[in]   m2        The second modulus.  Must be odd and non-zero.
+ * @param[in]   in_mont2  A reusable Montgomery context for |m2|, or NULL,
+ *                        as for |in_mont1|.
+ * @param[in]   ctx       A context to get temporary OSSL_FXN instances
+ *                        from, sized per
+ *                        OSSL_FXN_mod_exp_mont_x2_ctx_size_from_nums() or
+ *                        OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes().
+ * @returns               1 on success, 0 on error.
+ *
+ * @note Constant-time as OSSL_FXN_mod_exp_mont().  Which implementation
+ *       runs depends on the operand widths, whether each modulus's top bit
+ *       is set, and the processor only.
+ */
+int OSSL_FXN_mod_exp_mont_x2(OSSL_FXN *r1, const OSSL_FXN *a1,
+    const OSSL_FXN *p1, const OSSL_FXN *m1, OSSL_FXN_MONT_CTX *in_mont1,
+    OSSL_FXN *r2, const OSSL_FXN *a2, const OSSL_FXN *p2, const OSSL_FXN *m2,
+    OSSL_FXN_MONT_CTX *in_mont2, OSSL_FXN_CTX *ctx);
+
+/**
+ * Calculate the arena payload size that OSSL_FXN_mod_exp_mont_x2() needs.
+ *
+ * @param[in]   r1        The OSSL_FXN for the first result
+ * @param[in]   a1        The first base
+ * @param[in]   p1        The first exponent
+ * @param[in]   m1        The first modulus
+ * @param[in]   in_mont1  The first Montgomery context to be passed to
+ *                        OSSL_FXN_mod_exp_mont_x2(), or NULL
+ * @param[in]   r2        The OSSL_FXN for the second result
+ * @param[in]   a2        The second base
+ * @param[in]   p2        The second exponent
+ * @param[in]   m2        The second modulus
+ * @param[in]   in_mont2  The second Montgomery context to be passed to
+ *                        OSSL_FXN_mod_exp_mont_x2(), or NULL
+ * @returns               The arena payload size, in bytes.
+ * @retval      0         on arithmetic overflow or invalid input.
+ */
+size_t OSSL_FXN_mod_exp_mont_x2_ctx_size_from_nums(const OSSL_FXN *r1,
+    const OSSL_FXN *a1, const OSSL_FXN *p1, const OSSL_FXN *m1,
+    OSSL_FXN_MONT_CTX *in_mont1,
+    const OSSL_FXN *r2, const OSSL_FXN *a2, const OSSL_FXN *p2,
+    const OSSL_FXN *m2, OSSL_FXN_MONT_CTX *in_mont2);
+
+/**
+ * Calculate the arena payload size that OSSL_FXN_mod_exp_mont_x2() needs,
+ * from the operand widths alone.
+ *
+ * @param[in]   r1_dsize        The width of the first result, in limbs, or
+ *                              0 if absent
+ * @param[in]   a1_dsize        The width of the first base, in limbs
+ * @param[in]   p1_dsize        The width of the first exponent, in limbs
+ * @param[in]   m1_dsize        The width of the first modulus, in limbs
+ * @param[in]   in_mont1_dsize  The width of the first Montgomery context's
+ *                              modulus, in limbs, or 0 if none
+ * @param[in]   r2_dsize        The width of the second result, in limbs,
+ *                              or 0 if absent
+ * @param[in]   a2_dsize        The width of the second base, in limbs
+ * @param[in]   p2_dsize        The width of the second exponent, in limbs
+ * @param[in]   m2_dsize        The width of the second modulus, in limbs
+ * @param[in]   in_mont2_dsize  The width of the second Montgomery context's
+ *                              modulus, in limbs, or 0 if none
+ * @returns                     The arena payload size, in bytes.
+ * @retval      0               on arithmetic overflow or invalid input.
+ */
+size_t OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes(size_t r1_dsize,
+    size_t a1_dsize, size_t p1_dsize, size_t m1_dsize, size_t in_mont1_dsize,
+    size_t r2_dsize, size_t a2_dsize, size_t p2_dsize, size_t m2_dsize,
+    size_t in_mont2_dsize);
 
 /**
  * Compute the Kronecker symbol (a/b).
