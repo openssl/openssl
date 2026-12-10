@@ -8647,6 +8647,269 @@ end:
 #endif
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_EC)
+static int keyshare_learning_ctx(SSL_CTX **sctx, SSL_CTX **cctx,
+    const char *servergroups, size_t tickets)
+{
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            sctx, cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_groups_list(*sctx, servergroups))
+        || !TEST_true(SSL_CTX_set1_groups_list(*cctx, "P-256:P-384"))
+        || !TEST_true(SSL_CTX_set_num_tickets(*sctx, tickets)))
+        return 0;
+    SSL_CTX_set_options(*cctx, SSL_OP_KEYSHARE_LEARNING);
+    return 1;
+}
+
+enum keyshare_handshake { KSL_FULL_HANDSHAKE,
+    KSL_PSK_DHE,
+    KSL_PSK_ONLY };
+
+static int keyshare_learning_connect(SSL_CTX *sctx, SSL_CTX *cctx,
+    SSL_SESSION *input, SSL_SESSION **output, enum keyshare_handshake mode, int retry)
+{
+    SSL *server = NULL, *client = NULL;
+    int ret = 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL))
+        || (input != NULL && !TEST_true(SSL_set_session(client, input)))
+        || !TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_session_reused(client), mode != KSL_FULL_HANDSHAKE)
+        || !TEST_int_eq(SSL_CONNECTION_FROM_SSL(client)->s3.did_kex, mode != KSL_PSK_ONLY)
+        || !TEST_int_eq(SSL_CONNECTION_FROM_SSL(server)->hello_retry_request
+                != SSL_HRR_NONE,
+            retry)
+        || (output != NULL && !TEST_ptr(*output = SSL_get1_session(client))))
+        goto end;
+    SSL_shutdown(client);
+    SSL_shutdown(server);
+    ret = 1;
+end:
+    SSL_free(client);
+    SSL_free(server);
+    return ret;
+}
+
+static int test_keyshare_learning_from_encoded_ticketless_session(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL_SESSION *saved = NULL, *decoded = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    int len, ret = 0;
+
+    if (!keyshare_learning_ctx(&sctx, &cctx, "P-384", 0)
+        || !keyshare_learning_connect(sctx, cctx, NULL, &saved, KSL_FULL_HANDSHAKE, 1)
+        || !TEST_false(SSL_SESSION_has_ticket(saved))
+        || !TEST_int_gt(len = i2d_SSL_SESSION(saved, &der), 0))
+        goto end;
+    p = der;
+    /* Ticketless sessions still support key share learning. */
+    if (!TEST_ptr(decoded = d2i_SSL_SESSION(NULL, &p, len))
+        || !keyshare_learning_connect(sctx, cctx, decoded, NULL, KSL_FULL_HANDSHAKE, 0))
+        goto end;
+    ret = 1;
+end:
+    OPENSSL_free(der);
+    SSL_SESSION_free(decoded);
+    SSL_SESSION_free(saved);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+static int test_keyshare_learning_discards_out_of_range_encoded_hint(void)
+{
+    static const unsigned char max_hint[] = { 0xb5, 5, 2, 3, 0, 0xff, 0xff };
+    static const unsigned char wide_hint[] = { 0xb5, 5, 2, 3, 1, 0, 0x18 };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL_SESSION *saved = NULL, *decoded = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    int len, ret = 0;
+
+    if (!TEST_true(keyshare_learning_ctx(&sctx, &cctx, "P-384", 0))
+        || !keyshare_learning_connect(sctx, cctx, NULL, &saved, KSL_FULL_HANDSHAKE, 1))
+        goto end;
+
+    /* Replace tag 21 without changing the DER lengths. */
+    saved->key_share_hint = UINT16_MAX;
+    len = i2d_SSL_SESSION(saved, &der);
+    if (!TEST_int_ge(len, (int)sizeof(max_hint))
+        || !TEST_mem_eq(der + len - sizeof(max_hint), sizeof(max_hint),
+            max_hint, sizeof(max_hint)))
+        goto end;
+    memcpy(der + len - sizeof(wide_hint), wide_hint, sizeof(wide_hint));
+    p = der;
+    /* Discard the hint even though its low 16 bits name P-384. */
+    ret = TEST_ptr(decoded = d2i_SSL_SESSION(NULL, &p, len))
+        && TEST_uint_eq(decoded->key_share_hint, 0);
+end:
+    OPENSSL_free(der);
+    SSL_SESSION_free(decoded);
+    SSL_SESSION_free(saved);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+static void keyshare_before_finished(int write_p, int version, int type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    SSL_SESSION **snapshot = arg;
+
+    if (*snapshot == NULL && !write_p && type == SSL3_RT_HANDSHAKE && len != 0
+        && ((const unsigned char *)buf)[0] == SSL3_MT_FINISHED)
+        *snapshot = SSL_SESSION_dup(SSL_get_session(ssl));
+}
+
+static int test_keyshare_learning_after_resumption_changes_group(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL_SESSION *original = NULL, *updated = NULL, *snapshot = NULL;
+    int ret = 0;
+
+    if (!keyshare_learning_ctx(&sctx, &cctx, "P-256", 1)
+        || !keyshare_learning_connect(sctx, cctx, NULL, &original, KSL_FULL_HANDSHAKE, 0)
+        || !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384"))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0)))
+        goto end;
+    SSL_CTX_set_msg_callback(cctx, keyshare_before_finished);
+    SSL_CTX_set_msg_callback_arg(cctx, &snapshot);
+    if (!keyshare_learning_connect(sctx, cctx, original, &updated, KSL_PSK_DHE, 1))
+        goto end;
+    SSL_CTX_set_msg_callback(cctx, NULL);
+    /* After resumption, the new group is the hint for future connections. */
+    if (!TEST_ptr(snapshot)
+        || !TEST_uint_eq(original->kex_group, OSSL_TLS_GROUP_ID_secp256r1)
+        || !keyshare_learning_connect(sctx, cctx, snapshot, NULL, KSL_FULL_HANDSHAKE, 1)
+        || !TEST_false(SSL_SESSION_has_ticket(updated))
+        || !keyshare_learning_connect(sctx, cctx, updated, NULL, KSL_FULL_HANDSHAKE, 0))
+        goto end;
+    ret = 1;
+end:
+    SSL_SESSION_free(snapshot);
+    SSL_SESSION_free(updated);
+    SSL_SESSION_free(original);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+static int test_keyshare_learning_ignores_failed_handshake(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    SSL_SESSION *saved = NULL;
+    int ret = 0;
+
+    if (!keyshare_learning_ctx(&sctx, &cctx, "P-384", 0)
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL)))
+        goto end;
+    SSL_set_verify(client, SSL_VERIFY_PEER, NULL);
+    if (!TEST_false(create_ssl_connection(server, client, SSL_ERROR_SSL))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), SSL_R_CERTIFICATE_VERIFY_FAILED)
+        || !TEST_ptr(saved = SSL_get1_session(client))
+        || !TEST_uint_eq(saved->kex_group, OSSL_TLS_GROUP_ID_secp384r1))
+        goto end;
+    ERR_clear_error();
+    /* The client must not learn any groups if certificate verification fails. */
+    ret = keyshare_learning_connect(sctx, cctx, saved, NULL, KSL_FULL_HANDSHAKE, 1);
+end:
+    SSL_SESSION_free(saved);
+    SSL_free(client);
+    SSL_free(server);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+static int test_keyshare_learning_keeps_group_after_psk_only_resumption(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL_SESSION *input = NULL, *saved = NULL, *renewed = NULL;
+    int ret = 0;
+
+    if (!keyshare_learning_ctx(&sctx, &cctx, "P-384", 1))
+        goto end;
+    SSL_CTX_clear_options(cctx, SSL_OP_KEYSHARE_LEARNING);
+    if (!keyshare_learning_connect(sctx, cctx, NULL, &input, KSL_FULL_HANDSHAKE, 1))
+        goto end;
+    SSL_CTX_set_options(cctx, SSL_OP_KEYSHARE_LEARNING);
+    if (!keyshare_learning_connect(sctx, cctx, input, &saved, KSL_PSK_DHE, 1)
+        || !TEST_uint_eq(input->key_share_hint, 0))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+    SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
+    if (!keyshare_learning_connect(sctx, cctx, saved, &renewed, KSL_PSK_ONLY, 0)
+        || !TEST_ptr_ne(renewed, saved)
+        || !TEST_true(SSL_SESSION_has_ticket(renewed)))
+        goto end;
+    SSL_CTX_clear_options(sctx, SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+    /* The client reuses its P-384 hint even after PSK-only resumption. */
+    ret = keyshare_learning_connect(sctx, cctx, renewed, NULL, KSL_PSK_DHE, 0);
+end:
+    SSL_SESSION_free(renewed);
+    SSL_SESSION_free(saved);
+    SSL_SESSION_free(input);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+static int keyshare_disallow_p384(const SSL *s, const SSL_CTX *ctx,
+    int op, int bits, int nid, void *other, void *ex)
+{
+    return !((op & SSL_SECOP_OTHER_TYPE) == SSL_SECOP_OTHER_CURVE
+        && nid == NID_secp384r1);
+}
+
+static int test_keyshare_learning_ignores_unusable_session(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL_SESSION *saved = NULL;
+    int retry = 0, ret = 0;
+
+    if (idx == 2 && is_fips)
+        return TEST_skip("brainpoolP256r1 is unavailable in the FIPS provider");
+    if (!keyshare_learning_ctx(&sctx, &cctx, "P-384", 0)
+        || !keyshare_learning_connect(sctx, cctx, NULL, &saved, KSL_FULL_HANDSHAKE, 1))
+        goto end;
+    switch (idx) {
+    case 0: /* Group removed from the client configuration */
+        if (!TEST_true(SSL_CTX_set1_groups_list(cctx, "P-256")))
+            goto end;
+        break;
+    case 1: /* Group rejected by the security callback */
+        SSL_CTX_set_security_callback(cctx, keyshare_disallow_p384);
+        break;
+    case 2: /* Configured group is usable only in TLS 1.2 */
+        if (!TEST_true(SSL_CTX_set1_groups_list(cctx, "P-256:P-384:brainpoolP256r1")))
+            goto end;
+        saved->kex_group = OSSL_TLS_GROUP_ID_brainpoolP256r1;
+        saved->key_share_hint = OSSL_TLS_GROUP_ID_brainpoolP256r1;
+        break;
+    case 3: /* Expired session */
+        if (!TEST_time_t_gt(SSL_SESSION_set_time_ex(saved, 1), 0))
+            goto end;
+        retry = 1;
+        break;
+    case 4: /* The stored value would narrow to a usable group ID */
+        saved->kex_group += 1U << 16;
+        retry = 1;
+        break;
+    }
+    /* Without a usable hint, the statically configured P-256 share needs an HRR for P-384. */
+    if (!retry && !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-256")))
+        goto end;
+    ret = keyshare_learning_connect(sctx, cctx, saved, NULL, KSL_FULL_HANDSHAKE, retry);
+end:
+    SSL_SESSION_free(saved);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
 /*
  * Test TLSv1.3 group negotiation on a server running in Suite B mode.
  * In Suite B mode the server's supported groups list is replaced by a fixed
@@ -21262,6 +21525,12 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_key_exchange, 24);
 #endif
 #ifndef OPENSSL_NO_EC
+    ADD_TEST(test_keyshare_learning_from_encoded_ticketless_session);
+    ADD_TEST(test_keyshare_learning_discards_out_of_range_encoded_hint);
+    ADD_TEST(test_keyshare_learning_after_resumption_changes_group);
+    ADD_TEST(test_keyshare_learning_ignores_failed_handshake);
+    ADD_TEST(test_keyshare_learning_keeps_group_after_psk_only_resumption);
+    ADD_ALL_TESTS(test_keyshare_learning_ignores_unusable_session, 5);
     ADD_ALL_TESTS(test_suiteb_tls13_groups, 24);
 #endif
     ADD_ALL_TESTS(test_custom_exts, 6);
