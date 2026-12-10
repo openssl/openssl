@@ -840,19 +840,33 @@ static int rsa_ossl_fxn_mod_exp(OSSL_FXN *r, const OSSL_FXN *a,
     return OSSL_FXN_mod_exp_mont(r, a, p, m, ctx, m_ctx);
 }
 
-/*
+/**
  * The default RSA_METHOD::ossl_fxn_rsa_mod_exp implementation: the full CRT
  * private-key exponentiation, operating on OSSL_FXN throughout.  This is a
  * faithful OSSL_FXN rendering of the legacy BIGNUM body
  * (rsa_ossl_mod_exp_bn), including its smooth (same-width primes,
  * prime-width Montgomery) fast path and the generic path.  The
  * exponentiations dispatch through rsa->meth->ossl_fxn_mod_exp so surgical
- * method overrides are honored; the CRT recombination uses OSSL_FXN
+ * method overrides are honored, except for the smooth path's two prime
+ * exponentiations: that path runs only with the default ossl_fxn_mod_exp,
+ * and does them together with OSSL_FXN_mod_exp_mont_x2() where the dual
+ * RSAZ kernel applies, as the BIGNUM body does with
+ * BN_mod_exp_mont_consttime_x2().  The CRT recombination uses OSSL_FXN
  * arithmetic directly.
  *
  * OSSL_FXN is unsigned, so the BIGNUM body's negative-intermediate
  * corrections are replaced by their unsigned modular equivalents
  * (OSSL_FXN_mod_sub et al).
+ *
+ * @param[out]  r0   The result, I^d mod n.
+ * @param[in]   I    The input, of any width.  One below n, as this
+ *                   method's own callers pass, keeps the operation
+ *                   constant time; a larger one is reduced first, by a
+ *                   division that is not.
+ * @param[in]   rsa  The private key, with p, q, dmp1, dmq1 and iqmp.
+ * @param[in]   ctx  A context to get temporary OSSL_FXN instances from,
+ *                   sized as rsa_ossl_mod_exp() does.
+ * @returns          1 on success, 0 on error.
  */
 static int rsa_ossl_fxn_rsa_mod_exp(OSSL_FXN *r0, const OSSL_FXN *I, RSA *rsa,
     OSSL_FXN_CTX *ctx)
@@ -1012,14 +1026,14 @@ static int rsa_ossl_fxn_rsa_mod_exp(OSSL_FXN *r0, const OSSL_FXN *I, RSA *rsa,
             /* sp = I mod p, likewise */
             || !OSSL_FXN_mont_reduce(sp, f_I, mont_p, ctx)
             /*
-             * Two sequential exponentiations:
+             * Use parallel exponentiations where possible, otherwise
+             * two sequential ones (smooth implies the default
+             * ossl_fxn_mod_exp, which this stands in for):
              *    m1 = sq^dmq1 mod q
              *    r1 = sp^dmp1 mod p
              */
-            || !rsa->meth->ossl_fxn_mod_exp(sq, sq, f_dmq1, f_q, ctx,
-                mont_q)
-            || !rsa->meth->ossl_fxn_mod_exp(sp, sp, f_dmp1, f_p, ctx,
-                mont_p)
+            || !OSSL_FXN_mod_exp_mont_x2(sq, sq, f_dmq1, f_q, mont_q,
+                sp, sp, f_dmp1, f_p, mont_p, ctx)
             /*
              * r1 = (sp - sq) mod p, into the p-wide scratch.  sp is
              * reduced mod p, and sq is no wider than p on this path, so
@@ -1132,7 +1146,7 @@ err:
     return ret;
 }
 
-/*
+/**
  * The default RSA_METHOD::rsa_mod_exp implementation.  When the method
  * provides an OSSL_FXN CRT slot, this is a thin BIGNUM boundary: acquire
  * OSSL_FXN views, arrange an explicitly sized OSSL_FXN_CTX, dispatch to the
@@ -1223,11 +1237,16 @@ static int rsa_ossl_mod_exp(BIGNUM *r0, const BIGNUM *I, RSA *rsa, BN_CTX *ctx)
     /* The prime Montgomery contexts are only used when they are cached */
     cache_priv = (rsa->flags & RSA_FLAG_CACHE_PRIVATE) != 0;
     fxn_size = ossl_fxn_ctx_add_size(
-        ossl_fxn_ctx_add_size(
-            OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
-                ossl_fxn_get_dsize(fxn_dmp1), pl, cache_priv ? pl : 0),
-            OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
-                ossl_fxn_get_dsize(fxn_dmq1), ql, cache_priv ? ql : 0)),
+        ossl_fxn_ctx_max_size(
+            ossl_fxn_ctx_add_size(
+                OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
+                    ossl_fxn_get_dsize(fxn_dmp1), pl, cache_priv ? pl : 0),
+                OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
+                    ossl_fxn_get_dsize(fxn_dmq1), ql, cache_priv ? ql : 0)),
+            cache_priv
+                ? OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes(ql, ql, ql,
+                      ql, ql, pl, pl, pl, pl, pl)
+                : OSSL_FXN_CTX_SIZE_NONE),
         OSSL_FXN_CTX_size(8, 48, 24 * nl + 16));
     /* Bringing I below n: f_I, and a reduction into it modulo f_n */
     fxn_size = ossl_fxn_ctx_add_size(fxn_size,

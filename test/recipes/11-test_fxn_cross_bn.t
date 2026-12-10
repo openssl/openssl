@@ -8,8 +8,18 @@
 
 use strict;
 use OpenSSL::Test;
-use OpenSSL::Test::Simple;
 
 setup("test_fxn_cross_bn");
 
-simple_test("test_fxn_cross_bn", "fxn_cross_bn_test");
+plan tests => 2;
+
+ok(run(test(["fxn_cross_bn_test"])), "running fxn_cross_bn_test");
+
+{
+    # Mask AVX512_IFMA and AVX-IFMA, so that OSSL_FXN_mod_exp_mont_x2() takes
+    # its fallback where it would otherwise use the dual RSAZ kernel.  Other
+    # processors ignore the variable.
+    local $ENV{OPENSSL_ia32cap} = ":~0x200000:~0x0080000000000000:~0:~0";
+    ok(run(test(["fxn_cross_bn_test", "-test", "test_mod_exp_mont_cross_bn"])),
+       "running fxn_cross_bn_test without IFMA");
+}
