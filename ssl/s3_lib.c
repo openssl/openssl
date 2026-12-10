@@ -22,6 +22,7 @@
 #include <openssl/core_names.h>
 #include "internal/cryptlib.h"
 #include "internal/ssl_unwrap.h"
+#include "internal/usdt.h"
 #include <openssl/ocsp.h>
 
 #define TLS13_NUM_CIPHERS OSSL_NELEM(tls13_ciphers)
@@ -4888,8 +4889,6 @@ const SSL_CIPHER *ssl3_choose_cipher(SSL_CONNECTION *s, STACK_OF(SSL_CIPHER) *cl
 
     if (SSL_CONNECTION_IS_VERSION13(s)) {
 #ifndef OPENSSL_NO_PSK
-        size_t j;
-
         /*
          * If we allow "old" style PSK callbacks, and we have no certificate (so
          * we're not going to succeed without a PSK anyway), and we're in
@@ -4897,14 +4896,8 @@ const SSL_CIPHER *ssl3_choose_cipher(SSL_CONNECTION *s, STACK_OF(SSL_CIPHER) *cl
          * TLSv1.3 spec). Therefore we should prioritise ciphersuites using
          * that.
          */
-        if (s->psk_server_callback != NULL) {
-            for (j = 0; j < s->ssl_pkey_num && !ssl_has_cert(s, (int)j); j++)
-                ;
-            if (j == s->ssl_pkey_num) {
-                /* There are no certificates */
-                prefer_sha256 = 1;
-            }
-        }
+        if (s->psk_server_callback != NULL && !ssl_has_any_cert(s))
+            prefer_sha256 = 1;
 #endif
     } else {
         tls1_set_cert_validity(s);
@@ -5511,6 +5504,8 @@ int ssl_derive(SSL_CONNECTION *s, EVP_PKEY *privkey, EVP_PKEY *pubkey, int gense
 
     pctx = EVP_PKEY_CTX_new_from_pkey(sctx->libctx, privkey, sctx->propq);
 
+    OSSL_USDT_new_child(s, pctx);
+
     if (EVP_PKEY_derive_init(pctx) <= 0
         || EVP_PKEY_derive_set_peer(pctx, pubkey) <= 0
         || EVP_PKEY_derive(pctx, NULL, &pmslen) <= 0) {
@@ -5548,6 +5543,7 @@ int ssl_derive(SSL_CONNECTION *s, EVP_PKEY *privkey, EVP_PKEY *pubkey, int gense
 
 err:
     OPENSSL_clear_free(pms, pmslen);
+    OSSL_USDT_release_context(pctx);
     EVP_PKEY_CTX_free(pctx);
     return rv;
 }
@@ -5569,6 +5565,8 @@ int ssl_decapsulate(SSL_CONNECTION *s, EVP_PKEY *privkey,
     }
 
     pctx = EVP_PKEY_CTX_new_from_pkey(sctx->libctx, privkey, sctx->propq);
+
+    OSSL_USDT_new_child(s, pctx);
 
     if (EVP_PKEY_decapsulate_init(pctx, NULL) <= 0
         || EVP_PKEY_decapsulate(pctx, NULL, &pmslen, ct, ctlen) <= 0) {
@@ -5600,6 +5598,7 @@ int ssl_decapsulate(SSL_CONNECTION *s, EVP_PKEY *privkey,
 
 err:
     OPENSSL_clear_free(pms, pmslen);
+    OSSL_USDT_release_context(pctx);
     EVP_PKEY_CTX_free(pctx);
     return rv;
 }
@@ -5620,6 +5619,8 @@ int ssl_encapsulate(SSL_CONNECTION *s, EVP_PKEY *pubkey,
     }
 
     pctx = EVP_PKEY_CTX_new_from_pkey(sctx->libctx, pubkey, sctx->propq);
+
+    OSSL_USDT_new_child(s, pctx);
 
     if (EVP_PKEY_encapsulate_init(pctx, NULL) <= 0
         || EVP_PKEY_encapsulate(pctx, NULL, &ctlen, NULL, &pmslen) <= 0
@@ -5661,6 +5662,7 @@ int ssl_encapsulate(SSL_CONNECTION *s, EVP_PKEY *pubkey,
 err:
     OPENSSL_clear_free(pms, pmslen);
     OPENSSL_free(ct);
+    OSSL_USDT_release_context(pctx);
     EVP_PKEY_CTX_free(pctx);
     return rv;
 }

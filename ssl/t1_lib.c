@@ -220,6 +220,14 @@ static const uint16_t suiteb_curves[] = {
     OSSL_TLS_GROUP_ID_secp384r1,
 };
 
+/*
+ * Group tuples matching the Suite B group lists returned by
+ * tls1_get_supported_groups(): a single tuple holding both P-256 and P-384,
+ * or a single tuple holding just one of them.
+ */
+static const size_t suiteb_tuples_both[] = { OSSL_NELEM(suiteb_curves) };
+static const size_t suiteb_tuples_one[] = { 1 };
+
 /* Group list string of the built-in pseudo group DEFAULT_SUITE_B */
 #define SUITE_B_GROUP_NAME "DEFAULT_SUITE_B"
 #define SUITE_B_GROUP_LIST "?secp256r1:?secp384r1",
@@ -869,10 +877,31 @@ void tls1_get_requested_keyshare_groups(SSL_CONNECTION *s, const uint16_t **pgro
     }
 }
 
+/*
+ * Set *ptuples to the list of group tuple sizes and *ptupleslen to the number
+ * of tuples. The tuples returned here always partition exactly the group list
+ * returned by tls1_get_supported_groups().
+ */
 void tls1_get_group_tuples(SSL_CONNECTION *s, const size_t **ptuples,
     size_t *ptupleslen)
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+
+    if (tls1_suiteb(s)) {
+        const uint16_t *groups;
+        size_t groupslen;
+
+        /*
+         * In Suite B mode the fixed group list forms a single tuple. Derive
+         * its size from the list tls1_get_supported_groups() actually returns
+         * rather than repeating the Suite B profile selection here.
+         */
+        tls1_get_supported_groups(s, &groups, &groupslen);
+        *ptuples = groupslen == OSSL_NELEM(suiteb_curves) ? suiteb_tuples_both
+                                                          : suiteb_tuples_one;
+        *ptupleslen = 1;
+        return;
+    }
 
     if (s->ext.supportedgroups == NULL) {
         *ptuples = sctx->ext.tuples;
@@ -993,6 +1022,8 @@ int tls1_get0_implemented_groups(int min_proto_version, int max_proto_version,
             continue;
         if (grps->maxtls > 0 && min_proto_version > 0
             && grps->maxtls < min_proto_version)
+            continue;
+        if (grps->mintls < 0 || grps->maxtls < 0)
             continue;
 
         if ((gix = OPENSSL_malloc(sizeof(*gix))) == NULL)
@@ -3333,6 +3364,11 @@ SSL_TICKET_STATUS tls_decrypt_ticket(SSL_CONNECTION *s,
     slen += declen;
     p = sdec;
 
+    /*
+     * The ticket key callback may have called SSL_set_SSL_CTX(), which can
+     * free the context we started with, so fetch the current one here.
+     */
+    sctx = SSL_CONNECTION_GET_CTX(s);
     sess = d2i_SSL_SESSION_ex(NULL, &p, slen, sctx->libctx, sctx->propq);
     slen -= (int)(p - sdec);
     OPENSSL_free(sdec);
@@ -3995,9 +4031,7 @@ int tls1_set_sigalgs_list(SSL_CTX *ctx, CERT *c, const char *str, int client)
 {
     sig_cb_st sig;
     sig.sigalgcnt = 0;
-
-    if (ctx != NULL)
-        sig.ctx = ctx;
+    sig.ctx = ctx;
     if (!CONF_parse_list(str, ':', 1, sig_cb, &sig))
         return 0;
     if (sig.sigalgcnt == 0) {
@@ -4123,6 +4157,13 @@ static int tls1_check_sig_alg(SSL_CONNECTION *s, X509 *x, int default_nid)
             return 1;
         if (sigalg->sig != EVP_PKEY_RSA_PSS)
             continue;
+        /* Match an RSA-PSS signature by the digest in its parameters. */
+        if (sig_nid == NID_rsassaPss) {
+            if (X509_get_signature_info(x, &mdnid, NULL, NULL, NULL)
+                && mdnid == sigalg->hash)
+                return 1;
+            continue;
+        }
         /*
          * Accept RSA PKCS#1 signatures in certificates when the signature
          * algorithms include RSA-PSS with a matching digest algorithm.
@@ -4507,8 +4548,8 @@ EVP_PKEY *ssl_get_auto_dh(SSL_CONNECTION *s)
 
     tmpl = OSSL_PARAM_BLD_new();
     if (tmpl == NULL
-        || !OSSL_PARAM_BLD_push_BN(tmpl, OSSL_PKEY_PARAM_FFC_P, p)
-        || !OSSL_PARAM_BLD_push_uint(tmpl, OSSL_PKEY_PARAM_FFC_G, 2))
+        || !OSSL_PARAM_BLD_push_BN(tmpl, OSSL_PKEY_PARAM_ffc_p, p)
+        || !OSSL_PARAM_BLD_push_uint(tmpl, OSSL_PKEY_PARAM_ffc_g, 2))
         goto err;
 
     params = OSSL_PARAM_BLD_to_param(tmpl);
@@ -5013,7 +5054,7 @@ int ssl_hmac_init(SSL_HMAC *ctx, void *key, size_t len, char *md)
     OSSL_PARAM params[2], *p = params;
 
     if (ctx->ctx != NULL) {
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST, md, 0);
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_digest, md, 0);
         *p = OSSL_PARAM_construct_end();
         if (EVP_MAC_init(ctx->ctx, key, len, params))
             return 1;

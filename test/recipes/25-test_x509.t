@@ -17,7 +17,7 @@ use File::Compare qw/compare_text/;
 
 setup("test_x509");
 
-plan tests => 158;
+plan tests => 160;
 
 # Prevent MSys2 filename munging for arguments that look like file paths but
 # aren't
@@ -242,6 +242,14 @@ cert_contains($sda_cert,
               "localityName",
               1, 'X.509 Subject Directory Attributes');
 
+my $sda_int_cert = srctop_file(@certs, "ext-subjectDirectoryAttributes-integer.pem");
+cert_contains($sda_int_cert,
+              '1\.2\.3\.4: 42 ',
+              1, 'X.509 Subject Directory Attributes INTEGER');
+cert_contains($sda_int_cert,
+              '1\.2\.3\.5: -1 ',
+              1, 'X.509 Subject Directory Attributes negative INTEGER');
+
 my $ass_info_cert = srctop_file(@certs, "ext-associatedInformation.pem");
 cert_contains($ass_info_cert,
               "Steve Brule",
@@ -427,7 +435,7 @@ cert_contains($attr_map_cert,
 # localityName has an INTEGER value here, which was intentional to test the
 # display of non-string values.
 cert_contains($attr_map_cert,
-              "commonName:asdf == localityName:03:3E",
+              "commonName:asdf == localityName:830",
               1, 'X.509 Attribute Mappings');
 
 my $aaa_cert = srctop_file(@certs, "ext-allowedAttributeAssignments.pem");
@@ -599,12 +607,13 @@ ok(!run(app(["openssl", "x509", "-req", "-in", $in_csr, "-signkey", $in_key,
             "-extfile", $invextfile])));
 
 subtest "signing output detection with -key" => sub {
-    plan tests => 5;
+    plan tests => 7;
 
     my $v1_cert = srctop_file("test", "testx509.pem");
     my $with_days_cert = "x509-resigned-with-days.pem";
     my $default_ext_cert = "x509-resigned-with-default-ext.pem";
     my $request = "x509-to-request-with-ext.pem";
+    my $request_der = "x509-to-request.der";
 
     ok(!run(app(["openssl", "x509", "-in", $v1_cert, "-noout",
                  "-days", "1"])),
@@ -620,6 +629,11 @@ subtest "signing output detection with -key" => sub {
                 "-key", $in_key, "-extfile", $cnf,
                 "-extensions", "v3_req", "-out", $request])),
        "accept extension options when signing a request with -key");
+    ok(run(app(["openssl", "x509", "-in", $v1_cert, "-x509toreq",
+                "-key", $in_key, "-outform", "DER", "-out", $request_der])),
+       "generate DER-encoded certificate request with -x509toreq");
+    ok(run(app(["openssl", "req", "-in", $request_der, "-inform", "DER", "-noout"])),
+       "verify generated DER certificate request");
 };
 
 # Tests for issue #16080 (fixed in 1.1.1o)

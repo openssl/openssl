@@ -92,7 +92,7 @@ static int get_parent_strength(PROV_DRBG *drbg, unsigned int *str)
         return 0;
     }
 
-    *params = OSSL_PARAM_construct_uint(OSSL_RAND_PARAM_STRENGTH, str);
+    *params = OSSL_PARAM_construct_uint(OSSL_RAND_PARAM_strength, str);
     if (!ossl_drbg_lock_parent(drbg)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_UNABLE_TO_LOCK_PARENT);
         return 0;
@@ -112,7 +112,7 @@ static unsigned int get_parent_reseed_count(PROV_DRBG *drbg)
     void *parent = drbg->parent;
     unsigned int r = 0;
 
-    *params = OSSL_PARAM_construct_uint(OSSL_DRBG_PARAM_RESEED_COUNTER, &r);
+    *params = OSSL_PARAM_construct_uint(OSSL_DRBG_PARAM_reseed_counter, &r);
     if (!ossl_drbg_lock_parent(drbg)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_UNABLE_TO_LOCK_PARENT);
         goto err;
@@ -406,7 +406,7 @@ int ossl_prov_drbg_instantiate(PROV_DRBG *drbg, unsigned int strength,
             /*
              * NIST SP800-90Ar1 section 9.1 says you can combine getting
              * the entropy and nonce in 1 call by increasing the entropy
-             * with 50% and increasing the minimum length to accommodate
+             * by 50% and increasing the minimum length to accommodate
              * the length of the nonce. We do this in case a nonce is
              * required and there is no parental nonce capability.
              */

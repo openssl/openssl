@@ -151,7 +151,7 @@ static int cshake_set_encode_string(const char *in,
      */
     if (inlen == 0)
         return 1;
-    if (inlen >= CSHAKE_MAX_STRING)
+    if (inlen > CSHAKE_MAX_STRING)
         return 0;
     return ossl_sp800_185_encode_string(out, outmax, outlen,
         (const unsigned char *)in, inlen);
@@ -165,7 +165,7 @@ static int cshake_set_xoflen(CSHAKE_CTX *ctx, size_t xoflen)
 {
     OSSL_PARAM params[2];
 
-    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN, &xoflen);
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_xoflen, &xoflen);
     params[1] = OSSL_PARAM_construct_end();
 
     ctx->xoflen = xoflen;
@@ -193,7 +193,7 @@ static int cshake_set_shake_mode(CSHAKE_CTX *ctx, int shake)
         if (ctx->md == NULL)
             return 0;
     }
-    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN,
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_xoflen,
         &ctx->xoflen);
     params[1] = OSSL_PARAM_construct_end();
     return EVP_DigestInit_ex2(ctx->mdctx, ctx->md, params);
@@ -270,8 +270,10 @@ static int cshake_init(void *vctx, const OSSL_PARAM params[])
         return 0;
     ctx->inited = 0;
     ctx->xoflen = (ctx->bitlen == 128) ? 32 : 64; /* Set default values here */
-    cshake_set_func_encode_string(NULL, &ctx->func, &ctx->funclen);
-    cshake_set_encode_string(NULL, ctx->custom, sizeof(ctx->custom), &ctx->customlen);
+    if (!cshake_set_func_encode_string(NULL, &ctx->func, &ctx->funclen)
+        || !cshake_set_encode_string(NULL, ctx->custom, sizeof(ctx->custom),
+            &ctx->customlen))
+        return 0;
     return cshake_set_ctx_params(vctx, params);
 }
 

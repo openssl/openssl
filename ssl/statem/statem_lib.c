@@ -23,6 +23,7 @@
 #include <openssl/x509.h>
 #include <openssl/trace.h>
 #include <openssl/encoder.h>
+#include "internal/usdt.h"
 
 /*
  * Map error codes to TLS/SSL alart types.
@@ -353,13 +354,16 @@ CON_FUNC_RETURN tls_construct_cert_verify(SSL_CONNECTION *s, WPACKET *pkt)
         goto err;
     }
 
+    OSSL_USDT_new_context_with_data(s, "tls::sign",
+        { "tls::signature_algorithm", OSSL_USDT_WORD(lu->sigalg) });
+
     /*
      * To avoid problems with older RSA providers we must also pass the digest
      * name when passing any other parameters.
      */
-    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_TLS_VERSION, &s->version);
+    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_tls_version, &s->version);
     if (md != NULL)
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_digest,
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
@@ -526,13 +530,16 @@ MSG_PROCESS_RETURN tls_process_cert_verify(SSL_CONNECTION *s, PACKET *pkt)
     OSSL_TRACE1(TLS, "Using client verify alg %s\n",
         md == NULL ? "n/a" : EVP_MD_get0_name(md));
 
+    OSSL_USDT_new_context_with_data(s, "tls::verify",
+        { "tls::signature_algorithm", OSSL_USDT_WORD(s->s3.tmp.peer_sigalg->sigalg) });
+
     /*
      * To avoid problems with older RSA providers we must also pass the digest
      * name when passing any other parameters.
      */
-    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_TLS_VERSION, &s->version);
+    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_tls_version, &s->version);
     if (md != NULL)
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_digest,
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
@@ -728,9 +735,18 @@ MSG_PROCESS_RETURN tls_process_key_update(SSL_CONNECTION *s, PACKET *pkt)
      * If we get a request for us to update our sending keys too then, we need
      * to additionally send a KeyUpdate message. However that message should
      * not also request an update (otherwise we get into an infinite loop).
+     * For DTLS1.3 specifically, this doesn't go through the public
+     * SSL_key_update() API, so it has to set in_init itself: without it,
+     * nothing tells a later SSL_write()/SSL_do_handshake() call to
+     * re-enter the state machine and notice key_update is no longer
+     * SSL_KEY_UPDATE_NONE, and the scheduled KeyUpdate would never
+     * actually get sent.
      */
-    if (updatetype == SSL_KEY_UPDATE_REQUESTED)
+    if (updatetype == SSL_KEY_UPDATE_REQUESTED) {
         s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
+        if (SSL_CONNECTION_IS_DTLS13(s))
+            ossl_statem_set_in_init(s, 1);
+    }
 
     if (!tls13_update_key(s, 0)) {
         /* SSLfatal() already called */
@@ -1532,8 +1548,17 @@ WORK_STATE tls_finish_handshake(SSL_CONNECTION *s, ossl_unused WORK_STATE wst,
     else if (sctx->info_callback != NULL)
         cb = sctx->info_callback;
 
-    /* The callback may expect us to not be in init at handshake done */
-    ossl_statem_set_in_init(s, 0);
+    /*
+     * The callback may expect us to not be in init at handshake done --
+     * but not for DTLS1.3 if a KeyUpdate is still scheduled and hasn't
+     * been constructed yet (e.g. a reciprocal one scheduled by
+     * tls_process_key_update() while processing the very message whose
+     * completion brought us here): clearing in_init here would mean
+     * nothing ever tells a later SSL_write()/SSL_do_handshake() call to
+     * re-enter the state machine and actually send it.
+     */
+    if (!SSL_CONNECTION_IS_DTLS13(s) || s->key_update == SSL_KEY_UPDATE_NONE)
+        ossl_statem_set_in_init(s, 0);
 
     if (cb != NULL) {
         if (cleanuphand

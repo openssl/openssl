@@ -11,6 +11,7 @@
 IF[{- !$disabled{"fuzz-afl"} || !$disabled{"fuzz-libfuzzer"} -}]
   PROGRAMS{noinst}=asn1 asn1parse bignum bndiv client conf crl server smime
   PROGRAMS{noinst}=pkcs7_verify
+  PROGRAMS{noinst}=store
   PROGRAMS{noinst}=pkcs12 punycode pem decoder hashtable acert
   PROGRAMS{noinst}=v3name x509v3
   PROGRAMS{noinst}=provider
@@ -95,6 +96,10 @@ IF[{- !$disabled{"fuzz-afl"} || !$disabled{"fuzz-libfuzzer"} -}]
   INCLUDE[pkcs12]=../include {- $ex_inc -}
   DEPEND[pkcs12]=../libcrypto {- $ex_lib -}
 
+  SOURCE[store]=store.c driver.c fuzz_rand.c
+  INCLUDE[store]=../include {- $ex_inc -}
+  DEPEND[store]=../libcrypto {- $ex_lib -}
+
   SOURCE[conf]=conf.c driver.c
   INCLUDE[conf]=../include {- $ex_inc -}
   DEPEND[conf]=../libcrypto {- $ex_lib -}
@@ -129,7 +134,7 @@ IF[{- !$disabled{"fuzz-afl"} || !$disabled{"fuzz-libfuzzer"} -}]
 
   SOURCE[hashtable]=hashtable.c driver.c
   INCLUDE[hashtable]=../include {- $ex_inc -}
-  DEPEND[hashtable]=../libcrypto {- $ex_lib -}
+  DEPEND[hashtable]=../libcrypto.a {- $ex_lib -}
 
   SOURCE[acert]=acert.c driver.c
   INCLUDE[acert]=../include {- $ex_inc -}
@@ -201,6 +206,7 @@ IF[{- !$disabled{tests} -}]
 
   PROGRAMS{noinst}=asn1-test asn1parse-test bignum-test bndiv-test client-test conf-test crl-test server-test smime-test
   PROGRAMS{noinst}=pkcs7_verify-test
+  PROGRAMS{noinst}=store-test
   PROGRAMS{noinst}=pkcs12-test punycode-test pem-test decoder-test hashtable-test acert-test
   PROGRAMS{noinst}=v3name-test x509v3-test
   PROGRAMS{noinst}=provider-test
@@ -298,6 +304,10 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[pkcs12-test]=../include ../test/mfail
   DEPEND[pkcs12-test]=../libcrypto.a
 
+  SOURCE[store-test]=store.c $FUZZTESTSRC fuzz_rand.c
+  INCLUDE[store-test]=../include ../test/mfail
+  DEPEND[store-test]=../libcrypto.a
+
   SOURCE[conf-test]=conf.c $FUZZTESTSRC
   INCLUDE[conf-test]=../include ../test/mfail
   DEPEND[conf-test]=../libcrypto.a
@@ -330,7 +340,7 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[decoder-test]=../include ../test/mfail
   DEPEND[decoder-test]=../libcrypto.a
 
-  SOURCE[hashtable-test]=hashtable.c $FUZZTESTSRC fuzz_rand.c
+  SOURCE[hashtable-test]=hashtable.c $FUZZTESTSRC
   INCLUDE[hashtable-test]=../include ../test/mfail
   DEPEND[hashtable-test]=../libcrypto.a
 

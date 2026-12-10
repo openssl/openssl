@@ -3001,9 +3001,68 @@ end:
 
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3) \
     || !defined(OPENSSL_NO_DTLS)
+static CRYPTO_free_fn rbuf_watch_free_save;
+static const unsigned char *rbuf_watch_buf;
+static size_t rbuf_watch_len;
+static int rbuf_watch_seen;
+static int rbuf_watch_dirty;
+
+/*
+ * Free hook used by free_and_check_rbuf_cleansed(): when the watched read
+ * buffer is released, record whether any byte of it was left uncleansed.
+ */
+static void rbuf_watch_free(void *ptr, const char *file, int line)
+{
+    size_t i;
+
+    if (ptr != NULL && ptr == rbuf_watch_buf) {
+        rbuf_watch_seen = 1;
+        for (i = 0; i < rbuf_watch_len; i++) {
+            if (rbuf_watch_buf[i] != 0) {
+                rbuf_watch_dirty = 1;
+                break;
+            }
+        }
+    }
+    rbuf_watch_free_save(ptr, file, line);
+}
+
+/*
+ * Free |s| and check that the read buffer of its record layer is cleansed
+ * before it is released. |s| is freed in all cases.
+ */
+static int free_and_check_rbuf_cleansed(SSL *s)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(s);
+    TLS_BUFFER *rbuf;
+
+    if (!TEST_ptr(sc) || !TEST_ptr(sc->rlayer.rrl)
+        || !TEST_ptr(sc->rlayer.rrl->rbuf.buf)) {
+        SSL_free(s);
+        return 0;
+    }
+    rbuf = &sc->rlayer.rrl->rbuf;
+    rbuf_watch_buf = rbuf->buf;
+    rbuf_watch_len = rbuf->len;
+    rbuf_watch_seen = 0;
+    rbuf_watch_dirty = 0;
+
+    CRYPTO_get_mem_functions(NULL, NULL, &rbuf_watch_free_save);
+    if (!TEST_true(CRYPTO_set_mem_functions(NULL, NULL, rbuf_watch_free))) {
+        SSL_free(s);
+        return 0;
+    }
+    SSL_free(s);
+    CRYPTO_set_mem_functions(NULL, NULL, rbuf_watch_free_save);
+    rbuf_watch_buf = NULL;
+
+    return TEST_true(rbuf_watch_seen) && TEST_false(rbuf_watch_dirty);
+}
+
 static int execute_cleanse_plaintext(const SSL_METHOD *smeth,
     const SSL_METHOD *cmeth,
-    int min_version, int max_version)
+    int min_version, int max_version,
+    int free_unread)
 {
     size_t i;
     SSL_CTX *cctx = NULL, *sctx = NULL;
@@ -3085,6 +3144,16 @@ static int execute_cleanse_plaintext(const SSL_METHOD *smeth,
     if (!TEST_mem_eq(cbuf, sizeof(cbuf), zbuf, sizeof(cbuf)))
         goto end;
 
+    if (free_unread) {
+        /*
+         * Free the connection with the plaintext still unread: the record
+         * layer must cleanse its read buffer when it is released.
+         */
+        testresult = free_and_check_rbuf_cleansed(serverssl);
+        serverssl = NULL;
+        goto end;
+    }
+
     memset(sbuf, 0, sizeof(sbuf));
     if (!TEST_int_eq(SSL_read(serverssl, &sbuf, sizeof(sbuf)), sizeof(sbuf)))
         goto end;
@@ -3111,13 +3180,20 @@ end:
         * || !defined(OPENSSL_NO_DTLS)                                   \
         */
 
-static int test_cleanse_plaintext(void)
+/*
+ * Test SSL_OP_CLEANSE_PLAINTEXT
+ * Test 0: the plaintext is cleansed once it has been read
+ * Test 1: the plaintext is cleansed when the connection is freed with the
+ *         data still unread
+ */
+static int test_cleanse_plaintext(int idx)
 {
 #if !defined(OPENSSL_NO_TLS1_2)
     if (!TEST_true(execute_cleanse_plaintext(TLS_server_method(),
             TLS_client_method(),
             TLS1_2_VERSION,
-            TLS1_2_VERSION)))
+            TLS1_2_VERSION,
+            idx)))
         return 0;
 
 #endif
@@ -3126,7 +3202,8 @@ static int test_cleanse_plaintext(void)
     if (!TEST_true(execute_cleanse_plaintext(TLS_server_method(),
             TLS_client_method(),
             TLS1_3_VERSION,
-            TLS1_3_VERSION)))
+            TLS1_3_VERSION,
+            idx)))
         return 0;
 #endif
 
@@ -3134,7 +3211,8 @@ static int test_cleanse_plaintext(void)
     if (!TEST_true(execute_cleanse_plaintext(DTLS_server_method(),
             DTLS_client_method(),
             DTLS1_2_VERSION,
-            DTLS1_2_VERSION)))
+            DTLS1_2_VERSION,
+            idx)))
         return 0;
 #endif
 
@@ -3142,7 +3220,8 @@ static int test_cleanse_plaintext(void)
     if (!TEST_true(execute_cleanse_plaintext(DTLS_server_method(),
             DTLS_client_method(),
             DTLS1_3_VERSION,
-            DTLS1_3_VERSION)))
+            DTLS1_3_VERSION,
+            idx)))
         return 0;
 #endif
     return 1;
@@ -3841,6 +3920,173 @@ end:
 }
 #endif
 #endif
+
+#if !defined(OPENSSL_NO_OCSP) && !defined(OPENSSL_NO_CT)
+static X509 *sct_cert_issuer = NULL;
+static int sct_ocsp_bad_ext = 0;
+
+/*
+ * An OCSP response for |server_cert| whose single response carries an SCT
+ * list extension that does not decode.
+ */
+static OCSP_RESPONSE *create_ocsp_resp_bad_scts(X509 *server_cert, X509 *issuer)
+{
+    static const unsigned char not_an_sct_list[] = { 0x00, 0x05, 0x01 };
+    ASN1_TIME *thisupd = X509_gmtime_adj(NULL, 0);
+    ASN1_TIME *nextupd = X509_time_adj_ex(NULL, 1, 0, NULL);
+    EVP_MD *md = EVP_MD_fetch(libctx, "SHA-256", NULL);
+    OCSP_BASICRESP *bs = OCSP_BASICRESP_new();
+    OCSP_CERTID *cert_id = NULL;
+    OCSP_SINGLERESP *single;
+    ASN1_OCTET_STRING *value = ASN1_OCTET_STRING_new();
+    X509_EXTENSION *ext = NULL;
+    char *key_file = test_mk_file_path(certsdir, "embeddedSCTs1_issuer-key.pem");
+    char *cert_file = test_mk_file_path(certsdir, "embeddedSCTs1_issuer.pem");
+    EVP_PKEY *signer_key = NULL;
+    X509 *signer_cert = NULL;
+    OCSP_RESPONSE *resp = NULL;
+
+    if (!TEST_ptr(thisupd) || !TEST_ptr(nextupd) || !TEST_ptr(md)
+        || !TEST_ptr(bs) || !TEST_ptr(value) || !TEST_ptr(key_file)
+        || !TEST_ptr(cert_file)
+        || !TEST_ptr(cert_id = OCSP_cert_to_id(md, server_cert, issuer))
+        || !TEST_ptr(single = OCSP_basic_add1_status(bs, cert_id,
+                         V_OCSP_CERTSTATUS_GOOD, 0, NULL, thisupd, nextupd))
+        || !TEST_true(ASN1_OCTET_STRING_set(value, not_an_sct_list,
+            sizeof(not_an_sct_list)))
+        || !TEST_ptr(ext = X509_EXTENSION_create_by_NID(NULL,
+                         NID_ct_cert_scts, 0, value))
+        || !TEST_true(OCSP_SINGLERESP_add_ext(single, ext, -1))
+        || !TEST_ptr(signer_key = load_pkey_pem(key_file, libctx))
+        || !TEST_ptr(signer_cert = load_cert_pem(cert_file, libctx))
+        || !TEST_true(OCSP_basic_sign(bs, signer_cert, signer_key,
+            EVP_sha256(), NULL, OCSP_NOCERTS)))
+        goto end;
+    resp = OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL, bs);
+
+end:
+    X509_free(signer_cert);
+    EVP_PKEY_free(signer_key);
+    OPENSSL_free(cert_file);
+    OPENSSL_free(key_file);
+    X509_EXTENSION_free(ext);
+    ASN1_OCTET_STRING_free(value);
+    OCSP_CERTID_free(cert_id);
+    OCSP_BASICRESP_free(bs);
+    EVP_MD_free(md);
+    ASN1_TIME_free(nextupd);
+    ASN1_TIME_free(thisupd);
+    return resp;
+}
+
+/*
+ * Staples an OCSP response for the server certificate without SCTs: an
+ * ordinary one, or, with sct_ocsp_bad_ext, one whose SCT extension does not
+ * decode.
+ */
+static int ocsp_server_cb_no_scts(SSL *s, void *arg)
+{
+    OCSP_RESPONSE *resp;
+    unsigned char *der = NULL;
+    int len;
+
+    if (sct_ocsp_bad_ext)
+        resp = create_ocsp_resp_bad_scts(SSL_get_certificate(s),
+            sct_cert_issuer);
+    else
+        resp = create_ocsp_resp(SSL_get_certificate(s), sct_cert_issuer,
+            V_OCSP_CERTSTATUS_GOOD, "embeddedSCTs1_issuer-key.pem",
+            "embeddedSCTs1_issuer.pem");
+    if (!TEST_ptr(resp))
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    len = i2d_OCSP_RESPONSE(resp, &der);
+    OCSP_RESPONSE_free(resp);
+    if (!TEST_int_gt(len, 0)
+        || !TEST_true(SSL_set_tlsext_status_ocsp_resp(s, der, len))) {
+        OPENSSL_free(der);
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    ocsp_server_called = 1;
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/*
+ * A stapled OCSP response without the SCT extension, the usual kind, or with
+ * one that does not decode, must not make SSL_get0_peer_scts() fail and
+ * discard the SCTs embedded in the certificate.
+ * Test 0: TLS 1.2, no SCT extension
+ * Test 1: TLS 1.3, no SCT extension
+ * Test 2: TLS 1.2, undecodable SCT extension
+ * Test 3: TLS 1.3, undecodable SCT extension
+ */
+static int test_peer_scts_with_stapled_ocsp(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    const STACK_OF(SCT) *scts;
+    char *certfile = NULL, *keyfile = NULL, *issuerfile = NULL;
+    int version = idx % 2 == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_TLS1_2
+    if (version == TLS1_2_VERSION)
+        return TEST_skip("TLS 1.2 is disabled");
+#endif
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (version == TLS1_3_VERSION)
+        return TEST_skip("TLS 1.3 is disabled");
+#endif
+
+    certfile = test_mk_file_path(certsdir, "embeddedSCTs1.pem");
+    keyfile = test_mk_file_path(certsdir, "embeddedSCTs1-key.pem");
+    issuerfile = test_mk_file_path(certsdir, "embeddedSCTs1_issuer.pem");
+    if (!TEST_ptr(certfile) || !TEST_ptr(keyfile) || !TEST_ptr(issuerfile)
+        || !TEST_ptr(sct_cert_issuer = load_cert_pem(issuerfile, libctx))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), version, version, &sctx, &cctx, certfile,
+            keyfile)))
+        goto end;
+    SSL_CTX_set_tlsext_status_cb(sctx, ocsp_server_cb_no_scts);
+    sct_ocsp_bad_ext = idx >= 2;
+
+    /* Enabling CT also requests a stapled OCSP response. */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_enable_ct(clientssl, SSL_CT_VALIDATION_PERMISSIVE))
+        || !TEST_int_eq(SSL_get_tlsext_status_type(clientssl),
+            TLSEXT_STATUSTYPE_ocsp))
+        goto end;
+
+    ocsp_server_called = 0;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(ocsp_server_called))
+        goto end;
+
+    /* An ignored SCT extension leaves nothing on the error queue. */
+    ERR_clear_error();
+    if (!TEST_ptr(scts = SSL_get0_peer_scts(clientssl))
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_int_eq(sk_SCT_num(scts), 1)
+        || !TEST_int_eq(SCT_get_source(sk_SCT_value(scts, 0)),
+            SCT_SOURCE_X509V3_EXTENSION))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    X509_free(sct_cert_issuer);
+    sct_cert_issuer = NULL;
+    sct_ocsp_bad_ext = 0;
+    OPENSSL_free(certfile);
+    OPENSSL_free(keyfile);
+    OPENSSL_free(issuerfile);
+    return testresult;
+}
+#endif /* !defined(OPENSSL_NO_OCSP) && !defined(OPENSSL_NO_CT) */
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2) \
     || !defined(OSSL_NO_USABLE_DTLS1_3)
@@ -7883,14 +8129,15 @@ end:
  * Test 15 = Test MLKEM1024
  * Test 16 = Test MLKEM512X25519
  * Test 17 = Test X25519MLKEM768
- * Test 18 = Test SecP256r1MLKEM512
- * Test 19 = Test SecP256r1MLKEM768
- * Test 20 = Test SecP384r1MLKEM1024
- * Test 21 = Test curveSM2 with TLSv1.3 client and server
- * Test 22 = Test curveSM2MLKEM768 with TLSv1.3 client and server
- * Test 23 = Test all ML-KEM with TLSv1.2 client and server
- * Test 24 = Test all FFDHE with TLSv1.2 client and server
- * Test 25 = Test all ECDHE with TLSv1.2 client and server
+ * Test 18 = Test MLKEM1024X448
+ * Test 19 = Test SecP256r1MLKEM512
+ * Test 20 = Test SecP256r1MLKEM768
+ * Test 21 = Test SecP384r1MLKEM1024
+ * Test 22 = Test curveSM2 with TLSv1.3 client and server
+ * Test 23 = Test curveSM2MLKEM768 with TLSv1.3 client and server
+ * Test 24 = Test all ML-KEM with TLSv1.2 client and server
+ * Test 25 = Test all FFDHE with TLSv1.2 client and server
+ * Test 26 = Test all ECDHE with TLSv1.2 client and server
  */
 #ifndef OPENSSL_NO_EC
 static int ecdhe_kexch_groups[] = { NID_X9_62_prime256v1, NID_secp384r1,
@@ -7921,7 +8168,7 @@ static int test_key_exchange(int idx)
     switch (idx) {
 #ifndef OPENSSL_NO_EC
 #ifndef OPENSSL_NO_TLS1_2
-    case 25:
+    case 26:
         max_version = TLS1_2_VERSION;
 #endif /* OPENSSL_NO_TLS1_2 */
         /* Fall through */
@@ -7959,7 +8206,7 @@ static int test_key_exchange(int idx)
 #endif /* OPENSSL_NO_EC */
 #ifndef OPENSSL_NO_DH
 #ifndef OPENSSL_NO_TLS1_2
-    case 24:
+    case 25:
         max_version = TLS1_2_VERSION;
 #endif /* OPENSSL_NO_TLS1_2 */
         /* Fall through */
@@ -7991,7 +8238,7 @@ static int test_key_exchange(int idx)
 #endif /* OPENSSL_NO_DH */
 #ifndef OPENSSL_NO_ML_KEM
 #if !defined(OPENSSL_NO_TLS1_2)
-    case 23:
+    case 24:
         max_version = TLS1_2_VERSION;
         kexch_groups = NULL;
 #if !defined(OPENSSL_NO_EC)
@@ -8041,18 +8288,23 @@ static int test_key_exchange(int idx)
         kexch_name0 = "X25519MLKEM768";
         kexch_names = kexch_name0;
         break;
-#endif /* OPENSSL_NO_ECX */
     case 18:
+        kexch_groups = NULL;
+        kexch_name0 = "MLKEM1024X448";
+        kexch_names = kexch_name0;
+        break;
+#endif /* OPENSSL_NO_ECX */
+    case 19:
         kexch_groups = NULL;
         kexch_name0 = "SecP256r1MLKEM512";
         kexch_names = kexch_name0;
         break;
-    case 19:
+    case 20:
         kexch_groups = NULL;
         kexch_name0 = "SecP256r1MLKEM768";
         kexch_names = kexch_name0;
         break;
-    case 20:
+    case 21:
         kexch_groups = NULL;
         kexch_name0 = "SecP384r1MLKEM1024";
         kexch_names = kexch_name0;
@@ -8062,7 +8314,7 @@ static int test_key_exchange(int idx)
 
 #ifndef OPENSSL_NO_EC
 #ifndef OPENSSL_NO_SM2
-    case 21:
+    case 22:
         if (is_fips)
             return TEST_skip("curveSM2 is not supported by the fips provider.");
         kexch_groups = NULL;
@@ -8070,7 +8322,7 @@ static int test_key_exchange(int idx)
         kexch_names = kexch_name0;
         break;
 #ifndef OPENSSL_NO_ML_KEM
-    case 22:
+    case 23:
         if (is_fips)
             return TEST_skip("curveSM2MLKEM768 is not supported by the fips provider.");
         kexch_groups = NULL;
@@ -8087,12 +8339,12 @@ static int test_key_exchange(int idx)
     }
 
     if (is_fips && fips_provider_version_lt(libctx, 3, 5, 0)
-        && ((idx >= 12 && idx <= 20) || idx == 23))
+        && ((idx >= 12 && idx <= 21) || idx == 24))
         return TEST_skip("ML-KEM not supported in this version of fips provider");
 
     if (is_fips && fips_provider_version_lt(libctx, 4, 2, 0)
-        && (idx == 16 || idx == 18))
-        return TEST_skip("ML-KEM-512 hybrids not supported in this version of fips provider");
+        && (idx == 16 || idx == 18 || idx == 19))
+        return TEST_skip("%s not supported in this version of fips provider", kexch_name0);
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
             TLS_client_method(), TLS1_VERSION,
@@ -8393,6 +8645,130 @@ end:
 }
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 #endif
+
+#if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_EC)
+/*
+ * Test TLSv1.3 group negotiation on a server running in Suite B mode.
+ * In Suite B mode the server's supported groups list is replaced by a fixed
+ * list of P-256 and/or P-384, and the group tuples used by the key_share
+ * processing must describe that list rather than the configured one
+ * (CVE-2026-35190).
+ *
+ * Test 0: SUITEB_128_LOS, client offers X25519 only: no shared group
+ * Test 1: SUITEB_128_LOS, client offers X25519 and P-384: HRR to P-384
+ * Test 2: SUITEB_128_LOS, client offers P-256 only: P-256
+ * Test 3: SUITEB_128_LOS_ONLY, client offers P-384 and P-256: P-256
+ * Test 4: SUITEB_192_LOS, client offers P-256 and P-384: P-384
+ * Test 5: SUITEB_192_LOS, client offers X25519 and P-256: no shared group
+ *
+ * Each of the above is run four times so that both the client and the server
+ * preference walks of the key_share processing are covered, with the server
+ * group list configured either on the SSL_CTX or on the SSL object:
+ *
+ * Tests  0 -  5: client preference, groups set on the SSL_CTX
+ * Tests  6 - 11: server preference, groups set on the SSL_CTX
+ * Tests 12 - 17: client preference, groups set on the SSL
+ * Tests 18 - 23: server preference, groups set on the SSL
+ */
+static int test_suiteb_tls13_groups(int idx)
+{
+    const struct {
+        unsigned long cert_flags;
+        const char *certfile;
+        const char *keyfile;
+        const char *clientgroups;
+        int expectednid;
+    } tests[] = {
+        { SSL_CERT_FLAG_SUITEB_128_LOS, "p256-server-cert.pem",
+            "p256-server-key.pem", "X25519", NID_undef },
+        { SSL_CERT_FLAG_SUITEB_128_LOS, "p256-server-cert.pem",
+            "p256-server-key.pem", "X25519:P-384", NID_secp384r1 },
+        { SSL_CERT_FLAG_SUITEB_128_LOS, "p256-server-cert.pem",
+            "p256-server-key.pem", "P-256", NID_X9_62_prime256v1 },
+        { SSL_CERT_FLAG_SUITEB_128_LOS_ONLY, "p256-server-cert.pem",
+            "p256-server-key.pem", "P-384:P-256", NID_X9_62_prime256v1 },
+        { SSL_CERT_FLAG_SUITEB_192_LOS, "p384-server-cert.pem",
+            "p384-server-key.pem", "P-256:P-384", NID_secp384r1 },
+        { SSL_CERT_FLAG_SUITEB_192_LOS, "p384-server-cert.pem",
+            "p384-server-key.pem", "X25519:P-256", NID_undef },
+    };
+    /*
+     * Make the configured server group list disagree as much as possible
+     * with the Suite B list: several tuples with several groups each. The
+     * '?' prefix lets groups unavailable in the current provider (e.g.
+     * X25519 in FIPS) drop out; the exact resulting shape does not matter
+     * as long as it differs from the Suite B list.
+     */
+    const char *groups = "?X25519 / P-256:P-384 / ?X448:P-521 / ?ffdhe2048";
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *s = NULL, *c = NULL;
+    char *scert = NULL, *skey = NULL;
+    int server_pref = (idx / OSSL_NELEM(tests)) & 1;
+    int groups_on_ssl = (idx / OSSL_NELEM(tests)) >> 1;
+    int test = 0;
+
+    idx %= OSSL_NELEM(tests);
+
+#ifdef OPENSSL_NO_ECX
+    if (strncmp(tests[idx].clientgroups, "X25519", 6) == 0)
+        return TEST_skip("X25519 is not supported in this build.");
+#endif
+    if (is_fips && strncmp(tests[idx].clientgroups, "X25519", 6) == 0)
+        return TEST_skip("X25519 might not be available in fips provider.");
+
+    if (!TEST_ptr(scert = test_mk_file_path(certsdir, tests[idx].certfile))
+        || !TEST_ptr(skey = test_mk_file_path(certsdir, tests[idx].keyfile)))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION,
+            TLS1_3_VERSION, &sctx, &cctx, scert, skey)))
+        goto end;
+
+    if (!groups_on_ssl && !TEST_true(SSL_CTX_set1_groups_list(sctx, groups)))
+        goto end;
+    if (!TEST_true(SSL_CTX_set1_groups_list(cctx, tests[idx].clientgroups)))
+        goto end;
+
+    SSL_CTX_set_cert_flags(sctx, tests[idx].cert_flags);
+    if (server_pref)
+        SSL_CTX_set_options(sctx, SSL_OP_SERVER_PREFERENCE);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &s, &c, NULL, NULL)))
+        goto end;
+
+    if (groups_on_ssl && !TEST_true(SSL_set1_groups_list(s, groups)))
+        goto end;
+
+    if (tests[idx].expectednid == NID_undef) {
+        /*
+         * The server must reject the ClientHello because there is no shared
+         * group and not for any other reason. Asking for SSL_ERROR_SSL makes
+         * create_ssl_connection() stop at the server's failure and leave its
+         * error on the queue.
+         */
+        if (!TEST_false(create_ssl_connection(s, c, SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                SSL_R_NO_SUITABLE_KEY_SHARE))
+            goto end;
+    } else {
+        if (!TEST_true(create_ssl_connection(s, c, SSL_ERROR_NONE))
+            || !TEST_int_eq(SSL_get_negotiated_group(s), tests[idx].expectednid)
+            || !TEST_int_eq(SSL_get_negotiated_group(c), tests[idx].expectednid))
+            goto end;
+    }
+
+    test = 1;
+end:
+    SSL_free(s);
+    SSL_free(c);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(scert);
+    OPENSSL_free(skey);
+    return test;
+}
+#endif /* !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_EC) */
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
 /*
@@ -9526,6 +9902,62 @@ static int test_stateless(void)
     testresult = 1;
 
 end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Resume a session through SSL_stateless(), which verifies the PSK binder */
+static int test_stateless_psk(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /* The arrival of CCS messages can confuse the test */
+    SSL_CTX_clear_options(cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx, generate_stateless_cookie_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_callback);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+        goto end;
+
+    shutdown_ssl_connection(serverssl, clientssl);
+    serverssl = clientssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, sess))
+        /* Send the first ClientHello */
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_WANT_READ))
+        /* A HelloRetryRequest with a cookie is sent */
+        || !TEST_int_eq(SSL_stateless(serverssl), 0)
+        /* Send the second ClientHello */
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_WANT_READ))
+        /* Its binder covers the first ClientHello and the HelloRetryRequest */
+        || !TEST_int_eq(SSL_stateless(serverssl), 1)
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(clientssl)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
@@ -10930,6 +11362,34 @@ static int test_key_update_local_in_write(int idx)
          */
         if (!TEST_int_eq(SSL_read(peer, buf, sizeof(buf)), -1))
             goto end;
+
+        /*
+         * That read only scheduled the peer's reciprocal KeyUpdate; it
+         * doesn't get constructed and sent until the peer is next entered.
+         * local has nothing new to read yet -- it only reads the ACK of
+         * its own original KeyUpdate here -- and that completes local's
+         * own install, but does not produce anything new for the peer to
+         * read in turn.
+         */
+        if (!TEST_int_eq(SSL_read(local, buf, sizeof(buf)), -1))
+            goto end;
+
+        /* This is what actually constructs and sends the reciprocal. */
+        if (!TEST_int_eq(SSL_read(peer, buf, sizeof(buf)), -1))
+            goto end;
+
+        /*
+         * The peer's reciprocal KeyUpdate is itself withheld from
+         * completing until local acknowledges it. local must read it and
+         * send that ACK before the peer's own deferred write-key install
+         * can finish and it stops being parked waiting for it.
+         */
+        if (!TEST_int_eq(SSL_read(local, buf, sizeof(buf)), -1))
+            goto end;
+
+        /* Let the peer process that ACK and complete its own install. */
+        if (!TEST_int_eq(SSL_read(peer, buf, sizeof(buf)), -1))
+            goto end;
     }
 
     /*
@@ -10942,16 +11402,13 @@ static int test_key_update_local_in_write(int idx)
 
     if (testdtls) {
         /*
-         * DTLS1.3 the peer needs to write to send out
-         * its key update
+         * Both sides' KeyUpdates are now fully installed (see above), so
+         * this is now just an ordinary write/read -- unlike local's first
+         * write back when the peer's reciprocal KeyUpdate still needed to
+         * be triggered and flushed as a side effect of it.
          */
-        if (!TEST_int_eq(SSL_write(peer, mess, (int)strlen(mess)), -1))
-            goto end;
-
-        /*
-         * The local side needs to read the ACK
-         */
-        if (!TEST_int_eq(SSL_read(local, buf, sizeof(buf)), -1))
+        if (!TEST_int_eq(SSL_write(peer, mess, (int)strlen(mess)), (int)strlen(mess))
+            || !TEST_int_eq(SSL_read(local, buf, sizeof(buf)), (int)strlen(mess)))
             goto end;
     }
 
@@ -11337,6 +11794,91 @@ end:
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * A post-handshake authentication request fails while an application data
+ * write is pending retry, and succeeds once that write is completed.
+ */
+static int test_pha_local_in_write(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    static const char mess[] = "A test message";
+    int messlen = (int)strlen(mess);
+    BIO *bretry = BIO_new(bio_s_always_retry());
+    BIO *tmp = NULL;
+    char buf[20];
+    int testresult = 0;
+
+    if (!TEST_ptr(bretry)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* Swap the server's write BIO to force a retry */
+    tmp = SSL_get_wbio(serverssl);
+    if (!TEST_ptr(tmp) || !TEST_true(BIO_up_ref(tmp))) {
+        tmp = NULL;
+        goto end;
+    }
+    SSL_set0_wbio(serverssl, bretry);
+    bretry = NULL;
+
+    if (!TEST_int_eq(SSL_write(serverssl, mess, messlen), -1)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    /* Reinstate the original write BIO */
+    SSL_set0_wbio(serverssl, tmp);
+    tmp = NULL;
+
+    /* The request fails while the write is pending */
+    SSL_set_verify(serverssl, SSL_VERIFY_PEER, NULL);
+    if (!TEST_false(SSL_verify_client_post_handshake(serverssl))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            SSL_R_BAD_WRITE_RETRY))
+        goto end;
+    ERR_clear_error();
+
+    /* Once the write is completed, the request succeeds */
+    if (!TEST_int_eq(SSL_write(serverssl, mess, messlen), messlen)
+        || !TEST_true(SSL_verify_client_post_handshake(serverssl))
+        || !TEST_int_eq(SSL_do_handshake(serverssl), 1))
+        goto end;
+
+    /* The client reads the data, then processes the request */
+    if (!TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)), messlen)
+        || !TEST_mem_eq(buf, messlen, mess, messlen)
+        || !TEST_int_le(SSL_read(clientssl, buf, sizeof(buf)), 0))
+        goto end;
+
+    /* The server consumes the response, and the connection remains usable */
+    if (!TEST_int_le(SSL_read(serverssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_write(clientssl, mess, messlen), messlen)
+        || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), messlen)
+        || !TEST_mem_eq(buf, messlen, mess, messlen))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_free(bretry);
+    BIO_free(tmp);
     return testresult;
 }
 #endif
@@ -12296,6 +12838,8 @@ static int test_ssl_get_shared_ciphers(int tst)
 static const char *appdata = "Hello World";
 static int gen_tick_called, dec_tick_called, tick_key_cb_called;
 static int tick_key_renew = 0;
+/* Key the ticket HMAC with EVP_MAC_CTX_set_params() only, as documented */
+static int tick_key_set_params = 0;
 static SSL_TICKET_RETURN tick_dec_ret = SSL_TICKET_RETURN_ABORT;
 
 static int gen_tick_cb(SSL *s, void *arg)
@@ -12398,7 +12942,7 @@ static int tick_key_evp_cb(SSL *s, unsigned char key_name[16],
 {
     const unsigned char tick_aes_key[16] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f' };
     unsigned char tick_hmac_key[16] = { '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f' };
-    OSSL_PARAM params[2];
+    OSSL_PARAM params[3], *p = params;
     EVP_CIPHER *aes128cbc;
     int ret;
 
@@ -12413,13 +12957,18 @@ static int tick_key_evp_cb(SSL *s, unsigned char key_name[16],
 
     memset(iv, 0, AES_BLOCK_SIZE);
     memset(key_name, 0, 16);
-    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_DIGEST,
         "SHA256", 0);
-    params[1] = OSSL_PARAM_construct_end();
+    if (tick_key_set_params)
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_KEY,
+            tick_hmac_key, sizeof(tick_hmac_key));
+    *p = OSSL_PARAM_construct_end();
     if (aes128cbc == NULL
         || !EVP_CipherInit_ex(ctx, aes128cbc, NULL, tick_aes_key, iv, enc)
-        || !EVP_MAC_init(hctx, tick_hmac_key, sizeof(tick_hmac_key),
-            params))
+        || !(tick_key_set_params
+                ? EVP_MAC_CTX_set_params(hctx, params)
+                : EVP_MAC_init(hctx, tick_hmac_key, sizeof(tick_hmac_key),
+                      params)))
         ret = -1;
     else
         ret = tick_key_renew ? 2 : 1;
@@ -12451,6 +13000,10 @@ static int tick_key_evp_cb(SSL *s, unsigned char key_name[16],
  * Test 17: TLSv1.3, ticket key callback, ticket, renewal
  * Test 18: TLSv1.2, ticket key callback, no ticket
  * Test 19: TLSv1.3, ticket key callback, no ticket
+ * Test 20: TLSv1.2, ticket key callback using set_params, ticket, no renewal
+ * Test 21: TLSv1.3, ticket key callback using set_params, ticket, no renewal
+ * Test 22: TLSv1.2, ticket key callback using set_params, ticket, renewal
+ * Test 23: TLSv1.3, ticket key callback using set_params, ticket, renewal
  */
 static int test_ticket_callbacks(int tst)
 {
@@ -12476,12 +13029,18 @@ static int test_ticket_callbacks(int tst)
 
     /* Which tests the ticket key callback should request renewal for */
 
-    if (tst == 10 || tst == 11 || tst == 16 || tst == 17)
+    if (tst == 10 || tst == 11 || tst == 16 || tst == 17 || tst >= 22)
         tick_key_renew = 1;
     else if (tst == 12 || tst == 13 || tst == 18 || tst == 19)
         tick_key_renew = -1; /* abort sending the ticket/0-length ticket */
     else
         tick_key_renew = 0;
+
+    /*
+     * Tests 20 to 23 only supply the HMAC key and digest through
+     * EVP_MAC_CTX_set_params(), without calling EVP_MAC_init()
+     */
+    tick_key_set_params = (tst >= 20);
 
     /* Which tests the decrypt ticket callback should request renewal for */
     switch (tst) {
@@ -12697,6 +13256,7 @@ static int clienthello_cb_server_random(const SSL_METHOD *smeth,
             tick_key_evp_cb_server_random)))
         goto end;
     tick_key_renew = 0;
+    tick_key_set_params = 0;
     tick_key_cb_called = 0;
 
     sni_cb_random_cnt = dec_tick_cb_random_cnt = tick_key_cb_random_cnt = 0;
@@ -12947,6 +13507,546 @@ end:
 }
 
 /*
+ * Set up the objects for the SSL_send_fatal_alert() tests, and complete the
+ * handshake if |connect| is set.
+ * prot 0: TLSv1.3, prot 1: TLSv1.2, prot 2: DTLSv1.2, prot 3: DTLSv1.3
+ */
+static int fatal_alert_setup(int prot, int connect, SSL_CTX **sctx,
+    SSL_CTX **cctx, SSL **serverssl, SSL **clientssl)
+{
+    const SSL_METHOD *smeth = TLS_server_method();
+    const SSL_METHOD *cmeth = TLS_client_method();
+    int version;
+
+    switch (prot) {
+    case 0:
+        version = TLS1_3_VERSION;
+        break;
+    case 1:
+        version = TLS1_2_VERSION;
+        break;
+    case 2:
+        smeth = DTLS_server_method();
+        cmeth = DTLS_client_method();
+        version = DTLS1_2_VERSION;
+        break;
+    default:
+        smeth = DTLS_server_method();
+        cmeth = DTLS_client_method();
+        version = DTLS1_3_VERSION;
+        break;
+    }
+
+    return TEST_true(create_ssl_ctx_pair(libctx, smeth, cmeth, version,
+               version, sctx, cctx, cert, privkey))
+        && TEST_true(create_ssl_objects(*sctx, *cctx, serverssl, clientssl,
+            NULL, NULL))
+        && (!connect
+            || TEST_true(create_ssl_connection(*serverssl, *clientssl,
+                SSL_ERROR_NONE)));
+}
+
+static int fatal_alert_prot_skip(int prot)
+{
+    switch (prot) {
+    case 0:
+#ifdef OSSL_NO_USABLE_TLS1_3
+        return 1;
+#else
+        return 0;
+#endif
+    case 1:
+#ifdef OPENSSL_NO_TLS1_2
+        return 1;
+#else
+        return 0;
+#endif
+    case 2:
+#if defined(OPENSSL_NO_DTLS) || defined(OPENSSL_NO_DTLS1_2)
+        return 1;
+#else
+        return 0;
+#endif
+    default:
+#if defined(OPENSSL_NO_DTLS) || defined(OSSL_NO_USABLE_DTLS1_3)
+        return 1;
+#else
+        return 0;
+#endif
+    }
+}
+
+/*
+ * Test SSL_send_fatal_alert() after the handshake.
+ * Test 0: TLSv1.3, client sends the alert
+ * Test 1: TLSv1.3, server sends the alert
+ * Test 2: TLSv1.2, client sends the alert
+ * Test 3: TLSv1.2, server sends the alert
+ * Test 4: DTLSv1.2, client sends the alert
+ * Test 5: DTLSv1.2, server sends the alert
+ * Test 6: DTLSv1.3, client sends the alert
+ * Test 7: DTLSv1.3, server sends the alert
+ */
+static int test_send_fatal_alert(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *sender, *peer;
+    int testresult = 0;
+    int prot = idx / 2;
+    char buf[80];
+    static const char *mess = "A test message";
+    uint64_t written;
+
+    if (fatal_alert_prot_skip(prot))
+        return TEST_skip("Protocol version not usable");
+
+    if (!fatal_alert_setup(prot, 1, &sctx, &cctx, &serverssl, &clientssl))
+        goto end;
+
+    sender = (idx % 2 == 0) ? clientssl : serverssl;
+    peer = (idx % 2 == 0) ? serverssl : clientssl;
+
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_send_fatal_alert(sender, SSL_AD_ACCESS_DENIED), 1))
+        goto end;
+
+    /* No further alert can be sent */
+    if (!TEST_int_le(SSL_send_fatal_alert(sender, SSL_AD_ACCESS_DENIED), 0)
+        || !TEST_int_eq(SSL_get_error(sender, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_PROTOCOL_IS_SHUTDOWN))
+        goto end;
+    ERR_clear_error();
+
+    /* The connection can no longer be used to send or receive data */
+    if (!TEST_int_le(SSL_write(sender, mess, (int)strlen(mess)), 0)
+        || !TEST_int_eq(SSL_get_error(sender, -1), SSL_ERROR_SSL)
+        || !TEST_int_le(SSL_read(sender, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(sender, -1), SSL_ERROR_SSL))
+        goto end;
+    ERR_clear_error();
+
+    /* SSL_shutdown() must not send a close_notify after a fatal alert */
+    written = BIO_number_written(SSL_get_wbio(sender));
+    if (!TEST_int_lt(SSL_shutdown(sender), 0)
+        || !TEST_uint64_t_eq(BIO_number_written(SSL_get_wbio(sender)),
+            written)
+        || !TEST_false(SSL_get_shutdown(sender) & SSL_SENT_SHUTDOWN))
+        goto end;
+    ERR_clear_error();
+
+    /* The peer receives the alert as a fatal error */
+    if (!TEST_int_le(SSL_read(peer, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(peer, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLSV1_ALERT_ACCESS_DENIED))
+        goto end;
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Test SSL_send_fatal_alert() while a record from an earlier SSL_write() is
+ * still pending. The pending record must be written before the alert.
+ * Test 0: TLSv1.3
+ * Test 1: TLSv1.2
+ */
+static int test_send_fatal_alert_pending_write(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    char buf[80];
+    static const char *mess = "A test message";
+    BIO *bretry = NULL, *tmp = NULL;
+
+    if (fatal_alert_prot_skip(idx))
+        return TEST_skip("Protocol version not usable");
+
+    if (!TEST_ptr(bretry = BIO_new(bio_s_always_retry()))
+        || !fatal_alert_setup(idx, 1, &sctx, &cctx, &serverssl, &clientssl))
+        goto end;
+
+    /* Swap the client's write BIO to force a retry */
+    tmp = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(tmp) || !TEST_true(BIO_up_ref(tmp))) {
+        tmp = NULL;
+        goto end;
+    }
+    SSL_set0_wbio(clientssl, bretry);
+    bretry = NULL;
+
+    if (!TEST_int_eq(SSL_write(clientssl, mess, (int)strlen(mess)), -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    /* The alert cannot be sent yet either */
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_INTERNAL_ERROR),
+            -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    /* A different alert cannot be substituted while retrying */
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_ACCESS_DENIED),
+            -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_PROTOCOL_IS_SHUTDOWN))
+        goto end;
+    ERR_clear_error();
+
+    /* Reinstate the original write BIO and retry */
+    SSL_set0_wbio(clientssl, tmp);
+    tmp = NULL;
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_INTERNAL_ERROR),
+            1))
+        goto end;
+
+    /* The server reads the pending data, then the alert */
+    if (!TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), (int)strlen(mess))
+        || !TEST_mem_eq(buf, strlen(mess), mess, strlen(mess))
+        || !TEST_int_le(SSL_read(serverssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLSV1_ALERT_INTERNAL_ERROR))
+        goto end;
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    BIO_free(bretry);
+    BIO_free(tmp);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Test SSL_send_fatal_alert() on a connection that has failed internally
+ * while the write BIO was blocked, so that libssl's own alert is still queued.
+ * The call must fail and must not write that alert or its own alert.
+ * Test 0: TLSv1.3
+ * Test 1: TLSv1.2
+ */
+static int test_send_fatal_alert_internal_blocked(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    char buf[80];
+    /* An application data record that cannot be decrypted */
+    static const unsigned char badrec[] = {
+        0x17, 0x03, 0x03, 0x00, 0x20,
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    };
+    BIO *bretry = NULL, *tmp = NULL;
+    uint64_t written;
+
+    if (fatal_alert_prot_skip(idx))
+        return TEST_skip("Protocol version not usable");
+
+    if (!TEST_ptr(bretry = BIO_new(bio_s_always_retry()))
+        || !fatal_alert_setup(idx, 1, &sctx, &cctx, &serverssl, &clientssl))
+        goto end;
+
+    /* Swap the client's write BIO so that its alert write blocks */
+    tmp = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(tmp) || !TEST_true(BIO_up_ref(tmp))) {
+        tmp = NULL;
+        goto end;
+    }
+    SSL_set0_wbio(clientssl, bretry);
+    bretry = NULL;
+
+    /* The client fails internally with SSLfatal() and queues an alert */
+    if (!TEST_int_eq(BIO_write(SSL_get_rbio(clientssl), badrec,
+                         sizeof(badrec)),
+            (int)sizeof(badrec))
+        || !TEST_int_le(SSL_read(clientssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL))
+        goto end;
+    ERR_clear_error();
+
+    /* Reinstate the original write BIO: the queued alert could now be sent */
+    SSL_set0_wbio(clientssl, tmp);
+    tmp = NULL;
+    written = BIO_number_written(SSL_get_wbio(clientssl));
+
+    /*
+     * Neither our alert nor the internally queued one, even with the same
+     * description, may be sent.
+     */
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_ACCESS_DENIED),
+            -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_PROTOCOL_IS_SHUTDOWN))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_BAD_RECORD_MAC),
+            -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_PROTOCOL_IS_SHUTDOWN)
+        || !TEST_uint64_t_eq(BIO_number_written(SSL_get_wbio(clientssl)),
+            written))
+        goto end;
+    ERR_clear_error();
+
+    /* The server has received nothing from the client */
+    if (!TEST_int_le(SSL_read(serverssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ))
+        goto end;
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    BIO_free(bretry);
+    BIO_free(tmp);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Test SSL_send_fatal_alert() failure cases that leave the connection usable.
+ * Test 0: close_notify is not a fatal alert
+ * Test 1: a close_notify has already been sent
+ * Test 2: user_canceled is not a fatal alert
+ */
+static int test_send_fatal_alert_errors(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    char buf[80];
+    static const char *mess = "A test message";
+    int expected = SSL_R_INVALID_ALERT;
+    uint8_t alert;
+
+    switch (idx) {
+    case 0:
+        alert = SSL_AD_CLOSE_NOTIFY;
+        break;
+    case 1:
+        alert = SSL_AD_INTERNAL_ERROR;
+        expected = SSL_R_PROTOCOL_IS_SHUTDOWN;
+        break;
+    default:
+        alert = SSL_AD_USER_CANCELLED;
+        break;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), 0, 0, &sctx, &cctx, cert,
+            privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (idx == 1 && !TEST_int_eq(SSL_shutdown(clientssl), 0))
+        goto end;
+
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, alert), -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), expected))
+        goto end;
+    ERR_clear_error();
+
+    if (idx != 1) {
+        /* Nothing was sent: the connection still works */
+        if (!TEST_int_eq(SSL_write(clientssl, mess, (int)strlen(mess)),
+                (int)strlen(mess))
+            || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)),
+                (int)strlen(mess)))
+            goto end;
+    } else {
+        /* The server sees a normal close_notify, not an alert */
+        if (!TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), 0)
+            || !TEST_int_eq(SSL_get_error(serverssl, 0),
+                SSL_ERROR_ZERO_RETURN))
+            goto end;
+    }
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Test SSL_send_fatal_alert() by a server during the handshake, between calls
+ * to SSL_accept(), after it has sent its first flight.
+ * Test 0: TLSv1.3
+ * Test 1: TLSv1.2
+ * Test 2: DTLSv1.2
+ * Test 3: DTLSv1.3
+ * Test 4-7: As 0-3, but the alert write blocks first and is retried
+ */
+static int test_send_fatal_alert_in_handshake(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0, ret;
+    int prot = idx % 4, blocked = idx >= 4;
+    char buf[80];
+    BIO *bretry = NULL, *tmp = NULL;
+
+    if (fatal_alert_prot_skip(prot))
+        return TEST_skip("Protocol version not usable");
+
+    if (!TEST_ptr(bretry = BIO_new(bio_s_always_retry()))
+        || !fatal_alert_setup(prot, 0, &sctx, &cctx, &serverssl, &clientssl))
+        goto end;
+
+    /* Send the ClientHello and the server's first flight */
+    if (!TEST_int_le(SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ))
+        goto end;
+
+    ERR_clear_error();
+    if (blocked) {
+        /* Swap the server's write BIO so that the alert cannot be sent */
+        tmp = SSL_get_wbio(serverssl);
+        if (!TEST_ptr(tmp) || !TEST_true(BIO_up_ref(tmp))) {
+            tmp = NULL;
+            goto end;
+        }
+        SSL_set0_wbio(serverssl, bretry);
+        bretry = NULL;
+
+        if (!TEST_int_eq(SSL_send_fatal_alert(serverssl,
+                             SSL_AD_HANDSHAKE_FAILURE),
+                -1)
+            || !TEST_int_eq(SSL_get_error(serverssl, -1),
+                SSL_ERROR_WANT_WRITE))
+            goto end;
+
+        /* Reinstate the original write BIO and retry */
+        SSL_set0_wbio(serverssl, tmp);
+        tmp = NULL;
+    }
+    if (!TEST_int_eq(SSL_send_fatal_alert(serverssl, SSL_AD_HANDSHAKE_FAILURE),
+            1))
+        goto end;
+
+    /* The server cannot continue the handshake */
+    if (!TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_SSL))
+        goto end;
+    ERR_clear_error();
+
+    /*
+     * The client fails once it reads the alert. In (D)TLSv1.3 the client
+     * completes its side of the handshake before it reads the alert.
+     */
+    ret = SSL_connect(clientssl);
+    if (ret == 1)
+        ret = SSL_read(clientssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLS_ALERT_HANDSHAKE_FAILURE))
+        goto end;
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    BIO_free(bretry);
+    BIO_free(tmp);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+#ifndef OPENSSL_NO_DTLS
+/*
+ * Test that DTLSv1_handle_timeout() does not retransmit the handshake flight
+ * after SSL_send_fatal_alert().
+ * Test 0: DTLSv1.2
+ * Test 1: DTLSv1.3
+ */
+static int test_send_fatal_alert_dtls_timer(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    int prot = idx + 2;
+    struct timeval timeout;
+    uint64_t written;
+
+    if (fatal_alert_prot_skip(prot))
+        return TEST_skip("Protocol version not usable");
+
+    if (!fatal_alert_setup(prot, 0, &sctx, &cctx, &serverssl, &clientssl))
+        goto end;
+
+    /* Send the ClientHello, which starts the retransmission timer */
+    if (!TEST_int_le(SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_READ))
+        goto end;
+
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_send_fatal_alert(clientssl, SSL_AD_ACCESS_DENIED), 1))
+        goto end;
+
+    /* The timer is stopped, so nothing is retransmitted */
+    written = BIO_number_written(SSL_get_wbio(clientssl));
+    if (!TEST_false(DTLSv1_get_timeout(clientssl, &timeout))
+        || !TEST_int_le(DTLSv1_handle_timeout(clientssl), 0)
+        || !TEST_uint64_t_eq(BIO_number_written(SSL_get_wbio(clientssl)),
+            written))
+        goto end;
+
+    testresult = 1;
+
+end:
+    ERR_clear_error();
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif
+
+/*
  * Test bi-directional shutdown.
  * Test 0: TLSv1.2
  * Test 1: TLSv1.2, server continues to read/write after client shutdown
@@ -13083,6 +14183,12 @@ static int test_shutdown(int tst)
         if (!TEST_int_eq(SSL_shutdown(clientssl), 1)
             || !TEST_ptr_ne(sess = SSL_get_session(clientssl), NULL)
             || !TEST_true(SSL_SESSION_is_resumable(sess)))
+            goto end;
+        /*
+         * The client must not have written anything after its close_notify:
+         * a KeyUpdate or CertificateRequest received after that is ignored.
+         */
+        if (!TEST_int_eq(BIO_pending(SSL_get_rbio(serverssl)), 0))
             goto end;
     } else {
         /*
@@ -13470,6 +14576,85 @@ end:
     SSL_CTX_free(cctx);
     SSL_CTX_free(snictx);
 
+    return testresult;
+}
+
+/* The value SSL_check_chain() returned in check_chain_pss_cb(). */
+static int check_chain_pss_flags;
+
+/*
+ * Server certificate callback: records SSL_check_chain() for a chain whose
+ * leaf and intermediate are RSASSA-PSS signed, then serves that chain.
+ */
+static int check_chain_pss_cb(SSL *s, void *arg)
+{
+    EVP_PKEY *pkey = NULL;
+    X509 *x509 = NULL;
+    STACK_OF(X509) *chain = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(chain = sk_X509_new_null())
+        || !TEST_true(load_chain("ca-pss-cert.pem", NULL, NULL, chain))
+        || !TEST_true(load_chain("ee-pss-cert.pem", NULL, &x509, NULL))
+        || !TEST_true(load_chain("ee-key.pem", &pkey, NULL, NULL)))
+        goto out;
+
+    check_chain_pss_flags = SSL_check_chain(s, x509, pkey, chain);
+    if (!TEST_true(SSL_use_cert_and_key(s, x509, pkey, chain, 1)))
+        goto out;
+
+    ret = 1;
+out:
+    EVP_PKEY_free(pkey);
+    X509_free(x509);
+    OSSL_STACK_OF_X509_free(chain);
+    return ret;
+}
+
+/*
+ * SSL_check_chain() on a chain whose leaf and intermediate are RSASSA-PSS
+ * signed, with the client offering RSA-PSS and RSA PKCS#1 signature schemes.
+ * Test 0: TLS 1.2
+ * Test 1: TLS 1.3
+ */
+static int test_check_chain_pss(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int prot = tst == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int testresult = 0;
+
+#if defined(OPENSSL_NO_TLS1_2)
+    if (tst == 0)
+        return TEST_skip("TLS 1.2 is disabled");
+#endif /* defined(OPENSSL_NO_TLS1_2) */
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    if (tst == 1)
+        return TEST_skip("TLS 1.3 is disabled");
+#endif /* defined(OSSL_NO_USABLE_TLS1_3) */
+
+    check_chain_pss_flags = 0;
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), prot, prot, &sctx, &cctx, NULL, NULL)))
+        goto end;
+    SSL_CTX_set_cert_cb(sctx, check_chain_pss_cb, NULL);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set1_sigalgs_list(clientssl,
+            "rsa_pss_pss_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = TEST_true((check_chain_pss_flags & CERT_PKEY_VALID) != 0);
+    testresult &= TEST_true((check_chain_pss_flags & CERT_PKEY_EE_SIGNATURE) != 0);
+    testresult &= TEST_true((check_chain_pss_flags & CERT_PKEY_CA_SIGNATURE) != 0);
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
     return testresult;
 }
 #endif
@@ -14752,6 +15937,50 @@ end:
 }
 
 /*
+ * A TLS group registered by a provider with mintls/maxtls == -1 must not be
+ * used for handshakes and must therefore not be reported by
+ * SSL_CTX_get0_implemented_groups(). The tls-provider registers such a group
+ * ("xordisabledgroup") for this test.
+ */
+static int test_disabled_group_not_implemented(void)
+{
+    SSL_CTX *ctx = NULL;
+    STACK_OF(OPENSSL_CSTRING) *groups = NULL;
+    OSSL_PROVIDER *tlsprov = OSSL_PROVIDER_load(libctx, "tls-provider");
+    int i, num, testresult = 0;
+    int found_disabled = 0;
+
+    if (!TEST_ptr(tlsprov))
+        goto end;
+
+    if (!TEST_ptr(groups = sk_OPENSSL_CSTRING_new_null())
+        || !TEST_ptr(ctx = SSL_CTX_new_ex(libctx, NULL, TLS_method())))
+        goto end;
+
+    if (!TEST_true(SSL_CTX_get0_implemented_groups(ctx, 1, groups)))
+        goto end;
+
+    num = sk_OPENSSL_CSTRING_num(groups);
+    for (i = 0; i < num; ++i) {
+        const char *name = sk_OPENSSL_CSTRING_value(groups, i);
+
+        if (strcmp(name, "xordisabledgroup") == 0)
+            found_disabled = 1;
+    }
+
+    if (!TEST_false(found_disabled))
+        goto end;
+
+    testresult = 1;
+
+end:
+    sk_OPENSSL_CSTRING_free(groups);
+    SSL_CTX_free(ctx);
+    OSSL_PROVIDER_unload(tlsprov);
+    return testresult;
+}
+
+/*
  * This function triggers encode, decode and sign functions
  * of the artificial "xorhmacsig" algorithm implemented in tls-provider
  * creating private key and certificate files for use in TLS testing.
@@ -15347,6 +16576,50 @@ end:
 }
 #endif /* OPENSSL_NO_TLS1_2 */
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+/*
+ * SSL_copy_session_id() makes |t| share |f|'s CERT, but |t| keeps its own
+ * SSL_CTX. It must refuse a CERT sized for a different number of provider
+ * sigalgs, and leave |t| unchanged when it does.
+ */
+static int test_copy_session_id_ctx_mismatch(void)
+{
+    OSSL_PROVIDER *tlsprov = NULL;
+    SSL_CTX *sctx = NULL, *newsctx = NULL, *cctx = NULL;
+    SSL *from = NULL, *same = NULL, *to = NULL;
+    SSL_CONNECTION *tosc;
+    CERT *tocert;
+    int testresult = 0;
+
+    if (!sigalg_ctx_switch_setup(&tlsprov, 0, &sctx, &newsctx, &cctx))
+        goto end;
+
+    if (!TEST_ptr(from = SSL_new(sctx))
+        || !TEST_ptr(same = SSL_new(sctx))
+        || !TEST_ptr(to = SSL_new(newsctx))
+        || !TEST_ptr(tosc = SSL_CONNECTION_FROM_SSL_ONLY(to)))
+        goto end;
+    tocert = tosc->cert;
+
+    if (!TEST_false(SSL_copy_session_id(to, from))
+        || !TEST_ptr_eq(tosc->cert, tocert)
+        || !TEST_true(SSL_copy_session_id(same, from)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(from);
+    SSL_free(same);
+    SSL_free(to);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(newsctx);
+    SSL_CTX_free(cctx);
+    OSSL_PROVIDER_unload(tlsprov);
+
+    return testresult;
+}
+#endif
+
 /*
  * The ClientHello raw extension array is sized when the ClientHello is
  * collected. Switching to an SSL_CTX with more custom extensions from the
@@ -15446,12 +16719,293 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
+/*
+ * A callback run during the handshake may switch the connection to another
+ * SSL_CTX with SSL_set_SSL_CTX(). Subsequent accesses to the current context
+ * must use the replacement: the switch drops the connection's reference to
+ * the old context, and frees it when that was the last one. These tests cover
+ * the current-context lookups in SNI, PSK and ticket processing.
+ */
+static SSL_CTX *ctx_switch_target;
+static int ctx_switch_count;
+static int ctx_switch_ex_index = -1;
+
+static void ctx_switch_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    if (ptr != NULL)
+        (*(int *)ptr)++;
+}
+
+static int ctx_switch_to_target(SSL *s)
+{
+    if (ctx_switch_target == NULL || SSL_get_SSL_CTX(s) == ctx_switch_target)
+        return 1;
+    if (SSL_set_SSL_CTX(s, ctx_switch_target) == NULL)
+        return 0;
+    ctx_switch_count++;
+    return 1;
+}
+
+static int ctx_switch_sni_cb(SSL *s, int *al, void *arg)
+{
+    if (!ctx_switch_to_target(s)) {
+        *al = SSL_AD_INTERNAL_ERROR;
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static int ctx_switch_tick_key_evp_cb(SSL *s, unsigned char key_name[16],
+    unsigned char iv[EVP_MAX_IV_LENGTH], EVP_CIPHER_CTX *ctx,
+    EVP_MAC_CTX *hctx, int enc)
+{
+    /* Switch while decrypting a ticket */
+    if (!enc && !ctx_switch_to_target(s))
+        return -1;
+    return tick_key_evp_cb(s, key_name, iv, ctx, hctx, enc);
+}
+
+#ifndef OSSL_NO_USABLE_TLS1_3
+static const unsigned char ctx_switch_psk_key[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+};
+
+static int ctx_switch_find_session_cb(SSL *ssl, const unsigned char *identity,
+    size_t identity_len, SSL_SESSION **sess)
+{
+    if (!ctx_switch_to_target(ssl))
+        return 0;
+    return find_session_cb(ssl, identity, identity_len, sess);
+}
+#endif
+
+/*
+ * After a servername callback switches context, the handshake counts as
+ * accepted by the new server context rather than by the session context.
+ * A client context switch must leave the accept counts at zero and keep
+ * the connect counts on the session context.
+ * Test 0: TLSv1.2, server switches in the servername callback
+ * Test 1: TLSv1.3, server switches in the servername callback
+ * Test 2: TLSv1.2, client switches in the servername callback
+ * Test 3: TLSv1.3, client switches in the servername callback
+ * Test 4: TLSv1.2, client switches before the handshake
+ * Test 5: TLSv1.3, client switches before the handshake
+ */
+static int test_ctx_switch_accept_stats(int idx)
+{
+    SSL_CTX *sctx = NULL, *newctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int prot = idx % 2 == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int server = idx < 2;
+    int before_handshake = idx >= 4;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_TLS1_2
+    if (prot == TLS1_2_VERSION)
+        return TEST_skip("TLSv1.2 is disabled");
+#endif
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (prot == TLS1_3_VERSION)
+        return TEST_skip("No usable TLSv1.3");
+#endif
+
+    ctx_switch_count = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), prot, prot, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), prot, prot,
+            server ? &newctx : NULL, server ? NULL : &newctx, cert, privkey))
+        || (!before_handshake
+            && !TEST_true(SSL_CTX_set_tlsext_servername_callback(server ? sctx : cctx,
+                ctx_switch_sni_cb))))
+        goto end;
+
+    ctx_switch_target = newctx;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost"))
+        || (before_handshake && !TEST_true(ctx_switch_to_target(clientssl)))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(ctx_switch_count, 1)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(server ? serverssl : clientssl), newctx)
+        || !TEST_long_eq(SSL_CTX_sess_accept(sctx), server ? 0 : 1)
+        || !TEST_long_eq(SSL_CTX_sess_accept_good(sctx), server ? 0 : 1)
+        || !TEST_long_eq(SSL_CTX_sess_accept(newctx), server ? 1 : 0)
+        || !TEST_long_eq(SSL_CTX_sess_accept_good(newctx), server ? 1 : 0)
+        || !TEST_long_eq(SSL_CTX_sess_accept(cctx), 0)
+        || !TEST_long_eq(SSL_CTX_sess_accept_good(cctx), 0)
+        || !TEST_long_eq(SSL_CTX_sess_connect(cctx), 1)
+        || !TEST_long_eq(SSL_CTX_sess_connect_good(cctx), 1)
+        || !TEST_long_eq(SSL_CTX_sess_connect(newctx), 0)
+        || !TEST_long_eq(SSL_CTX_sess_connect_good(newctx), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    ctx_switch_target = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(newctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * The connection holds the only reference to its current SSL_CTX when a
+ * callback switches it to another one, so the switch frees the old context
+ * while the handshake is still running.
+ * Test 0: TLSv1.3, the servername callback switches
+ * Test 1: TLSv1.3, the PSK find session callback switches
+ * Test 2: TLSv1.3, the ticket key callback switches while decrypting
+ * Test 3: TLSv1.2, the ticket key callback switches while decrypting
+ * Test 4: TLSv1.2, the servername callback switches
+ */
+static int test_ctx_switch_frees_old_ctx(int idx)
+{
+    SSL_CTX *sctx = NULL, *oldsctx = NULL, *newsctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    int prot = idx >= 3 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int sni = idx == 0 || idx == 4;
+    int oldctx_freed = 0;
+    int testresult = 0;
+
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (prot == TLS1_3_VERSION)
+        return TEST_skip("No usable TLSv1.3");
+#endif
+#ifdef OPENSSL_NO_TLS1_2
+    if (prot == TLS1_2_VERSION)
+        return TEST_skip("TLSv1.2 is disabled");
+#endif
+
+    ctx_switch_target = NULL;
+    ctx_switch_count = 0;
+
+    if (ctx_switch_ex_index == -1
+        && !TEST_int_ge(ctx_switch_ex_index = SSL_CTX_get_ex_new_index(0, NULL,
+                            NULL, NULL, ctx_switch_free_cb),
+            0))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), prot, prot, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            prot, prot, &oldsctx, NULL, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            prot, prot, &newsctx, NULL, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ex_data(oldsctx, ctx_switch_ex_index,
+            &oldctx_freed)))
+        goto end;
+
+    if (sni) {
+        /* The callback of the current context runs, and that is oldsctx */
+        if (!TEST_true(SSL_CTX_set_tlsext_servername_callback(oldsctx,
+                ctx_switch_sni_cb)))
+            goto end;
+    } else if (idx == 1) {
+#ifndef OSSL_NO_USABLE_TLS1_3
+        /* The PSK uses a SHA256 ciphersuite, so make sure we negotiate one */
+        if (!TEST_true(SSL_CTX_set_ciphersuites(cctx,
+                "TLS_AES_128_GCM_SHA256")))
+            goto end;
+        SSL_CTX_set_psk_use_session_callback(cctx, use_session_cb);
+        SSL_CTX_set_psk_find_session_callback(sctx,
+            ctx_switch_find_session_cb);
+        srvid = pskid;
+        use_session_cb_cnt = 0;
+        find_session_cb_cnt = 0;
+#endif
+    } else {
+        /* Tickets use the keys of the session context, so set them there */
+        tick_key_renew = 0;
+        if (!TEST_true(SSL_CTX_set_tlsext_ticket_key_evp_cb(sctx,
+                ctx_switch_tick_key_evp_cb))
+            || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+                &clientssl, NULL, NULL))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+            goto end;
+        shutdown_ssl_connection(serverssl, clientssl);
+        serverssl = clientssl = NULL;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || (sni && !TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost")))
+        || (sess != NULL && !TEST_true(SSL_set_session(clientssl, sess)))
+        || !TEST_ptr(SSL_set_SSL_CTX(serverssl, oldsctx)))
+        goto end;
+
+#ifndef OSSL_NO_USABLE_TLS1_3
+    if (idx == 1) {
+        const SSL_CIPHER *cipher;
+
+        cipher = SSL_CIPHER_find(clientssl, TLS13_AES_128_GCM_SHA256_BYTES);
+        clientpsk = SSL_SESSION_new();
+        if (!TEST_ptr(clientpsk)
+            || !TEST_ptr(cipher)
+            || !TEST_true(SSL_SESSION_set1_master_key(clientpsk,
+                ctx_switch_psk_key, sizeof(ctx_switch_psk_key)))
+            || !TEST_true(SSL_SESSION_set_cipher(clientpsk, cipher))
+            || !TEST_true(SSL_SESSION_set_protocol_version(clientpsk,
+                TLS1_3_VERSION))
+            || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+            goto end;
+        serverpsk = clientpsk;
+    }
+#endif
+
+    /* Leave the connection holding the only reference to oldsctx */
+    SSL_CTX_free(oldsctx);
+    oldsctx = NULL;
+    if (!TEST_int_eq(oldctx_freed, 0))
+        goto end;
+
+    ctx_switch_target = newsctx;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(ctx_switch_count, 1)
+        || !TEST_int_eq(oldctx_freed, 1)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(serverssl), newsctx)
+        || (sni && !TEST_str_eq(SSL_get_servername(serverssl, TLSEXT_NAMETYPE_host_name), "localhost"))
+        || (!sni && !TEST_true(SSL_session_reused(clientssl))))
+        goto end;
+
+    testresult = 1;
+end:
+    ctx_switch_target = NULL;
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(oldsctx);
+    SSL_CTX_free(newsctx);
+    SSL_CTX_free(cctx);
+#ifndef OSSL_NO_USABLE_TLS1_3
+    if (idx == 1) {
+        SSL_SESSION_free(clientpsk);
+        SSL_SESSION_free(serverpsk);
+        clientpsk = serverpsk = NULL;
+    }
+#endif
+    return testresult;
+}
 #endif
 
 #ifndef OPENSSL_NO_TLS1_2
 
 #define CERT_TYPE_C "\x0" /* TLSEXT_cert_type_x509 */
-#define CERT_TYPE_S "\x2" /* TLSEXT_cert_type_rpk */
+#define CERT_TYPE_S "\x2\x0" /* TLSEXT_cert_type_rpk, TLSEXT_cert_type_x509 */
 
 #ifndef OPENSSL_NO_CT
 #define CB_ARG "callback arg"
@@ -18884,10 +20438,15 @@ static int test_ssl_trace(void)
     BIO *bio = NULL;
     char *reffile = NULL;
     char *grouplist = "MLKEM512:MLKEM768:MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768"
-                      ":SecP384r1MLKEM1024:secp521r1:secp384r1:secp256r1";
+                      ":MLKEM1024X448:SecP384r1MLKEM1024:secp521r1:secp384r1:secp256r1";
 
     if (!fips_provider_version_ge(libctx, 3, 5, 0))
         return TEST_skip("FIPS provider does not support MLKEM algorithms");
+
+    /* FIPS providers prior to 4.2 have no MLKEM1024X448 TLS group. */
+    if (is_fips && fips_provider_version_lt(libctx, 4, 2, 0))
+        grouplist = "MLKEM512:MLKEM768:MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768"
+                    ":SecP384r1MLKEM1024:secp521r1:secp384r1:secp256r1";
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
             TLS_client_method(),
@@ -19285,6 +20844,30 @@ err:
     return ret;
 }
 
+static int test_ssl_conf_sigalgs_without_ctx(void)
+{
+    SSL_CONF_CTX *cctx = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(cctx = SSL_CONF_CTX_new()))
+        goto err;
+    if (!TEST_uint_eq(SSL_CONF_CTX_set_flags(cctx,
+                          SSL_CONF_FLAG_CMDLINE | SSL_CONF_FLAG_CLIENT),
+            SSL_CONF_FLAG_CMDLINE | SSL_CONF_FLAG_CLIENT))
+        goto err;
+    if (!TEST_int_eq(SSL_CONF_cmd(cctx, "-sigalgs", "RSA+SHA256"), 2)
+        || !TEST_int_eq(SSL_CONF_cmd(cctx, "-client_sigalgs",
+                            "rsa_pss_rsae_sha256"),
+            2))
+        goto err;
+
+    ret = 1;
+
+err:
+    SSL_CONF_CTX_free(cctx);
+    return ret;
+}
+
 /*
  * Test that SSL_CTX_set1_groups() when called with a list where the first
  * entry is unsupported, will send a key_share that uses the next usable entry.
@@ -19554,7 +21137,7 @@ int setup_tests(void)
     ADD_TEST(test_large_message_dtls);
 #endif
     ADD_ALL_TESTS(test_large_app_data, 28);
-    ADD_TEST(test_cleanse_plaintext);
+    ADD_ALL_TESTS(test_cleanse_plaintext, 2);
 #if !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_TEST(test_dtls13_release_buffers_cleanse);
 #endif
@@ -19563,6 +21146,9 @@ int setup_tests(void)
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_tlsext_status_type_multi);
 #endif
+#endif
+#if !defined(OPENSSL_NO_OCSP) && !defined(OPENSSL_NO_CT)
+    ADD_ALL_TESTS(test_peer_scts_with_stapled_ocsp, 4);
 #endif
     ADD_TEST(test_session_with_only_int_cache);
     ADD_TEST(test_session_with_only_ext_cache);
@@ -19666,22 +21252,27 @@ int setup_tests(void)
 #if !defined(OSSL_NO_USABLE_TLS1_3)
 #ifndef OPENSSL_NO_TLS1_2
     /* Test with both TLSv1.3 and 1.2 versions */
-    ADD_ALL_TESTS(test_key_exchange, 26);
+    ADD_ALL_TESTS(test_key_exchange, 27);
 #if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     ADD_ALL_TESTS(test_negotiated_group,
         4 * (OSSL_NELEM(ecdhe_kexch_groups) + OSSL_NELEM(ffdhe_kexch_groups)));
 #endif
 #else
     /* Test with only TLSv1.3 versions */
-    ADD_ALL_TESTS(test_key_exchange, 23);
+    ADD_ALL_TESTS(test_key_exchange, 24);
+#endif
+#ifndef OPENSSL_NO_EC
+    ADD_ALL_TESTS(test_suiteb_tls13_groups, 24);
 #endif
     ADD_ALL_TESTS(test_custom_exts, 6);
     ADD_TEST(test_pha_key_update);
+    ADD_TEST(test_pha_local_in_write);
 #else
     ADD_ALL_TESTS(test_custom_exts, 3);
 #endif
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_stateless);
+    ADD_TEST(test_stateless_psk);
 #endif
     ADD_ALL_TESTS(test_export_key_mat, 6);
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
@@ -19707,7 +21298,7 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_ssl_pending, 2);
     ADD_ALL_TESTS(test_ssl_get_shared_ciphers, OSSL_NELEM(shared_ciphers_data));
-    ADD_ALL_TESTS(test_ticket_callbacks, 20);
+    ADD_ALL_TESTS(test_ticket_callbacks, 24);
     ADD_ALL_TESTS(test_tls_clienthello_cb_server_random, 2);
 #ifndef OPENSSL_NO_DTLS
     ADD_ALL_TESTS(test_dtls_clienthello_cb_server_random, 2);
@@ -19715,9 +21306,20 @@ int setup_tests(void)
     ADD_TEST(test_ticket_abort_session_leak);
     ADD_ALL_TESTS(test_shutdown, 7);
     ADD_TEST(test_async_shutdown);
+    ADD_ALL_TESTS(test_send_fatal_alert, 8);
+    ADD_ALL_TESTS(test_send_fatal_alert_pending_write, 2);
+    ADD_ALL_TESTS(test_send_fatal_alert_internal_blocked, 2);
+    ADD_ALL_TESTS(test_send_fatal_alert_errors, 3);
+    ADD_ALL_TESTS(test_send_fatal_alert_in_handshake, 8);
+#ifndef OPENSSL_NO_DTLS
+    ADD_ALL_TESTS(test_send_fatal_alert_dtls_timer, 2);
+#endif
     ADD_ALL_TESTS(test_ssl_bio_eof, 2);
     ADD_ALL_TESTS(test_incorrect_shutdown, 2);
     ADD_ALL_TESTS(test_cert_cb, 6);
+#if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
+    ADD_ALL_TESTS(test_check_chain_pss, 2);
+#endif /* !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3) */
     ADD_ALL_TESTS(test_client_cert_cb, 2);
     ADD_ALL_TESTS(test_ca_names, 3);
 #ifndef OPENSSL_NO_TLS1_2
@@ -19739,12 +21341,18 @@ int setup_tests(void)
 #endif
 #if !defined(OPENSSL_NO_TLS1_3) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_pluggable_group, 4);
+    ADD_TEST(test_disabled_group_not_implemented);
     ADD_ALL_TESTS(test_pluggable_signature, 12);
 #endif
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_sigalg_ctx_switch, 4);
     ADD_ALL_TESTS(test_ctx_switch_more_custom_exts, 2);
+    ADD_ALL_TESTS(test_ctx_switch_accept_stats, 6);
+    ADD_ALL_TESTS(test_ctx_switch_frees_old_ctx, 5);
     ADD_ALL_TESTS(test_sigalg_ctx_switch_cert_cb, 2);
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    ADD_TEST(test_copy_session_id_ctx_mismatch);
+#endif
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(test_sigalg_ctx_switch_reneg);
 #endif
@@ -19811,6 +21419,7 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_ssl_set_groups_unsupported_keyshare, 2);
     ADD_TEST(test_ssl_conf_flags);
+    ADD_TEST(test_ssl_conf_sigalgs_without_ctx);
     ADD_ALL_TESTS(test_http_verbs, 3);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_grease);

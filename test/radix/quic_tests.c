@@ -1503,6 +1503,32 @@ DEF_SCRIPT(check_thread_assisted_idle,
     OP_TICK_ENABLE(C);
 }
 
+/*
+ * With per-op ticking disabled the client runs like a real thread-assisted
+ * app: progress comes only from API-call autoticks and the assist thread.
+ * Cover a full-duplex default-stream transfer with conclude/EOS both ways.
+ */
+DEF_SCRIPT(check_thread_assisted_transfer,
+    "thread-assisted client full-duplex transfer with conclude/EOS")
+{
+    OP_SIMPLE_PAIR_CONN_TA();
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    OP_TICK_DISABLE(C);
+
+    OP_WRITE_B(C, "raspberry");
+    OP_CONCLUDE(C);
+    OP_READ_EXPECT_B(Sa, "raspberry");
+    OP_EXPECT_FIN(Sa);
+
+    OP_WRITE_B(Sa, "elderberry");
+    OP_CONCLUDE(Sa);
+    OP_READ_EXPECT_B(C, "elderberry");
+    OP_EXPECT_FIN(C);
+
+    OP_TICK_ENABLE(C);
+}
+
 DEF_FUNC(check_stream_reset_5)
 {
     int ok = 0;
@@ -1525,6 +1551,90 @@ DEF_FUNC(check_stream_reset_5)
     ok = 1;
 err:
     return ok;
+}
+
+/* Local close: the thread-assisted client shuts the connection down. */
+DEF_SCRIPT(check_thread_assisted_close_local,
+    "thread-assisted client closes the connection")
+{
+    OP_SIMPLE_PAIR_CONN_TA();
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    OP_WRITE_B(C, "raspberry");
+    OP_READ_EXPECT_B(Sa, "raspberry");
+
+    OP_SHUTDOWN_WAIT(C, 0, 0, NULL);
+    OP_EXPECT_CONN_CLOSE_INFO(C, 0, 1, 0);
+    OP_EXPECT_CONN_CLOSE_INFO(Sa, 0, 1, 1);
+}
+
+/* Remote close: the thread-assisted client handles the server's shutdown. */
+DEF_SCRIPT(check_thread_assisted_close_remote,
+    "thread-assisted client handles a remote close")
+{
+    OP_SIMPLE_PAIR_CONN_TA();
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    OP_WRITE_B(C, "raspberry");
+    OP_READ_EXPECT_B(Sa, "raspberry");
+
+    OP_SHUTDOWN_WAIT(Sa, 0, 42, "changed my mind");
+    OP_EXPECT_CONN_CLOSE_INFO(Sa, 42, 1, 0);
+    OP_EXPECT_CONN_CLOSE_INFO(C, 42, 1, 1);
+}
+
+/* Stream reset sent and received by a thread-assisted client. */
+DEF_SCRIPT(check_thread_assisted_stream_reset,
+    "thread-assisted client sends and receives a stream reset")
+{
+    OP_SIMPLE_PAIR_CONN_TA();
+    OP_SET_DEFAULT_STREAM_MODE(C, SSL_DEFAULT_STREAM_MODE_NONE);
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    /* Client-initiated reset observed by the server */
+    OP_NEW_STREAM(C, Ca, 0 /* bidirectional */);
+    OP_WRITE_B(Ca, "raspberry");
+    OP_STREAM_RESET(Ca, 42);
+    OP_ACCEPT_STREAM_WAIT(Sa, Ss, 0);
+    OP_SELECT_SSL(0, Ss);
+    OP_FUNC(check_stream_reset_5);
+
+    /* Server-initiated reset observed by the client */
+    OP_NEW_STREAM(Sa, Sb, 0 /* bidirectional */);
+    OP_WRITE_B(Sb, "elderberry");
+    OP_STREAM_RESET(Sb, 42);
+    OP_ACCEPT_STREAM_WAIT(C, Cb, 0);
+    OP_SELECT_SSL(0, Cb);
+    OP_FUNC(check_stream_reset_5);
+}
+
+/* Explicitly created and accepted streams on a thread-assisted client. */
+DEF_SCRIPT(check_thread_assisted_streams,
+    "thread-assisted client with explicitly created/accepted streams")
+{
+    OP_SIMPLE_PAIR_CONN_TA();
+    OP_SET_DEFAULT_STREAM_MODE(C, SSL_DEFAULT_STREAM_MODE_NONE);
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    /* Client-initiated stream accepted by the server */
+    OP_NEW_STREAM(C, Ca, 0 /* bidirectional */);
+    OP_WRITE_B(Ca, "raspberry");
+    OP_CONCLUDE(Ca);
+    OP_ACCEPT_STREAM_WAIT(Sa, Ss, 0);
+    OP_READ_EXPECT_B(Ss, "raspberry");
+    OP_EXPECT_FIN(Ss);
+    OP_WRITE_B(Ss, "elderberry");
+    OP_CONCLUDE(Ss);
+    OP_READ_EXPECT_B(Ca, "elderberry");
+    OP_EXPECT_FIN(Ca);
+
+    /* Server-initiated stream accepted by the client */
+    OP_NEW_STREAM(Sa, Sb, 0 /* bidirectional */);
+    OP_WRITE_B(Sb, "cranberry");
+    OP_ACCEPT_STREAM_WAIT(C, Cb, 0);
+    OP_READ_EXPECT_B(Cb, "cranberry");
+    OP_WRITE_B(Cb, "blueberry");
+    OP_READ_EXPECT_B(Sb, "blueberry");
 }
 
 /* 5. Test stream reset functionality */
@@ -3057,10 +3167,11 @@ static int inject_new_conn_id_plain(RADIX_FAULT *fault, QUIC_PKT_HDR *hdr,
 {
     int ok = 0;
     WPACKET wpkt;
-    unsigned char frame_buf[64];
-    size_t i, written;
+    unsigned char frame_buf[1000];
+    size_t i, written, j;
     uint64_t seq_no = 0, retire_prior_to = 0;
     QUIC_CONN_ID new_cid = { 0 };
+    unsigned int repeat = 1;
 
     if (hdr->type != QUIC_PKT_TYPE_1RTT)
         return 1;
@@ -3104,29 +3215,37 @@ static int inject_new_conn_id_plain(RADIX_FAULT *fault, QUIC_PKT_HDR *hdr,
         seq_no = 20;
         retire_prior_to = 5;
         break;
+    case 7:
+        ossl_quic_channel_get_diag_local_cid(fault->ch, &new_cid);
+        seq_no = 2;
+        retire_prior_to = 1;
+        repeat = 20;
+        break;
     }
 
     if (!TEST_true(WPACKET_init_static_len(&wpkt, frame_buf,
             sizeof(frame_buf), 0)))
         return 0;
 
-    if (!TEST_true(WPACKET_quic_write_vlint(&wpkt, OSSL_QUIC_FRAME_TYPE_NEW_CONN_ID))
-        || !TEST_true(WPACKET_quic_write_vlint(&wpkt, seq_no)) /* seq no */
-        || !TEST_true(WPACKET_quic_write_vlint(&wpkt, retire_prior_to)) /* retire prior to */
-        || !TEST_true(WPACKET_put_bytes_u8(&wpkt, new_cid.id_len))) /* len */
-        goto err;
-
-    for (i = 0; i < new_cid.id_len && i < OSSL_NELEM(new_cid.id); ++i)
-        if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, new_cid.id[i])))
+    for (j = 0; j < repeat; j++) {
+        if (!TEST_true(WPACKET_quic_write_vlint(&wpkt, OSSL_QUIC_FRAME_TYPE_NEW_CONN_ID))
+            || !TEST_true(WPACKET_quic_write_vlint(&wpkt, seq_no)) /* seq no */
+            || !TEST_true(WPACKET_quic_write_vlint(&wpkt, retire_prior_to)) /* retire prior to */
+            || !TEST_true(WPACKET_put_bytes_u8(&wpkt, new_cid.id_len))) /* len */
             goto err;
 
-    for (; i < new_cid.id_len; ++i)
-        if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, 0x55)))
-            goto err;
+        for (i = 0; i < new_cid.id_len && i < OSSL_NELEM(new_cid.id); ++i)
+            if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, new_cid.id[i])))
+                goto err;
 
-    for (i = 0; i < QUIC_STATELESS_RESET_TOKEN_LEN; ++i)
-        if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, 0x42)))
-            goto err;
+        for (; i < new_cid.id_len; ++i)
+            if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, 0x55)))
+                goto err;
+
+        for (i = 0; i < QUIC_STATELESS_RESET_TOKEN_LEN; ++i)
+            if (!TEST_true(WPACKET_put_bytes_u8(&wpkt, 0x42)))
+                goto err;
+    }
 
     if (!TEST_true(WPACKET_get_total_written(&wpkt, &written))
         || !radix_fault_prepend_frame(fault, frame_buf, written))
@@ -4676,6 +4795,27 @@ DEF_SCRIPT(script_74, "Version negotiation: QUIC_VERSION_1 ignored")
 #define BIO_TYPE_SCRIPT_75_FILTER (0x80 | BIO_TYPE_FILTER)
 static BIO_METHOD *script_75_filter_meth;
 static uint32_t script_75_word0;
+static const QUIC_CONN_ID *init_dcid;
+
+DEF_FUNC(get_init_dcid)
+{
+    int ok = 0;
+    SSL *client;
+    QUIC_CHANNEL *ch;
+
+    REQUIRE_SSL(client);
+    ch = ossl_quic_conn_get_channel(client);
+    if (!TEST_ptr(ch))
+        goto err;
+
+    init_dcid = ossl_quic_channel_get_init_dcid(ch);
+    if (!TEST_ptr(init_dcid))
+        goto err;
+
+    ok = 1;
+err:
+    return ok;
+}
 
 static int script_75_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     size_t num_msg, uint64_t flags, size_t *msgs_processed)
@@ -4694,8 +4834,8 @@ static int script_75_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         hdr.version = 0;
         hdr.fixed = 1;
         hdr.dst_conn_id.id_len = 0;
-        hdr.src_conn_id.id_len = 8;
-        memset(hdr.src_conn_id.id, 0x55, 8);
+        hdr.src_conn_id.id_len = init_dcid->id_len;
+        memcpy(hdr.src_conn_id.id, init_dcid->id, init_dcid->id_len);
 
         if (!TEST_true(WPACKET_init_static_len(&wpkt, msg[0].data,
                 msg[0].data_len, 0)))
@@ -4779,6 +4919,8 @@ DEF_SCRIPT(script_75, "Version negotiation: Unknown version causes connection ab
     OP_FUNC(script_75_arm_version_neg);
 
     OP_NEW_SSL_C(C);
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(get_init_dcid);
     OP_SET_PEER_ADDR_FROM(C, L);
     OP_CONNECT_WAIT_OR_FAIL(C);
 
@@ -6124,6 +6266,90 @@ DEF_SCRIPT(key_update_retained_keys,
     }
 }
 
+DEF_FUNC(check_new_conn_id_count)
+{
+    int ok = 0;
+    SSL *ssl;
+    QUIC_CHANNEL *ch;
+    uint64_t on_new_conn_id_recv;
+
+    REQUIRE_SSL(ssl);
+    ch = ossl_quic_conn_get_channel(ssl);
+    if (!TEST_ptr(ch))
+        goto err;
+
+    on_new_conn_id_recv = ossl_quic_channel_get_on_new_conn_id_handled(ch);
+
+    if (on_new_conn_id_recv == 0)
+        F_SPIN_AGAIN();
+
+    /*
+     * although test sends 20 NEW_CONNECTION_ID frames, only one should
+     * be handled, because 19 frames just retransmissions.
+     */
+    if (!TEST_uint64_t_eq(on_new_conn_id_recv, 1))
+        goto err;
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_SCRIPT(new_connid_retrans, "verify remote peer ignores retransmitted NEW_CONNID frames")
+{
+    OP_SIMPLE_PAIR_CONN();
+    OP_WRITE_B(C, "apple");
+    OP_ACCEPT_CONN_WAIT(L, S, 0);
+    OP_SET_INCOMING_STREAM_POLICY(C, SSL_INCOMING_STREAM_POLICY_ACCEPT, 42 /* error code */);
+    OP_SET_INCOMING_STREAM_POLICY(S, SSL_INCOMING_STREAM_POLICY_ACCEPT, 42 /* error code */);
+    OP_READ_EXPECT_B(S, "apple");
+
+    OP_SET_INJECT_PLAIN(S, inject_new_conn_id_plain);
+    OP_SET_INJECT_WORD(1, 7);
+
+    OP_WRITE_B(S, "orange");
+    OP_READ_EXPECT_B(C, "orange");
+
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(check_new_conn_id_count);
+
+    OP_WRITE_B(S, "banana");
+}
+
+DEF_FUNC(corrupt_dcid)
+{
+    static QUIC_CONN_ID corrupt_dcid;
+
+    memcpy(&corrupt_dcid, init_dcid, sizeof(QUIC_CONN_ID));
+    corrupt_dcid.id[0] = corrupt_dcid.id[0] ^ 0x55;
+    init_dcid = &corrupt_dcid;
+
+    return 1;
+}
+
+DEF_SCRIPT(ver_neg_check_dcid, "version negotiation must come with matching dcid")
+{
+    OP_NEW_SSL_L_LISTEN(L);
+
+    OP_SELECT_SSL(0, L);
+    OP_FUNC(script_75_arm_version_neg);
+
+    OP_NEW_SSL_C(C);
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(get_init_dcid);
+    OP_FUNC(corrupt_dcid);
+    OP_SET_PEER_ADDR_FROM(C, L);
+    OP_CONNECT_WAIT(C);
+    OP_SET_DEFAULT_STREAM_MODE(C, SSL_DEFAULT_STREAM_MODE_NONE);
+
+    OP_ACCEPT_CONN_WAIT_ND(L, S, 0);
+
+    OP_NEW_STREAM(C, Ca, 0);
+    OP_WRITE(Ca, "apple", 5);
+    OP_ACCEPT_STREAM_WAIT(S, Sa, 0);
+    OP_READ_EXPECT(Sa, "apple", 5);
+}
+
 /*
  * List of Test Scripts
  * ============================================================================
@@ -6142,6 +6368,11 @@ static SCRIPT_INFO *const scripts[] = {
     USE(check_pc_flood),
     USE(check_ctx_cbks),
     USE(check_thread_assisted_idle),
+    USE(check_thread_assisted_transfer),
+    USE(check_thread_assisted_close_local),
+    USE(check_thread_assisted_close_remote),
+    USE(check_thread_assisted_stream_reset),
+    USE(check_thread_assisted_streams),
     USE(script_5),
     USE(script_6),
     USE(script_7),
@@ -6245,6 +6476,8 @@ static SCRIPT_INFO *const scripts[] = {
     USE(script_105),
     USE(script_106),
     USE(new_connid),
+    USE(new_connid_retrans),
     USE(forbidden_frame_types),
     USE(key_update_retained_keys),
+    USE(ver_neg_check_dcid),
 };

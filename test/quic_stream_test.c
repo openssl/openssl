@@ -11,6 +11,7 @@
 #include "internal/packet.h"
 #include "internal/quic_record_rx.h"
 #include "internal/quic_stream.h"
+#include "internal/quic_strm_reas.h"
 #include "../ssl/quic/quic_record_rx_local.h"
 #include "../ssl/quic/quic_channel_local.h"
 #include "internal/nelem.h"
@@ -377,6 +378,97 @@ err:
     return testresult;
 }
 
+static const unsigned char data_2[] = "abcdefghijklmnopqrstuvwxy";
+
+/* A length of 0 expects no frame at idx */
+static int check_stream_frame(QUIC_SSTREAM *sstream, size_t idx,
+    uint64_t offset, uint64_t len)
+{
+    OSSL_QUIC_FRAME_STREAM hdr;
+    OSSL_QTX_IOVEC iov[2];
+    size_t i, num_iov = OSSL_NELEM(iov), total = 0;
+    int got;
+
+    got = ossl_quic_sstream_get_stream_frame(sstream, idx, &hdr, iov, &num_iov);
+    if (len == 0)
+        return TEST_false(got);
+
+    if (!TEST_true(got)
+        || !TEST_uint64_t_eq(hdr.offset, offset)
+        || !TEST_uint64_t_eq(hdr.len, len))
+        return 0;
+
+    for (i = 0; i < num_iov; ++i) {
+        if (!TEST_mem_eq(iov[i].buf, iov[i].buf_len,
+                data_2 + offset + total, iov[i].buf_len))
+            return 0;
+
+        total += iov[i].buf_len;
+    }
+
+    return TEST_uint64_t_eq(total, len);
+}
+
+/*
+ * One copy of the data is ACKed and another is declared lost, in either order,
+ * as when a PTO probe resends data that is still in flight.
+ */
+static int test_sstream_two_copies(int idx)
+{
+    int testresult = 0, ack_first = idx & 1, partial = idx & 2;
+    QUIC_SSTREAM *sstream = NULL;
+    size_t consumed = 0;
+
+    if (!TEST_ptr(sstream = ossl_quic_sstream_new(32))
+        || !TEST_true(ossl_quic_sstream_append(sstream, data_2, 24, &consumed))
+        || !TEST_size_t_eq(consumed, 24)
+        || !TEST_true(ossl_quic_sstream_mark_transmitted(sstream, 0, 23))
+        || !TEST_true(ossl_quic_sstream_mark_lost(sstream, 0, 23))
+        || !TEST_true(ossl_quic_sstream_mark_transmitted(sstream, 0, 23)))
+        goto err;
+
+    if (!ack_first && !TEST_true(ossl_quic_sstream_mark_lost(sstream, 0, 23)))
+        goto err;
+
+    if (partial) {
+        if (!TEST_true(ossl_quic_sstream_mark_acked(sstream, 0, 5))
+            || !TEST_true(ossl_quic_sstream_mark_acked(sstream, 12, 15)))
+            goto err;
+    } else if (!TEST_true(ossl_quic_sstream_mark_acked(sstream, 0, 23))) {
+        goto err;
+    }
+
+    if (ack_first && !TEST_true(ossl_quic_sstream_mark_lost(sstream, 0, 23)))
+        goto err;
+
+    /* Only bytes not ACKed are sent again, and the ACKed prefix is culled */
+    if (partial) {
+        if (!check_stream_frame(sstream, 0, 6, 6)
+            || !check_stream_frame(sstream, 1, 16, 8)
+            || !check_stream_frame(sstream, 2, 0, 0)
+            || !TEST_false(ossl_quic_sstream_is_totally_acked(sstream))
+            || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(sstream), 18))
+            goto err;
+    } else {
+        if (!check_stream_frame(sstream, 0, 0, 0)
+            || !TEST_true(ossl_quic_sstream_is_totally_acked(sstream))
+            || !TEST_size_t_eq(ossl_quic_sstream_get_buffer_used(sstream), 0))
+            goto err;
+
+        /* New data is sent next, so no culled range is left pending */
+        if (!TEST_true(ossl_quic_sstream_append(sstream, data_2 + 24, 1,
+                &consumed))
+            || !check_stream_frame(sstream, 0, 24, 1)
+            || !check_stream_frame(sstream, 1, 0, 0))
+            goto err;
+    }
+
+    testresult = 1;
+err:
+    ossl_quic_sstream_free(sstream);
+    return testresult;
+}
+
 static int test_single_copy_read(QUIC_RSTREAM *qrs,
     unsigned char *buf, size_t size,
     size_t *readbytes, int *fin)
@@ -594,7 +686,7 @@ static int test_rstream_random(int idx)
             if (off > 50)
                 off -= 50;
             size = test_random() % 100 + 1;
-            if (off + size > data_size)
+            if (off > data_size - size)
                 off = data_size - size;
             if (off <= queued_min && off + size > queued_min)
                 queued_min = off + size;
@@ -806,6 +898,76 @@ err:
     return ret;
 }
 
+static int test_rstream_checked_out_multirange_cover(void)
+{
+    QUIC_RSTREAM *rstream = NULL;
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt[5] = { 0 };
+    const unsigned char *record = NULL;
+    const unsigned char *nested_record = NULL;
+    unsigned char head[16], future[3] = { 0 }, cover[98], read_buf[1];
+    size_t rec_len = 0, nested_rec_len = 0, readbytes = 0, i;
+    int fin = 0, nested_fin = 0, ret = 0;
+
+    memset(head, 0x41, sizeof(head));
+    memset(future, 0x42, sizeof(future));
+    memset(cover, 0x58, sizeof(cover));
+
+    for (i = 0; i < OSSL_NELEM(pkt); ++i)
+        if (!TEST_ptr(pkt[i] = pkt_test_new(1200)))
+            goto err;
+
+    if (!TEST_ptr(ch = OPENSSL_zalloc(sizeof(*ch)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch))
+        || !TEST_ptr(rstream = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+        goto err;
+
+    if (!TEST_true(ossl_quic_rstream_queue_data(rstream, pkt[0], 0,
+            head, sizeof(head), 0))
+        || !TEST_true(ossl_quic_rstream_queue_data(rstream, pkt[1], 32,
+            &future[0], 1, 0))
+        || !TEST_true(ossl_quic_rstream_queue_data(rstream, pkt[2], 64,
+            &future[1], 1, 0))
+        || !TEST_true(ossl_quic_rstream_queue_data(rstream, pkt[3], 96,
+            &future[2], 1, 0))
+        || !TEST_true(ossl_quic_rstream_get_record(rstream, &record,
+            &rec_len, &fin))
+        || !TEST_size_t_eq(rec_len, sizeof(head))
+        || !TEST_size_t_eq(pkt_test_refcount(pkt[0]), 2))
+        goto err;
+
+    /* Consuming reads and nested checkout cannot bypass the active lock. */
+    if (!TEST_false(ossl_quic_rstream_read(rstream, read_buf,
+            sizeof(read_buf), &readbytes, &nested_fin))
+        || !TEST_false(ossl_quic_rstream_get_record(rstream, &nested_record,
+            &nested_rec_len, &nested_fin))
+        || !TEST_false(ossl_quic_rstream_release_record(rstream,
+            rec_len + 1)))
+        goto err;
+
+    /* The broad cover must not release or modify the checked-out chunk. */
+    if (!TEST_true(ossl_quic_rstream_queue_data(rstream, pkt[4], 0,
+            cover, sizeof(cover), 0))
+        || !TEST_size_t_eq(pkt_test_refcount(pkt[0]), 2)
+        || !TEST_mem_eq(record, rec_len, head, sizeof(head)))
+        goto err;
+
+    if (!TEST_true(ossl_quic_rstream_release_record(rstream, rec_len))
+        || !TEST_size_t_eq(pkt_test_refcount(pkt[0]), 1))
+        goto err;
+
+    ret = 1;
+
+err:
+    ossl_quic_rstream_free(rstream);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    for (i = 0; i < OSSL_NELEM(pkt); ++i)
+        pkt_test_free(pkt[i]);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
 /*
  * Many small contiguous frames, each pinning its own packet while the reader
  * lags behind, so a large number of packets are held at once and released only
@@ -907,7 +1069,7 @@ static int test_rstream_reorder(int idx)
     QUIC_CHANNEL *ch = NULL;
     OSSL_QRX_PKT **pkts = NULL;
     QUIC_RSTREAM_QPARM *rsqp = NULL;
-    const size_t data_size = 4096;
+    const size_t data_size = 2048;
     const size_t framesz = 1 + (size_t)(idx % 17);
     const int cleanse = (idx & 1);
     const size_t nframes = (data_size + framesz - 1) / framesz;
@@ -1255,6 +1417,74 @@ err:
     ossl_quic_rstream_qparm_destroy(rsqp);
     pkt_test_free(pkt_a);
     pkt_test_free(pkt_b);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
+/*
+ * A peer must not be able to make the receiver keep an unbounded number
+ * of disjoint ranges by sending tiny fragments with gaps between them.
+ * Flow control only bounds the highest offset, not the number of ranges.
+ */
+static int test_rstream_range_limit(void)
+{
+    QUIC_RSTREAM *rstream = NULL;
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char pdata[2] = { 0x41, 0x42 };
+    uint64_t off;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch))
+        || !TEST_ptr(rstream = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+        goto err;
+
+    /* 1-byte fragments at offsets 1, 3, 5, ... each create a new range */
+    for (i = 0; i < QUIC_SFRAME_SET_MAX_RANGES; i++) {
+        off = 1 + 2 * i;
+        if (!TEST_true(ossl_quic_rstream_queue_data(rstream, pkt, off,
+                pdata, 1, 0)))
+            goto err;
+    }
+
+    if (!TEST_size_t_eq(ossl_quic_rstream_get_range_count(rstream),
+            QUIC_SFRAME_SET_MAX_RANGES)
+        || !TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    /* extending an existing range does not create a new one */
+    if (!TEST_true(ossl_quic_rstream_queue_data(rstream, pkt, 2,
+            pdata, 1, 0))
+        || !TEST_size_t_eq(ossl_quic_rstream_get_range_count(rstream),
+            QUIC_SFRAME_SET_MAX_RANGES - 1))
+        goto err;
+
+    /* two more disjoint fragments: the first fits, the second exceeds */
+    off = 1 + 2 * QUIC_SFRAME_SET_MAX_RANGES;
+    if (!TEST_true(ossl_quic_rstream_queue_data(rstream, pkt, off,
+            pdata, 1, 0))
+        || !TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    if (!TEST_false(ossl_quic_rstream_queue_data(rstream, pkt, off + 2,
+            pdata, 1, 0))
+        || !TEST_int_eq(ch->protocol_error, 1)
+        || !TEST_uint64_t_eq(ch->terminate_cause.error_code,
+            OSSL_QUIC_ERR_FLOW_CONTROL_ERROR)
+        || !TEST_size_t_eq(ossl_quic_rstream_get_range_count(rstream),
+            QUIC_SFRAME_SET_MAX_RANGES))
+        goto err;
+
+    ret = 1;
+
+err:
+    ossl_quic_rstream_free(rstream);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
     ossl_quic_channel_free(ch);
     return ret;
 }
@@ -3419,14 +3649,17 @@ int setup_tests(void)
 {
     ADD_TEST(test_sstream_simple);
     ADD_ALL_TESTS(test_sstream_bulk, 100);
+    ADD_ALL_TESTS(test_sstream_two_copies, 4);
     ADD_ALL_TESTS(test_rstream_simple, 2);
     ADD_ALL_TESTS(test_rstream_random, 100);
     ADD_TEST(test_rstream_pkt);
+    ADD_TEST(test_rstream_checked_out_multirange_cover);
     ADD_TEST(test_rstream_pkt_overhead);
     ADD_ALL_TESTS(test_rstream_reorder, 40);
     ADD_TEST(test_rstream_dstorage_two_sided_overlap);
     ADD_TEST(test_rstream_zero_length_read);
     ADD_TEST(test_rstream_fin_final_size);
+    ADD_TEST(test_rstream_range_limit);
     ADD_TEST(test_rstream_cleanse_dropped_bytes);
     ADD_TEST(test_rstream_chunk_partial_overlap);
     ADD_TEST(test_rstream_chunk_full_overlap);

@@ -104,6 +104,111 @@ static int test_x509_tbs_cache(void)
     return ret;
 }
 
+/* Encodes x and decodes it into a new certificate */
+static X509 *reencode_x509(const X509 *x)
+{
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    X509 *ret = NULL;
+    int der_len = i2d_X509(x, &der);
+
+    if (der_len > 0) {
+        p = der;
+        ret = d2i_X509(NULL, &p, der_len);
+    }
+    OPENSSL_free(der);
+    return ret;
+}
+
+/* The NID of the TBSCertificate signature algorithm of x */
+static int tbs_sigalg_nid(const X509 *x)
+{
+    const ASN1_OBJECT *obj;
+
+    X509_ALGOR_get0(&obj, NULL, NULL, X509_get0_tbs_sigalg(x));
+    return OBJ_obj2nid(obj);
+}
+
+/*
+ * X509_set1_signature_algo() and X509_set1_signature_value() replace the
+ * signature of a parsed certificate, including the TBSCertificate copy of the
+ * algorithm, and the result survives re-encoding.
+ */
+static int test_x509_set_signature(void)
+{
+    static const uint8_t zeros[16] = { 0 };
+    const unsigned char *p = certdata;
+    const ASN1_BIT_STRING *sig;
+    const X509_ALGOR *alg;
+    X509_ALGOR *signed_alg = NULL, *unsigned_alg = NULL;
+    uint8_t *sig_bytes = NULL;
+    size_t sig_len;
+    X509 *x = NULL, *copy = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(x = d2i_X509(NULL, &p, sizeof(certdata)))
+        || !TEST_int_gt(X509_sign(x, privkey, signmd), 0))
+        goto end;
+    X509_get0_signature(&sig, &alg, x);
+    sig_len = ASN1_STRING_get_length(sig);
+    if (!TEST_ptr(signed_alg = X509_ALGOR_dup(alg))
+        || !TEST_ptr(sig_bytes = OPENSSL_memdup(ASN1_STRING_get0_data(sig),
+                         sig_len))
+        || !TEST_ptr(unsigned_alg = X509_ALGOR_new())
+        || !TEST_true(X509_ALGOR_set0(unsigned_alg,
+            OBJ_nid2obj(NID_id_alg_unsigned), V_ASN1_UNDEF, NULL)))
+        goto end;
+
+    /* A different signature value fails, restoring it verifies again */
+    if (!TEST_true(X509_set1_signature_value(x, zeros, sizeof(zeros)))
+        || !TEST_int_le(X509_verify(x, pubkey), 0)
+        || !TEST_true(X509_set1_signature_value(x, sig_bytes, sig_len))
+        || !TEST_int_eq(X509_verify(x, pubkey), 1))
+        goto end;
+
+    /* Both algorithm fields change, restoring them verifies again */
+    if (!TEST_true(X509_set1_signature_algo(x, unsigned_alg))
+        || !TEST_int_eq(X509_get_signature_nid(x), NID_id_alg_unsigned)
+        || !TEST_int_eq(tbs_sigalg_nid(x),
+            NID_id_alg_unsigned)
+        || !TEST_int_le(X509_verify(x, pubkey), 0)
+        || !TEST_true(X509_set1_signature_algo(x, signed_alg))
+        || !TEST_int_eq(X509_verify(x, pubkey), 1)
+        || !TEST_ptr(copy = reencode_x509(x))
+        || !TEST_int_eq(X509_verify(copy, pubkey), 1))
+        goto end;
+    X509_free(copy);
+    copy = NULL;
+
+    /* An RFC 9925 unsigned certificate survives re-encoding */
+    if (!TEST_true(X509_set1_signature_algo(x, unsigned_alg))
+        || !TEST_true(X509_set1_signature_value(x, NULL, 0))
+        || !TEST_ptr(copy = reencode_x509(x))
+        || !TEST_int_eq(X509_get_signature_nid(copy), NID_id_alg_unsigned)
+        || !TEST_int_eq(tbs_sigalg_nid(copy),
+            NID_id_alg_unsigned))
+        goto end;
+    X509_get0_signature(&sig, NULL, copy);
+    if (!TEST_size_t_eq(ASN1_STRING_get_length(sig), 0))
+        goto end;
+
+    /* Invalid arguments */
+    if (!TEST_false(X509_set1_signature_algo(NULL, signed_alg))
+        || !TEST_false(X509_set1_signature_algo(x, NULL))
+        || !TEST_false(X509_set1_signature_value(NULL, sig_bytes, sig_len))
+        || !TEST_false(X509_set1_signature_value(x, NULL, 1)))
+        goto end;
+
+    ret = 1;
+end:
+    X509_ALGOR_free(signed_alg);
+    X509_ALGOR_free(unsigned_alg);
+    OPENSSL_free(sig_bytes);
+    X509_free(copy);
+    X509_free(x);
+    return ret;
+}
+
 static int test_x509_store_object_count(X509_STORE *store, int expected)
 {
     STACK_OF(X509_OBJECT) *objs = X509_STORE_get1_objects(store);
@@ -852,6 +957,144 @@ end:
     return ret;
 }
 
+static X509_NAME *canon_hash_name(const char *org, const char *cn)
+{
+    X509_NAME *nm = X509_NAME_new();
+
+    if (nm == NULL
+        || !X509_NAME_add_entry_by_txt(nm, "O", MBSTRING_ASC,
+            (const unsigned char *)org, -1, -1, 0)
+        || !X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_ASC,
+            (const unsigned char *)cn, -1, -1, 0)) {
+        X509_NAME_free(nm);
+        return NULL;
+    }
+    return nm;
+}
+
+/* Whether |store| holds a certificate with the subject |nm|. */
+static int canon_hash_lookup(X509_STORE *store, const X509_NAME *nm)
+{
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    X509_OBJECT *obj = X509_OBJECT_new();
+    int found = -1;
+
+    if (ctx != NULL && obj != NULL
+        && X509_STORE_CTX_init(ctx, store, NULL, NULL))
+        found = X509_STORE_CTX_get_by_subject(ctx, X509_LU_X509, nm, obj);
+    X509_OBJECT_free(obj);
+    X509_STORE_CTX_free(ctx);
+    return found;
+}
+
+/*
+ * The hash kept with a name's canonical encoding follows that encoding: equal
+ * for names that compare equal, renewed when the name changes, and it is
+ * what an X509_STORE finds the name by.
+ */
+static int test_x509_name_canon_hash(void)
+{
+    X509_NAME *a = NULL, *b = NULL, *c = NULL, *dup = NULL;
+    X509_NAME *empty1 = NULL, *empty2 = NULL;
+    X509_NAME_ENTRY *ne = NULL;
+    X509 *cert = NULL, *anon = NULL;
+    X509_STORE *store = NULL;
+    uint64_t hash_a;
+    int ret = 0;
+
+    /* |a| and |b| differ in case and white space only */
+    if (!TEST_ptr(a = canon_hash_name("Example Org", "Test  Name"))
+        || !TEST_ptr(b = canon_hash_name("example ORG", " test name "))
+        || !TEST_ptr(c = canon_hash_name("Example Org", "Test Name 2"))
+        || !TEST_ptr(empty1 = X509_NAME_new())
+        || !TEST_ptr(empty2 = X509_NAME_new())
+        || !TEST_int_gt(i2d_X509_NAME(a, NULL), 0)
+        || !TEST_int_gt(i2d_X509_NAME(b, NULL), 0)
+        || !TEST_int_gt(i2d_X509_NAME(c, NULL), 0)
+        || !TEST_int_gt(i2d_X509_NAME(empty1, NULL), 0)
+        || !TEST_int_gt(i2d_X509_NAME(empty2, NULL), 0)
+        || !TEST_ptr(dup = X509_NAME_dup(a)))
+        goto end;
+
+    hash_a = a->canon_hash;
+    if (!TEST_int_eq(X509_NAME_cmp(a, b), 0)
+        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
+        || !TEST_uint64_t_eq(dup->canon_hash, hash_a)
+        || !TEST_uint64_t_ne(c->canon_hash, hash_a)
+        || !TEST_ptr_null(empty1->canon_enc)
+        || !TEST_uint64_t_eq(empty1->canon_hash, empty2->canon_hash)
+        || !TEST_uint64_t_ne(empty1->canon_hash, hash_a))
+        goto end;
+
+    /* A changed name gets a new hash, and the old one back when restored */
+    if (!TEST_true(X509_NAME_add_entry_by_txt(b, "OU", MBSTRING_ASC,
+            (const unsigned char *)"Unit", -1, -1, 0))
+        || !TEST_int_gt(i2d_X509_NAME(b, NULL), 0)
+        || !TEST_uint64_t_ne(b->canon_hash, hash_a)
+        || !TEST_ptr(ne = X509_NAME_delete_entry(b, 2))
+        || !TEST_int_gt(i2d_X509_NAME(b, NULL), 0)
+        || !TEST_uint64_t_eq(b->canon_hash, hash_a))
+        goto end;
+    X509_NAME_ENTRY_free(ne);
+    ne = NULL;
+
+    /* An emptied name hashes as an empty one */
+    while (X509_NAME_entry_count(dup) > 0)
+        X509_NAME_ENTRY_free(X509_NAME_delete_entry(dup, 0));
+    if (!TEST_int_gt(i2d_X509_NAME(dup, NULL), 0)
+        || !TEST_uint64_t_eq(dup->canon_hash, empty1->canon_hash))
+        goto end;
+
+    /* The store finds certificates by any name equal to their subject */
+    if (!TEST_ptr(cert = X509_new())
+        || !TEST_ptr(anon = X509_new())
+        || !TEST_ptr(store = X509_STORE_new())
+        || !TEST_true(X509_set_subject_name(cert, a))
+        || !TEST_true(ASN1_INTEGER_set(X509_get_serialNumber(anon), 2))
+        || !TEST_int_eq(canon_hash_lookup(store, a), 0)
+        || !TEST_true(X509_STORE_add_cert(store, cert))
+        || !TEST_int_eq(canon_hash_lookup(store, a), 1)
+        || !TEST_int_eq(canon_hash_lookup(store, b), 1)
+        || !TEST_int_eq(canon_hash_lookup(store, c), 0)
+        || !TEST_int_eq(canon_hash_lookup(store, empty1), 0)
+        || !TEST_true(X509_STORE_add_cert(store, anon))
+        || !TEST_int_eq(canon_hash_lookup(store, empty1), 1)
+        || !TEST_int_eq(canon_hash_lookup(store, dup), 1))
+        goto end;
+
+    /*
+     * A name changed since it was last encoded carries a stale hash until
+     * the store re-encodes it for the lookup.
+     */
+    if (!TEST_true(X509_NAME_add_entry_by_txt(b, "OU", MBSTRING_ASC,
+            (const unsigned char *)"Unit", -1, -1, 0))
+        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
+        || !TEST_int_eq(canon_hash_lookup(store, b), 0)
+        || !TEST_uint64_t_ne(b->canon_hash, hash_a)
+        || !TEST_ptr(ne = X509_NAME_delete_entry(b, 2))
+        || !TEST_int_eq(canon_hash_lookup(store, b), 1))
+        goto end;
+
+    /* The hash only narrows the search: a name found by it is compared */
+    c->canon_hash = hash_a;
+    if (!TEST_int_eq(canon_hash_lookup(store, c), 0))
+        goto end;
+
+    ret = 1;
+end:
+    X509_NAME_ENTRY_free(ne);
+    X509_STORE_free(store);
+    X509_free(cert);
+    X509_free(anon);
+    X509_NAME_free(a);
+    X509_NAME_free(b);
+    X509_NAME_free(c);
+    X509_NAME_free(dup);
+    X509_NAME_free(empty1);
+    X509_NAME_free(empty2);
+    return ret;
+}
+
 static int test_x509_name_multivalued_rdn_mfail(void)
 {
     X509_NAME *name = NULL;
@@ -1042,6 +1285,7 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_x509_tbs_cache);
+    ADD_TEST(test_x509_set_signature);
     ADD_TEST(test_x509_crl_tbs_cache);
     ADD_ALL_TESTS(test_x509_store_duplicates, 6);
     ADD_TEST(test_asn1_item_verify);
@@ -1057,6 +1301,7 @@ int setup_tests(void)
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);
     ADD_TEST(test_x509_name_canon_failure_cache);
+    ADD_TEST(test_x509_name_canon_hash);
     ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
     ADD_MFAIL_TEST(test_x509_attribute_i2d_mfail);
     ADD_MFAIL_TEST(test_pkcs7_digest_set_i2d_mfail);

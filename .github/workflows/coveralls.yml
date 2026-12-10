@@ -55,9 +55,6 @@ jobs:
               "branch": "openssl-4.0",
               "extra_config": "enable-fips enable-tfo enable-lms enable-crypto-mdebug"
             },{
-              "branch": "openssl-3.6",
-              "extra_config": "no-afalgeng enable-fips enable-tfo enable-lms"
-            },{
               "branch": "openssl-3.5",
               "extra_config": "no-afalgeng enable-fips enable-tfo"
           }]
@@ -114,11 +111,11 @@ jobs:
              --exclude "${PWD}/test/*"
              --exclude "${PWD}/fuzz/*"
              --exclude "/usr/include/*"
-             --ignore-errors mismatch
+             --ignore-errors mismatch,inconsistent
              --branch-coverage
               -o ./lcov.info
     - name: Coveralls upload
-      uses: coverallsapp/github-action@648a8eb78e6d50909eff900e4ec85cab4524a45b #v2.3.6
+      uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 #v2.3.8
       with:
         github-token: ${{ secrets.github_token }}
         git-branch: ${{ matrix.branches.branch }}

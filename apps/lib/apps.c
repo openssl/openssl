@@ -1002,7 +1002,7 @@ int load_key_certs_crls(const char *uri, int format, int maybe_stdin,
     }
 
     if ((input_type = format2string(format)) != NULL) {
-        itp[0] = OSSL_PARAM_construct_utf8_string(OSSL_STORE_PARAM_INPUT_TYPE,
+        itp[0] = OSSL_PARAM_construct_utf8_string(OSSL_STORE_PARAM_input_type,
             (char *)input_type, 0);
         itp[1] = OSSL_PARAM_construct_end();
         params = itp;
@@ -1291,7 +1291,7 @@ int load_rpk_file(SSL *ssl, const char *file)
                 found = 1;
             }
             X509_free(cert);
-        } else if (WHEN_PKEY_TYPE(name, PEM_STRING_PKCS8INF, NID_undef) == 0
+        } else if (WHEN_PKEY_TYPE(name, PEM_STRING_PKCS8INF, NID_undef)
             || WHEN_PKEY_TYPE(name, PEM_STRING_RSA, EVP_PKEY_RSA)
             || WHEN_PKEY_TYPE(name, PEM_STRING_ECPRIVATEKEY, EVP_PKEY_EC)
             || WHEN_PKEY_TYPE(name, PEM_STRING_DSA, EVP_PKEY_DSA)) {

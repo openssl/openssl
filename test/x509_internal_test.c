@@ -9,6 +9,7 @@
 
 /* Internal tests for the x509 and x509v3 modules */
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -285,6 +286,68 @@ err:
     ASN1_TIME_free(tm);
     X509_NAME_free(name);
     EVP_PKEY_free(pkey);
+    return ret;
+}
+
+/*
+ * The lookup functions that take a |lastpos| cursor search the entries
+ * after it.  With lastpos == INT_MAX nothing can follow, so they must report
+ * "not found" rather than overflow when stepping past it.
+ */
+static int test_lookup_lastpos_int_max(void)
+{
+    X509 *x = NULL;
+    X509_NAME *name = NULL;
+    X509_REQ *req = NULL;
+    BASIC_CONSTRAINTS *bc = NULL;
+    int crit = 0, idx = INT_MAX, ret = 0;
+
+    if (!TEST_ptr(x = X509_new())
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_ptr(req = X509_REQ_new())
+        || !TEST_ptr(bc = BASIC_CONSTRAINTS_new())
+        || !TEST_true(X509_add1_ext_i2d(x, NID_basic_constraints, bc, 1, 0))
+        || !TEST_true(X509_NAME_add_entry_by_NID(name, NID_commonName,
+            MBSTRING_ASC, (const unsigned char *)"test", -1, -1, 0))
+        || !TEST_true(X509_REQ_add1_attr_by_NID(req,
+            NID_pkcs9_challengePassword, MBSTRING_ASC,
+            (const unsigned char *)"pw", -1)))
+        goto err;
+    BASIC_CONSTRAINTS_free(bc);
+    bc = NULL;
+
+    /* Searching from the start finds the single entry */
+    if (!TEST_int_eq(X509_NAME_get_index_by_NID(name, NID_commonName, -1), 0)
+        || !TEST_int_eq(X509_get_ext_by_NID(x, NID_basic_constraints, -1), 0)
+        || !TEST_int_eq(X509_get_ext_by_critical(x, 1, -1), 0)
+        || !TEST_int_eq(X509_REQ_get_attr_by_NID(req,
+                            NID_pkcs9_challengePassword, -1),
+            0))
+        goto err;
+
+    /* Nothing follows INT_MAX */
+    if (!TEST_int_eq(X509_NAME_get_index_by_NID(name, NID_commonName, INT_MAX),
+            -1)
+        || !TEST_int_eq(X509_get_ext_by_NID(x, NID_basic_constraints, INT_MAX),
+            -1)
+        || !TEST_int_eq(X509_get_ext_by_critical(x, 1, INT_MAX), -1)
+        || !TEST_int_eq(X509_REQ_get_attr_by_NID(req,
+                            NID_pkcs9_challengePassword, INT_MAX),
+            -1))
+        goto err;
+
+    bc = X509_get_ext_d2i(x, NID_basic_constraints, &crit, &idx);
+    if (!TEST_ptr_null(bc)
+        || !TEST_int_eq(crit, -1)
+        || !TEST_int_eq(idx, -1))
+        goto err;
+
+    ret = 1;
+err:
+    BASIC_CONSTRAINTS_free(bc);
+    X509_REQ_free(req);
+    X509_NAME_free(name);
+    X509_free(x);
     return ret;
 }
 
@@ -1247,14 +1310,18 @@ err:
 }
 
 /*
- * scan_ext_flags() must not silently stop checking extensions when the
- * duplicate-extension table cannot be set up. In a library context with no
- * usable RAND the per-scan SipHash key cannot be drawn; an unknown critical
- * extension must then still be reported, either as unsupported-critical or by
- * failing closed with EXFLAG_INVALID. Loading the null provider explicitly
- * stops the default provider from being activated, so RAND is unavailable.
+ * scan_ext_flags() keys its duplicate-extension table with a random SipHash
+ * key. In a library context with no usable RAND, the key must still be drawn
+ * (from the ossl_rand_hash_salt() fallbacks) and the extensions fully
+ * checked, rather than every certificate with an unknown extension being
+ * marked EXFLAG_INVALID. Loading the null provider explicitly stops the
+ * default provider from being activated, so RAND is unavailable.
+ *
+ * idx 0: a single unknown critical extension is reported as unsupported
+ *        critical.
+ * idx 1: a repeated unknown extension is reported as a duplicate.
  */
-static int tests_x509_check_ext_unknown_critical_no_rand(void)
+static int tests_x509_check_ext_unknown_oid_no_rand(int idx)
 {
     OSSL_LIB_CTX *libctx = NULL;
     OSSL_PROVIDER *nullprov = NULL;
@@ -1270,22 +1337,25 @@ static int tests_x509_check_ext_unknown_critical_no_rand(void)
     if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
         || !TEST_ptr(nullprov = OSSL_PROVIDER_load(libctx, "null")))
         goto err;
-    if (RAND_bytes_ex(libctx, buf, sizeof(buf), 0) > 0) {
-        TEST_info("RAND unexpectedly available in a null-provider context");
-        test = 1;
+    /* Otherwise the fallbacks this test is about would not be exercised */
+    if (!TEST_int_le(RAND_bytes_ex(libctx, buf, sizeof(buf), 0), 0))
         goto err;
-    }
     ERR_clear_error();
     if (!TEST_ptr(x = X509_new_ex(libctx, NULL))
         || !TEST_true(X509_set_version(x, X509_VERSION_3))
         || !TEST_ptr(obj = OBJ_txt2obj("1.3.6.1.4.1.99999.2.1", 1))
         || !TEST_ptr(oct = ASN1_OCTET_STRING_new())
         || !TEST_true(ASN1_OCTET_STRING_set(oct, data, sizeof(data)))
-        || !TEST_ptr(ext = X509_EXTENSION_create_by_OBJ(NULL, obj, 1, oct))
-        || !TEST_true(X509_add_ext(x, ext, -1)))
+        || !TEST_ptr(ext = X509_EXTENSION_create_by_OBJ(NULL, obj, !idx, oct))
+        || !TEST_true(X509_add_ext(x, ext, -1))
+        || (idx == 1 && !TEST_true(X509_add_ext(x, ext, -1))))
         goto err;
     flags = X509_get_extension_flags(x);
-    if (!TEST_true((flags & (EXFLAG_CRITICAL | EXFLAG_INVALID)) != 0))
+    if (!TEST_false(flags & EXFLAG_INVALID))
+        goto err;
+    if (idx == 0 && !TEST_true(flags & EXFLAG_CRITICAL))
+        goto err;
+    if (idx == 1 && !TEST_true(flags & EXFLAG_DUPLICATE))
         goto err;
     test = 1;
 err:
@@ -1483,6 +1553,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_a2i_ipaddress, OSSL_NELEM(a2i_ipaddress_tests));
     ADD_ALL_TESTS(test_ipaddr_to_asc, OSSL_NELEM(ipaddr_to_asc_tests));
     ADD_TEST(test_crl_add_ext_modifies);
+    ADD_TEST(test_lookup_lastpos_int_max);
     ADD_TEST(test_enc_save_failure);
     ADD_TEST(tests_X509_PURPOSE);
     ADD_TEST(tests_X509_check_time);
@@ -1493,7 +1564,7 @@ int setup_tests(void)
     ADD_TEST(tests_x509_check_ext_duplicity);
     ADD_TEST(tests_x509_check_ext_duplicity_nid_undef);
     ADD_TEST(tests_x509_check_ext_duplicity_nid_dynamic);
-    ADD_TEST(tests_x509_check_ext_unknown_critical_no_rand);
+    ADD_ALL_TESTS(tests_x509_check_ext_unknown_oid_no_rand, 2);
     ADD_ALL_TESTS(test_x509_attribute_bit_string, 2);
 
     ADD_TEST(test_X509_ALGOR_set_md_sha1);

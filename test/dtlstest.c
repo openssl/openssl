@@ -654,6 +654,121 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DTLS1_2
+static int old_cookie_verify_count, new_cookie_verify_count;
+static int old_cookie_ctx_freed;
+static int cookie_ctx_ex_index = -1;
+
+static void cookie_ctx_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    if (ptr != NULL)
+        (*(int *)ptr)++;
+}
+
+static int verify_old_ctx_cookie_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    old_cookie_verify_count++;
+    /* The SSL_CTX this callback was set on must still be alive */
+    if (!TEST_int_eq(old_cookie_ctx_freed, 0))
+        return 0;
+    return verify_cookie_cb(ssl, cookie, cookie_len);
+}
+
+static int verify_new_ctx_cookie_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    new_cookie_verify_count++;
+    return verify_cookie_cb(ssl, cookie, cookie_len);
+}
+
+static int switch_cookie_ctx_cb(SSL *ssl, int *al, void *arg)
+{
+    if (SSL_set_SSL_CTX(ssl, arg) == NULL) {
+        *al = SSL_AD_INTERNAL_ERROR;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * With the server restricted to DTLS 1.2, the ClientHello callback runs on
+ * the ClientHello carrying the cookie. A context switch must not change
+ * which callback verifies it during the handshake.
+ * Test 0: Switch away from the session context before SSL_accept(), then
+ * switch back in the callback. Both contexts have verifiers. The switch drops
+ * the last reference to the old context, whose verifier fails if it runs
+ * after that context is freed.
+ * Test 1: DTLSv1_listen() then SSL_accept() with no verifier on the replacement.
+ */
+static int test_cookie_ctx_switch(int listen)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *newsctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_SOCK
+    if (listen)
+        return TEST_skip("DTLSv1_listen() requires socket support");
+#endif
+
+    if (cookie_ctx_ex_index == -1
+        && !TEST_int_ge(cookie_ctx_ex_index = SSL_CTX_get_ex_new_index(0, NULL,
+                            NULL, NULL, cookie_ctx_free_cb),
+            0))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(), NULL,
+            DTLS1_2_VERSION, DTLS1_2_VERSION, &newsctx, NULL, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ex_data(sctx, cookie_ctx_ex_index,
+            &old_cookie_ctx_freed)))
+        goto end;
+
+    if (!listen)
+        SSL_CTX_set_cookie_verify_cb(newsctx, verify_new_ctx_cookie_cb);
+    SSL_CTX_set_cookie_generate_cb(sctx, generate_cookie_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, verify_old_ctx_cookie_cb);
+    SSL_CTX_set_client_hello_cb(sctx, switch_cookie_ctx_cb, newsctx);
+
+    old_cookie_verify_count = new_cookie_verify_count = 0;
+    old_cookie_ctx_freed = 0;
+    if (!TEST_true(create_ssl_objects(listen ? sctx : newsctx, cctx,
+            &serverssl, &clientssl, NULL, NULL)))
+        goto end;
+    if (!listen) {
+        if (!TEST_ptr_eq(SSL_set_SSL_CTX(serverssl, sctx), sctx))
+            goto end;
+        SSL_set_options(serverssl, SSL_OP_COOKIE_EXCHANGE);
+        /* Leave the connection holding the only reference to sctx */
+        SSL_CTX_free(sctx);
+        sctx = NULL;
+        if (!TEST_int_eq(old_cookie_ctx_freed, 0))
+            goto end;
+    }
+    if (!TEST_true(create_bare_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE, 1, listen))
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(serverssl), newsctx)
+        /* DTLSv1_listen() verifies the cookie before SSL_accept() checks it. */
+        || !TEST_int_eq(old_cookie_verify_count, listen ? 2 : 1)
+        || !TEST_int_eq(new_cookie_verify_count, 0)
+        || !TEST_int_eq(old_cookie_ctx_freed, listen ? 0 : 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(newsctx);
+    return testresult;
+}
+#endif
+
 /*
  * Test just sending a Finished message as the first message. Should fail due
  * to an unexpected message.
@@ -1768,13 +1883,11 @@ end:
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 /*
- * frag_bio and the four retransmit tests below need only one of DTLS1.2 or
+ * frag_bio and the tests below that use it need only one of DTLS1.2 or
  * DTLS1.3 to be available - the frag_bio helpers are shared by both, so
  * they can't be scoped to either protocol's guard alone.
  */
-#if !defined(OPENSSL_NO_DTLS1_2)                            \
-    || (!defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX) \
-        && !defined(OPENSSL_NO_ML_KEM) && !defined(OPENSSL_NO_DTLS1_3))
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
 
 /*
  * Number of times the retransmit timer is fired while a write is parked, in
@@ -1786,7 +1899,57 @@ typedef struct {
     BIO *bio;
     int allowed; /* number of fragment writes to let through before suspending */
     int write_calls; /* number of times frag_write() has been invoked at all */
+    /*
+     * Offset at which the next plaintext handshake fragment must start for the
+     * message to stay contiguous (or 0 before any). A fragment after a
+     * rejected write that starts anywhere else was built from a shifted
+     * position in the message, so it overlaps or skips data already sent.
+     */
+    long next_off;
+    int offset_mismatch; /* a fragment did not start where the last ended */
+    int rejections; /* number of writes this BIO rejected */
+    /*
+     * The first rejected write, kept to compare with the first write accepted
+     * afterwards. The record sequence number may legitimately change on the
+     * retry, so only the data after the record header is compared.
+     */
+    unsigned char rejected[8192];
+    size_t rejected_len;
+    int retry_compared; /* the write after the rejection was compared */
+    int retry_mismatch; /* ... and it differed from the rejected one */
 } frag_bio;
+
+/*
+ * Parse the plaintext (epoch 0) handshake record in the buffer and return its
+ * fragment offset and length. Returns 0 if it is not one. DTLS 1.3 epoch 0
+ * records still use the DTLS record header.
+ */
+static int frag_handshake_info(const char *buf, size_t len, long *off,
+    long *flen)
+{
+    PACKET pkt;
+    unsigned int rec_type, rec_version, epoch, rec_len, msg_type, msg_seq;
+    unsigned long msg_len, frag_off, frag_len;
+
+    if (!PACKET_buf_init(&pkt, (const unsigned char *)buf, len)
+        || !PACKET_get_1(&pkt, &rec_type)
+        || !PACKET_get_net_2(&pkt, &rec_version)
+        || !PACKET_get_net_2(&pkt, &epoch)
+        || !PACKET_forward(&pkt, DTLS1_RT_HEADER_SEQ_LEN)
+        || !PACKET_get_net_2(&pkt, &rec_len)
+        || rec_type != SSL3_RT_HANDSHAKE
+        || epoch != 0
+        || !PACKET_get_1(&pkt, &msg_type)
+        || !PACKET_get_net_3(&pkt, &msg_len)
+        || !PACKET_get_net_2(&pkt, &msg_seq)
+        || !PACKET_get_net_3(&pkt, &frag_off)
+        || !PACKET_get_net_3(&pkt, &frag_len))
+        return 0;
+
+    *off = (long)frag_off;
+    *flen = (long)frag_len;
+    return 1;
+}
 
 /*
  * Each call to this function corresponds to exactly one DTLS fragment being
@@ -1803,11 +1966,36 @@ static int frag_write(BIO *bio, const char *buf, size_t len, size_t *written)
     f->write_calls++;
 
     if (f->allowed <= 0) {
+        if (f->rejections++ == 0 && len <= sizeof(f->rejected)) {
+            memcpy(f->rejected, buf, len);
+            f->rejected_len = len;
+        }
         BIO_set_retry_write(bio);
         *written = 0;
         return 0;
     }
     f->allowed--;
+
+    if (f->rejected_len > 0 && !f->retry_compared) {
+        f->retry_compared = 1;
+        if (len != f->rejected_len
+            || len < DTLS1_RT_HEADER_LENGTH
+            || memcmp(buf + DTLS1_RT_HEADER_LENGTH,
+                   f->rejected + DTLS1_RT_HEADER_LENGTH,
+                   len - DTLS1_RT_HEADER_LENGTH)
+                != 0)
+            f->retry_mismatch = 1;
+    }
+
+    {
+        long off, flen;
+
+        if (frag_handshake_info(buf, len, &off, &flen)) {
+            if (off != 0 && off != f->next_off)
+                f->offset_mismatch = 1;
+            f->next_off = off + flen;
+        }
+    }
 
     if (!BIO_write_ex(f->bio, buf, len, written)) {
         fprintf(stderr, "Failed to send data via BIO_write_ex\n");
@@ -2433,7 +2621,152 @@ end:
     return testresult;
 }
 #endif /* !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX) && ... */
-#endif /* !defined(OPENSSL_NO_DTLS1_2) || (DTLS1.3-capable) */
+
+static void frag_retry_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+}
+
+/*
+ * A record write that is rejected part way through a fragmented handshake
+ * message must be retried as the same fragment. dtls1_do_write() makes room
+ * for each fragment's header by moving its position in the message back by
+ * DTLS1_HM_HEADER_LENGTH; if that is applied again on the retry, the fragment
+ * goes out at the wrong offset and carries the previous header as data.
+ *
+ * The ClientHello is padded with ALPN so it takes several fragments at an MTU
+ * of 256. The first fragment is let through and the second is rejected, then
+ * retried. The fragment-checking BIO flags any fragment that does not start
+ * where the previous one ended, which is what a retry that moved the position
+ * a second time produces for the fragment after it.
+ *
+ * Handshake writes go through a buffering BIO, so the rejection is seen when
+ * dtls1_do_write() flushes it, not when the record is written.
+ *
+ * idx bit 0: DTLS 1.3 instead of 1.2
+ * idx bit 1: set a msg callback (it restores the overwritten payload but not
+ *            the offset)
+ * idx bit 2: use an MTU and ClientHello larger than the 4096 byte buffering
+ *            BIO. Fragments that size bypass the buffer, so the rejection is
+ *            returned by the record write itself, not by the flush, and the
+ *            retry has to rebuild the fragment.
+ */
+static int test_dtls_fragment_write_retry(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0;
+    int dtls13 = idx & 1, msg_cb = (idx >> 1) & 1, large = (idx >> 2) & 1;
+    int ret, i;
+    static unsigned char alpn[14000];
+    size_t j, used = 0;
+    const size_t nprotos = large ? 56 : 3;
+    BIO *c_to_s_bio = NULL, *frag_wbio;
+    frag_bio *fb;
+    int version = dtls13 ? DTLS1_3_VERSION : DTLS1_2_VERSION;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (!dtls13)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (dtls13)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+
+    /* Pad the ClientHello out via ALPN so it needs multiple fragments. */
+    for (j = 0; j < nprotos; j++) {
+        char name[250];
+        int n = snprintf(name, sizeof(name), "proto-%04zu-%s", j,
+            "padpadpadpadpadpadpadpadpadpadpadpadpadpadpad"
+            "padpadpadpadpadpadpadpadpadpadpadpadpadpadpad"
+            "padpadpadpadpadpadpadpadpadpadpadpadpadpadpad"
+            "padpadpadpadpadpadpadpadpadpadpadpadpadpadpad"
+            "padpadpadpadpadpadpadpadpadpadpadpadpadpad");
+
+        if (!TEST_int_ge(n, 0) || !TEST_size_t_lt((size_t)n, sizeof(name))
+            || !TEST_size_t_le(used + 1 + (size_t)n, sizeof(alpn)))
+            goto end;
+
+        alpn[used++] = (unsigned char)n;
+        memcpy(alpn + used, name, (size_t)n);
+        used += (size_t)n;
+    }
+    if (!TEST_false(SSL_CTX_set_alpn_protos(cctx, alpn, (unsigned int)used)))
+        goto end;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (msg_cb)
+        SSL_set_msg_callback(clientssl, frag_retry_msg_cb);
+
+    SSL_set_options(clientssl, SSL_OP_NO_QUERY_MTU);
+    if (!TEST_true(SSL_set_mtu(clientssl, large ? 6000 : 256)))
+        goto end;
+
+    /* See test_dtls_client_retransmit() for why the extra reference. */
+    c_to_s_bio = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(c_to_s_bio) || !TEST_true(BIO_up_ref(c_to_s_bio)))
+        goto end;
+
+    /* Let only the first ClientHello fragment through. */
+    frag_wbio = frag_new(c_to_s_bio, 1);
+    if (!TEST_ptr(frag_wbio)) {
+        BIO_free(c_to_s_bio);
+        goto end;
+    }
+    fb = BIO_get_data(frag_wbio);
+    SSL_set0_wbio(clientssl, frag_wbio);
+
+    ret = SSL_connect(clientssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    /* Each retry is rejected again, with the BIO still blocked. */
+    for (i = 0; i < 3; i++) {
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_WRITE))
+            goto end;
+    }
+
+    /* Unblock: the next write is the retry of the rejected fragment. */
+    fb->allowed = 100;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Every fragment started where the previous one ended. */
+    if (!TEST_int_gt(fb->rejections, 0)
+        || !TEST_false(fb->offset_mismatch))
+        goto end;
+
+    /* The retry carried the same handshake header and payload as the reject. */
+    if (!TEST_size_t_gt(fb->rejected_len, DTLS1_RT_HEADER_LENGTH)
+        || !TEST_true(fb->retry_compared)
+        || !TEST_false(fb->retry_mismatch))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif /* !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3) */
 
 /* Confirm that we can create a connections using DTLSv1_listen() */
 #ifndef OPENSSL_NO_DTLS1_2
@@ -2575,7 +2908,285 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+
+/*
+ * Take the datagrams the client has sent so far out of the server's read BIO,
+ * note the record sequence numbers of the epoch 0 (plaintext) records in them
+ * and, unless they are to be lost, put them back.
+ */
+static int snoop_epoch0_seqs(BIO *s_rbio, int lose, uint64_t *seqs, int *nseqs,
+    int maxseqs)
+{
+    unsigned char dgrams[8][2048];
+    int lens[8], ndgrams = 0, i;
+
+    while (BIO_ctrl_pending(s_rbio) > 0) {
+        if (!TEST_int_lt(ndgrams, 8)
+            || !TEST_int_gt(lens[ndgrams] = BIO_read(s_rbio, dgrams[ndgrams],
+                                sizeof(dgrams[0])),
+                0))
+            return 0;
+        ndgrams++;
+    }
+
+    for (i = 0; i < ndgrams; i++) {
+        PACKET dgram, fragment;
+
+        if (!PACKET_buf_init(&dgram, dgrams[i], lens[i]))
+            return 0;
+
+        while (PACKET_remaining(&dgram) >= DTLS1_RT_HEADER_LENGTH) {
+            unsigned int rectype, epoch;
+            uint64_t seq;
+
+            /* Epoch 0 records have the DTLS 1.2 style header */
+            if (!PACKET_get_1(&dgram, &rectype)
+                || !PACKET_forward(&dgram, 2)
+                || !PACKET_get_net_2(&dgram, &epoch)
+                || !PACKET_get_net_6(&dgram, &seq))
+                return 0;
+            if (rectype != SSL3_RT_HANDSHAKE || epoch != 0)
+                break;
+            if (!TEST_true(PACKET_get_length_prefixed_2(&dgram, &fragment))
+                || !TEST_int_lt(*nseqs, maxseqs))
+                return 0;
+            seqs[(*nseqs)++] = seq;
+        }
+        if (!lose
+            && !TEST_int_eq(BIO_write(s_rbio, dgrams[i], lens[i]), lens[i]))
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * Check that a DTLS 1.3 client that sends early data still retransmits its
+ * ClientHello if the first flight is lost, and that early data sent after the
+ * retransmission is delivered. With idx 1 the server answers with a
+ * HelloRetryRequest, so the second ClientHello must not reuse a record sequence
+ * number of the retransmitted first one.
+ */
+static int test_dtls13_early_data_retransmit(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    SSL_SESSION *sess = NULL;
+    BIO *s_rbio;
+    struct timeval tv;
+    unsigned char buf[2048], rbuf[64];
+    static const char msg1[] = "early data 1";
+    static const char msg2[] = "early data 2";
+    static const char app_c[] = "from client";
+    static const char app_s[] = "from server";
+    size_t written, readbytes = 0, len;
+    uint64_t seqs[16];
+    int nseqs = 0, i, ret, cdone, sdone, testresult = 0;
+    int hrr = idx == 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_max_early_data(sctx,
+            SSL3_RT_MAX_PLAIN_LENGTH)))
+        goto end;
+
+    /* Do a full handshake to get a session that allows early data */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(cssl))
+        || !TEST_uint_eq(SSL_SESSION_get_max_early_data(sess),
+            SSL3_RT_MAX_PLAIN_LENGTH))
+        goto end;
+    shutdown_ssl_connection(sssl, cssl);
+    sssl = cssl = NULL;
+
+    /* Make the server reject the client's key share to force an HRR */
+#ifdef OPENSSL_NO_EC
+    if (hrr && !TEST_true(SSL_CTX_set1_groups_list(sctx, "ffdhe3072")))
+#else
+    if (hrr && !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384")))
+#endif
+        goto end;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(SSL_set_session(cssl, sess)))
+        goto end;
+
+    DTLS_set_timer_cb(cssl, timer_cb);
+
+    /* Sends the ClientHello followed by the early data */
+    if (!TEST_true(SSL_write_early_data(cssl, msg1, sizeof(msg1), &written))
+        || !TEST_size_t_eq(written, sizeof(msg1)))
+        goto end;
+
+    /* Lose everything the client has sent so far */
+    s_rbio = SSL_get_rbio(sssl);
+    if (!TEST_int_gt((int)BIO_ctrl_pending(s_rbio), 0)
+        || !snoop_epoch0_seqs(s_rbio, 1, seqs, &nseqs, OSSL_NELEM(seqs)))
+        goto end;
+
+    /* The ClientHello retransmission timer must be running */
+    if (!TEST_int_gt((int)DTLSv1_get_timeout(cssl, &tv), 0))
+        goto end;
+    OSSL_sleep((uint64_t)(tv.tv_sec * 1000 + tv.tv_usec / 1000) + 10);
+    if (!TEST_int_gt((int)DTLSv1_handle_timeout(cssl), 0)
+        || !TEST_size_t_gt(BIO_ctrl_pending(s_rbio), 0))
+        goto end;
+
+    /* The first early data was lost, so send a fresh payload */
+    if (!TEST_true(SSL_write_early_data(cssl, msg2, sizeof(msg2), &written))
+        || !TEST_size_t_eq(written, sizeof(msg2)))
+        goto end;
+
+    /*
+     * Let the server read the early data while the client carries on with the
+     * handshake. After an HRR the server skips the early data.
+     */
+    for (i = 0; i < 100; i++) {
+        ret = SSL_connect(cssl);
+        if (ret <= 0
+            && !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+            goto end;
+        if (!snoop_epoch0_seqs(s_rbio, 0, seqs, &nseqs, OSSL_NELEM(seqs)))
+            goto end;
+        ret = SSL_read_early_data(sssl, rbuf, sizeof(rbuf), &len);
+        if (ret == SSL_READ_EARLY_DATA_SUCCESS) {
+            if (!TEST_false(hrr)
+                || !TEST_size_t_lt(readbytes + len, sizeof(rbuf)))
+                goto end;
+            readbytes += len;
+            break;
+        }
+        if (ret == SSL_READ_EARLY_DATA_FINISH)
+            break;
+        if (!TEST_int_eq(SSL_get_error(sssl, 0), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+    if (!TEST_int_lt(i, 100))
+        goto end;
+
+    if (hrr) {
+        if (!TEST_size_t_eq(readbytes, 0))
+            goto end;
+    } else if (!TEST_size_t_eq(readbytes, sizeof(msg2))
+        || !TEST_mem_eq(rbuf, readbytes, msg2, sizeof(msg2))) {
+        goto end;
+    }
+
+    /* The handshake should complete using the retransmitted ClientHello */
+    for (i = 0, cdone = sdone = 0; i < 100 && !(cdone && sdone); i++) {
+        if (!cdone)
+            cdone = SSL_connect(cssl) > 0;
+        if (!snoop_epoch0_seqs(s_rbio, 0, seqs, &nseqs, OSSL_NELEM(seqs)))
+            goto end;
+        if (!sdone)
+            sdone = SSL_accept(sssl) > 0;
+    }
+    if (!TEST_true(cdone && sdone)
+        || !TEST_int_eq(SSL_get_early_data_status(cssl),
+            hrr ? SSL_EARLY_DATA_REJECTED : SSL_EARLY_DATA_ACCEPTED))
+        goto end;
+    if (!hrr
+        && (!TEST_true(SSL_session_reused(cssl))
+            || !TEST_true(SSL_session_reused(sssl))))
+        goto end;
+
+    /*
+     * Every epoch 0 record the client sent, including those of the lost first
+     * flight and of the retransmission, must have used the next unused record
+     * sequence number.
+     */
+    if (!TEST_int_gt(nseqs, 0))
+        goto end;
+    for (i = 0; i < nseqs; i++)
+        if (!TEST_uint64_t_eq(seqs[i], (uint64_t)i))
+            goto end;
+
+    /* Exchange application data in both directions */
+    if (!TEST_true(SSL_write_ex(cssl, app_c, sizeof(app_c), &written))
+        || !TEST_true(SSL_read_ex(sssl, buf, sizeof(buf), &len))
+        || !TEST_mem_eq(buf, len, app_c, sizeof(app_c))
+        || !TEST_true(SSL_write_ex(sssl, app_s, sizeof(app_s), &written))
+        || !TEST_true(SSL_read_ex(cssl, buf, sizeof(buf), &len))
+        || !TEST_mem_eq(buf, len, app_s, sizeof(app_s)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
 #endif /* OPENSSL_NO_DTLS1_3 */
+
+/*
+ * Check that resetting a client with SSL_set_connect_state() while its
+ * ClientHello is still buffered for retransmission drops the buffered message
+ * instead of leaving it pointing at the freed write record layer, so that it
+ * is neither retransmitted nor freed again.
+ */
+static int test_dtls_connect_state_after_client_hello(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    BIO *s_rbio;
+    struct timeval tv;
+    unsigned char buf[2048];
+    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
+            NULL, NULL)))
+        goto end;
+
+    DTLS_set_timer_cb(cssl, timer_cb);
+
+    /* Send the ClientHello and wait for the server's response */
+    ret = SSL_connect(cssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /* This frees the write record layer the ClientHello was sent with */
+    SSL_set_connect_state(cssl);
+
+    /*
+     * The retransmission timer must have been cancelled, and nothing from
+     * the abandoned handshake may be retransmitted
+     */
+    if (!TEST_int_eq((int)DTLSv1_get_timeout(cssl, &tv), 0))
+        goto end;
+    s_rbio = SSL_get_rbio(sssl);
+    while (BIO_ctrl_pending(s_rbio) > 0)
+        if (!TEST_int_gt(BIO_read(s_rbio, buf, sizeof(buf)), 0))
+            goto end;
+    if (!TEST_int_eq((int)DTLSv1_handle_timeout(cssl), 0)
+        || !TEST_size_t_eq(BIO_ctrl_pending(s_rbio), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
 
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
@@ -2604,6 +3215,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cookie_exchange, 5);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
+#ifndef OPENSSL_NO_DTLS1_2
+    ADD_ALL_TESTS(test_cookie_ctx_switch, 2);
+#endif
     ADD_TEST(test_just_finished);
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_ALL_TESTS(test_swap_records_dtls1, 4);
@@ -2625,6 +3239,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls13_plaintext_after_hellos, 3);
     ADD_TEST(test_dtls13_ccm8_not_offered);
     ADD_TEST(test_dtls13_ack_read_timeout);
+    ADD_ALL_TESTS(test_dtls13_early_data_retransmit, 2);
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_client_retransmit);
@@ -2634,6 +3249,10 @@ int setup_tests(void)
     && !defined(OPENSSL_NO_DTLS1_3)
     ADD_TEST(test_dtls_client_retransmit_dtls13);
     ADD_TEST(test_dtls_server_retransmit_dtls13);
+#endif
+    ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+    ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
 
     return 1;

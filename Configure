@@ -9,7 +9,7 @@
 
 ##  Configure -- OpenSSL source tree configuration script
 
-use 5.10.0;
+use 5.26.0;
 use strict;
 use Config;
 use FindBin;
@@ -471,6 +471,7 @@ my @disablables_algorithms = (
     "ecx",
     "kbkdf",
     "krb5kdf",
+    "kt",
     "gost",
     "idea",
     "ikev2kdf",
@@ -501,6 +502,7 @@ my @disablables_algorithms = (
     "srtpkdf",
     "sshkdf",
     "sskdf",
+    "turboshake",
     "x942kdf",
     "x963kdf",
     "whirlpool",
@@ -522,6 +524,7 @@ my @disablables_features = (
     "buildtest-c++",
     "bulk",
     "cached-fetch",
+    "usdt",
     "dgram",
     "winstore",
     "crypto-mdebug",
@@ -533,6 +536,7 @@ my @disablables_features = (
     "h3demo",
     "hqinterop",
     "deprecated",
+    "dgram-pair-pcap",
     "docs",
     "dso",
     "ech",
@@ -561,7 +565,6 @@ my @disablables_features = (
     "pinshared",
     "posix-io",
     "unstable-qlog",
-    "pcap",
     "rdrand",
     "rfc3779",
     "secure-memory",
@@ -635,6 +638,7 @@ our %disabled = ( # "what"         => "comment"
                   "allocfail-tests"     => "default",
                   "ct-validation"       => "default",
                   "demos"               => "default",
+                  "dgram-pair-pcap"     => "default",
                   "h3demo"              => "default",
                   "hqinterop"           => "default",
                   "ec_explicit_curves" => "default",
@@ -651,7 +655,6 @@ our %disabled = ( # "what"         => "comment"
                   "md2"                 => "default",
                   "msan"                => "default",
                   "rc5"                 => "default",
-                  "pcap"                => "default",
                   "sctp"                => "default",
                   "sslkeylog"           => "default",
                   "static-vcruntime"    => "default",
@@ -678,7 +681,7 @@ my @disable_cascades = (
                              "des", "dgram", "dh", "dsa",
                              "ec", "ech",
                              "filenames", "hmac-drbg-kdf",
-                             "idea", "ikev2kdf", "kbkdf", "krb5kdf", "ktls", "lms",
+                             "idea", "ikev2kdf", "kbkdf", "krb5kdf", "kt", "ktls", "lms",
                              "md4", "ml-dsa", "ml-kem", "multiblock",
                              "nextprotoneg", "ocsp", "ocb", "poly1305", "psk",
                              "pvkkdf", "rc2", "rc4", "rmd160",
@@ -687,7 +690,7 @@ my @disable_cascades = (
                              "srp", "srtp", "srtpkdf", "sshkdf", "sskdf",
                              "ssl-trace",
                              "tfo",
-                             "ts", "ui-console", "whirlpool",
+                             "ts", "turboshake", "ui-console", "whirlpool",
                              "x942kdf", "x963kdf",
                              "fips-securitychecks" ],
     sub { $config{processor} eq "386" }
@@ -749,6 +752,7 @@ my @disable_cascades = (
     "thread-pool"       => [ "default-thread-pool" ],
 
     "blake2"            => [ "argon2" ],
+    "turboshake"        => [ "kt" ],
 
     "deprecated-3.0"    => [ "srp" ],
 
@@ -2077,6 +2081,23 @@ unless ($disabled{"unit-tests"}) {
     }
 }
 
+unless ($disabled{usdt}) {
+    my $cc = $config{CROSS_COMPILE}.$config{CC};
+    # eBPF USDT probes are defined using the DTRACE_PROBE* macros
+    # defined in <sys/sdt.h>. Some platforms including macOS and
+    # FreeBSD have this header as well, though they are incompatible
+    # with USDT probes. Restrict the support for Linux only for now.
+    if ($target =~ m/^linux/) {
+	system("printf '#include <sys/sdt.h>\n' | $cc -E - >/dev/null 2>&1");
+	if ($? != 0) {
+	    disable('no-sys-sdt-h', 'usdt');
+	}
+    } else {
+	disable('not-linux', 'usdt');
+    }
+}
+push @{$config{openssl_other_defines}}, "OPENSSL_NO_USDT" if ($disabled{usdt});
+
 # Get the extra flags used when building shared libraries and modules.  We
 # do this late because some of them depend on %disabled.
 
@@ -2277,6 +2298,9 @@ if ($builder eq "unified") {
     # exist, or if they are generated, that the generator exists.
     my %check_exist = ();
     my %check_generate = ();
+    # Generators present in the source tree, those require a different path
+    # resolution to properly key includes/depends/defines entries for them.
+    my %generators = ();
 
     my %ordinals = ();
     while (@build_dirs) {
@@ -2731,6 +2755,8 @@ if ($builder eq "unified") {
             # If the generator is itself generated, it's in the build tree
             if ($generate{$gen} || ! -f $generator[0]) {
                 $generator[0] = cleanfile($buildd, $gen, $blddir);
+            } else {
+                $generators{$generator[0]} = 1;
             }
             $check_generate{$ddest}->{$generator[0]}++;
 
@@ -2754,9 +2780,9 @@ if ($builder eq "unified") {
             } else {
                 $ddest = cleanfile($sourced, $dest, $blddir, 1);
 
-                # If the destination doesn't exist in source, it can only be
-                # a generated file in the build tree.
-                if ($ddest eq $src_configdata || ! -f $ddest) {
+                # If the destination is not an in-source-tree generator,
+                # it is a generated file in the build tree.
+                if ($ddest eq $src_configdata || ! exists $generators{$ddest}) {
                     $ddest = cleanfile($buildd, $dest, $blddir);
                 }
             }
@@ -2773,7 +2799,7 @@ if ($builder eq "unified") {
                 # $i = full module path in source directory
                 # $i2 = full module path in build directory
                 my $i; my $i2; my $m; my $d; my $d2;
-                if ($unified_info{generate}->{$ddest}
+                if (($unified_info{generate}->{$ddest} || $generate{$dest})
                     && $f =~ m/^(.*?)\|(.*)$/) {
                     $i = $1;
                     $m = $2;
@@ -2816,9 +2842,9 @@ if ($builder eq "unified") {
             my $dest = $_;
             my $ddest = cleanfile($sourced, $_, $blddir, 1);
 
-            # If the destination doesn't exist in source, it can only be
-            # a generated file in the build tree.
-            if ($ddest eq $src_configdata || ! -f $ddest) {
+            # If the destination is not an in-source-tree generator,
+            # it is a generated file in the build tree.
+            if ($ddest eq $src_configdata || ! exists $generators{$ddest}) {
                 $ddest = cleanfile($buildd, $_, $blddir);
             }
             foreach (@{$includes{$dest}}) {
@@ -2837,9 +2863,9 @@ if ($builder eq "unified") {
             if ($dest ne "") {
                 $ddest = cleanfile($sourced, $dest, $blddir, 1);
 
-                # If the destination doesn't exist in source, it can only
-                # be a generated file in the build tree.
-                if (! -f $ddest) {
+                # If the destination is not an in-source-tree generator,
+                # it is a generated file in the build tree.
+                if (! exists $generators{$ddest}) {
                     $ddest = cleanfile($buildd, $dest, $blddir);
                 }
             }
@@ -3795,6 +3821,7 @@ sub print_table_entry
         "poly1035_asm_src",
         "thread_scheme",
         "perlasm_scheme",
+        "m4flags",
         "dso_scheme",
         "shared_target",
         "shared_cflag",

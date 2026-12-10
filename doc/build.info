@@ -1603,6 +1603,10 @@ DEPEND[html/man3/OPENSSL_load_u16_le.html]=man3/OPENSSL_load_u16_le.pod
 GENERATE[html/man3/OPENSSL_load_u16_le.html]=man3/OPENSSL_load_u16_le.pod
 DEPEND[man/man3/OPENSSL_load_u16_le.3]=man3/OPENSSL_load_u16_le.pod
 GENERATE[man/man3/OPENSSL_load_u16_le.3]=man3/OPENSSL_load_u16_le.pod
+DEPEND[html/man3/OPENSSL_loongarchcap.html]=man3/OPENSSL_loongarchcap.pod
+GENERATE[html/man3/OPENSSL_loongarchcap.html]=man3/OPENSSL_loongarchcap.pod
+DEPEND[man/man3/OPENSSL_loongarchcap.3]=man3/OPENSSL_loongarchcap.pod
+GENERATE[man/man3/OPENSSL_loongarchcap.3]=man3/OPENSSL_loongarchcap.pod
 DEPEND[html/man3/OPENSSL_malloc.html]=man3/OPENSSL_malloc.pod
 GENERATE[html/man3/OPENSSL_malloc.html]=man3/OPENSSL_malloc.pod
 DEPEND[man/man3/OPENSSL_malloc.3]=man3/OPENSSL_malloc.pod
@@ -1815,6 +1819,10 @@ DEPEND[html/man3/OSSL_PARAM_int.html]=man3/OSSL_PARAM_int.pod
 GENERATE[html/man3/OSSL_PARAM_int.html]=man3/OSSL_PARAM_int.pod
 DEPEND[man/man3/OSSL_PARAM_int.3]=man3/OSSL_PARAM_int.pod
 GENERATE[man/man3/OSSL_PARAM_int.3]=man3/OSSL_PARAM_int.pod
+DEPEND[html/man3/OSSL_PARAM_names.html]=man3/OSSL_PARAM_names.pod
+GENERATE[html/man3/OSSL_PARAM_names.html]=man3/OSSL_PARAM_names.pod
+DEPEND[man/man3/OSSL_PARAM_names.3]=man3/OSSL_PARAM_names.pod
+GENERATE[man/man3/OSSL_PARAM_names.3]=man3/OSSL_PARAM_names.pod
 DEPEND[html/man3/OSSL_PARAM_print_to_bio.html]=man3/OSSL_PARAM_print_to_bio.pod
 GENERATE[html/man3/OSSL_PARAM_print_to_bio.html]=man3/OSSL_PARAM_print_to_bio.pod
 DEPEND[man/man3/OSSL_PARAM_print_to_bio.3]=man3/OSSL_PARAM_print_to_bio.pod
@@ -2579,6 +2587,10 @@ DEPEND[html/man3/SSL_connect.html]=man3/SSL_connect.pod
 GENERATE[html/man3/SSL_connect.html]=man3/SSL_connect.pod
 DEPEND[man/man3/SSL_connect.3]=man3/SSL_connect.pod
 GENERATE[man/man3/SSL_connect.3]=man3/SSL_connect.pod
+DEPEND[html/man3/SSL_copy_session_id.html]=man3/SSL_copy_session_id.pod
+GENERATE[html/man3/SSL_copy_session_id.html]=man3/SSL_copy_session_id.pod
+DEPEND[man/man3/SSL_copy_session_id.3]=man3/SSL_copy_session_id.pod
+GENERATE[man/man3/SSL_copy_session_id.3]=man3/SSL_copy_session_id.pod
 DEPEND[html/man3/SSL_do_handshake.html]=man3/SSL_do_handshake.pod
 GENERATE[html/man3/SSL_do_handshake.html]=man3/SSL_do_handshake.pod
 DEPEND[man/man3/SSL_do_handshake.3]=man3/SSL_do_handshake.pod
@@ -2791,6 +2803,10 @@ DEPEND[html/man3/SSL_rstate_string.html]=man3/SSL_rstate_string.pod
 GENERATE[html/man3/SSL_rstate_string.html]=man3/SSL_rstate_string.pod
 DEPEND[man/man3/SSL_rstate_string.3]=man3/SSL_rstate_string.pod
 GENERATE[man/man3/SSL_rstate_string.3]=man3/SSL_rstate_string.pod
+DEPEND[html/man3/SSL_send_fatal_alert.html]=man3/SSL_send_fatal_alert.pod
+GENERATE[html/man3/SSL_send_fatal_alert.html]=man3/SSL_send_fatal_alert.pod
+DEPEND[man/man3/SSL_send_fatal_alert.3]=man3/SSL_send_fatal_alert.pod
+GENERATE[man/man3/SSL_send_fatal_alert.3]=man3/SSL_send_fatal_alert.pod
 DEPEND[html/man3/SSL_session_reused.html]=man3/SSL_session_reused.pod
 GENERATE[html/man3/SSL_session_reused.html]=man3/SSL_session_reused.pod
 DEPEND[man/man3/SSL_session_reused.3]=man3/SSL_session_reused.pod
@@ -3155,6 +3171,10 @@ DEPEND[html/man3/X509_verify_cert.html]=man3/X509_verify_cert.pod
 GENERATE[html/man3/X509_verify_cert.html]=man3/X509_verify_cert.pod
 DEPEND[man/man3/X509_verify_cert.3]=man3/X509_verify_cert.pod
 GENERATE[man/man3/X509_verify_cert.3]=man3/X509_verify_cert.pod
+DEPEND[html/man3/X509v3_addr_get_safi.html]=man3/X509v3_addr_get_safi.pod
+GENERATE[html/man3/X509v3_addr_get_safi.html]=man3/X509v3_addr_get_safi.pod
+DEPEND[man/man3/X509v3_addr_get_safi.3]=man3/X509v3_addr_get_safi.pod
+GENERATE[man/man3/X509v3_addr_get_safi.3]=man3/X509v3_addr_get_safi.pod
 DEPEND[html/man3/X509v3_get_ext_by_NID.html]=man3/X509v3_get_ext_by_NID.pod
 GENERATE[html/man3/X509v3_get_ext_by_NID.html]=man3/X509v3_get_ext_by_NID.pod
 DEPEND[man/man3/X509v3_get_ext_by_NID.3]=man3/X509v3_get_ext_by_NID.pod
@@ -3484,6 +3504,7 @@ html/man3/OPENSSL_init_ssl.html \
 html/man3/OPENSSL_instrument_bus.html \
 html/man3/OPENSSL_load_builtin_modules.html \
 html/man3/OPENSSL_load_u16_le.html \
+html/man3/OPENSSL_loongarchcap.html \
 html/man3/OPENSSL_malloc.html \
 html/man3/OPENSSL_ppccap.html \
 html/man3/OPENSSL_riscvcap.html \
@@ -3537,6 +3558,7 @@ html/man3/OSSL_PARAM_BLD.html \
 html/man3/OSSL_PARAM_allocate_from_text.html \
 html/man3/OSSL_PARAM_dup.html \
 html/man3/OSSL_PARAM_int.html \
+html/man3/OSSL_PARAM_names.html \
 html/man3/OSSL_PARAM_print_to_bio.html \
 html/man3/OSSL_PROVIDER.html \
 html/man3/OSSL_QUIC_client_method.html \
@@ -3728,6 +3750,7 @@ html/man3/SSL_alloc_buffers.html \
 html/man3/SSL_check_chain.html \
 html/man3/SSL_clear.html \
 html/man3/SSL_connect.html \
+html/man3/SSL_copy_session_id.html \
 html/man3/SSL_do_handshake.html \
 html/man3/SSL_export_keying_material.html \
 html/man3/SSL_extension_supported.html \
@@ -3781,6 +3804,7 @@ html/man3/SSL_poll.html \
 html/man3/SSL_read.html \
 html/man3/SSL_read_early_data.html \
 html/man3/SSL_rstate_string.html \
+html/man3/SSL_send_fatal_alert.html \
 html/man3/SSL_session_reused.html \
 html/man3/SSL_set1_echstore.html \
 html/man3/SSL_set1_host.html \
@@ -3872,6 +3896,7 @@ html/man3/X509_new.html \
 html/man3/X509_sign.html \
 html/man3/X509_verify.html \
 html/man3/X509_verify_cert.html \
+html/man3/X509v3_addr_get_safi.html \
 html/man3/X509v3_get_ext_by_NID.html \
 html/man3/b2i_PVK_bio_ex.html \
 html/man3/d2i_PKCS8PrivateKey_bio.html \
@@ -4167,6 +4192,7 @@ man/man3/OPENSSL_init_ssl.3 \
 man/man3/OPENSSL_instrument_bus.3 \
 man/man3/OPENSSL_load_builtin_modules.3 \
 man/man3/OPENSSL_load_u16_le.3 \
+man/man3/OPENSSL_loongarchcap.3 \
 man/man3/OPENSSL_malloc.3 \
 man/man3/OPENSSL_ppccap.3 \
 man/man3/OPENSSL_riscvcap.3 \
@@ -4220,6 +4246,7 @@ man/man3/OSSL_PARAM_BLD.3 \
 man/man3/OSSL_PARAM_allocate_from_text.3 \
 man/man3/OSSL_PARAM_dup.3 \
 man/man3/OSSL_PARAM_int.3 \
+man/man3/OSSL_PARAM_names.3 \
 man/man3/OSSL_PARAM_print_to_bio.3 \
 man/man3/OSSL_PROVIDER.3 \
 man/man3/OSSL_QUIC_client_method.3 \
@@ -4411,6 +4438,7 @@ man/man3/SSL_alloc_buffers.3 \
 man/man3/SSL_check_chain.3 \
 man/man3/SSL_clear.3 \
 man/man3/SSL_connect.3 \
+man/man3/SSL_copy_session_id.3 \
 man/man3/SSL_do_handshake.3 \
 man/man3/SSL_export_keying_material.3 \
 man/man3/SSL_extension_supported.3 \
@@ -4464,6 +4492,7 @@ man/man3/SSL_poll.3 \
 man/man3/SSL_read.3 \
 man/man3/SSL_read_early_data.3 \
 man/man3/SSL_rstate_string.3 \
+man/man3/SSL_send_fatal_alert.3 \
 man/man3/SSL_session_reused.3 \
 man/man3/SSL_set1_echstore.3 \
 man/man3/SSL_set1_host.3 \
@@ -4555,6 +4584,7 @@ man/man3/X509_new.3 \
 man/man3/X509_sign.3 \
 man/man3/X509_verify.3 \
 man/man3/X509_verify_cert.3 \
+man/man3/X509v3_addr_get_safi.3 \
 man/man3/X509v3_get_ext_by_NID.3 \
 man/man3/b2i_PVK_bio_ex.3 \
 man/man3/d2i_PKCS8PrivateKey_bio.3 \

@@ -23,10 +23,6 @@ typedef struct dtls_bitmap_st {
     uint64_t max_seq_num;
 } DTLS_BITMAP;
 
-typedef struct ssl_mac_buf_st {
-    unsigned char *mac;
-} SSL_MAC_BUF;
-
 typedef struct tls_buffer_st {
     /* at least SSL3_RT_MAX_PACKET_SIZE bytes */
     unsigned char *buf;
@@ -117,7 +113,7 @@ struct record_functions_st {
      *    1: Success or MtE decryption failed (MAC will be randomised)
      */
     int (*cipher)(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs, size_t n_recs,
-        int sending, SSL_MAC_BUF *macs, size_t macsize);
+        int sending, unsigned char **macs, size_t macsize);
     /* Returns 1 for success or 0 for error */
     int (*mac)(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *rec, unsigned char *md,
         int sending);
@@ -602,7 +598,5 @@ int tls_write_records_default(OSSL_RECORD_LAYER *rl,
 #define TLS_BUFFER_add_offset(b, o) ((b)->offset += (o))
 #define TLS_BUFFER_set_app_buffer(b, l) ((b)->app_buffer = (l))
 #define TLS_BUFFER_is_app_buffer(b) ((b)->app_buffer)
-
-void ossl_tls_buffer_release(TLS_BUFFER *b);
 
 #endif /* !defined(OSSL_SSL_RECORD_METHODS_RECMETHOD_LOCAL_H) */
