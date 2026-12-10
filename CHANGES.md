@@ -38,6 +38,43 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/33684 -->
 
    *Gustaf Neumann*
+ * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
+   error when called while an application data write is pending retry after
+   `SSL_ERROR_WANT_WRITE`.
+
+   *Viktor Dukhovni*
+
+ * The `s_client` and `s_server` commands can now run with just a private key
+   and no certificate when raw public keys (RFC 7250) are enabled.  The new
+   `-server_cert_type` and `-client_cert_type` options of both commands give
+   explicit control over the advertised certificate types, and the new `s_server`
+   `-no_default_cert` option suppresses the default certificate files without
+   suppressing explicitly named keys and certificates.
+
+   *Viktor Dukhovni*
+
+ * A peer's certificate type extension (RFC 7250) is now processed even
+   when no local certificate type list is configured, as though the local
+   list were just X.509.  When there is no certificate type in common the
+   handshake now fails with an `unsupported_certificate` alert only when the
+   affected certificate would actually be exchanged: optional client
+   authentication proceeds without a CertificateRequest, mismatches on
+   handshakes that exchange no certificate (session resumption, PSK) are
+   ignored, and a post-handshake authentication request that cannot be
+   satisfied fails with `SSL_R_WRONG_CERTIFICATE_TYPE` instead of a
+   misleading "invalid config" error.
+
+   A client that does not send the server certificate type extension is
+   treated as accepting only an X.509 server certificate, so a server whose
+   server certificate type list excludes X.509 now refuses such a client,
+   instead of sending it an X.509 certificate.  Likewise, a client that does
+   not send the client certificate type extension can only send an X.509
+   client certificate, so a server whose client certificate type list
+   excludes X.509 no longer requests one from such a client, and fails the
+   handshake if one is required.
+
+   *Viktor Dukhovni*
+
  * The hybrid ML-KEM-1024 + X448 TLS key exchange group (KEM) has
    been registered by IANA under the name "MLKEM1024X448".  This
    is now supported by OpenSSL TLS implementation under that name.
@@ -266,6 +303,14 @@ OpenSSL 4.2
 
    *Timo Keller*
 
+ * Deprecated ERR_add_error_data() and ERR_add_error_vdata(). Their `num`
+   argument counts the strings that follow it, nothing verifies that the
+   count is right, and a value larger than the number of arguments actually
+   passed reads beyond them. Use ERR_add_error_txt() to append a single
+   string, or ERR_raise_data() to raise an error carrying formatted text.
+
+   *Bob Beck*
+
  * Ed25519 now uses base 2^51 arithmetic on supported platforms, making it
    roughly twice as fast.
    <!-- https://github.com/openssl/openssl/pull/32777 -->
@@ -285,6 +330,11 @@ OpenSSL 4.2
    platforms (RHEL 8, SLES 15, Ubuntu 18.04).
 
    *Richard Levitte*
+
+ * Added `OSSL_HPKE_get_suite()`, `OSSL_HPKE_get_public_key_size()`,
+   `OSSL_HPKE_mode_is_supported()`, and `OSSL_HPKE_suite2str()` functions.
+
+   *Shivam Kumar*
 
 OpenSSL 4.1
 -----------

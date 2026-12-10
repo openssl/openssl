@@ -7276,12 +7276,20 @@ static int ct_extract_ocsp_response_scts(SSL_CONNECTION *s)
             if (single == NULL)
                 continue;
 
+            /*
+             * A single response without the SCT extension, the usual case, or
+             * with a duplicated or undecodable one contributes no SCTs. It
+             * must not discard the SCTs delivered in the certificate or the
+             * TLS extension, nor leave the decoder's errors on the queue.
+             */
+            ERR_set_mark();
             scts = OCSP_SINGLERESP_get1_ext_d2i(single,
                 NID_ct_cert_scts, NULL, NULL);
             if (scts == NULL) {
-                scts_extracted = -1;
-                goto err;
+                ERR_pop_to_mark();
+                continue;
             }
+            ERR_clear_last_mark();
 
             ret = ct_move_scts(&s->scts, scts,
                 SCT_SOURCE_OCSP_STAPLED_RESPONSE);
@@ -8184,6 +8192,7 @@ void SSL_set_post_handshake_auth(SSL *ssl, int val)
 int SSL_verify_client_post_handshake(SSL *ssl)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+    int canask;
 
 #ifndef OPENSSL_NO_QUIC
     if (IS_QUIC(ssl)) {
@@ -8229,6 +8238,10 @@ int SSL_verify_client_post_handshake(SSL *ssl)
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return 0;
     case SSL_PHA_EXT_RECEIVED:
+        if (RECORD_LAYER_write_pending(&sc->rlayer)) {
+            ERR_raise(ERR_LIB_SSL, SSL_R_BAD_WRITE_RETRY);
+            return 0;
+        }
         break;
     case SSL_PHA_REQUEST_PENDING:
         ERR_raise(ERR_LIB_SSL, SSL_R_REQUEST_PENDING);
@@ -8241,9 +8254,12 @@ int SSL_verify_client_post_handshake(SSL *ssl)
     sc->post_handshake_auth = SSL_PHA_REQUEST_PENDING;
 
     /* checks verify_mode and algorithm_auth */
-    if (!send_certificate_request(sc)) {
+    if ((canask = send_certificate_request(sc)) <= 0) {
         sc->post_handshake_auth = SSL_PHA_EXT_RECEIVED; /* restore on error */
-        ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
+        if (canask < 0)
+            ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_CERTIFICATE_TYPE);
+        else
+            ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
         return 0;
     }
 

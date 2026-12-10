@@ -125,6 +125,7 @@ my $guess_patterns = [
     [ 'DragonFly:.*',               '${MACHINE}-whatever-dragonfly' ],
     [ 'FreeBSD:.*',                 '${MACHINE}-whatever-freebsd' ],
     [ 'Haiku:.*',                   '${MACHINE}-whatever-haiku' ],
+    [ 'MidnightBSD:.*',             '${MACHINE}-whatever-midnightbsd' ],
     # Order is important, this has to appear before 'NetBSD:.*'
     [ 'NetBSD:.*?:.*?:.*386.*',
       sub {
