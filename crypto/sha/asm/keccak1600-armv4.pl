@@ -757,6 +757,15 @@ KeccakF1600:
 	ldmia	@E[0], {@C[0]-@C[9]}
 	stmia	@E[1], {@C[0]-@C[9]}
 
+	mov	r0,#0				@ wipe A[5][5], D[5], T[5][5]
+	mov	r1,#0
+	mov	r2,sp
+	mov	r3,#(440+16)/8
+.Lwipe_F1600:
+	subs	r3,r3,#1
+	stmia	r2!,{r0,r1}
+	bne	.Lwipe_F1600
+
 	add	sp,sp,#440+20
 #if __ARM_ARCH__>=5
 	ldmia	sp!,{r4-r11,pc}
@@ -942,6 +951,15 @@ SHA3_absorb:
 	stmia	$A_flat!,{@C[0]-@C[9]}
 	ldmia	$inp,    {@C[0]-@C[9]}
 	stmia	$A_flat, {@C[0]-@C[9]}
+
+	mov	r0,#0				@ wipe A[5][5], D[5], T[5][5]
+	mov	r1,#0				@ and the constants
+	mov	r2,sp
+	mov	r3,#(456+16)/8
+.Labsorb_wipe:
+	subs	r3,r3,#1
+	stmia	r2!,{r0,r1}
+	bne	.Labsorb_wipe
 
 .Labsorb_abort:
 	add	sp,sp,#456+32
