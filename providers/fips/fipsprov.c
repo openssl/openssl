@@ -687,14 +687,18 @@ static const OSSL_ALGORITHM *fips_query(void *provctx, int operation_id,
 static const OSSL_ALGORITHM *fips_query_internal(void *provctx, int operation_id,
     int *no_cache)
 {
-    int is_digest_op = (operation_id == OSSL_OP_DIGEST);
+    *no_cache = 0;
 
-    if (is_digest_op || operation_id == OSSL_OP_MAC) {
-        *no_cache = 0;
-        if (!ossl_prov_is_running())
-            return NULL;
-        return is_digest_op ? fips_digests_internal : fips_macs_internal;
+    if (!ossl_prov_is_running())
+        return NULL;
+
+    switch (operation_id) {
+    case OSSL_OP_DIGEST:
+        return fips_digests_internal;
+    case OSSL_OP_MAC:
+        return fips_macs_internal;
     }
+
     return fips_query(provctx, operation_id, no_cache);
 }
 
