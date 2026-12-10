@@ -758,6 +758,21 @@ int X509v3_asid_subset(ASIdentifiers *a, ASIdentifiers *b)
 }
 
 /*
+ * Reports a non-canonical extension in |x| at depth |depth| to the
+ * verify callback.  Returns 1 if the callback accepts the extension,
+ * and 0 if it does not or there is no |ctx|.
+ */
+static int asid_report_invalid(X509_STORE_CTX *ctx, int depth, X509 *x)
+{
+    if (ctx == NULL)
+        return 0;
+    ctx->error = X509_V_ERR_INVALID_EXTENSION;
+    ctx->error_depth = depth;
+    ctx->current_cert = x;
+    return ctx->verify_cb(0, ctx) != 0;
+}
+
+/*
  * Validation error handling via callback.
  */
 #define validation_err(_err_)             \
@@ -807,8 +822,10 @@ static int asid_validate_path_internal(X509_STORE_CTX *ctx,
         if ((ext = x->rfc3779_asid) == NULL)
             goto done;
     }
-    if (!X509v3_asid_is_canonical(ext))
-        validation_err(X509_V_ERR_INVALID_EXTENSION);
+    if (!X509v3_asid_is_canonical(ext)) {
+        ret = asid_report_invalid(ctx, i, x);
+        goto done;
+    }
     if (ext->asnum != NULL) {
         switch (ext->asnum->type) {
         case ASIdentifierChoice_inherit:
@@ -846,8 +863,10 @@ static int asid_validate_path_internal(X509_STORE_CTX *ctx,
                 validation_err(X509_V_ERR_UNNESTED_RESOURCE);
             continue;
         }
-        if (!X509v3_asid_is_canonical(x->rfc3779_asid))
-            validation_err(X509_V_ERR_INVALID_EXTENSION);
+        if (!X509v3_asid_is_canonical(x->rfc3779_asid)) {
+            ret = asid_report_invalid(ctx, i, x);
+            goto done;
+        }
         if (x->rfc3779_asid->asnum == NULL && child_as != NULL) {
             validation_err(X509_V_ERR_UNNESTED_RESOURCE);
             child_as = NULL;
