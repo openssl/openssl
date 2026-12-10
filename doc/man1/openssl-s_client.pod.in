@@ -669,7 +669,9 @@ normal verbose output.
 Send the protocol-specific message(s) to switch to TLS for communication.
 I<protocol> is a keyword for the intended protocol.  Currently, the only
 supported keywords are "smtp", "pop3", "imap", "ftp", "xmpp", "xmpp-server",
-"irc", "postgres", "mysql", "lmtp", "nntp", "sieve" and "ldap".
+"irc", "postgres", "mysql", "lmtp", "nntp", "sieve", "ldap" and "rpc".
+The "rpc" keyword sends the RFC 9289 AUTH_TLS probe as a NULL call to
+NFS version 4.
 
 =item B<-xmpphost> I<hostname>
 
