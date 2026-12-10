@@ -31,9 +31,9 @@ OCSP_id_cmp, OCSP_id_get0_info - OCSP certificate ID utility functions
 
 OCSP_cert_to_id() creates and returns a new B<OCSP_CERTID> structure using
 message digest B<dgst> for certificate B<subject> with issuer B<issuer>.
-If B<dgst> is B<NULL>, SHA-256 is used. This changes the default from
-SHA-1 in earlier OpenSSL releases; callers requiring SHA-1 certificate
-identifiers for compatibility should pass B<EVP_sha1()> explicitly.
+If B<dgst> is B<NULL>, SHA-1 is used for backward compatibility.
+Clients implementing RFC 9919 should explicitly pass B<EVP_sha256()>
+to generate SHA-256 certificate identifiers.
 If B<subject> is B<NULL>, the issuer information is taken from B<issuer>
 and the serial number is left at its default value.
 

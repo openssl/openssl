@@ -212,7 +212,10 @@ typedef OSSL_HTTP_REQ_CTX OCSP_REQ_CTX;
 
 /**
  * @brief Create an OCSP certificate identifier from a certificate and issuer.
- * If dgst is NULL, SHA-256 is used.
+ *
+ * If dgst is NULL, SHA-1 is used for backward compatibility.
+ * RFC 9919 clients should explicitly select SHA-256.
+ *
  * @see OCSP_cert_to_id(3)
  */
 OCSP_CERTID *OCSP_cert_to_id(const EVP_MD *dgst, const X509 *subject,
