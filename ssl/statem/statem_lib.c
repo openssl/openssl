@@ -231,6 +231,10 @@ int tls_setup_handshake(SSL_CONNECTION *s)
             s->s3.tmp.cert_request = 0;
         }
     } else {
+        const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
+                                                         : TLS1_3_VERSION;
+        SSL_SESSION *sess = s->session;
+
         if (SSL_IS_FIRST_HANDSHAKE(s))
             ssl_tsan_counter(s->session_ctx, &s->session_ctx->stats.sess_connect);
         else
@@ -240,6 +244,19 @@ int tls_setup_handshake(SSL_CONNECTION *s)
         /* mark client_random uninitialized */
         memset(s->s3.client_random, 0, sizeof(s->s3.client_random));
         s->hit = 0;
+
+        /*
+         * Read the hint before ClientHello setup can replace a ticketless session.
+         * The application may have saved the supplied session after ServerHello
+         * set kex_group but before handshake completion updated the hint.
+         */
+        s->s3.key_share_hint = 0;
+        if ((s->options & SSL_OP_KEYSHARE_LEARNING) != 0 && sess != NULL
+            && sess->ssl_version == version1_3
+            && sess->key_share_hint != 0
+            && sess->key_share_hint == sess->kex_group
+            && ossl_time_compare(ossl_time_now(), sess->calc_timeout) <= 0)
+            s->s3.key_share_hint = sess->key_share_hint;
 
         s->s3.tmp.cert_req = 0;
 
@@ -1559,6 +1576,22 @@ WORK_STATE tls_finish_handshake(SSL_CONNECTION *s, ossl_unused WORK_STATE wst,
      */
     if (!SSL_CONNECTION_IS_DTLS13(s) || s->key_update == SSL_KEY_UPDATE_NONE)
         ossl_statem_set_in_init(s, 0);
+
+    /* Save the negotiated group after verifying the server's Finished. */
+    if (cleanuphand && !s->server && SSL_CONNECTION_IS_VERSION13(s)
+        && (s->options & SSL_OP_KEYSHARE_LEARNING) != 0
+        && s->statem.hand_state == TLS_ST_OK && s->s3.did_kex
+        && s->session->key_share_hint != s->s3.group_id) {
+        SSL_SESSION *confirmed = SSL_SESSION_dup(s->session);
+
+        if (confirmed == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_SSL_LIB);
+            return WORK_ERROR;
+        }
+        confirmed->key_share_hint = s->s3.group_id;
+        SSL_SESSION_free(s->session);
+        s->session = confirmed;
+    }
 
     if (cb != NULL) {
         if (cleanuphand
