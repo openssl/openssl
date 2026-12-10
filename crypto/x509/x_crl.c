@@ -129,7 +129,9 @@ static int crl_set_issuers(X509_CRL *crl)
         gtmp = X509_REVOKED_get_ext_d2i(rev, NID_certificate_issuer, &j, NULL);
         if (gtmp == NULL && j != -1) {
             crl->flags |= EXFLAG_INVALID;
-            return 1;
+            ERR_raise_data(ERR_LIB_ASN1, ASN1_R_ILLEGAL_OBJECT,
+                "CRL: malformed CRL entry certificate issuer");
+            return 0;
         }
 
         if (gtmp != NULL) {
@@ -165,7 +167,9 @@ static int crl_set_issuers(X509_CRL *crl)
         reason = X509_REVOKED_get_ext_d2i(rev, NID_crl_reason, &j, NULL);
         if (reason == NULL && j != -1) {
             crl->flags |= EXFLAG_INVALID;
-            return 1;
+            ERR_raise_data(ERR_LIB_ASN1, ASN1_R_ILLEGAL_OBJECT,
+                "CRL: malformed CRL entry reason code");
+            return 0;
         }
 
         if (reason != NULL) {
@@ -255,18 +259,20 @@ static int crl_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
                 "CRL: malformed CRL issuing distribution point");
             return 0;
         }
-        if (crl->idp != NULL) {
-            if (!setup_idp(crl, crl->idp))
-                crl->flags |= EXFLAG_INVALID;
-        } else if (i != -1) {
+        if (crl->idp != NULL && !setup_idp(crl, crl->idp)) {
             crl->flags |= EXFLAG_INVALID;
+            return 0;
         }
 
         crl->akid = X509_CRL_get_ext_d2i(crl,
             NID_authority_key_identifier, &i,
             NULL);
-        if (crl->akid == NULL && i != -1)
+        if (crl->akid == NULL && i != -1) {
             crl->flags |= EXFLAG_INVALID;
+            ERR_raise_data(ERR_LIB_ASN1, ASN1_R_ILLEGAL_OBJECT,
+                "CRL: malformed CRL authority key identifier");
+            return 0;
+        }
 
         crl->crl_number = X509_CRL_get_ext_d2i(crl, NID_crl_number, &i, NULL);
         if (crl->crl_number == NULL && i != -1) {
@@ -281,8 +287,12 @@ static int crl_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
             return 0;
         }
         /* Delta CRLs must have CRL number */
-        if (crl->base_crl_number && !crl->crl_number)
+        if (crl->base_crl_number && !crl->crl_number) {
             crl->flags |= EXFLAG_INVALID;
+            ERR_raise_data(ERR_LIB_ASN1, ASN1_R_ILLEGAL_OBJECT,
+                "CRL: Delta CRL without CRL number");
+            return 0;
+        }
         /*
          * See if we have any unhandled critical CRL extensions and indicate
          * this in a flag. We only currently handle IDP so anything else
