@@ -86,8 +86,7 @@ void ossl_quic_fifd_set_qlog_cb(QUIC_FIFD *fifd, QLOG *(*get_qlog_cb)(void *arg)
 void ossl_quic_fifd_pkt_discard_unreliable(QUIC_FIFD *fifd, QUIC_TXPIM_PKT *tpkt);
 
 /**
- * @brief Requeues unacknowledged STREAM data, FINs and HANDSHAKE_DONE for a
- * probe.
+ * @brief Requeues unacknowledged STREAM data and FINs for a probe.
  *
  * The packet remains in flight.
  *

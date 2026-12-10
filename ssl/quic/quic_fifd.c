@@ -374,10 +374,6 @@ void ossl_quic_fifd_pkt_requeue_for_probe(QUIC_FIFD *fifd,
     size_t i, num_chunks = ossl_quic_txpim_pkt_get_num_chunks(pkt);
     QUIC_SSTREAM *sstream;
 
-    if (pkt->had_handshake_done_frame)
-        fifd->regen_frame(OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE,
-            UINT64_MAX, pkt, fifd->regen_frame_arg);
-
     for (i = 0; i < num_chunks; ++i) {
         if (chunks[i].stream_id == UINT64_MAX)
             continue;

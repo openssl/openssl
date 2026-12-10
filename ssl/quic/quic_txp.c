@@ -74,6 +74,7 @@ struct ossl_quic_tx_packetiser_st {
 
     /* Internal state - frame (re)generation flags. */
     unsigned int want_handshake_done : 1;
+    unsigned int handshake_done_sent : 1;
     unsigned int handshake_done_acked : 1;
     unsigned int want_max_data : 1;
     unsigned int want_max_streams_bidi : 1;
@@ -2369,9 +2370,9 @@ static int txp_has_active_stream(OSSL_QUIC_TX_PACKETISER *txp)
 }
 
 /*
- * For a 1-RTT PTO probe, requeue the STREAM data, FINs and HANDSHAKE_DONE of
- * unacknowledged packets, oldest first, until a stream becomes active. Data
- * that does not fit in the probe stays queued.
+ * For a 1-RTT PTO probe, resend an unacknowledged HANDSHAKE_DONE, and requeue
+ * the STREAM data and FINs of unacknowledged packets, oldest first, until a
+ * stream becomes active. Data that does not fit in the probe stays queued.
  */
 static void txp_requeue_1rtt_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
     struct txp_pkt *pkt, uint32_t pn_space)
@@ -2389,6 +2390,13 @@ static void txp_requeue_1rtt_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
 
     if (txp->conn_close_scheduled)
         return;
+
+    /*
+     * The client arms its 1-RTT PTO only after HANDSHAKE_DONE arrives (RFC 9002
+     * s. 6.2.1), so resend it even when a stream is active.
+     */
+    if (txp->handshake_done_sent && !txp->handshake_done_acked)
+        txp->want_handshake_done = 1;
 
     for (ackm_pkt = ossl_ackm_get0_oldest_unacked(ackm, pn_space);
         ackm_pkt != NULL && !txp_has_active_stream(txp);
@@ -3395,8 +3403,10 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
     if (tpkt->ackm_pkt.is_ack_eliciting)
         txp->force_ack_eliciting &= ~(1UL << pn_space);
 
-    if (tpkt->had_handshake_done_frame)
+    if (tpkt->had_handshake_done_frame) {
         txp->want_handshake_done = 0;
+        txp->handshake_done_sent = 1;
+    }
 
     if (tpkt->had_max_data_frame) {
         txp->want_max_data = 0;
