@@ -11,6 +11,7 @@
 #include "internal/dgram_demux.h"
 #include "internal/thread_arch.h"
 #include "internal/common.h"
+#include "internal/tsan_assist.h"
 #include <openssl/err.h>
 #include <string.h>
 
@@ -65,7 +66,11 @@ struct dgram_demux_st {
 
     /* Permanent failure retention, enabled for shared DTLS listener transports. */
     char retain_errors;
-    unsigned long permanent_error;
+    /*
+     * Written once, under the mutex, and never cleared. Read without the mutex
+     * by ossl_dgram_demux_get_error(), which must not wait for a receive.
+     */
+    TSAN_QUALIFIER unsigned long permanent_error;
 
     /* Whether errors concerning a single peer are treated as transient. */
     char peer_errors_transient;
@@ -74,7 +79,8 @@ struct dgram_demux_st {
     size_t max_free_urxe;
 
     /*
-     * Mutex protecting receiving, the URXE lists and retained error state.
+     * Mutex protecting receiving, the URXE lists and writes of the retained
+     * error state.
      */
     CRYPTO_MUTEX *mutex;
 };
@@ -375,11 +381,14 @@ static int dgram_demux_recv(DGRAM_DEMUX *demux)
 
         /*
          * Ensure the URXE is big enough. Failing to allocate says nothing about
-         * the network, and may pass, so it is not a permanent failure.
+         * the network, and may pass. A demux which retains its failure must not
+         * fail every connection from now on for it. Any other keeps the result
+         * it always had.
          */
         urxe = dgram_demux_reserve_urxe(demux, urxe, demux->mtu);
         if (urxe == NULL)
-            return DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL;
+            return demux->retain_errors ? DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL
+                                        : DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
 
         /* Ensure we zero any fields added to BIO_MSG at a later date. */
         memset(&msg[i], 0, sizeof(BIO_MSG));
@@ -396,10 +405,14 @@ static int dgram_demux_recv(DGRAM_DEMUX *demux)
     ERR_set_mark();
     if (!BIO_recvmmsg(demux->net_bio, msg, sizeof(BIO_MSG), i, 0, &rd)) {
         /*
-         * Classify only an error the receive itself raised. An entry that was
-         * already on the queue says nothing about why the receive failed.
+         * A demux which retains its failure classifies only an error the
+         * receive itself raised. An entry that was already on the queue says
+         * nothing about why the receive failed. Any other keeps classifying
+         * by the newest entry, as it always has.
          */
-        unsigned long err = ERR_count_to_mark() > 0 ? ERR_peek_last_error() : 0;
+        unsigned long err = !demux->retain_errors || ERR_count_to_mark() > 0
+            ? ERR_peek_last_error()
+            : 0;
 
         if (BIO_err_is_non_fatal(err)
             || (demux->peer_errors_transient
@@ -511,15 +524,11 @@ void ossl_dgram_demux_set_peer_errors_transient(DGRAM_DEMUX *demux)
 
 unsigned long ossl_dgram_demux_get_error(DGRAM_DEMUX *demux)
 {
-    unsigned long error;
-
-    if (demux->require_mutex)
-        ossl_crypto_mutex_lock(demux->mutex);
-    error = demux->permanent_error;
-    if (demux->require_mutex)
-        ossl_crypto_mutex_unlock(demux->mutex);
-
-    return error;
+    /*
+     * No lock: this is called from callbacks of a receive, which holds the
+     * mutex, and by other connections which must not wait behind one.
+     */
+    return tsan_load(&demux->permanent_error);
 }
 
 /*
@@ -576,9 +585,10 @@ end:
     if (ret == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL && demux->retain_errors) {
         if (demux->permanent_error == 0) {
             if (ERR_count_to_mark() > 0)
-                demux->permanent_error = ERR_peek_last_error();
+                tsan_store(&demux->permanent_error, ERR_peek_last_error());
             else
-                demux->permanent_error = ERR_PACK(ERR_LIB_BIO, 0, ERR_R_INTERNAL_ERROR);
+                tsan_store(&demux->permanent_error,
+                    ERR_PACK(ERR_LIB_BIO, 0, ERR_R_INTERNAL_ERROR));
         }
         error = demux->permanent_error;
         ERR_clear_last_mark();

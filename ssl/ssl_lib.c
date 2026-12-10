@@ -3386,9 +3386,11 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert)
         /*
          * The first attempt to write the alert may have found the listener's
          * shared transport failed. The connection has failed with it, so the
-         * alert is dropped and not written by another attempt below.
+         * alert is dropped and not written by another attempt below. An alert
+         * that has already been written is not dropped by a later failure.
          */
-        if (SSL_CONNECTION_IS_DTLS(sc)) {
+        if (SSL_CONNECTION_IS_DTLS(sc)
+            && sc->s3.alert_dispatch != SSL_ALERT_DISPATCH_NONE) {
             unsigned long error = ossl_dtls_conn_shared_error(sc);
 
             if (error != 0) {

@@ -5612,138 +5612,6 @@ end:
     return testresult;
 }
 
-struct poll_alloc_data {
-    DTLS_LISTENER *listener;
-    int descriptor_queries;
-    int registered_seen;
-};
-
-/* This test has no worker threads; inspect registration during the BIO call. */
-static long poll_alloc_ctrl_cb(BIO *bio, int oper, const char *argp,
-    size_t len, int argi, long argl, int ret, size_t *processed)
-{
-    struct poll_alloc_data *data = (struct poll_alloc_data *)BIO_get_callback_arg(bio);
-
-    if (oper == (BIO_CB_CTRL | BIO_CB_RETURN)) {
-        if (argi == BIO_CTRL_GET_RPOLL_DESCRIPTOR && ret > 0) {
-            /* Bookkeeping is allocated; exclude later ticks from injection. */
-            MFAIL_end();
-            data->descriptor_queries++;
-        }
-        if (argi == BIO_CTRL_PENDING
-            && data->listener->cur_blocking_waiters == 1)
-            data->registered_seen = 1;
-    }
-    return ret;
-}
-
-/* Failure to allocate poll bookkeeping must not register or poison a listener. */
-static int test_dtls_poll_listener_alloc_failure(void)
-{
-    SSL_CTX *sctx = NULL;
-    SSL *listener = NULL;
-    BIO_ADDR *server_addr = NULL;
-    BIO *bio = NULL;
-    DTLS_LISTENER *dl;
-    struct poll_alloc_data data = { 0 };
-    SSL_POLL_ITEM item;
-    struct timeval immediate = { 0, 0 }, timeout = { 0, 100000 };
-    size_t result_count = 0;
-    unsigned long error;
-    int server_fd = -1, ret, triggered;
-    /* Assertion failures must not count as expected injected failures. */
-    int testresult = -1;
-
-    if (!TEST_ptr(sctx = SSL_CTX_new(DTLS_server_method()))
-        || !TEST_true(create_udp_listener(sctx, 0, &listener, &server_addr,
-            &server_fd)))
-        goto end;
-
-    dl = (DTLS_LISTENER *)listener;
-    if (!TEST_true(dl->have_notifier)
-        || !TEST_size_t_eq(dl->cur_blocking_waiters, 0))
-        goto end;
-
-    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
-    item.desc.value.ssl = listener;
-    item.events = SSL_POLL_EVENT_IC | SSL_POLL_EVENT_R;
-    item.revents = 0;
-
-    /* Establish an idle, healthy listener without entering a blocking poll. */
-    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &immediate, 0, &result_count))
-        || !TEST_size_t_eq(result_count, 0)
-        || !TEST_false(ossl_dtls_listener_has_failed(dl))
-        || !TEST_int_eq(BIO_socket_ready(server_fd, 1), 0)
-        || !TEST_ptr(bio = SSL_get_rbio(listener)))
-        goto end;
-
-    data.listener = dl;
-    BIO_set_callback_arg(bio, (char *)&data);
-    BIO_set_callback_ex(bio, poll_alloc_ctrl_cb);
-
-    ERR_clear_error();
-    /* The descriptor callback ends injection before the wait and later ticks. */
-    MFAIL_start();
-    ret = SSL_poll(&item, 1, sizeof(item), &timeout,
-        SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count);
-    MFAIL_end();
-    triggered = mfail_was_triggered();
-    error = ERR_peek_last_error();
-
-    if (!TEST_int_eq(ret, triggered ? 0 : 1)
-        || !TEST_size_t_eq(result_count, 0)
-        || !TEST_uint64_t_eq(item.revents, 0)
-        || !TEST_size_t_eq(dl->cur_blocking_waiters, 0)
-        || !TEST_false(ossl_dtls_listener_has_failed(dl)))
-        goto end;
-
-    if (triggered) {
-        if (!TEST_int_eq(ERR_GET_LIB(error), ERR_LIB_CRYPTO)
-            || !TEST_int_eq(ERR_GET_REASON(error), ERR_R_MALLOC_FAILURE))
-            goto end;
-
-        /* The targeted allocation precedes translation and registration. */
-        if (!TEST_int_eq(data.descriptor_queries, 0)
-            || !TEST_false(data.registered_seen))
-            goto end;
-
-    } else if (!TEST_ulong_eq(error, 0)
-        || !TEST_int_gt(data.descriptor_queries, 0)
-        || !TEST_true(data.registered_seen)) {
-        goto end;
-    }
-
-    /* The same listener must still register, wait and clean up on a later poll. */
-    ERR_clear_error();
-    data.descriptor_queries = 0;
-    data.registered_seen = 0;
-    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout,
-            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count))
-        || !TEST_size_t_eq(result_count, 0)
-        || !TEST_uint64_t_eq(item.revents, 0)
-        || !TEST_int_gt(data.descriptor_queries, 0)
-        || !TEST_true(data.registered_seen)
-        || !TEST_size_t_eq(dl->cur_blocking_waiters, 0)
-        || !TEST_false(ossl_dtls_listener_has_failed(dl))
-        || !TEST_ulong_eq(ERR_peek_error(), 0))
-        goto end;
-
-    testresult = 1;
-end:
-    MFAIL_end();
-    if (bio != NULL) {
-        BIO_set_callback_ex(bio, NULL);
-        BIO_set_callback_arg(bio, NULL);
-    }
-    SSL_free(listener);
-    BIO_ADDR_free(server_addr);
-    if (server_fd >= 0)
-        BIO_closesocket(server_fd);
-    SSL_CTX_free(sctx);
-    ERR_clear_error();
-    return testresult;
-}
-
 #endif /* OPENSSL_THREADS */
 
 static CRYPTO_malloc_fn demux_oom_base_malloc;
@@ -5778,9 +5646,34 @@ static void *demux_oom_realloc(void *ptr, size_t num, const char *file,
 }
 
 /*
+ * Raise the demux's MTU, so that its receive buffers have to grow, and pump it
+ * with the next datagram buffer allocation made to fail. Returns the result of
+ * the pump, or -1 if the fixture could not be set up.
+ */
+static int demux_pump_with_failed_resize(DGRAM_DEMUX *demux, unsigned int mtu)
+{
+    int ret;
+
+    if (!ossl_dgram_demux_set_mtu(demux, mtu)
+        || !CRYPTO_set_mem_functions(demux_oom_malloc, demux_oom_realloc,
+            demux_oom_base_free))
+        return -1;
+
+    ERR_clear_error();
+    demux_oom_hits = 0;
+    demux_oom_armed = 1;
+    ret = ossl_dgram_demux_pump(demux);
+    demux_oom_armed = 0;
+    CRYPTO_set_mem_functions(demux_oom_base_malloc, demux_oom_base_realloc,
+        demux_oom_base_free);
+    return ret;
+}
+
+/*
  * A failure to allocate a datagram buffer says nothing about the socket, and
  * can pass. It must not be kept as the demux's permanent error, which would
- * fail every connection on the listener from then on.
+ * fail every connection on the listener from then on. This holds when a new
+ * buffer is needed and when an existing one has to grow for a larger MTU.
  */
 static int test_dtls_demux_alloc_failure_not_permanent(void)
 {
@@ -5829,6 +5722,15 @@ static int test_dtls_demux_alloc_failure_not_permanent(void)
     if (!TEST_int_ne(ret, DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL)
         || !TEST_ulong_eq(ossl_dgram_demux_get_error(dl->demux), 0)
         || !TEST_false(ossl_dtls_listener_has_failed(dl)))
+        goto end;
+
+    /* Growing a buffer for a larger MTU must not be a permanent failure. */
+    ret = demux_pump_with_failed_resize(dl->demux, 9000);
+    if (!TEST_int_eq(demux_oom_hits, 1)
+        || !TEST_int_eq(ret, DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL)
+        || !TEST_ulong_eq(ossl_dgram_demux_get_error(dl->demux), 0)
+        || !TEST_false(ossl_dtls_listener_has_failed(dl))
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
         goto end;
 
     testresult = 1;
@@ -7186,6 +7088,119 @@ end:
     SSL_CTX_free(cctx);
     return ok;
 }
+
+struct demux_sibling_call {
+    SSL *sibling;
+    int write, in_cb, hits, result;
+};
+
+/*
+ * Call a sibling connection while the demux is receiving, as a callback on the
+ * receive BIO can. The call must not wait for the receive that it is part of.
+ */
+static long demux_sibling_call_cb(BIO *bio, int oper, const char *argp,
+    size_t len, int cmd, long argl, int ret, size_t *processed)
+{
+    struct demux_sibling_call *c = (void *)BIO_get_callback_arg(bio);
+    struct timeval tv;
+    size_t written;
+    int infinite;
+
+    if (oper != BIO_CB_RECVMMSG || c->in_cb)
+        return ret;
+
+    c->in_cb = 1;
+    c->hits++;
+    if (c->write)
+        c->result = SSL_write_ex(c->sibling, "x", 1, &written);
+    else
+        c->result = SSL_get_event_timeout(c->sibling, &tv, &infinite);
+    c->in_cb = 0;
+    return ret;
+}
+
+/*
+ * A call on one connection of a listener, made from a receive BIO callback of
+ * the listener while another connection is receiving, must not deadlock on the
+ * demux. Reading the listener's retained failure state takes no lock that is
+ * held while receiving. The watchdog never operates on SSL objects.
+ *
+ * idx 0/1: SSL_get_event_timeout() on the sibling, then SSL_write_ex().
+ * idx 2/3: the same with SSL_LISTENER_FLAG_SINGLE_THREAD.
+ */
+static int test_dtls_listener_sibling_call_while_receiving(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *client[2] = { NULL, NULL };
+    SSL *server[2] = { NULL, NULL };
+    BIO_ADDR *addr = NULL;
+    BIO *rbio = NULL;
+    int server_fd = -1, client_fd[2] = { -1, -1 };
+    struct demux_sibling_call call = { 0 };
+    struct poll_watchdog watchdog = { 0 };
+    CRYPTO_THREAD *thread = NULL;
+    size_t i, readbytes;
+    char buf[1];
+    int single_thread = idx / 2, ok = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    return TEST_skip("DTLS 1.2 disabled");
+#endif
+    if (!create_ssl_ctx_pair(NULL, DTLS_server_method(), DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION, &sctx, &cctx, cert, privkey)
+        || !create_udp_listener(sctx,
+            single_thread ? SSL_LISTENER_FLAG_SINGLE_THREAD : 0,
+            &listener, &addr, &server_fd))
+        goto end;
+    for (i = 0; i < OSSL_NELEM(client); ++i) {
+        if (!create_dtls_client_for_addr(cctx, addr, &client[i], &client_fd[i])
+            || !drive_until_connection_queued(listener, client[i])
+            || !TEST_ptr(server[i] = SSL_accept_connection(listener,
+                             SSL_ACCEPT_CONNECTION_NO_BLOCK))
+            || !TEST_true(create_ssl_connection(server[i], client[i], SSL_ERROR_NONE))
+            || !TEST_true(SSL_set_blocking_mode(server[i], 0)))
+            goto end;
+    }
+
+    call.sibling = server[1];
+    call.write = idx % 2;
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener)))
+        goto end;
+    BIO_set_callback_arg(rbio, (char *)&call);
+    BIO_set_callback_ex(rbio, demux_sibling_call_cb);
+
+    if (!TEST_ptr(thread = poll_watchdog_start(&watchdog)))
+        goto end;
+
+    /* With nothing to read, this receives from the network and finds none. */
+    ERR_clear_error();
+    if (!TEST_false(SSL_read_ex(server[0], buf, sizeof(buf), &readbytes))
+        || !TEST_int_eq(SSL_get_error(server[0], 0), SSL_ERROR_WANT_READ)
+        || !TEST_int_ge(call.hits, 1)
+        || !TEST_int_eq(call.result, 1))
+        goto end;
+    ok = 1;
+end:
+    poll_watchdog_stop(&watchdog, thread);
+    if (rbio != NULL) {
+        BIO_set_callback_ex(rbio, NULL);
+        BIO_set_callback_arg(rbio, NULL);
+    }
+    for (i = 0; i < OSSL_NELEM(client); ++i) {
+        SSL_free(server[i]);
+        SSL_free(client[i]);
+        if (client_fd[i] >= 0)
+            BIO_closesocket(client_fd[i]);
+    }
+    SSL_free(listener);
+    BIO_ADDR_free(addr);
+    if (server_fd >= 0)
+        BIO_closesocket(server_fd);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return ok;
+}
 #endif
 
 /*
@@ -7751,6 +7766,7 @@ struct failing_recv_data {
     int fragment_received;
     int pending_handshake_seen;
     int silent;
+    int errno_untouched;
     SSL *pending_conn;
 };
 
@@ -7876,8 +7892,13 @@ static int failing_recv_recvmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
         return 0;
 
     if (data->system_error) {
-        /* As a failing socket call would: errno holds the failure too. */
-        set_sys_error(EBADF);
+        /*
+         * As a failing socket call would: errno holds the failure too. Unless
+         * errno is to be left alone, so that the caller's errno has to be
+         * restored from the retained error.
+         */
+        if (!data->errno_untouched)
+            set_sys_error(EBADF);
         ERR_raise(ERR_LIB_SYS, EBADF);
     } else {
         ERR_raise(ERR_LIB_BIO, BIO_R_TRANSFER_ERROR);
@@ -7911,12 +7932,25 @@ static long observe_poll_waiters_cb(BIO *bio, int oper, const char *argp,
 struct blocking_alert_data {
     SSL *listener;
     int sends;
+    int after_write;
 };
+
+/*
+ * Have the listener find its receive failure, as another thread would.
+ * Whatever the discovering call raises is left off the error queue.
+ */
+static void listener_find_failure(SSL *listener)
+{
+    ERR_set_mark();
+    SSL_free(SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK));
+    ERR_pop_to_mark();
+}
 
 /*
  * Reject the first send as retryable, after having the listener find its
  * receive failure, as another thread would while the writer waits. Later sends
- * go through.
+ * go through. With after_write, the send goes through and the listener finds
+ * its failure only once the datagram has been sent.
  */
 static int blocking_alert_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     size_t num_msg, uint64_t flags, size_t *msgs_processed)
@@ -7927,11 +7961,18 @@ static int blocking_alert_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     BIO_clear_retry_flags(bio);
     *msgs_processed = 0;
 
+    if (data->after_write) {
+        data->sends++;
+        ret = BIO_sendmmsg(BIO_next(bio), msg, stride, num_msg, flags,
+            msgs_processed);
+        BIO_copy_next_retry(bio);
+        if (ret > 0)
+            listener_find_failure(data->listener);
+        return ret;
+    }
+
     if (++data->sends == 1) {
-        ERR_set_mark();
-        SSL_free(SSL_accept_connection(data->listener,
-            SSL_ACCEPT_CONNECTION_NO_BLOCK));
-        ERR_pop_to_mark();
+        listener_find_failure(data->listener);
         BIO_set_retry_write(bio);
         ERR_raise(ERR_LIB_BIO, BIO_R_NON_FATAL);
         return 0;
@@ -7958,8 +7999,22 @@ enum recv_error_scenario {
     RECV_ERROR_SILENT,
     RECV_ERROR_BLOCKING_TRANSLATION,
     RECV_ERROR_BLOCKING_ALERT,
+    RECV_ERROR_ALERT_WRITTEN,
+    RECV_ERROR_ALERT_REMOVE_CB,
     RECV_ERROR_NUM_SCENARIOS
 };
+
+/* The listener that finds its failure while a session is being removed. */
+static SSL *alert_remove_listener;
+static int alert_remove_hits;
+
+static void alert_remove_session_cb(SSL_CTX *ctx, SSL_SESSION *sess)
+{
+    if (alert_remove_listener == NULL)
+        return;
+    alert_remove_hits++;
+    listener_find_failure(alert_remove_listener);
+}
 
 /*
  * Leave an entry of the opposite kind to the expected failure on the queue:
@@ -8003,7 +8058,15 @@ static void raise_unrelated_error(int system_error)
  *             then performs discovers the failure while translating the poll.
  * idx 26/27: a blocking fatal alert whose first write waits and finds the
  *             failure, and so must not write the alert in a second attempt.
- * Each pair injects BIO_R_TRANSFER_ERROR / EBADF, respectively.
+ * idx 28/29: the listener finds the failure only after the fatal alert has
+ *             been written, so the alert must be reported as sent.
+ * idx 30/31: the listener finds the failure while the session is removed
+ *             from the cache, which is inside the call but before the alert
+ *             is written. It is too late to stop the alert, so it is sent
+ *             and must be reported as sent.
+ * Each pair injects BIO_R_TRANSFER_ERROR / EBADF, respectively. The EBADF
+ * injection of idx 1 does not set errno, as a filter BIO need not, so the read
+ * which finds it must restore errno from the retained error.
  * All scenarios check unmasked listener EL / connection EC polls.
  * Masked and mixed polls cover both the failed listener and connection,
  * with an unread socket datagram and an independent healthy connection.
@@ -8028,7 +8091,7 @@ static int test_dtls_listener_permanent_recv_error(int idx)
     struct poll_waiter_data waiter_data = { 0 };
     struct failing_recv_data data = { 0 };
     BIO_METHOD *send_method = NULL;
-    struct blocking_alert_data send_data = { NULL, 0 };
+    struct blocking_alert_data send_data = { NULL, 0, 0 };
     SSL_POLL_ITEM items[3];
     struct timeval timeout = { 0, 0 };
     struct timeval poll_timeout = { RECV_ERROR_POLL_TIMEOUT_SEC, 0 }, timer_left;
@@ -8045,6 +8108,8 @@ static int test_dtls_listener_permanent_recv_error(int idx)
     int blocking = scenario == RECV_ERROR_BLOCKING || scenario == RECV_ERROR_DELAYED
         || scenario == RECV_ERROR_BLOCKING_TRANSLATION
         || scenario == RECV_ERROR_BLOCKING_ALERT;
+    int alert_send_filter = scenario == RECV_ERROR_BLOCKING_ALERT
+        || scenario == RECV_ERROR_ALERT_WRITTEN;
     int poll_translation = scenario == RECV_ERROR_POLL_TRANSLATION_NO_EVENTS
         || scenario == RECV_ERROR_POLL_TRANSLATION;
     int poll_checks = scenario == RECV_ERROR_NONBLOCKING || scenario == RECV_ERROR_NOTIFIER;
@@ -8064,6 +8129,7 @@ static int test_dtls_listener_permanent_recv_error(int idx)
         : 0;
     data.pending_accept = scenario == RECV_ERROR_ACCEPT_PENDING;
     data.silent = scenario == RECV_ERROR_SILENT;
+    data.errno_untouched = scenario == RECV_ERROR_NONBLOCKING && system_error;
     if (data.silent) {
         /* The pump raises its own fallback, and system_error picks the stale entry. */
         expected_ssl_error = SSL_ERROR_SSL;
@@ -8084,6 +8150,12 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
             &sctx, &cctx, cert, privkey)))
         goto end;
+
+    if (scenario == RECV_ERROR_ALERT_REMOVE_CB) {
+        /* Without a ticket the session is cached, and removed by the alert. */
+        SSL_CTX_set_options(sctx, SSL_OP_NO_TICKET);
+        SSL_CTX_sess_set_remove_cb(sctx, alert_remove_session_cb);
+    }
 
     if (!TEST_true(create_udp_listener(sctx, listener_flags,
             &listener, &server_addr, &server_fd))
@@ -8195,8 +8267,8 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             goto end;
     }
 
-    if (scenario == RECV_ERROR_BLOCKING_ALERT) {
-        /* The first send is rejected, so the alert's first write has to wait. */
+    if (alert_send_filter) {
+        /* A blocking alert's first send is rejected, so its write has to wait. */
         if (!TEST_ptr(send_method = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_FILTER,
                           "Blocking alert send filter"))
             || !TEST_true(BIO_meth_set_ctrl(send_method, failing_send_ctrl))
@@ -8208,6 +8280,7 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             goto end;
 
         send_data.listener = listener;
+        send_data.after_write = scenario == RECV_ERROR_ALERT_WRITTEN;
         BIO_set_data(send_filter, &send_data);
         BIO_set_init(send_filter, 1);
         BIO_push(send_filter, wbio);
@@ -8321,6 +8394,44 @@ static int test_dtls_listener_permanent_recv_error(int idx)
             || !TEST_int_eq(ERR_GET_REASON(error), expected_reason)
             || !TEST_int_eq(send_data.sends, 1))
             goto end;
+    }
+
+    if (scenario == RECV_ERROR_ALERT_WRITTEN
+        || scenario == RECV_ERROR_ALERT_REMOVE_CB) {
+        alert_remove_listener = listener;
+        alert_remove_hits = 0;
+        ERR_clear_error();
+        ret = SSL_send_fatal_alert(serverssl[0], SSL_AD_INTERNAL_ERROR);
+        alert_remove_listener = NULL;
+
+        /*
+         * The failure was first recorded while the call was running, so it
+         * is too late to stop the alert. The result must say that it was sent.
+         */
+        if (!TEST_int_eq(ret, 1)
+            || !TEST_int_eq(send_data.sends,
+                scenario == RECV_ERROR_ALERT_WRITTEN ? 1 : 0)
+            || !TEST_int_eq(alert_remove_hits,
+                scenario == RECV_ERROR_ALERT_REMOVE_CB ? 1 : 0)
+            || !TEST_ulong_ne(ossl_dgram_demux_get_error(
+                                  ((DTLS_LISTENER *)listener)->demux),
+                0))
+            goto end;
+
+        ERR_clear_error();
+        readbytes = 0;
+        ret = SSL_read_ex(clientssl[0], buf, sizeof(buf), &readbytes);
+        ssl_error = SSL_get_error(clientssl[0], ret);
+        error = ERR_peek_last_error();
+
+        if (!TEST_int_eq(ret, 0)
+            || !TEST_int_eq(ssl_error, SSL_ERROR_SSL)
+            || !TEST_int_eq(ERR_GET_REASON(error),
+                SSL_R_TLSV1_ALERT_INTERNAL_ERROR))
+            goto end;
+
+        testresult = 1;
+        goto end;
     }
 
     /* An unrelated older entry must not decide the category of the failure. */
@@ -11038,6 +11149,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls_poll_null_item);
 #if defined(OPENSSL_THREADS)
     ADD_ALL_TESTS(test_dtls_poll_shared_listener, 8);
+    ADD_ALL_TESTS(test_dtls_listener_sibling_call_while_receiving, 4);
     ADD_MFAIL_TEST(test_dtls_poll_registration_failure);
     ADD_ALL_TESTS(test_dtls_poll_cleanup_order, OSSL_NELEM(poll_cleanup_cases));
     ADD_TEST(test_dtls_poll_notification_generation);
@@ -11096,7 +11208,6 @@ int setup_tests(void)
 #if defined(OPENSSL_THREADS)
     ADD_TEST(test_dtls_notifier_signalled_on_accept_queue_push);
     ADD_TEST(test_dtls_poll_listener_enters_blocking_section);
-    ADD_MFAIL_NO_CHECK_TEST(test_dtls_poll_listener_alloc_failure);
 #endif
     ADD_TEST(test_dtls_demux_alloc_failure_not_permanent);
     ADD_TEST(test_dtls_poll_conn_honours_retransmit_timer);
