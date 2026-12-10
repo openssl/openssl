@@ -4532,6 +4532,129 @@ err:
     return ret;
 }
 
+/*
+ * Selecting OAEP padding implicitly defaults the OAEP digest to SHA-1. If
+ * SHA-1 cannot be fetched at that point this must not be fatal, as the caller
+ * may go on to set a different digest.
+ */
+static int test_RSA_OAEP_pad_without_sha1(void)
+{
+    int ret = 0;
+    OSSL_LIB_CTX *ctx = NULL;
+    OSSL_PROVIDER *prov = NULL;
+    OSSL_DECODER_CTX *dctx = NULL;
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *pctx = NULL, *dupctx = NULL;
+    EVP_MD *md = NULL;
+    const EVP_MD *getmd = NULL;
+    OSSL_PARAM gparams[3];
+    char oaepmd[30], mgf1md[30];
+    const unsigned char *pdata = kExampleRSAKeyDER;
+    size_t pdata_len = sizeof(kExampleRSAKeyDER);
+    const unsigned char msg[] = "hello";
+    unsigned char ct[256], ct2[256], pt[256];
+    size_t ctlen = sizeof(ct), ctlen2 = sizeof(ct2), ptlen = sizeof(pt);
+    /* Undo the "fips=yes" default property for everything but SHA-1 */
+    const char *propq = "-fips";
+
+    /*
+     * The default provider does not tag its algorithms with fips=yes, so
+     * with that as the default property nothing is fetchable unless the
+     * query overrides it. The implicit SHA-1 fetch uses no query, so fails.
+     */
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(prov = OSSL_PROVIDER_load(ctx, "default"))
+        || !TEST_true(EVP_set_default_properties(ctx, "fips=yes"))
+        || !TEST_true(RAND_set_DRBG_type(ctx, NULL, propq, NULL, NULL))
+        || !TEST_true(RAND_set_seed_source_type(ctx, NULL, propq)))
+        goto err;
+
+    /* Confirm SHA-1 is indeed unavailable without the override */
+    ERR_set_mark();
+    md = EVP_MD_fetch(ctx, "SHA1", NULL);
+    ERR_pop_to_mark();
+    if (!TEST_ptr_null(md))
+        goto err;
+
+    if (!TEST_ptr(dctx = OSSL_DECODER_CTX_new_for_pkey(&key, "DER", NULL,
+                      "RSA", 0, ctx, propq))
+        || !TEST_true(OSSL_DECODER_from_data(dctx, &pdata, &pdata_len))
+        || !TEST_ptr(key))
+        goto err;
+
+    /* Encrypt */
+    if (!TEST_ptr(pctx = EVP_PKEY_CTX_new_from_pkey(ctx, key, propq))
+        || !TEST_int_gt(EVP_PKEY_encrypt_init(pctx), 0))
+        goto err;
+    ERR_clear_error();
+    if (!TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_OAEP_PADDING), 0)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto err;
+
+    /* No digest is set yet: getters report none, and dup works */
+    oaepmd[0] = mgf1md[0] = 'x';
+    gparams[0] = OSSL_PARAM_construct_utf8_string(OSSL_ASYM_CIPHER_PARAM_OAEP_DIGEST,
+        oaepmd, sizeof(oaepmd));
+    gparams[1] = OSSL_PARAM_construct_utf8_string(OSSL_ASYM_CIPHER_PARAM_MGF1_DIGEST,
+        mgf1md, sizeof(mgf1md));
+    gparams[2] = OSSL_PARAM_construct_end();
+    if (!TEST_true(EVP_PKEY_CTX_get_params(pctx, gparams))
+        || !TEST_str_eq(oaepmd, "")
+        || !TEST_str_eq(mgf1md, "")
+        || !TEST_int_gt(EVP_PKEY_CTX_get_rsa_oaep_md(pctx, &getmd), 0)
+        || !TEST_ptr_null(getmd)
+        || !TEST_ptr(dupctx = EVP_PKEY_CTX_dup(pctx)))
+        goto err;
+    ERR_clear_error();
+
+    if (!TEST_int_gt(EVP_PKEY_CTX_set_rsa_oaep_md_name(pctx, "SHA256", propq), 0)
+        || !TEST_int_gt(EVP_PKEY_encrypt(pctx, ct, &ctlen, msg, sizeof(msg)), 0))
+        goto err;
+    EVP_PKEY_CTX_free(pctx);
+
+    /* The duplicate is usable independently once given a digest */
+    ctlen2 = sizeof(ct2);
+    if (!TEST_int_gt(EVP_PKEY_CTX_set_rsa_oaep_md_name(dupctx, "SHA256", propq), 0)
+        || !TEST_true(EVP_PKEY_CTX_get_params(dupctx, gparams))
+        || !TEST_str_eq(oaepmd, "SHA2-256")
+        || !TEST_str_eq(mgf1md, "SHA2-256")
+        || !TEST_int_gt(EVP_PKEY_encrypt(dupctx, ct2, &ctlen2, msg, sizeof(msg)), 0))
+        goto err;
+
+    /* Decrypt */
+    if (!TEST_ptr(pctx = EVP_PKEY_CTX_new_from_pkey(ctx, key, propq))
+        || !TEST_int_gt(EVP_PKEY_decrypt_init(pctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_OAEP_PADDING), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_oaep_md_name(pctx, "SHA256", propq), 0)
+        || !TEST_int_gt(EVP_PKEY_decrypt(pctx, pt, &ptlen, ct, ctlen), 0)
+        || !TEST_mem_eq(pt, ptlen, msg, sizeof(msg)))
+        goto err;
+    ptlen = sizeof(pt);
+    if (!TEST_int_gt(EVP_PKEY_decrypt(pctx, pt, &ptlen, ct2, ctlen2), 0)
+        || !TEST_mem_eq(pt, ptlen, msg, sizeof(msg)))
+        goto err;
+    EVP_PKEY_CTX_free(pctx);
+
+    /* With no digest set the missing SHA-1 is reported at encrypt time */
+    ctlen = sizeof(ct);
+    if (!TEST_ptr(pctx = EVP_PKEY_CTX_new_from_pkey(ctx, key, propq))
+        || !TEST_int_gt(EVP_PKEY_encrypt_init(pctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_OAEP_PADDING), 0)
+        || !TEST_int_le(EVP_PKEY_encrypt(pctx, ct, &ctlen, msg, sizeof(msg)), 0))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    EVP_PKEY_CTX_free(pctx);
+    EVP_PKEY_CTX_free(dupctx);
+    EVP_PKEY_free(key);
+    OSSL_DECODER_CTX_free(dctx);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
 static int test_RSA_verify_recover_rejects_short_buffer(void)
 {
     int ret = 0;
@@ -9686,6 +9809,7 @@ int setup_tests(void)
     ADD_TEST(test_RSA_get_set_params);
     ADD_TEST(test_RSA_OAEP_set_get_params);
     ADD_TEST(test_RSA_OAEP_set_null_label);
+    ADD_TEST(test_RSA_OAEP_pad_without_sha1);
     ADD_TEST(test_RSA_verify_recover_rejects_short_buffer);
     ADD_TEST(test_RSA_verify_recover_empty_payload);
     ADD_TEST(test_RSA_encrypt);

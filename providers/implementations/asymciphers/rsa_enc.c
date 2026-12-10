@@ -515,10 +515,18 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
          */
         if (pad_mode == RSA_PKCS1_PSS_PADDING)
             return 0;
+        /*
+         * Default the OAEP digest to SHA-1 on a best-effort basis. SHA-1 may
+         * be unavailable (e.g. disabled by configuration or provider), and the
+         * caller may well set a different digest next, so a failure here must
+         * not be fatal and must not leave errors on the queue. If no digest
+         * has been set by the time of encrypt/decrypt, SHA-1 is fetched again
+         * there and that failure is reported.
+         */
         if (pad_mode == RSA_PKCS1_OAEP_PADDING && prsactx->oaep_md == NULL) {
+            ERR_set_mark();
             prsactx->oaep_md = EVP_MD_fetch(prsactx->libctx, "SHA1", mdprops);
-            if (prsactx->oaep_md == NULL)
-                return 0;
+            ERR_pop_to_mark();
         }
         prsactx->pad_mode = pad_mode;
     }
