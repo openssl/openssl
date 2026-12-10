@@ -596,7 +596,6 @@ static int check_purpose(X509_STORE_CTX *ctx, X509 *x, int purpose, int depth,
             break;
         case -1: /* invalid certificate or unknown purpose */
             break;
-        case 2: /* S/MIME leaf with only the Netscape SSL client type */
         case 3: /* v1 self-signed root without basicConstraints */
         case 4: /* keyCertSign CA without basicConstraints */
         case 5: /* Netscape CA type without basicConstraints */

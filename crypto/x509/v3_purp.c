@@ -1059,12 +1059,8 @@ static int purpose_smime(const X509 *x, int non_leaf)
         else
             return 0;
     }
-    if ((x->ex_flags & EXFLAG_NSCERT) != 0) {
-        if ((x->ex_nscert & NS_SMIME) != 0)
-            return 1;
-        /* Workaround for some buggy certificates */
-        return (x->ex_nscert & NS_SSL_CLIENT) != 0 ? 2 : 0;
-    }
+    if ((x->ex_flags & EXFLAG_NSCERT) != 0)
+        return (x->ex_nscert & NS_SMIME) != 0;
     return 1;
 }
 
@@ -1091,11 +1087,8 @@ static int check_purpose_smime_encrypt(const X509_PURPOSE *xp, const X509 *x,
 static int check_purpose_crl_sign(const X509_PURPOSE *xp, const X509 *x,
     int non_leaf)
 {
-    if (non_leaf) {
-        int ca_ret = check_ca(x);
-
-        return ca_ret == 2 ? 0 : ca_ret;
-    }
+    if (non_leaf)
+        return check_ca(x);
     return !ku_reject(x, KU_CRL_SIGN);
 }
 
@@ -1106,10 +1099,7 @@ static int check_purpose_crl_sign(const X509_PURPOSE *xp, const X509 *x,
 static int check_purpose_ocsp_helper(const X509_PURPOSE *xp, const X509 *x,
     int non_leaf)
 {
-    /*
-     * Must be a valid CA.  Should we really support the "I don't know" value
-     * (2)?
-     */
+    /* Must be a valid CA */
     if (non_leaf)
         return check_ca(x);
     /* Leaf certificate is checked in OCSP_basic_verify() */
