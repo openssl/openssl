@@ -1736,6 +1736,118 @@ err:
 
 #define MAX_LOOPS 2000
 
+/* Deliver every queued server datagram through the public injection API. */
+static int inject_server_datagrams(SSL *client, BIO *network)
+{
+    unsigned char buf[UINT16_MAX];
+
+    while (BIO_pending(network) > 0) {
+        BIO_MSG msg = { 0 };
+        size_t processed;
+
+        msg.data = buf;
+        msg.data_len = sizeof(buf);
+        if (!TEST_true(BIO_recvmmsg(network, &msg, sizeof(msg), 1, 0,
+                &processed))
+            || !TEST_size_t_eq(processed, 1)
+            || !TEST_true(SSL_inject_net_dgram(client, buf, msg.data_len,
+                NULL, NULL)))
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * Inject the handshake, application data and FIN with the client rbio idle.
+ * Run with a regular client, a thread-assisted client, and a thread-assisted
+ * client with fake time.
+ */
+static int test_inject_net_dgram(int idx)
+{
+    const SSL_METHOD *method = OSSL_QUIC_client_method();
+    SSL_CTX *cctx = NULL;
+    SSL *client = NULL, *listener = NULL, *server = NULL;
+    BIO *network, *idle;
+    static const char msg[] = "Injected stream data";
+    unsigned char buf[sizeof(msg)];
+    size_t n, received = 0;
+    int i, rc, err, connected = 0, result = 0;
+    int flags = idx == 2 ? QTEST_FLAG_FAKE_TIME : 0;
+
+    if (idx != 0) {
+#if defined(OPENSSL_NO_QUIC_THREAD_ASSIST) || !defined(OPENSSL_THREADS)
+        TEST_skip("thread-assisted mode not available");
+        return 1;
+#else
+        method = OSSL_QUIC_client_thread_method();
+#endif
+    }
+
+    if (!TEST_ptr(cctx = SSL_CTX_new_ex(libctx, NULL, method))
+        || !TEST_true(qtest_create_quic_objects_ex(libctx, cctx, NULL,
+            cert, privkey, flags, &listener, &client, NULL, NULL))
+        || !TEST_ptr(network = SSL_get_wbio(client))
+        || !TEST_ptr(idle = BIO_new(BIO_s_dgram_mem())))
+        goto end;
+
+    /* The client still sends on the pair. The test alone reads its replies. */
+    SSL_set0_rbio(client, idle);
+
+    for (i = 0; i < MAX_LOOPS; i++) {
+        if (!connected) {
+            rc = SSL_connect(client);
+            if (rc == 1)
+                connected = 1;
+            else if (!TEST_int_eq(SSL_get_error(client, rc), SSL_ERROR_WANT_READ))
+                goto end;
+        }
+        if (!TEST_true(SSL_handle_events(listener))
+            || !inject_server_datagrams(client, network))
+            goto end;
+        if (server == NULL)
+            server = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+        if (connected && server != NULL)
+            break;
+        qtest_add_time(1);
+    }
+
+    if (!TEST_true(connected) || !TEST_ptr(server)
+        || !TEST_true(SSL_write_ex2(server, msg, sizeof(msg) - 1,
+            SSL_WRITE_FLAG_CONCLUDE, &n))
+        || !TEST_size_t_eq(n, sizeof(msg) - 1))
+        goto end;
+
+    for (i = 0; i < MAX_LOOPS; i++) {
+        if (!TEST_true(SSL_handle_events(listener))
+            || !inject_server_datagrams(client, network))
+            goto end;
+        rc = SSL_read_ex(client, buf + received, sizeof(buf) - received, &n);
+        if (rc == 1) {
+            received += n;
+            if (!TEST_size_t_lt(received, sizeof(buf)))
+                goto end;
+        } else {
+            err = SSL_get_error(client, rc);
+            if (err == SSL_ERROR_ZERO_RETURN)
+                break;
+            if (!TEST_int_eq(err, SSL_ERROR_WANT_READ))
+                goto end;
+        }
+        qtest_add_time(1);
+    }
+
+    if (!TEST_int_lt(i, MAX_LOOPS)
+        || !TEST_mem_eq(buf, received, msg, sizeof(msg) - 1))
+        goto end;
+    result = 1;
+end:
+    SSL_free(server);
+    SSL_free(listener);
+    SSL_free(client);
+    SSL_CTX_free(cctx);
+    return result;
+}
+
 /*
  * Keep retrying SSL_read_ex until it succeeds or we give up. Accept a stream
  * if we don't already have one
@@ -6326,6 +6438,7 @@ int setup_tests(void)
     ADD_TEST(test_quic_psk);
     ADD_ALL_TESTS(test_client_auth, 3);
     ADD_ALL_TESTS(test_alpn, 2);
+    ADD_ALL_TESTS(test_inject_net_dgram, 3);
     ADD_ALL_TESTS(test_noisy_dgram, 2);
     ADD_TEST(test_bw_limit);
     ADD_TEST(test_get_shutdown);

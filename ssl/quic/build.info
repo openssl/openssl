@@ -14,7 +14,6 @@ IF[{- !$disabled{quic} -}]
     SOURCE[$LIBSSL]=quic_reactor.c
     SOURCE[$LIBSSL]=quic_reactor_wait_ctx.c
     SOURCE[$LIBSSL]=quic_channel.c quic_port.c quic_engine.c
-    SOURCE[$LIBSSL]=quic_tserver.c
     SOURCE[$LIBSSL]=quic_thread_assist.c
     SOURCE[$LIBSSL]=quic_trace.c
     SOURCE[$LIBSSL]=quic_srtm.c quic_srt_gen.c
