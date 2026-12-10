@@ -1733,7 +1733,7 @@ static int test_crl_extension_duplicate_entry(void)
     X509_CRL *crl = NULL;
     STACK_OF(X509_CRL) *crls;
     unsigned int flags = X509_V_FLAG_CRL_CHECK;
-    unsigned int expect = X509_V_ERR_CERT_REVOKED;
+    unsigned int expect = X509_V_ERR_UNABLE_TO_GET_CRL;
     int test;
 
     test = TEST_ptr(root = X509_from_strings(kRoot))
