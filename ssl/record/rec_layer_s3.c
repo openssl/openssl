@@ -552,8 +552,14 @@ int ossl_tls_handle_rlayer_return(SSL_CONNECTION *s, int writing, int ret,
          * err and retry. Upper layers do not.
          * If we got a retry or success then *ret is already correct,
          * otherwise we need to convert the return value.
+         * For DTLS, a non-fatal error is a BIO read or write that failed,
+         * for example with ECONNREFUSED on a UDP socket. The call returns
+         * -1 and the connection does not enter the error state.
          */
-        if (ret == OSSL_RECORD_RETURN_NON_FATAL_ERR || ret == OSSL_RECORD_RETURN_EOF)
+        if (ret == OSSL_RECORD_RETURN_NON_FATAL_ERR && SSL_CONNECTION_IS_DTLS(s))
+            ret = -1;
+        else if (ret == OSSL_RECORD_RETURN_NON_FATAL_ERR
+            || ret == OSSL_RECORD_RETURN_EOF)
             ret = 0;
         else if (ret < OSSL_RECORD_RETURN_NON_FATAL_ERR)
             ret = -1;
