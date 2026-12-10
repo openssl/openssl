@@ -2757,6 +2757,7 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
     if (pump_ret == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL) {
         /* Fatal BIO or allocation error */
         ossl_dtls_listener_set_fatal(dl);
+        ossl_dtls_restore_shared_errno(ossl_dgram_demux_get_error(dl->demux));
         return -1;
     }
 

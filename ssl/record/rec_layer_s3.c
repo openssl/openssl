@@ -1195,6 +1195,8 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
         if (ossl_dgram_demux_pump(s->d1->rx->demux)
             == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL) {
             ossl_dtls_listener_set_fatal((DTLS_LISTENER *)s->d1->listener);
+            ossl_dtls_restore_shared_errno(
+                ossl_dgram_demux_get_error(s->d1->rx->demux));
             return -1;
         }
 
