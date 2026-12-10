@@ -9964,6 +9964,379 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
+/*
+ * With anti-replay (max_early_data > 0 and no SSL_OP_NO_ANTI_REPLAY) the
+ * server keeps its tickets in the session cache and uses each one only once.
+ * These tests check when a ticket is used up, over TLS and DTLS 1.3.
+ */
+#if defined(OPENSSL_NO_EC)
+#define AR_HRR_GROUP "ffdhe3072"
+#define AR_HRR_GROUP_NID NID_ffdhe3072
+#else
+#define AR_HRR_GROUP "P-384"
+#define AR_HRR_GROUP_NID NID_secp384r1
+#endif
+
+/*
+ * How the server answers the first ClientHello of a resumption: 0 for a
+ * ServerHello, else a HelloRetryRequest for a key_share group, with a cookie,
+ * or both. The cookie comes from SSL_stateless() for TLS and from
+ * SSL_OP_COOKIE_EXCHANGE for DTLS.
+ */
+#define AR_GROUP 1
+#define AR_COOKIE 2
+#define AR_MODES 4
+
+/* The ClientHellos each server connection has received */
+static int ar_hello_cb(SSL *s, int *al, void *arg)
+{
+    int *count = SSL_get_app_data(s);
+
+    if (count != NULL)
+        (*count)++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/* Skip a DTLS case when DTLS 1.3 is not usable */
+static int anti_replay_skip(int dtls)
+{
+#ifdef OSSL_NO_USABLE_DTLS1_3
+    if (dtls)
+        return 1;
+#endif
+    return 0;
+}
+
+/* Make a server with anti-replay on and a session to resume from it */
+static int anti_replay_setup(int dtls, SSL_CTX **sctx, SSL_CTX **cctx,
+    SSL_SESSION **sess)
+{
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx,
+            dtls ? DTLS_server_method() : TLS_server_method(),
+            dtls ? DTLS_client_method() : TLS_client_method(),
+            dtls ? DTLS1_VERSION : TLS1_VERSION, 0,
+            sctx, cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_max_early_data(*sctx,
+            SSL3_RT_MAX_PLAIN_LENGTH)))
+        return 0;
+
+    /* The arrival of CCS messages can confuse SSL_stateless() */
+    SSL_CTX_clear_options(*cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    SSL_CTX_set_stateless_cookie_generate_cb(*sctx,
+        generate_stateless_cookie_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(*sctx,
+        verify_stateless_cookie_callback);
+    SSL_CTX_set_client_hello_cb(*sctx, ar_hello_cb, NULL);
+
+    if (!TEST_true(create_ssl_objects(*sctx, *cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(*sess = SSL_get1_session(clientssl)))
+        goto end;
+
+    shutdown_ssl_connection(serverssl, clientssl);
+    serverssl = clientssl = NULL;
+    ret = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    return ret;
+}
+
+/*
+ * Create the objects for a resumption of |sess| that gets the first answer
+ * |hrr|. |*hellos| counts the ClientHellos of the server connection.
+ */
+static int anti_replay_objects(SSL_CTX *sctx, SSL_CTX *cctx,
+    SSL_SESSION *sess, int hrr, int *hellos, SSL **serverssl,
+    SSL **clientssl)
+{
+    *hellos = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, serverssl, clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(*clientssl, sess))
+        || !TEST_true(SSL_set_app_data(*serverssl, hellos)))
+        return 0;
+    /* The server accepts only a group the client sends no key_share for */
+    if ((hrr & AR_GROUP) != 0
+        && !TEST_true(SSL_set1_groups_list(*serverssl, AR_HRR_GROUP)))
+        return 0;
+    if ((hrr & AR_COOKIE) != 0 && SSL_is_dtls(*serverssl))
+        SSL_set_options(*serverssl, SSL_OP_COOKIE_EXCHANGE);
+    return 1;
+}
+
+/* Is the cookie of |hrr| sent by SSL_stateless()? */
+static int anti_replay_stateless(SSL *serverssl, int hrr)
+{
+    return (hrr & AR_COOKIE) != 0 && !SSL_is_dtls(serverssl);
+}
+
+/* Send the first ClientHello and the HelloRetryRequest for it */
+static int anti_replay_first_hello(SSL *serverssl, SSL *clientssl)
+{
+    int ret;
+
+    return TEST_int_le(ret = SSL_connect(clientssl), 0)
+        && TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        && TEST_int_le(ret = SSL_accept(serverssl), 0)
+        && TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ);
+}
+
+/*
+ * Complete a resumption started by anti_replay_objects(), after
+ * |first_done| first ClientHellos with SSL_stateless(), and check that the
+ * server answered as |hrr| says.
+ */
+static int anti_replay_finish(SSL *serverssl, SSL *clientssl, int hrr,
+    int first_done, const int *hellos)
+{
+    if (anti_replay_stateless(serverssl, hrr)) {
+        if (!first_done
+            && (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                    SSL_ERROR_WANT_READ))
+                || !TEST_int_eq(SSL_stateless(serverssl), 0)))
+            return 0;
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_WANT_READ))
+            || !TEST_int_eq(SSL_stateless(serverssl), 1))
+            return 0;
+    }
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        return 0;
+    if ((hrr & AR_GROUP) != 0
+        && !TEST_int_eq(SSL_get_negotiated_group(serverssl),
+            AR_HRR_GROUP_NID))
+        return 0;
+    /* SSL_stateless() checks its own HelloRetryRequest */
+    return anti_replay_stateless(serverssl, hrr)
+        || TEST_int_eq(*hellos, hrr != 0 ? 2 : 1);
+}
+
+/* Resume |sess| and report in |*reused| whether the server resumed it */
+static int anti_replay_resume(SSL_CTX *sctx, SSL_CTX *cctx, SSL_SESSION *sess,
+    int hrr, int *reused)
+{
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = 0, hellos;
+
+    if (!anti_replay_objects(sctx, cctx, sess, hrr, &hellos, &serverssl,
+            &clientssl)
+        || !anti_replay_finish(serverssl, clientssl, hrr, 0, &hellos))
+        goto end;
+    *reused = SSL_session_reused(serverssl);
+
+    shutdown_ssl_connection(serverssl, clientssl);
+    serverssl = clientssl = NULL;
+    ret = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    return ret;
+}
+
+/*
+ * A ticket is not used up by a ClientHello that does not resume. For TLS
+ * (idx 0-3) and DTLS (idx 4-7):
+ * 1-3: the first ClientHello gets a HelloRetryRequest (AR_GROUP, AR_COOKIE
+ *      or both)
+ * 0: a ClientHello whose binder does not verify
+ */
+static int test_anti_replay_ticket_kept(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL, *forged = NULL;
+    unsigned char key[EVP_MAX_MD_SIZE] = { 0 };
+    size_t keylen;
+    int testresult = 0, reused = 0, hellos;
+    int dtls = idx >= AR_MODES, hrr = idx % AR_MODES;
+
+    if (anti_replay_skip(dtls))
+        return TEST_skip("DTLSv1.3 is not usable");
+    if (!anti_replay_setup(dtls, &sctx, &cctx, &sess))
+        goto end;
+
+    if (hrr == 0) {
+        /* Same ticket, other key: the client's binder does not verify */
+        if (!TEST_ptr(forged = SSL_SESSION_dup(sess))
+            || !TEST_size_t_gt(keylen = SSL_SESSION_get_master_key(sess, NULL,
+                                   0),
+                0)
+            || !TEST_size_t_le(keylen, sizeof(key))
+            || !TEST_true(SSL_SESSION_set1_master_key(forged, key, keylen))
+            || !anti_replay_objects(sctx, cctx, forged, 0, &hellos,
+                &serverssl, &clientssl)
+            || !TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                SSL_R_BINDER_DOES_NOT_VERIFY))
+            goto end;
+        ERR_clear_error();
+        SSL_free(serverssl);
+        SSL_free(clientssl);
+        serverssl = clientssl = NULL;
+    }
+
+    if (!anti_replay_resume(sctx, cctx, sess, hrr, &reused)
+        || !TEST_true(reused))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(forged);
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * A ticket is still used only once. (idx / 2) % (AR_MODES - 1) + 1 is the
+ * HelloRetryRequest of the first ClientHello (AR_GROUP, AR_COOKIE or both),
+ * first TLS then DTLS.
+ * Even idx: resumed after that HelloRetryRequest, then not again.
+ * Odd idx: connection A gets the HelloRetryRequest, then connection B
+ * resumes without one, then A sends its second ClientHello. The first
+ * ClientHello uses the ticket up unless a cookie is still required: then B
+ * cannot resume and A can. With a cookie, B resumes and A cannot.
+ */
+static int test_anti_replay_single_use(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    int testresult = 0, reused = 0, hellos;
+    int interleaved = idx % 2;
+    int hrr = (idx / 2) % (AR_MODES - 1) + 1;
+    int dtls = idx >= 2 * (AR_MODES - 1);
+    int cookie = (hrr & AR_COOKIE) != 0;
+
+    if (anti_replay_skip(dtls))
+        return TEST_skip("DTLSv1.3 is not usable");
+    if (!anti_replay_setup(dtls, &sctx, &cctx, &sess))
+        goto end;
+
+    if (!interleaved) {
+        if (!anti_replay_resume(sctx, cctx, sess, hrr, &reused)
+            || !TEST_true(reused)
+            /* A second use without a HelloRetryRequest could accept 0-RTT */
+            || !anti_replay_resume(sctx, cctx, sess, 0, &reused)
+            || !TEST_false(reused))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
+
+    /* Connection A: the first ClientHello and the HelloRetryRequest */
+    if (!anti_replay_objects(sctx, cctx, sess, hrr, &hellos, &serverssl,
+            &clientssl))
+        goto end;
+    if (anti_replay_stateless(serverssl, hrr)) {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_WANT_READ))
+            || !TEST_int_eq(SSL_stateless(serverssl), 0))
+            goto end;
+    } else if (!anti_replay_first_hello(serverssl, clientssl)) {
+        goto end;
+    }
+
+    /* Connection B */
+    if (!anti_replay_resume(sctx, cctx, sess, 0, &reused)
+        || !TEST_int_eq(reused, cookie))
+        goto end;
+
+    /* Connection A: the second ClientHello */
+    if (!anti_replay_finish(serverssl, clientssl, hrr, 1, &hellos)
+        || !TEST_int_eq(SSL_session_reused(serverssl), !cookie))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Records the session that a resumption takes out of the session cache, and
+ * when that session is freed. The ex_data free callback runs for every
+ * SSL_SESSION that is freed; copies of the session have other addresses.
+ */
+static int ar_ex_index = -1;
+static SSL_SESSION *ar_removed_session;
+static int ar_session_freed;
+
+static void ar_session_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    if (parent != NULL && parent == ar_removed_session)
+        ar_session_freed = 1;
+}
+
+static void ar_remove_cb(SSL_CTX *ctx, SSL_SESSION *sess)
+{
+    ar_removed_session = sess;
+}
+
+/*
+ * The server keeps the session whose ticket it used up no longer than it
+ * needs it for a retried ClientHello: when the handshake completes, nothing
+ * holds it any more. idx % AR_MODES is the HelloRetryRequest of the first
+ * ClientHello (0 for none), first TLS then DTLS.
+ */
+static int test_anti_replay_session_released(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    int testresult = 0, hellos;
+    int dtls = idx >= AR_MODES, hrr = idx % AR_MODES;
+
+    if (anti_replay_skip(dtls))
+        return TEST_skip("DTLSv1.3 is not usable");
+    if (ar_ex_index < 0
+        && !TEST_int_ge(ar_ex_index = SSL_SESSION_get_ex_new_index(0, NULL,
+                            NULL, NULL, ar_session_free_cb),
+            0))
+        return 0;
+    if (!anti_replay_setup(dtls, &sctx, &cctx, &sess))
+        goto end;
+
+    ar_removed_session = NULL;
+    ar_session_freed = 0;
+    SSL_CTX_sess_set_remove_cb(sctx, ar_remove_cb);
+    if (!anti_replay_objects(sctx, cctx, sess, hrr, &hellos, &serverssl,
+            &clientssl)
+        || !anti_replay_finish(serverssl, clientssl, hrr, 0, &hellos)
+        || !TEST_true(SSL_session_reused(serverssl))
+        || !TEST_ptr(ar_removed_session)
+        || !TEST_true(ar_session_freed))
+        goto end;
+
+    testresult = 1;
+end:
+    if (sctx != NULL)
+        SSL_CTX_sess_set_remove_cb(sctx, NULL);
+    ar_removed_session = NULL;
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
 #endif /* OSSL_NO_USABLE_TLS1_3 */
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3) */
 
@@ -21273,6 +21646,9 @@ int setup_tests(void)
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_stateless);
     ADD_TEST(test_stateless_psk);
+    ADD_ALL_TESTS(test_anti_replay_ticket_kept, 2 * AR_MODES);
+    ADD_ALL_TESTS(test_anti_replay_single_use, 4 * (AR_MODES - 1));
+    ADD_ALL_TESTS(test_anti_replay_session_released, 2 * AR_MODES);
 #endif
     ADD_ALL_TESTS(test_export_key_mat, 6);
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)

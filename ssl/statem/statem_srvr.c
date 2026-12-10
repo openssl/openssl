@@ -3209,6 +3209,15 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
         || (SSL_CONNECTION_IS_DTLS(s)
             && s->hello_retry_request == SSL_HRR_PENDING);
 
+    /*
+     * The session kept for a retried ClientHello (see tls_parse_ctos_psk())
+     * is not needed once the server answers with a real ServerHello.
+     */
+    if (s->hello_retry_request != SSL_HRR_PENDING) {
+        SSL_SESSION_free(s->ext.anti_replay_session);
+        s->ext.anti_replay_session = NULL;
+    }
+
     version = usetls13 ? TLS1_2_VERSION : (usedtls13 ? DTLS1_2_VERSION : s->version);
     if (!WPACKET_put_bytes_u16(pkt, version)
         /*
