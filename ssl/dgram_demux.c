@@ -11,6 +11,7 @@
 #include "internal/dgram_demux.h"
 #include "internal/thread_arch.h"
 #include "internal/common.h"
+#include "internal/tsan_assist.h"
 #include <openssl/err.h>
 #include <string.h>
 
@@ -63,11 +64,23 @@ struct dgram_demux_st {
     /* Whether internal locking is required */
     char require_mutex;
 
+    /* Permanent failure retention, enabled for shared DTLS listener transports. */
+    char retain_errors;
+    /*
+     * Written once, under the mutex, and never cleared. Read without the mutex
+     * by ossl_dgram_demux_get_error(), which must not wait for a receive.
+     */
+    TSAN_QUALIFIER unsigned long permanent_error;
+
+    /* Whether errors concerning a single peer are treated as transient. */
+    char peer_errors_transient;
+
     /* Maximum URXEs cached on urx_free; 0 means unbounded. */
     size_t max_free_urxe;
 
     /*
-     * Mutex protecting the URXE lists (urx_free and urx_pending).
+     * Mutex protecting receiving, the URXE lists and writes of the retained
+     * error state.
      */
     CRYPTO_MUTEX *mutex;
 };
@@ -297,6 +310,36 @@ static int dgram_demux_ensure_free_urxe(DGRAM_DEMUX *demux, size_t min_num_free)
 }
 
 /*
+ * Some errors reported by a datagram socket concern a single peer, not the
+ * socket: an ICMP error answering an earlier datagram we sent to that peer is
+ * queued on the shared socket and surfaced by a later receive. The socket
+ * remains usable, and the datagrams of every other peer are still waiting on
+ * it, so such an error must not be treated as a failure of the transport.
+ */
+static int dgram_demux_err_is_peer_scoped(unsigned long errcode)
+{
+    int err;
+
+    if (!ERR_SYSTEM_ERROR(errcode))
+        return 0;
+
+    err = ERR_GET_REASON(errcode);
+#if defined(OPENSSL_SYS_WINDOWS)
+    return err == WSAECONNRESET
+        || err == WSAENETRESET
+        || err == WSAECONNREFUSED
+        || err == WSAEHOSTUNREACH
+        || err == WSAENETUNREACH;
+#else
+    return err == ECONNREFUSED
+        || err == ECONNRESET
+        || err == EHOSTUNREACH
+        || err == ENETUNREACH
+        || err == EMSGSIZE;
+#endif
+}
+
+/*
  * Receive datagrams from network, placing them into URXEs.
  *
  * Returns DGRAM_DEMUX_PUMP_RES_* value.
@@ -336,11 +379,16 @@ static int dgram_demux_recv(DGRAM_DEMUX *demux)
             break;
         }
 
-        /* Ensure the URXE is big enough. */
+        /*
+         * Ensure the URXE is big enough. Failing to allocate says nothing about
+         * the network, and may pass. A demux which retains its failure must not
+         * fail every connection from now on for it. Any other keeps the result
+         * it always had.
+         */
         urxe = dgram_demux_reserve_urxe(demux, urxe, demux->mtu);
         if (urxe == NULL)
-            /* Allocation error, fail. */
-            return DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
+            return demux->retain_errors ? DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL
+                                        : DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
 
         /* Ensure we zero any fields added to BIO_MSG at a later date. */
         memset(&msg[i], 0, sizeof(BIO_MSG));
@@ -356,7 +404,19 @@ static int dgram_demux_recv(DGRAM_DEMUX *demux)
 
     ERR_set_mark();
     if (!BIO_recvmmsg(demux->net_bio, msg, sizeof(BIO_MSG), i, 0, &rd)) {
-        if (BIO_err_is_non_fatal(ERR_peek_last_error())) {
+        /*
+         * A demux which retains its failure classifies only an error the
+         * receive itself raised. An entry that was already on the queue says
+         * nothing about why the receive failed. Any other keeps classifying
+         * by the newest entry, as it always has.
+         */
+        unsigned long err = !demux->retain_errors || ERR_count_to_mark() > 0
+            ? ERR_peek_last_error()
+            : 0;
+
+        if (BIO_err_is_non_fatal(err)
+            || (demux->peer_errors_transient
+                && dgram_demux_err_is_peer_scoped(err))) {
             /* Transient error, clear the error and stop. */
             ERR_pop_to_mark();
             return DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL;
@@ -433,11 +493,42 @@ static int dgram_demux_process_pending_urxl(DGRAM_DEMUX *demux)
     DGRAM_URXE *e;
     int ret;
 
-    while ((e = ossl_list_urxe_head(&demux->urx_pending)) != NULL)
+    while (demux->permanent_error == 0
+        && (e = ossl_list_urxe_head(&demux->urx_pending)) != NULL)
         if ((ret = dgram_demux_process_pending_urxe(demux, e)) <= 0)
             return ret;
 
+    if (demux->permanent_error != 0)
+        return 0;
+
     return 1;
+}
+
+void ossl_dgram_demux_set_retain_errors(DGRAM_DEMUX *demux)
+{
+    if (demux->require_mutex)
+        ossl_crypto_mutex_lock(demux->mutex);
+    demux->retain_errors = 1;
+    if (demux->require_mutex)
+        ossl_crypto_mutex_unlock(demux->mutex);
+}
+
+void ossl_dgram_demux_set_peer_errors_transient(DGRAM_DEMUX *demux)
+{
+    if (demux->require_mutex)
+        ossl_crypto_mutex_lock(demux->mutex);
+    demux->peer_errors_transient = 1;
+    if (demux->require_mutex)
+        ossl_crypto_mutex_unlock(demux->mutex);
+}
+
+unsigned long ossl_dgram_demux_get_error(DGRAM_DEMUX *demux)
+{
+    /*
+     * No lock: this is called from callbacks of a receive, which holds the
+     * mutex, and by other connections which must not wait behind one.
+     */
+    return tsan_load(&demux->permanent_error);
 }
 
 /*
@@ -447,13 +538,28 @@ static int dgram_demux_process_pending_urxl(DGRAM_DEMUX *demux)
 int ossl_dgram_demux_pump(DGRAM_DEMUX *demux)
 {
     int ret;
+    unsigned long error = 0;
+
+    /* Only what this pump raises may be retained as the failure's cause. */
+    ERR_set_mark();
 
     if (demux->require_mutex)
         ossl_crypto_mutex_lock(demux->mutex);
 
+    if (demux->permanent_error != 0) {
+        ret = DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
+        goto end;
+    }
+
     if (ossl_list_urxe_head(&demux->urx_pending) == NULL) {
+        /*
+         * Failing to allocate says nothing about the network, and may pass. A
+         * demux which retains its failure must not fail every connection from
+         * now on for it. Any other keeps the result it always had.
+         */
         if (!dgram_demux_ensure_free_urxe(demux, DEMUX_MAX_MSGS_PER_CALL)) {
-            ret = DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
+            ret = demux->retain_errors ? DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL
+                                       : DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL;
             goto end;
         }
 
@@ -476,8 +582,30 @@ int ossl_dgram_demux_pump(DGRAM_DEMUX *demux)
     ret = DGRAM_DEMUX_PUMP_RES_OK;
 
 end:
+    if (ret == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL && demux->retain_errors) {
+        if (demux->permanent_error == 0) {
+            if (ERR_count_to_mark() > 0)
+                tsan_store(&demux->permanent_error, ERR_peek_last_error());
+            else
+                tsan_store(&demux->permanent_error,
+                    ERR_PACK(ERR_LIB_BIO, 0, ERR_R_INTERNAL_ERROR));
+        }
+        error = demux->permanent_error;
+        ERR_clear_last_mark();
+    } else if (ret == DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL) {
+        /* Nothing is wrong that the caller can be told, so leave no error. */
+        ERR_pop_to_mark();
+    } else {
+        ERR_clear_last_mark();
+    }
+
     if (demux->require_mutex)
         ossl_crypto_mutex_unlock(demux->mutex);
+
+    /* Replay the shared diagnostic on the calling thread's error queue. */
+    if (error != 0 && ERR_peek_last_error() != error)
+        ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+
     return ret;
 }
 
