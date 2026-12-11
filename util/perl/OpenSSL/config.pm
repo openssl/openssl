@@ -125,11 +125,13 @@ my $guess_patterns = [
     [ 'DragonFly:.*',               '${MACHINE}-whatever-dragonfly' ],
     [ 'FreeBSD:.*',                 '${MACHINE}-whatever-freebsd' ],
     [ 'Haiku:.*',                   '${MACHINE}-whatever-haiku' ],
+    [ 'MidnightBSD:.*',             '${MACHINE}-whatever-midnightbsd' ],
     # Order is important, this has to appear before 'NetBSD:.*'
     [ 'NetBSD:.*?:.*?:.*386.*',
       sub {
           my $hw = `/usr/sbin/sysctl -n hw.model || /sbin/sysctl -n hw.model`;
           $hw =~  s@.*(.)86-class.*@i${1}86@;
+          chomp $hw;
           return "${hw}-whatever-netbsd";
       }
     ],

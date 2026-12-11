@@ -4926,6 +4926,16 @@ static int test_dtls13_server_keyupdate_preserves_pha_ticket(void)
             &sctx, &cctx, cert, privkey)))
         goto end;
     SSL_CTX_set_post_handshake_auth(cctx, 1);
+    /*
+     * Set the sid_ctx before the handshake, so that the session carries it,
+     * and so does the copy the server makes when it accepts the PHA response.
+     * The server issues no tickets for a session with no sid_ctx once
+     * SSL_VERIFY_PEER is set, and setting it on the connection later does not
+     * change the session.
+     */
+    if (!TEST_true(SSL_CTX_set_session_id_context(sctx,
+            (const unsigned char *)"pha_ticket_test", 15)))
+        goto end;
     SSL_CTX_set_session_cache_mode(cctx, SSL_SESS_CACHE_CLIENT);
     SSL_CTX_sess_set_new_cb(cctx, count_ticket);
     if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL))
@@ -4964,18 +4974,11 @@ static int test_dtls13_server_keyupdate_preserves_pha_ticket(void)
         goto end;
 
     /*
-     * Request PHA first, and let the client answer it. The ticket-issuing
-     * branch under test (ossl_statem_server13_write_transition()'s
-     * TLS_ST_SR_FINISHED case) skips issuing a ticket outright whenever
-     * SSL_VERIFY_PEER is set with no sid_ctx configured -- unrelated to the
-     * KeyUpdate defer/resume logic under test, but SSL_VERIFY_PEER is
-     * required to make the server actually request a client certificate
-     * for PHA, so a sid_ctx must be set too.
+     * Request PHA first, and let the client answer it.  SSL_VERIFY_PEER is
+     * needed for the server to request a client certificate.  With it set,
+     * the server issues tickets only because the session has a sid_ctx.
      */
     SSL_set_verify(server, SSL_VERIFY_PEER, NULL);
-    if (!TEST_true(SSL_set_session_id_context(server,
-            (const unsigned char *)"pha_ticket_test", 15)))
-        goto end;
     if (!TEST_true(SSL_verify_client_post_handshake(server))
         || !TEST_int_eq(SSL_do_handshake(server), 1)
         || !TEST_size_t_eq(pqueue_size(&sc->d1->sent_messages), 1))
@@ -5096,6 +5099,10 @@ static int test_dtls13_server_keyupdate_pha_ticket_waits_for_earlier_ack(void)
             &sctx, &cctx, cert, privkey)))
         goto end;
     SSL_CTX_set_post_handshake_auth(cctx, 1);
+    /* See test_dtls13_server_keyupdate_preserves_pha_ticket(). */
+    if (!TEST_true(SSL_CTX_set_session_id_context(sctx,
+            (const unsigned char *)"pha_ticket_wait_test", 20)))
+        goto end;
     if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL))
         || !TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE)))
         goto end;
@@ -5124,9 +5131,6 @@ static int test_dtls13_server_keyupdate_pha_ticket_waits_for_earlier_ack(void)
 
     /* Request PHA -- nothing else is outstanding except the dropped ticket. */
     SSL_set_verify(server, SSL_VERIFY_PEER, NULL);
-    if (!TEST_true(SSL_set_session_id_context(server,
-            (const unsigned char *)"pha_ticket_wait_test", 20)))
-        goto end;
     if (!TEST_true(SSL_verify_client_post_handshake(server))
         || !TEST_int_eq(SSL_do_handshake(server), 1))
         goto end;
@@ -5305,6 +5309,10 @@ static int test_dtls13_server_keyupdate_pha_ticket_survives_retransmit(void)
             &sctx, &cctx, cert, privkey)))
         goto end;
     SSL_CTX_set_post_handshake_auth(cctx, 1);
+    /* See test_dtls13_server_keyupdate_preserves_pha_ticket(). */
+    if (!TEST_true(SSL_CTX_set_session_id_context(sctx,
+            (const unsigned char *)"pha_ticket_test", 15)))
+        goto end;
     SSL_CTX_set_session_cache_mode(cctx, SSL_SESS_CACHE_CLIENT);
     SSL_CTX_sess_set_new_cb(cctx, count_ticket);
     if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL))
@@ -5341,9 +5349,6 @@ static int test_dtls13_server_keyupdate_pha_ticket_survives_retransmit(void)
 
     /* Request PHA first, and let the client answer it. */
     SSL_set_verify(server, SSL_VERIFY_PEER, NULL);
-    if (!TEST_true(SSL_set_session_id_context(server,
-            (const unsigned char *)"pha_ticket_test", 15)))
-        goto end;
     if (!TEST_true(SSL_verify_client_post_handshake(server))
         || !TEST_int_eq(SSL_do_handshake(server), 1)
         || !TEST_size_t_eq(pqueue_size(&sc->d1->sent_messages), 1))

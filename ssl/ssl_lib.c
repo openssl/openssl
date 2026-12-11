@@ -620,6 +620,7 @@ int ossl_ssl_connection_reset(SSL *s)
     sc->hit = 0;
     sc->shutdown = 0;
     sc->ext.early_data_suppressed = 0;
+    sc->ext.psk_unknown_identity = 0;
     sc->ext.early_exporter_ready = 0;
     SSL_SESSION_free(sc->ext.early_data_session);
     sc->ext.early_data_session = NULL;
@@ -3039,14 +3040,17 @@ int SSL_write_early_data(SSL *s, const void *buf, size_t num, size_t *written)
             /*
              * 0-RTT was suppressed. Complete the handshake behind the scenes
              * and report success so the application's early data write loop
-             * finishes. Run the internal SSL_connect() in the CONNECTING state,
-             * as the non-suppressed path does, so ossl_statem_check_finish_init()
-             * does not mistake it for the application leaving the early data
-             * write sequence.
+             * finishes.
+             *
+             * The state must stay NONE: in CONNECTING the client state machine
+             * would try to send early data after a ClientHello that was held
+             * up by a full write buffer.  ossl_statem_check_finish_init() clears
+             * the suppressed flag on every ordinary handshake call, so restore
+             * it afterwards, as this internal call is not the application
+             * leaving the early data write sequence.
              */
-            sc->early_data_state = SSL_EARLY_DATA_CONNECTING;
             ret = SSL_connect(s);
-            sc->early_data_state = SSL_EARLY_DATA_NONE;
+            sc->ext.early_data_suppressed = 1;
             if (ret <= 0)
                 return 0;
             *written = num;
@@ -5468,8 +5472,7 @@ void ssl_update_cache(SSL_CONNECTION *s, int mode)
      * Do not cache (on the server) these sessions that are not resumable
      * (clients can set SSL_VERIFY_PEER without needing a sid_ctx set).
      */
-    if (s->server && s->session->sid_ctx_length == 0
-        && (s->verify_mode & SSL_VERIFY_PEER) != 0)
+    if (s->server && ssl_session_lacks_sid_ctx(s))
         return;
 
     i = s->session_ctx->session_cache_mode;
@@ -6348,6 +6351,14 @@ SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx)
     }
     SSL_CTX_free(ssl->ctx); /* decrement reference count */
     ssl->ctx = ctx;
+
+    /*
+     * The ClientHello extensions collected so far are indexed by the custom
+     * extensions of the previous SSL_CTX.  Have them collected again before
+     * any custom extension is parsed.
+     */
+    if (sc->clienthello != NULL)
+        sc->clienthello->ctx_switched = 1;
 
     return ssl->ctx;
 
@@ -7264,12 +7275,20 @@ static int ct_extract_ocsp_response_scts(SSL_CONNECTION *s)
             if (single == NULL)
                 continue;
 
+            /*
+             * A single response without the SCT extension, the usual case, or
+             * with a duplicated or undecodable one contributes no SCTs. It
+             * must not discard the SCTs delivered in the certificate or the
+             * TLS extension, nor leave the decoder's errors on the queue.
+             */
+            ERR_set_mark();
             scts = OCSP_SINGLERESP_get1_ext_d2i(single,
                 NID_ct_cert_scts, NULL, NULL);
             if (scts == NULL) {
-                scts_extracted = -1;
-                goto err;
+                ERR_pop_to_mark();
+                continue;
             }
+            ERR_clear_last_mark();
 
             ret = ct_move_scts(&s->scts, scts,
                 SCT_SOURCE_OCSP_STAPLED_RESPONSE);
@@ -8189,6 +8208,7 @@ void SSL_set_post_handshake_auth(SSL *ssl, int val)
 int SSL_verify_client_post_handshake(SSL *ssl)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+    int canask;
 
 #ifndef OPENSSL_NO_QUIC
     if (IS_QUIC(ssl)) {
@@ -8234,6 +8254,10 @@ int SSL_verify_client_post_handshake(SSL *ssl)
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return 0;
     case SSL_PHA_EXT_RECEIVED:
+        if (RECORD_LAYER_write_pending(&sc->rlayer)) {
+            ERR_raise(ERR_LIB_SSL, SSL_R_BAD_WRITE_RETRY);
+            return 0;
+        }
         break;
     case SSL_PHA_REQUEST_PENDING:
         ERR_raise(ERR_LIB_SSL, SSL_R_REQUEST_PENDING);
@@ -8246,9 +8270,12 @@ int SSL_verify_client_post_handshake(SSL *ssl)
     sc->post_handshake_auth = SSL_PHA_REQUEST_PENDING;
 
     /* checks verify_mode and algorithm_auth */
-    if (!send_certificate_request(sc)) {
+    if ((canask = send_certificate_request(sc)) <= 0) {
         sc->post_handshake_auth = SSL_PHA_EXT_RECEIVED; /* restore on error */
-        ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
+        if (canask < 0)
+            ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_CERTIFICATE_TYPE);
+        else
+            ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
         return 0;
     }
 

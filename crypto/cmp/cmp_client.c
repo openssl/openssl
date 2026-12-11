@@ -12,6 +12,7 @@
 #include <stdio.h>
 
 #include "cmp_local.h"
+#include "crypto/err.h"
 #include <inttypes.h>
 
 #define IS_CREP(t) ((t) == OSSL_CMP_PKIBODY_IP || (t) == OSSL_CMP_PKIBODY_CP \
@@ -209,19 +210,22 @@ static int send_receive_check(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req,
      * is fine here. When not yet polling, delayed delivery may be initiated
      * by the server returning an error message with 'waiting' status (or a
      * response message of expected type ip/cp/kup with 'waiting' status).
+     * To prevent nested polling, this is not accepted as response to an error
+     * message sent while polling, as indicated by ctx->first_senderNonce.
      */
     if (bt == expected_type
         || (expected_type == OSSL_CMP_PKIBODY_POLLREP
                 ? bt != OSSL_CMP_PKIBODY_ERROR
-                : ossl_cmp_is_error_with_waiting(*rep)))
+                : ctx->first_senderNonce == NULL
+                    && ossl_cmp_is_error_with_waiting(*rep)))
         return 1;
 
     /* received message type is not one of the expected ones (e.g., error) */
     ERR_raise(ERR_LIB_CMP, bt == OSSL_CMP_PKIBODY_ERROR ? CMP_R_RECEIVED_ERROR : CMP_R_UNEXPECTED_PKIBODY); /* in next line for mkerr.pl */
 
     if (bt != OSSL_CMP_PKIBODY_ERROR) {
-        ERR_add_error_data(3, "message type is '",
-            ossl_cmp_bodytype_to_string(bt), "'");
+        ossl_err_add_error_fmt("message type is '%s'",
+            ossl_cmp_bodytype_to_string(bt));
     } else {
         OSSL_CMP_ERRORMSGCONTENT *emc = (*rep)->body->value.error;
         OSSL_CMP_PKISI *si = emc->pKIStatusInfo;
@@ -231,18 +235,16 @@ static int send_receive_check(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req,
             && OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf,
                    sizeof(buf))
                 != NULL)
-            ERR_add_error_data(1, buf);
-        if (emc->errorCode != NULL
-            && snprintf(buf, sizeof(buf), "; errorCode: %08lX",
-                   ASN1_INTEGER_get(emc->errorCode))
-                > 0)
-            ERR_add_error_data(1, buf);
+            ossl_err_add_error_fmt("%s", buf);
+        if (emc->errorCode != NULL)
+            ossl_err_add_error_fmt("; errorCode: %08lX",
+                ASN1_INTEGER_get(emc->errorCode));
         if (emc->errorDetails != NULL) {
             char *text = ossl_sk_ASN1_UTF8STRING2text(emc->errorDetails, ", ",
                 OSSL_CMP_PKISI_BUFLEN - 1);
 
             if (text != NULL && *text != '\0')
-                ERR_add_error_data(2, "; errorDetails: ", text);
+                ossl_err_add_error_fmt("; errorDetails: %s", text);
             OPENSSL_free(text);
         }
         if (ctx->status != OSSL_CMP_PKISTATUS_rejection) {
@@ -311,11 +313,8 @@ static int poll_for_response(OSSL_CMP_CTX *ctx, int sleep, int rid,
                 goto err;
             }
             if (check_after < 0 || (uint64_t)check_after > (sleep ? ULONG_MAX / 1000 : INT_MAX)) {
-                ERR_raise(ERR_LIB_CMP, CMP_R_CHECKAFTER_OUT_OF_RANGE);
-                if (snprintf(str, OSSL_CMP_PKISI_BUFLEN, "value = %" PRId64,
-                        check_after)
-                    >= 0)
-                    ERR_add_error_data(1, str);
+                ERR_raise_data(ERR_LIB_CMP, CMP_R_CHECKAFTER_OUT_OF_RANGE,
+                    "value = %" PRId64, check_after);
                 goto err;
             }
 
@@ -566,7 +565,7 @@ static X509 *get1_cert_status(OSSL_CMP_CTX *ctx, int bodytype,
 
 err:
     if (OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf, sizeof(buf)) != NULL)
-        ERR_add_error_data(1, buf);
+        ossl_err_add_error_fmt("%s", buf);
     return NULL;
 }
 
@@ -742,7 +741,7 @@ retry:
 
     cert = get1_cert_status(ctx, (*resp)->body->type, crep);
     if (cert == NULL) {
-        ERR_add_error_data(1, "; cannot extract certificate from response");
+        ossl_err_add_error_fmt("; cannot extract certificate from response");
         return 0;
     }
     if (!ossl_cmp_ctx_set0_newCert(ctx, cert)) {
@@ -1031,7 +1030,7 @@ int OSSL_CMP_exec_RR_ses(OSSL_CMP_CTX *ctx)
 err:
     if (ret == 0
         && OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf, sizeof(buf)) != NULL)
-        ERR_add_error_data(1, buf);
+        ossl_err_add_error_fmt("%s", buf);
 
 end:
     OSSL_CMP_MSG_free(rr);

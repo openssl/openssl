@@ -223,33 +223,33 @@ extern "C" {
 
 #define ERR_SYSTEM_ERROR(errcode) (((errcode) & ERR_SYSTEM_FLAG) != 0)
 
-static ossl_unused ossl_inline int ERR_GET_LIB(unsigned long errcode)
+static ossl_inline int ERR_GET_LIB(unsigned long errcode)
 {
     if (ERR_SYSTEM_ERROR(errcode))
         return ERR_LIB_SYS;
     return (errcode >> ERR_LIB_OFFSET) & ERR_LIB_MASK;
 }
 
-static ossl_unused ossl_inline int ERR_GET_RFLAGS(unsigned long errcode)
+static ossl_inline int ERR_GET_RFLAGS(unsigned long errcode)
 {
     if (ERR_SYSTEM_ERROR(errcode))
         return 0;
     return errcode & (ERR_RFLAGS_MASK << ERR_RFLAGS_OFFSET);
 }
 
-static ossl_unused ossl_inline int ERR_GET_REASON(unsigned long errcode)
+static ossl_inline int ERR_GET_REASON(unsigned long errcode)
 {
     if (ERR_SYSTEM_ERROR(errcode))
         return errcode & ERR_SYSTEM_MASK;
     return errcode & ERR_REASON_MASK;
 }
 
-static ossl_unused ossl_inline int ERR_FATAL_ERROR(unsigned long errcode)
+static ossl_inline int ERR_FATAL_ERROR(unsigned long errcode)
 {
     return (ERR_GET_RFLAGS(errcode) & ERR_RFLAG_FATAL) != 0;
 }
 
-static ossl_unused ossl_inline int ERR_COMMON_ERROR(unsigned long errcode)
+static ossl_inline int ERR_COMMON_ERROR(unsigned long errcode)
 {
     return (ERR_GET_RFLAGS(errcode) & ERR_RFLAG_COMMON) != 0;
 }
@@ -339,8 +339,26 @@ typedef struct ERR_string_data_st {
 /* Building blocks */
 void ERR_new(void);
 void ERR_set_debug(const char *file, int line, const char *func);
-void ERR_set_error(int lib, int reason, const char *fmt, ...);
-void ERR_vset_error(int lib, int reason, const char *fmt, va_list args);
+#define ossl_err__attr__(x)
+#if defined(__GNUC__) && !defined(__MINGW32__) && !defined(__MINGW64__) \
+    && !defined(__APPLE__)
+#undef ossl_err__attr__
+#define ossl_err__attr__ __attribute__
+#endif
+/**
+ * @brief Set the library, reason and formatted data of the current error.
+ * @see ERR_set_error(3)
+ */
+void ERR_set_error(int lib, int reason, const char *fmt, ...)
+    ossl_err__attr__((__format__(__printf__, 3, 4)));
+/**
+ * @brief Set the library, reason and formatted data of the current error,
+ * taking the format arguments as a va_list.
+ * @see ERR_vset_error(3)
+ */
+void ERR_vset_error(int lib, int reason, const char *fmt, va_list args)
+    ossl_err__attr__((__format__(__printf__, 3, 0)));
+#undef ossl_err__attr__
 
 /* Main error raising functions */
 #define ERR_raise(lib, reason) ERR_raise_data((lib), (reason), NULL)
@@ -412,8 +430,12 @@ void ERR_print_errors_fp(FILE *fp);
 #endif
 void ERR_print_errors(BIO *bp);
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+OSSL_DEPRECATEDIN_4_2_FOR("use ERR_add_error_txt() or ERR_raise_data()")
 void ERR_add_error_data(int num, ...);
+OSSL_DEPRECATEDIN_4_2_FOR("use ERR_add_error_txt() or ERR_raise_data()")
 void ERR_add_error_vdata(int num, va_list args);
+#endif /* !defined(OPENSSL_NO_DEPRECATED_4_2) */
 void ERR_add_error_txt(const char *sepr, const char *txt);
 void ERR_add_error_mem_bio(const char *sep, BIO *bio);
 

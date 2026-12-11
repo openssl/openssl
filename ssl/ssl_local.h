@@ -723,6 +723,8 @@ typedef struct {
     PACKET extensions;
     size_t pre_proc_exts_len;
     RAW_EXTENSION *pre_proc_exts;
+    /* Set when SSL_set_SSL_CTX() switches to another SSL_CTX */
+    int ctx_switched;
 } CLIENTHELLO_MSG;
 
 /*
@@ -1904,6 +1906,15 @@ struct ssl_connection_st {
         bool early_data_suppressed;
 
         /*
+         * Did the server fail to find any of the client's offered PSK
+         * identities?  Server side, TLS 1.3 only.  If the server ends up with
+         * no certificate to authenticate with, the handshake fails as if a
+         * binder had failed to verify.  This describes the latest ClientHello
+         * only, and is cleared before the extensions of the next are parsed.
+         */
+        bool psk_unknown_identity;
+
+        /*
          * Cached result of the resumption ticket age/lifetime check for the
          * ClientHello under construction. Time-dependent, double-checked
          * within the same flight (see tls13_check_tick_lifetime_hint()).
@@ -2971,6 +2982,33 @@ static ossl_inline int ssl_has_cert(const SSL_CONNECTION *s, int idx)
         && s->cert->pkeys[idx].privatekey != NULL;
 }
 
+/* Returns true if a certificate and private key of any type are present */
+static ossl_inline int ssl_has_any_cert(const SSL_CONNECTION *s)
+{
+    size_t i;
+
+    for (i = 0; i < s->ssl_pkey_num; i++) {
+        if (ssl_has_cert(s, (int)i))
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * A server must not cache or issue a ticket for a session that has no
+ * sid_ctx when SSL_VERIFY_PEER is set: resuming it fails the handshake in
+ * ssl_get_prev_session().  The test uses the session's sid_ctx, which a
+ * ticket carries, and not the connection's, which a servername callback
+ * that switches the SSL_CTX can change after the session is created.
+ *
+ * Returns 1 if the session must not be offered for resumption, 0 otherwise.
+ */
+static ossl_inline int ssl_session_lacks_sid_ctx(const SSL_CONNECTION *s)
+{
+    return (s->verify_mode & SSL_VERIFY_PEER) != 0
+        && s->session->sid_ctx_length == 0;
+}
+
 static ossl_inline void tls1_get_peer_groups(SSL_CONNECTION *s,
     const uint16_t **pgroups,
     size_t *pgroupslen)
@@ -3538,6 +3576,17 @@ __owur int srp_verify_server_param(SSL_CONNECTION *s);
 
 __owur int send_certificate_request(SSL_CONNECTION *s);
 
+/**
+ * @brief Whether the handshake includes a server Certificate message.
+ *
+ * Session resumption, PSK, SRP and anonymous ciphers carry no server
+ * certificate.
+ *
+ * @param s the server connection, after the cipher has been chosen
+ * @returns 1 if a server Certificate message is sent, 0 otherwise
+ */
+__owur int ossl_send_server_certificate(SSL_CONNECTION *s);
+
 OCSP_RESPONSE *ossl_get_ocsp_response(SSL_CONNECTION *s, int chainidx);
 
 /* statem/extensions_cust.c */
@@ -3606,7 +3655,7 @@ void ssl_session_calculate_timeout(SSL_SESSION *ss);
 #endif
 
 /* Some helper routines to support TSAN operations safely */
-static ossl_unused ossl_inline int ssl_tsan_lock(const SSL_CTX *ctx)
+static ossl_inline int ssl_tsan_lock(const SSL_CTX *ctx)
 {
 #ifdef TSAN_REQUIRES_LOCKING
     if (!CRYPTO_THREAD_write_lock(ctx->tsan_lock))
@@ -3615,14 +3664,14 @@ static ossl_unused ossl_inline int ssl_tsan_lock(const SSL_CTX *ctx)
     return 1;
 }
 
-static ossl_unused ossl_inline void ssl_tsan_unlock(const SSL_CTX *ctx)
+static ossl_inline void ssl_tsan_unlock(const SSL_CTX *ctx)
 {
 #ifdef TSAN_REQUIRES_LOCKING
     CRYPTO_THREAD_unlock(ctx->tsan_lock);
 #endif
 }
 
-static ossl_unused ossl_inline void ssl_tsan_counter(const SSL_CTX *ctx,
+static ossl_inline void ssl_tsan_counter(const SSL_CTX *ctx,
     TSAN_QUALIFIER int *stat)
 {
     if (ssl_tsan_lock(ctx)) {

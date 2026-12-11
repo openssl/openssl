@@ -54,6 +54,7 @@ IF[{- !$disabled{tests} -}]
           evp_pkey_provided_test evp_test evp_extra_test evp_extra_test2 \
           evp_aead_test \
           evp_fetch_prov_test evp_libctx_test ossl_store_test \
+          nocache_fetch_test \
           v3nametest v3ext byteorder_test punycode_test evp_byname_test \
           crltest danetest bad_dtls_test lhash_test sparse_array_test \
           conf_include_test conf_parse_list_test params_api_test params_conversion_test \
@@ -68,7 +69,7 @@ IF[{- !$disabled{tests} -}]
           bio_base64_test bio_enc_test pkey_meth_kdf_test evp_kdf_test uitest \
           cipherbytes_test threadstest_fips threadpool_test \
           asn1_encode_test asn1_decode_test asn1_string_table_test asn1_stable_parse_test \
-          x509_time_test x509_dup_cert_test x509_check_cert_pkey_test \
+          x509_time_test x509_dup_cert_test x509_req_dup_test x509_check_cert_pkey_test \
           recordlentest drbgtest rand_status_test sslbuffertest \
           time_offset_test pemtest dtls13_internal_test ssl_cert_table_internal_test ciphername_test \
           servername_test ocspapitest ocsptest fatalerrtest tls13ccstest \
@@ -200,6 +201,10 @@ IF[{- !$disabled{tests} -}]
   SOURCE[exptest]=exptest.c
   INCLUDE[exptest]=../include ../apps/include
   DEPEND[exptest]=../libcrypto libtestutil.a
+
+  SOURCE[nocache_fetch_test]=nocache_fetch_test.c
+  INCLUDE[nocache_fetch_test]=.. ../include ../apps/include
+  DEPEND[nocache_fetch_test]=../libcrypto.a libtestutil.a
 
   SOURCE[localetest]=localetest.c
   INCLUDE[localetest]=../include ../apps/include
@@ -797,7 +802,7 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[pkey_meth_kdf_test]=../include ../apps/include
   DEPEND[pkey_meth_kdf_test]=../libcrypto libtestutil.a
 
-  SOURCE[evp_kdf_test]=evp_kdf_test.c
+  SOURCE[evp_kdf_test]=evp_kdf_test.c fake_blake2bprov.c
   INCLUDE[evp_kdf_test]=../include ../apps/include
   DEPEND[evp_kdf_test]=../libcrypto libtestutil.a
 
@@ -995,7 +1000,8 @@ IF[{- !$disabled{tests} -}]
   # are always available.
   IF[1]
     PROGRAMS{noinst}=asprintf_test \
-                     asn1_internal_test modes_internal_test x509_internal_test \
+                     asn1_internal_test err_internal_test \
+                     modes_internal_test x509_internal_test \
                      tls13encryptiontest wpackettest ctype_internal_test \
                      rdcpu_sanitytest property_test ideatest rsa_mp_test \
                      rsa_sp800_56b_test bn_internal_test ecdsatest rsa_test \
@@ -1052,6 +1058,10 @@ IF[{- !$disabled{tests} -}]
     SOURCE[asprintf_test]=asprintf_test.c
     INCLUDE[asprintf_test]=../include ../apps/include
     DEPEND[asprintf_test]=../libcrypto.a libtestutil.a
+
+    SOURCE[err_internal_test]=err_internal_test.c
+    INCLUDE[err_internal_test]=.. ../include ../apps/include
+    DEPEND[err_internal_test]=../libcrypto.a libtestutil.a
 
     SOURCE[modes_internal_test]=modes_internal_test.c
     INCLUDE[modes_internal_test]=.. ../include ../apps/include
@@ -1553,6 +1563,10 @@ ENDIF
   SOURCE[x509_req_test]=x509_req_test.c
   INCLUDE[x509_req_test]=../include ../apps/include
   DEPEND[x509_req_test]=../libcrypto libtestutil.a
+
+  SOURCE[x509_req_dup_test]=x509_req_dup_test.c
+  INCLUDE[x509_req_dup_test]=../include ../apps/include
+  DEPEND[x509_req_dup_test]=../libcrypto libtestutil.a
 
   SOURCE[strtoultest]=strtoultest.c
   INCLUDE[strtoultest]=../include ../apps/include

@@ -7,9 +7,12 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/proverr.h>
+#include <openssl/prov_ssl.h>
 #include <openssl/rand.h>
+#include <openssl/ssl3.h>
 #include <openssl/core_names.h>
 #include "testutil.h"
 #include "internal/nelem.h"
@@ -571,6 +574,213 @@ err:
     EVP_CIPHER_CTX_free(ctx_oneshot);
     EVP_CIPHER_CTX_free(ctx_dec);
     return testresult;
+}
+
+/*-
+ * EVP_Cipher(ctx, out, in, 0), an empty payload call, made between two AAD
+ * updates must not change what is authenticated.
+ *
+ * Reference: Init, AAD in two fragments, payload, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * between the AAD fragments. The first fragment is a single byte, so
+ * the empty call is on a state w partial AAD block pending.
+ *
+ * Encrypt must give the reference ciphertext and tag, and decrypt must
+ * accept the reference tag.
+ */
+static int test_evp_aead_empty_payload_streaming(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data in two fragments";
+    static const uint8_t msg[] = "payload after the AAD";
+    uint8_t ct_ref[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, AAD in two fragments, Update, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, ct_ref, &len, msg,
+            sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct_ref + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call between fragments */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(ct, sizeof(msg), ct_ref, sizeof(msg))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference ciphertext and tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct_ref, 0), 0)
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct_ref, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &finlen))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
+/*-
+ * Two-pass modes take the whole payload in a single call, so for them
+ * EVP_Cipher(ctx, out, in, 0) is the message, and it is the empty message.
+ *
+ * Reference: Init, (CCM len), AAD, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * after the AAD, then one more AAD update.
+ *
+ * Encrypt must give the reference tag, and decrypt must accept it. Both must
+ * refuse the AAD after the call: on decrypt, it would not be authenticated.
+ */
+static int test_evp_aead_empty_payload_twopass(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data";
+    static const uint8_t msg[] = "";
+    uint8_t ct[EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, (CCM len), AAD, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call, then late AAD */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_false(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct, 0), 0)
+        || !TEST_false(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt, &finlen))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
+/* CCM, SIV and GCM-SIV are two-pass, the other modes stream the payload */
+static int test_evp_aead_empty_payload(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+
+    if (info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_SIV_MODE
+        || info->mode == EVP_CIPH_GCM_SIV_MODE)
+        return test_evp_aead_empty_payload_twopass(idx);
+    return test_evp_aead_empty_payload_streaming(idx);
 }
 
 /*
@@ -2250,6 +2460,92 @@ err:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+/*
+ * TLS composite ciphers that accept the multiblock parameters. They are
+ * not in aead_list: they only take TLS-formatted AAD through ctx params.
+ * The -ETM variants have no multiblock support and are left out.
+ */
+static const char *const multiblock_ciphers[] = {
+    "AES-128-CBC-HMAC-SHA1",
+    "AES-256-CBC-HMAC-SHA1",
+    "AES-128-CBC-HMAC-SHA256",
+    "AES-256-CBC-HMAC-SHA256",
+};
+
+/* the cipher must refuse |params| when it is set on an encrypt context */
+static int multiblock_params_rejected(int idx, const OSSL_PARAM *params)
+{
+    static const unsigned char key[32] = { 0 };
+    static const unsigned char iv[16] = { 0 };
+    const char *name = multiblock_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int ret = 0;
+
+    cipher = EVP_CIPHER_fetch(NULL, name, "provider=default");
+    if (cipher == NULL) {
+        /* only provided when the CPU has the stitched implementation */
+        ERR_clear_error();
+        return TEST_skip("%s is not available", name);
+    }
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params))) {
+        TEST_info("%s: multiblock params were accepted", name);
+        goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/* the multiblock AAD is one byte shorter than a TLS AAD, so it must be rejected */
+static int test_aes_cbc_hmac_sha_short_multiblock_aad(int idx)
+{
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    return multiblock_params_rejected(idx, params);
+}
+
+/*
+ * The record length in the multiblock AAD is one byte over the TLS
+ * plaintext limit, so the provider must reject it.
+ */
+static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
+{
+    static const unsigned int oversized_len = SSL3_RT_MAX_PLAIN_LENGTH + 1;
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    aad[9] = (unsigned char)(TLS1_2_VERSION >> 8);
+    aad[10] = (unsigned char)TLS1_2_VERSION;
+    aad[11] = (unsigned char)(oversized_len >> 8);
+    aad[12] = (unsigned char)oversized_len;
+
+    return multiblock_params_rejected(idx, params);
+}
+#endif
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2267,6 +2563,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_params, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_zerolen, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_aad, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_empty_payload, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_late_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_finished_ctx, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
@@ -2281,6 +2578,12 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_large_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+#endif
     return 1;
 }
 

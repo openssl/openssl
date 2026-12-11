@@ -100,7 +100,9 @@ int qtest_create_quic_connection(QUIC_TSERVER *qtserv, SSL *clientssl);
  * @brief Run the handshake between the client and a listener.
  * @param listener listener
  * @param clientssl client
- * @param sconn receives the accepted server connection; caller frees it
+ * @param sconn set *sconn to NULL on the first call. Keep the returned server
+ *              SSL in that slot when resuming the same handshake. The caller
+ *              frees it even if the helper returns failure.
  * @returns 1 on success, 0 on failure
  */
 int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
@@ -111,6 +113,14 @@ int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
  * timeout. If so, wait until the timeout has expired.
  */
 int qtest_wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv);
+
+/**
+ * @brief As qtest_wait_for_timeout() but the server is a QUIC listener.
+ * @param s client
+ * @param listener listener
+ * @returns 1 on success, 0 on failure
+ */
+int qtest_wait_for_timeout_ssl(SSL *s, SSL *listener);
 
 /*
  * Same as qtest_create_quic_connection but will stop (successfully) if the
@@ -124,7 +134,7 @@ int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
  * client reports SSL_get_error() value |wanterr|.
  * @param listener listener
  * @param clientssl client
- * @param sconn receives the accepted server connection; caller frees it
+ * @param sconn same as for qtest_create_quic_connection_ssl()
  * @param wanterr SSL_ERROR_* value to stop at
  * @returns 1 on success, 0 on failure
  */
@@ -136,10 +146,27 @@ int qtest_create_quic_connection_ssl_ex(SSL *listener, SSL *clientssl,
  */
 int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl);
 
+/**
+ * @brief As qtest_shutdown() but the server is a QUIC listener.
+ * @param listener listener
+ * @param clientssl client
+ * @returns 1 on success, 0 on failure
+ */
+int qtest_shutdown_ssl(SSL *listener, SSL *clientssl);
+
 /*
  * Confirm that the server has received the given transport error code.
  */
 int qtest_check_server_transport_err(QUIC_TSERVER *qtserv, uint64_t code);
+
+/**
+ * @brief As qtest_check_server_transport_err() but for a server connection
+ * accepted from a listener.
+ * @param sconn server connection
+ * @param code expected transport error code
+ * @returns 1 on success, 0 on failure
+ */
+int qtest_check_server_transport_err_ssl(SSL *sconn, uint64_t code);
 
 /*
  * Confirm the server has received a protocol error. Equivalent to calling
