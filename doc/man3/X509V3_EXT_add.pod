@@ -1,0 +1,241 @@
+=pod
+
+=head1 NAME
+
+X509V3_EXT_add, X509V3_EXT_add_list, X509V3_EXT_add_alias,
+X509V3_EXT_get, X509V3_EXT_get_nid,
+X509V3_EXT_cleanup, X509V3_add_standard_extensions
+- add custom X509 v3 extensions
+
+=head1 SYNOPSIS
+
+ #include <openssl/x509v3.h>
+
+ int X509V3_EXT_add(X509V3_EXT_METHOD *ext);
+ int X509V3_EXT_add_list(X509V3_EXT_METHOD *extlist);
+ int X509V3_EXT_add_alias(int nid_to, int nid_from);
+
+ const X509V3_EXT_METHOD *X509V3_EXT_get(const X509_EXTENSION *ext);
+ const X509V3_EXT_METHOD *X509V3_EXT_get_nid(int nid);
+
+ void X509V3_EXT_cleanup(void);
+ int X509V3_add_standard_extensions(void);
+
+=head1 DESCRIPTION
+
+Currently there are three types of supported extensions.
+
+String extensions are simple strings where the value is placed directly in the
+extensions, and the string returned is printed out.
+
+Multi value extensions are passed a B<STACK_OF(CONF_VALUE)> name and value
+pairs or return a B<STACK_OF(CONF_VALUE)>.
+
+Raw extensions are just passed a B<BIO> or a value and it is the extensions
+responsibility to handle all the necessary printing.
+
+There are two ways to add an extension. One is simply as an alias to an
+already existing extension. An alias is an extension that is identical in ASN1
+structure to an existing extension but has a different OBJECT IDENTIFIER. This
+can be done by calling X509V3_EXT_add_alias(). I<nid_to> is the new extension
+NID and I<nid_from> is the already existing extension NID.
+
+Alternatively an extension can be written from scratch. This involves writing
+the ASN1 code to encode and decode the extension and functions to print out
+and generate the extension from strings. The relevant functions are then
+placed in a B<X509V3_EXT_METHOD> structure and X509V3_EXT_add() called.
+
+X509V3_EXT_add_list() calls X509V3_EXT_add() for each element of the array
+I<extlist>, which is terminated by an element whose I<ext_nid> is -1.
+
+X509V3_EXT_get() and X509V3_EXT_get_nid() return the B<X509V3_EXT_METHOD>
+for the extension I<ext> or for the NID I<nid>, respectively.
+
+X509V3_EXT_cleanup() should be called to cleanup the extension code if any
+custom extensions have been added. If no custom extensions have been added
+then this call does nothing. After this call all custom extension code is
+freed up but you can still use the standard extensions.
+
+No special initialisation is needed before calling the extension functions.
+You used to have to call X509V3_add_standard_extensions(); but this is no
+longer required and this function no longer does anything.
+
+=head2 The X509V3_EXT_METHOD structure
+
+The B<X509V3_EXT_METHOD> structure is described below.
+
+ struct v3_ext_method {
+     int ext_nid;
+     int ext_flags;
+     ASN1_ITEM_EXP *it;
+     X509V3_EXT_NEW ext_new;
+     X509V3_EXT_FREE ext_free;
+     X509V3_EXT_D2I d2i;
+     X509V3_EXT_I2D i2d;
+     X509V3_EXT_I2S i2s;
+     X509V3_EXT_S2I s2i;
+     X509V3_EXT_I2V i2v;
+     X509V3_EXT_V2I v2i;
+     X509V3_EXT_I2R i2r;
+     X509V3_EXT_R2I r2i;
+     void *usr_data;
+ };
+
+The elements have the following meanings.
+
+=over 4
+
+=item I<ext_nid>
+
+is the NID of the object identifier of the extension.
+
+=item I<ext_flags>
+
+is set of flags. Currently the only external flag is
+B<X509V3_EXT_MULTILINE> which means a multi valued extensions
+should be printed on separate lines.
+
+=item I<usr_data>
+
+is an extension specific pointer to any relevant data. This
+allows extensions to share identical code but have different
+uses. An example of this is the bit string extension which uses
+I<usr_data> to contain a list of the bit names.
+
+=back
+
+All the remaining elements are function pointers, except I<it>.
+
+=over 4
+
+=item I<it>
+
+if set, is the B<ASN1_ITEM> of the extension and the following four
+elements are ignored.
+
+=item I<ext_new>
+
+is a pointer to a function that allocates memory for the
+extension ASN1 structure: for example ASN1_OBJECT_new().
+
+=item I<ext_free>
+
+is a pointer to a function that free up memory of the extension
+ASN1 structure: for example ASN1_OBJECT_free().
+
+=item I<d2i>
+
+is the standard ASN1 function that converts a DER buffer into
+the internal ASN1 structure: for example d2i_ASN1_IA5STRING().
+
+=item I<i2d>
+
+is the standard ASN1 function that converts the internal
+structure into the DER representation: for example
+i2d_ASN1_IA5STRING().
+
+=back
+
+The remaining functions depend on the type of extension. One i2X and
+one X2i should be set and the rest set to NULL. The types set do not need
+to match up, for example the extension could be set using the multi valued
+v2i function and printed out using the raw i2r.
+
+All functions have the B<X509V3_EXT_METHOD> passed to them in the I<method>
+parameter and an B<X509V3_CTX> structure. Extension code can then access the
+parent structure via the I<method> parameter to for example make use of the
+value of I<usr_data>. If the code needs to use detail relating to the request
+it can use the I<ctx> parameter.
+
+A note should be given here about the I<flags> member of the I<ctx> parameter.
+If it has the value B<X509V3_CTX_TEST> then the configuration syntax is being
+checked and no actual certificate or CRL exists. Therefore any attempt in the
+config file to access such information should silently succeed. If the syntax
+is OK then it should simply return a (possibly bogus) extension, otherwise it
+should return NULL.
+
+ char *i2s(const struct v3_ext_method *method, void *ext);
+
+This function takes the internal structure in the I<ext> parameter and returns
+an OPENSSL_malloc()'ed string representing its value.
+
+ void *s2i(const struct v3_ext_method *method, struct v3_ext_ctx *ctx,
+           const char *str);
+
+This function takes the string representation in the I<str> parameter and
+returns an allocated internal structure: ext_free() will be used on this
+internal structure after use.
+
+i2v and v2i handle a B<STACK_OF(CONF_VALUE)>:
+
+ typedef struct {
+     char *section;
+     char *name;
+     char *value;
+ } CONF_VALUE;
+
+Only the I<name> and I<value> members are currently used.
+
+ STACK_OF(CONF_VALUE) *i2v(const struct v3_ext_method *method, void *ext,
+                           STACK_OF(CONF_VALUE) *extlist);
+
+This function is passed the internal structure in the I<ext> parameter and
+returns a STACK of B<CONF_VALUE> structures. The values of name, value,
+section and the structure itself will be freed up with OPENSSL_free() after
+use. Several helper functions are available to add values to this STACK,
+see L<X509V3_add_value(3)>.
+
+ void *v2i(const struct v3_ext_method *method, struct v3_ext_ctx *ctx,
+           STACK_OF(CONF_VALUE) *values);
+
+This function takes a B<STACK_OF(CONF_VALUE)> structures and should set the
+values of the external structure. This typically uses the name element to
+determine which structure element to set and the value element to determine
+what to set it to. Several helper functions are available for this
+purpose, see L<X509V3_get_value_bool(3)>.
+
+ int i2r(const struct v3_ext_method *method, void *ext, BIO *out, int indent);
+
+This function is passed the internal extension structure in the I<ext>
+parameter and sends out a human readable version of the extension to I<out>.
+The I<indent> parameter should be noted to determine the necessary amount of
+indentation needed on the output.
+
+ void *r2i(const struct v3_ext_method *method, struct v3_ext_ctx *ctx,
+           const char *str);
+
+This is just passed the string representation of the extension. It is intended
+to be used for more elaborate extensions where the standard single and multi
+valued options are insufficient. They can use the I<ctx> parameter to parse the
+configuration database themselves. See L<X509V3_get_string(3)> for details
+of how to do this.
+
+Note: although this type takes the same parameters as the "s2i" function there
+is a subtle difference. Whereas an "r2i" function can access a configuration
+database an "s2i" function MUST NOT. This is so the internal code can safely
+assume that an "s2i" function will work without a configuration database.
+
+=head1 RETURN VALUES
+
+X509V3_EXT_add(), X509V3_EXT_add_list() and X509V3_EXT_add_alias() return 1
+on success and 0 on error.
+
+X509V3_EXT_get() and X509V3_EXT_get_nid() return NULL if the extension is
+not found.
+
+X509V3_add_standard_extensions() always returns 1.
+
+=head1 SEE ALSO
+
+L<X509V3_EXT_nconf(3)>, L<X509V3_get_string(3)>, L<X509V3_add_value(3)>
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
