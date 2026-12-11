@@ -24,8 +24,7 @@ with random bytes and then overwrites the leading I<prefix_len> bytes with
 I<prefix>.  The remaining bytes stay random, ensuring uniqueness within the
 same worker process.
 
-I<prefix_len> must be strictly less than the CID length (default 8 bytes)
-and must not exceed B<QUIC_MAX_CONN_ID_LEN> (20).  If I<prefix> is NULL
+I<prefix_len> must be less than 8. If I<prefix> is NULL
 and I<prefix_len> is 0, no prefix is applied and CIDs are fully random
 (the default behaviour).
 
@@ -38,23 +37,28 @@ in a BPF map.  The eBPF program extracts the first bytes of the Destination
 Connection ID from incoming packets and routes them to the correct worker.
 
 This approach requires only one BPF map entry per worker process, regardless
-of the number of active connections.  It is the same technique used by the
-nginx QUIC implementation.
+of the number of active connections.
 
-The prefix must be set before any QUIC connections are created on the
-context.
+The prefix must be set before the listener is created (SSL_new_listener()).
 
-The prefix must be short enough allow random remaining bytes.
+The prefix is copied when the port is created, so setting it later has no
+effect on an existing listener.
+
+The prefix applies only to listeners. On a client the call succeeds, but
+the prefix is not used as the client CID length is 0.
+
+The prefix must be short enough to allow random remaining bytes.
+For example, with a 7 byte prefix there are only 256 CIDs per listener.
 
 =head1 RETURN VALUES
 
 SSL_CTX_set_quic_cid_prefix() returns 1 on success or 0 on failure.
-Failure occurs if I<prefix_len> is greater than or equal to the CID length,
-or greater than B<QUIC_MAX_CONN_ID_LEN>.
+Failure occurs if I<prefix_len> is greater than 8 and if built without QUIC
+support.
 
 =head1 SEE ALSO
 
-L<SSL_CTX_new(3)>, L<OSSL_QUIC_client_method(3)>
+L<SSL_new_listener(3)>, L<OSSL_QUIC_client_method(3)>
 
 =head1 HISTORY
 
