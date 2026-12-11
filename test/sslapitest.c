@@ -5483,6 +5483,8 @@ typedef struct {
     int valid;
     /* Whether creating a connection with the list should succeed */
     int connsuccess;
+    /* Optional restriction on the server's signature algorithms */
+    const char *serverlist;
 } sigalgs_list;
 
 static const int validlist1[] = { NID_sha256, EVP_PKEY_RSA };
@@ -5502,6 +5504,9 @@ static const sigalgs_list testsigalgs[] = {
 #endif
     { NULL, 0, "RSA+SHA256", 1, 1 },
     { NULL, 0, "RSA+SHA256:?Invalid", 1, 1 },
+    { NULL, 0, "DEFAULT", 1, 1, "rsa_pss_rsae_sha256" },
+    { NULL, 0, "DEFAULT:-rsa_pss_rsae_sha256", 1, 0, "rsa_pss_rsae_sha256" },
+    { NULL, 0, "DEFAULT:-rsa_pss_rsae_sha256", 1, 1, "rsa_pss_rsae_sha384" },
 #ifndef OPENSSL_NO_EC
     { NULL, 0, "RSA+SHA256:ECDSA+SHA512", 1, 1 },
     { NULL, 0, "ECDSA+SHA512", 1, 0 },
@@ -5538,6 +5543,10 @@ static int test_set_sigalgs(int idx)
         return 0;
 
     SSL_CTX_set_max_proto_version(cctx, TLS1_2_VERSION);
+
+    if (curr->serverlist != NULL
+        && !TEST_true(SSL_CTX_set1_sigalgs_list(sctx, curr->serverlist)))
+        goto end;
 
     if (testctx) {
         int ret;
@@ -5596,6 +5605,44 @@ end:
     SSL_CTX_free(cctx);
 
     return testresult;
+}
+
+static int test_default_sigalgs(void)
+{
+    SSL_CTX *ctx = SSL_CTX_new_ex(libctx, NULL, TLS_method());
+    const uint16_t expected[] = {
+        TLSEXT_SIGALG_rsa_pkcs1_sha512, TLSEXT_SIGALG_rsa_pkcs1_sha256
+    };
+    int ret = 0;
+
+    if (!TEST_ptr(ctx))
+        return 0;
+    if (!TEST_true(SSL_CTX_set1_sigalgs_list(ctx, "DEFAULT"))
+        || !TEST_mem_eq(ctx->cert->conf_sigalgs,
+            ctx->cert->conf_sigalgslen * sizeof(uint16_t),
+            ctx->tls12_sigalgs, ctx->tls12_sigalgs_len * sizeof(uint16_t)))
+        goto end;
+
+    /* Remove by an alias, then add the scheme back at the end. */
+    if (!TEST_true(SSL_CTX_set1_client_sigalgs_list(ctx,
+            "RSA+SHA256:RSA+SHA512:-rsa_pkcs1_sha256:RSA+SHA256"))
+        || !TEST_mem_eq(ctx->cert->client_sigalgs,
+            ctx->cert->client_sigalgslen * sizeof(uint16_t),
+            expected, sizeof(expected)))
+        goto end;
+
+    /* Neither a misspelled exclusion nor an empty result replaces the policy. */
+    if (!TEST_false(SSL_CTX_set1_client_sigalgs_list(ctx, "DEFAULT:-unknown"))
+        || !TEST_false(SSL_CTX_set1_client_sigalgs_list(ctx, "RSA+SHA256:-RSA+SHA256"))
+        || !TEST_mem_eq(ctx->cert->client_sigalgs,
+            ctx->cert->client_sigalgslen * sizeof(uint16_t),
+            expected, sizeof(expected)))
+        goto end;
+    ret = 1;
+
+end:
+    SSL_CTX_free(ctx);
+    return ret;
 }
 #endif
 
@@ -16101,8 +16148,10 @@ static int test_pluggable_signature(int idx)
             goto end;
         SSL_CONF_CTX_set_flags(confctx, SSL_CONF_FLAG_FILE | SSL_CONF_FLAG_SERVER | SSL_CONF_FLAG_CERTIFICATE | SSL_CONF_FLAG_REQUIRE_PRIVATE | SSL_CONF_FLAG_SHOW_ERRORS);
         SSL_CONF_CTX_set_ssl_ctx(confctx, sctx);
+        /* DEFAULT must include the signature scheme from tls-provider. */
         if (!TEST_int_gt(SSL_CONF_cmd(confctx, "Certificate", certfilename), 0)
             || !TEST_int_gt(SSL_CONF_cmd(confctx, "PrivateKey", privkeyfilename), 0)
+            || !TEST_int_gt(SSL_CONF_cmd(confctx, "SignatureAlgorithms", "DEFAULT"), 0)
             || !TEST_true(SSL_CONF_CTX_finish(confctx))) {
             SSL_CONF_CTX_free(confctx);
             goto end;
@@ -20858,6 +20907,10 @@ static int test_ssl_conf_sigalgs_without_ctx(void)
     if (!TEST_int_eq(SSL_CONF_cmd(cctx, "-sigalgs", "RSA+SHA256"), 2)
         || !TEST_int_eq(SSL_CONF_cmd(cctx, "-client_sigalgs",
                             "rsa_pss_rsae_sha256"),
+            2)
+        || !TEST_int_eq(SSL_CONF_cmd(cctx, "-sigalgs", "DEFAULT"), 2)
+        || !TEST_int_eq(SSL_CONF_cmd(cctx, "-client_sigalgs",
+                            "DEFAULT:-rsa_pss_rsae_sha256"),
             2))
         goto err;
 
@@ -21170,6 +21223,7 @@ int setup_tests(void)
     ADD_TEST(test_ssl_set_wbio_chain_no_leak);
 #if !defined(OPENSSL_NO_TLS1_2) || defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_set_sigalgs, OSSL_NELEM(testsigalgs) * 2);
+    ADD_TEST(test_default_sigalgs);
     ADD_TEST(test_keylog);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
