@@ -655,6 +655,7 @@ void ossl_rcu_lock_free(CRYPTO_RCU_LOCK *lock)
 static CRYPTO_ONCE init_contention_data_flag = CRYPTO_ONCE_STATIC_INIT;
 pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
 CRYPTO_THREAD_LOCAL thread_contention_data;
+static int thread_contention_data_ok = 0;
 
 struct stack_info {
     unsigned int nptrs;
@@ -731,13 +732,22 @@ static void init_contention_data_once(void)
      * Create a thread local key here to store our list of stack traces
      * to be printed when we unlock the lock we are holding
      */
-    CRYPTO_THREAD_init_local(&thread_contention_data, destroy_contention_data);
-    return;
+    thread_contention_data_ok = CRYPTO_THREAD_init_local(&thread_contention_data,
+        destroy_contention_data);
 }
 
 static struct stack_traces *get_stack_traces(bool init)
 {
-    struct stack_traces *traces = CRYPTO_THREAD_get_local(&thread_contention_data);
+    struct stack_traces *traces;
+
+    /*
+     * If the key could not be created, thread_contention_data is not a key
+     * of ours and may well be someone else's.
+     */
+    if (!thread_contention_data_ok)
+        return NULL;
+
+    traces = CRYPTO_THREAD_get_local(&thread_contention_data);
 
     if (!traces && init) {
         traces = init_contention_data();
