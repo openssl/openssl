@@ -2060,6 +2060,159 @@ out:
     return ret;
 }
 
+/*
+ * Re-initialising EVP_DigestSignInit_ex()/EVP_DigestVerifyInit_ex() with a
+ * NULL pkey must keep the parameters set earlier, here the RSA PSS padding.
+ */
+static int test_EVP_DigestSignVerifyInit_keep_rsa_padding(int idx)
+{
+    static const unsigned char msg[] = "message";
+    EVP_MD_CTX *ctx = NULL;
+    EVP_PKEY_CTX *pctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    int pad = 0, saltlen = 0, ret = 0;
+
+    if (!TEST_ptr(pkey = load_example_rsa_key())
+        || !TEST_ptr(ctx = EVP_MD_CTX_new()))
+        goto err;
+    if (idx == 0) {
+        if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", testctx,
+                             NULL, pkey, NULL),
+                1))
+            goto err;
+    } else if (!TEST_int_eq(EVP_DigestVerifyInit_ex(ctx, &pctx, "SHA256",
+                                testctx, NULL, pkey, NULL),
+                   1)) {
+        goto err;
+    }
+    if (!TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, RSA_PSS_SALTLEN_DIGEST), 0))
+        goto err;
+
+    pctx = NULL;
+    if (idx == 0) {
+        if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", testctx,
+                             NULL, NULL, NULL),
+                1))
+            goto err;
+    } else if (!TEST_int_eq(EVP_DigestVerifyInit_ex(ctx, &pctx, "SHA256",
+                                testctx, NULL, NULL, NULL),
+                   1)) {
+        goto err;
+    }
+    if (!TEST_int_gt(EVP_PKEY_CTX_get_rsa_padding(pctx, &pad), 0)
+        || !TEST_int_eq(pad, RSA_PKCS1_PSS_PADDING)
+        || !TEST_int_gt(EVP_PKEY_CTX_get_rsa_pss_saltlen(pctx, &saltlen), 0)
+        || !TEST_int_eq(saltlen, RSA_PSS_SALTLEN_DIGEST))
+        goto err;
+
+    if (idx == 0) {
+        unsigned char sig[256];
+        size_t siglen = sizeof(sig);
+        EVP_MD_CTX *vctx = NULL;
+        EVP_PKEY_CTX *vpctx = NULL;
+
+        /* The signature must verify as PSS */
+        ret = TEST_int_eq(EVP_DigestSign(ctx, sig, &siglen, msg, sizeof(msg)), 1)
+            && TEST_ptr(vctx = EVP_MD_CTX_new())
+            && TEST_int_eq(EVP_DigestVerifyInit_ex(vctx, &vpctx, "SHA256",
+                               testctx, NULL, pkey, NULL),
+                1)
+            && TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(vpctx,
+                               RSA_PKCS1_PSS_PADDING),
+                0)
+            && TEST_int_eq(EVP_DigestVerify(vctx, sig, siglen, msg, sizeof(msg)), 1);
+        EVP_MD_CTX_free(vctx);
+    } else {
+        ret = 1;
+    }
+
+err:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
+/*
+ * A failed initialisation with a restricted RSA-PSS key must not leave the
+ * context able to skip restriction setup on a subsequent NULL-pkey re-init.
+ */
+static int test_EVP_DigestSignInit_failed_pss_reinit(void)
+{
+    EVP_MD *sha256 = NULL;
+    EVP_PKEY_CTX *gctx = NULL, *pctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    char md_sha512[] = "SHA512";
+    char md_sha256[] = "SHA256";
+    char empty_props[] = "";
+    int saltlen = 0;
+    OSSL_PARAM bad_digest_params[] = {
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, md_sha512,
+            sizeof(md_sha512) - 1),
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PROPERTIES, empty_props,
+            sizeof(empty_props) - 1),
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, &saltlen),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM bad_saltlen_params[] = {
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, md_sha256,
+            sizeof(md_sha256) - 1),
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PROPERTIES, empty_props,
+            sizeof(empty_props) - 1),
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, &saltlen),
+        OSSL_PARAM_END
+    };
+    int ret = 0;
+
+    if (!TEST_ptr(sha256 = EVP_MD_fetch(testctx, "SHA256", testpropq))
+        || !TEST_ptr(gctx = EVP_PKEY_CTX_new_from_name(testctx, "RSA-PSS",
+                         testpropq))
+        || !TEST_int_gt(EVP_PKEY_keygen_init(gctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_keygen_bits(gctx, 1024), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_pss_keygen_md(gctx, sha256), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_pss_keygen_mgf1_md(gctx, sha256),
+            0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(gctx, 32), 0)
+        || !TEST_int_gt(EVP_PKEY_keygen(gctx, &pkey), 0)
+        || !TEST_ptr(ctx = EVP_MD_CTX_new())
+        || !TEST_ptr(pctx = EVP_PKEY_CTX_new_from_pkey(testctx, pkey,
+                         testpropq)))
+        goto err;
+
+    EVP_MD_CTX_set_pkey_ctx(ctx, pctx);
+
+    /*
+     * Fail part-way through rsa_signverify_init() with the restricted key:
+     * rsa_setup_mgf1_md() fails under the nonexistent provider property query,
+     * leaving prsactx->rsa set while prsactx->min_saltlen is still -1.
+     */
+    if (!TEST_false(EVP_DigestSignInit_ex(ctx, NULL, "SHA256", testctx,
+            "provider=nonexistent", NULL, NULL)))
+        goto err;
+    ERR_clear_error();
+
+    /*
+     * Re-init with pkey == NULL must not skip setup and accept a disallowed
+     * digest or a salt length below the key's minimum (32).
+     */
+    if (!TEST_false(EVP_DigestSignInit_ex(ctx, NULL, "SHA512", testctx,
+            NULL, NULL, bad_digest_params))
+        || !TEST_false(EVP_DigestSignInit_ex(ctx, NULL, "SHA256", testctx,
+            NULL, NULL, bad_saltlen_params)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_CTX_free(pctx);
+    EVP_PKEY_CTX_free(gctx);
+    EVP_PKEY_free(pkey);
+    EVP_MD_free(sha256);
+    return ret;
+}
+
 static int test_EVP_DigestVerifyInit(void)
 {
     int ret = 0;
@@ -9558,6 +9711,8 @@ int setup_tests(void)
     ADD_TEST(test_EVP_set_default_properties);
     ADD_ALL_TESTS(test_EVP_DigestSignInit, 30);
     ADD_TEST(test_EVP_DigestVerifyInit);
+    ADD_ALL_TESTS(test_EVP_DigestSignVerifyInit_keep_rsa_padding, 2);
+    ADD_TEST(test_EVP_DigestSignInit_failed_pss_reinit);
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_ecdsa_digestsign_keccak);
 #endif
