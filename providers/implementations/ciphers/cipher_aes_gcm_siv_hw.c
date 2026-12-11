@@ -23,9 +23,23 @@
 static int aes_gcm_siv_ctr32(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *init_counter,
     unsigned char *out, const unsigned char *in, size_t len);
 
+static int aes_gcm_siv_init_ecb_ctx(PROV_AES_CTX *ecb_ctx,
+    const PROV_CIPHER_HW *ecb_hw, const unsigned char *key, size_t key_len)
+{
+    memset(ecb_ctx, 0, sizeof(*ecb_ctx));
+    ecb_ctx->base.mode = EVP_CIPH_ECB_MODE;
+    ecb_ctx->base.enc = 1;
+    ecb_ctx->base.blocksize = BLOCK_SIZE;
+    ecb_ctx->base.keylen = key_len;
+    ecb_ctx->base.hw = ecb_hw;
+    return ecb_hw->init(&ecb_ctx->base, key, key_len);
+}
+
 static int aes_gcm_siv_initkey(void *vctx)
 {
     PROV_AES_GCM_SIV_CTX *ctx = (PROV_AES_GCM_SIV_CTX *)vctx;
+    PROV_AES_CTX gen_ctx;
+    const PROV_CIPHER_HW *ecb_hw;
     uint8_t output[BLOCK_SIZE];
     uint32_t counter = 0x0;
     size_t i;
@@ -33,27 +47,17 @@ static int aes_gcm_siv_initkey(void *vctx)
         uint32_t counter;
         uint8_t block[BLOCK_SIZE];
     } data;
-    int out_len;
-    EVP_CIPHER *ecb = NULL;
     DECLARE_IS_ENDIAN;
 
-    switch (ctx->key_len) {
-    case 16:
-        ecb = EVP_CIPHER_fetch(ctx->libctx, "AES-128-ECB", NULL);
-        break;
-    case 24:
-        ecb = EVP_CIPHER_fetch(ctx->libctx, "AES-192-ECB", NULL);
-        break;
-    case 32:
-        ecb = EVP_CIPHER_fetch(ctx->libctx, "AES-256-ECB", NULL);
-        break;
-    default:
-        goto err;
-    }
+    if (ctx->key_len != 16 && ctx->key_len != 24 && ctx->key_len != 32)
+        return 0;
 
-    if (ctx->ecb_ctx == NULL && (ctx->ecb_ctx = EVP_CIPHER_CTX_new()) == NULL)
-        goto err;
-    if (!EVP_EncryptInit_ex2(ctx->ecb_ctx, ecb, ctx->key_gen_key, NULL, NULL))
+    ecb_hw = ossl_prov_cipher_hw_aes_ecb(ctx->key_len * 8);
+    if (ecb_hw == NULL)
+        return 0;
+
+    if (!aes_gcm_siv_init_ecb_ctx(&gen_ctx, ecb_hw, ctx->key_gen_key,
+            ctx->key_len))
         goto err;
 
     memset(&data, 0, sizeof(data));
@@ -71,8 +75,7 @@ static int aes_gcm_siv_initkey(void *vctx)
             data.counter = GSWAP4(counter);
         }
         /* Block size is 16 (128 bits), but only 8 bytes are used */
-        out_len = BLOCK_SIZE;
-        if (!EVP_EncryptUpdate(ctx->ecb_ctx, output, &out_len, data.block, BLOCK_SIZE))
+        if (!ecb_hw->cipher(&gen_ctx.base, output, data.block, BLOCK_SIZE))
             goto err;
         memcpy(&ctx->msg_auth_key[i], output, 8);
         counter++;
@@ -86,25 +89,24 @@ static int aes_gcm_siv_initkey(void *vctx)
             data.counter = GSWAP4(counter);
         }
         /* Block size is 16 bytes (128 bits), but only 8 bytes are used */
-        out_len = BLOCK_SIZE;
-        if (!EVP_EncryptUpdate(ctx->ecb_ctx, output, &out_len, data.block, BLOCK_SIZE))
+        if (!ecb_hw->cipher(&gen_ctx.base, output, data.block, BLOCK_SIZE))
             goto err;
         memcpy(&ctx->msg_enc_key[i], output, 8);
         counter++;
     }
 
-    if (!EVP_EncryptInit_ex2(ctx->ecb_ctx, ecb, ctx->msg_enc_key, NULL, NULL))
+    if (!aes_gcm_siv_init_ecb_ctx(&ctx->msg_enc_ctx, ecb_hw, ctx->msg_enc_key,
+            ctx->key_len))
         goto err;
 
     /* Freshen up the state */
     ctx->used_enc = 0;
     ctx->used_dec = 0;
-    EVP_CIPHER_free(ecb);
+    OPENSSL_cleanse(&gen_ctx, sizeof(gen_ctx));
     return 1;
 err:
-    EVP_CIPHER_CTX_free(ctx->ecb_ctx);
-    EVP_CIPHER_free(ecb);
-    ctx->ecb_ctx = NULL;
+    OPENSSL_cleanse(&gen_ctx, sizeof(gen_ctx));
+    OPENSSL_cleanse(&ctx->msg_enc_ctx, sizeof(ctx->msg_enc_ctx));
     return 0;
 }
 
@@ -142,7 +144,6 @@ static int aes_gcm_siv_encrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     uint8_t padding[BLOCK_SIZE];
     size_t i;
     int64_t len64 = len;
-    int out_len;
     int error = 0;
     DECLARE_IS_ENDIAN;
 
@@ -179,8 +180,8 @@ static int aes_gcm_siv_encrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
         S_s[i] ^= ctx->nonce[i];
 
     S_s[TAG_SIZE - 1] &= 0x7f;
-    out_len = sizeof(ctx->tag);
-    error |= !EVP_EncryptUpdate(ctx->ecb_ctx, ctx->tag, &out_len, S_s, sizeof(S_s));
+    error |= !ctx->msg_enc_ctx.base.hw->cipher(&ctx->msg_enc_ctx.base,
+        ctx->tag, S_s, sizeof(S_s));
     memcpy(counter_block, ctx->tag, TAG_SIZE);
     counter_block[TAG_SIZE - 1] |= 0x80;
 
@@ -201,7 +202,6 @@ static int aes_gcm_siv_decrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     size_t i;
     uint64_t padding[2];
     int64_t len64 = len;
-    int out_len;
     int error = 0;
     DECLARE_IS_ENDIAN;
 
@@ -247,8 +247,8 @@ static int aes_gcm_siv_decrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
      * In the ctx, user_tag is the one received/set by the user,
      * and tag is generated from the input
      */
-    out_len = sizeof(ctx->tag);
-    error |= !EVP_EncryptUpdate(ctx->ecb_ctx, ctx->tag, &out_len, S_s, sizeof(S_s));
+    error |= !ctx->msg_enc_ctx.base.hw->cipher(&ctx->msg_enc_ctx.base,
+        ctx->tag, S_s, sizeof(S_s));
     ctx->generated_tag = !error;
     /* Regardless of error */
     ctx->used_dec = 1;
@@ -284,7 +284,7 @@ static int aes_gcm_siv_cipher(void *vctx, unsigned char *out,
 {
     PROV_AES_GCM_SIV_CTX *ctx = (PROV_AES_GCM_SIV_CTX *)vctx;
 
-    if (ctx->ecb_ctx == NULL) {
+    if (ctx->msg_enc_ctx.base.hw == NULL) {
         ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
         return 0;
     }
@@ -319,8 +319,7 @@ static void aes_gcm_siv_clean_ctx(void *vctx)
 {
     PROV_AES_GCM_SIV_CTX *ctx = (PROV_AES_GCM_SIV_CTX *)vctx;
 
-    EVP_CIPHER_CTX_free(ctx->ecb_ctx);
-    ctx->ecb_ctx = NULL;
+    OPENSSL_cleanse(&ctx->msg_enc_ctx, sizeof(ctx->msg_enc_ctx));
 }
 
 static int aes_gcm_siv_dup_ctx(void *vdst, void *vsrc)
@@ -328,19 +327,10 @@ static int aes_gcm_siv_dup_ctx(void *vdst, void *vsrc)
     PROV_AES_GCM_SIV_CTX *dst = (PROV_AES_GCM_SIV_CTX *)vdst;
     PROV_AES_GCM_SIV_CTX *src = (PROV_AES_GCM_SIV_CTX *)vsrc;
 
-    dst->ecb_ctx = NULL;
-    if (src->ecb_ctx != NULL) {
-        if ((dst->ecb_ctx = EVP_CIPHER_CTX_new()) == NULL)
-            goto err;
-        if (!EVP_CIPHER_CTX_copy(dst->ecb_ctx, src->ecb_ctx))
-            goto err;
-    }
+    if (src->msg_enc_ctx.base.hw != NULL)
+        src->msg_enc_ctx.base.hw->copyctx(&dst->msg_enc_ctx.base,
+            &src->msg_enc_ctx.base);
     return 1;
-
-err:
-    EVP_CIPHER_CTX_free(dst->ecb_ctx);
-    dst->ecb_ctx = NULL;
-    return 0;
 }
 
 static const PROV_CIPHER_HW_AES_GCM_SIV aes_gcm_siv_hw = {
@@ -360,7 +350,6 @@ static int aes_gcm_siv_ctr32(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *ini
     unsigned char *out, const unsigned char *in, size_t len)
 {
     uint8_t keystream[BLOCK_SIZE];
-    int out_len;
     size_t i;
     size_t j;
     size_t todo;
@@ -378,8 +367,8 @@ static int aes_gcm_siv_ctr32(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *ini
     }
 
     for (i = 0; i < len; i += sizeof(block)) {
-        out_len = BLOCK_SIZE;
-        error |= !EVP_EncryptUpdate(ctx->ecb_ctx, keystream, &out_len, (uint8_t *)&block, sizeof(block));
+        error |= !ctx->msg_enc_ctx.base.hw->cipher(&ctx->msg_enc_ctx.base,
+            keystream, (uint8_t *)&block, sizeof(block));
         if (IS_LITTLE_ENDIAN) {
             block.x32[0]++;
         } else {

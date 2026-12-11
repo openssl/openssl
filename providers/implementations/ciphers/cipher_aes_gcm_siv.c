@@ -70,7 +70,6 @@ static void *ossl_aes_gcm_siv_dupctx(void *vctx)
         return NULL;
     /* NULL-out these things we create later */
     ret->aad = NULL;
-    ret->ecb_ctx = NULL;
 
     if (in->aad != NULL) {
         if ((ret->aad = OPENSSL_memdup(in->aad, UP16(ret->aad_len))) == NULL)
@@ -126,7 +125,7 @@ static int ossl_aes_gcm_siv_init(void *vctx, const unsigned char *key, size_t ke
     }
 
     /* only initialize state if we have a key */
-    if ((key != NULL || ctx->ecb_ctx != NULL) && ctx->hw->initkey(ctx) == 0)
+    if ((key != NULL || ctx->msg_enc_ctx.base.hw != NULL) && ctx->hw->initkey(ctx) == 0)
         return 0;
 
     return ossl_aes_gcm_siv_set_ctx_params(ctx, params);
