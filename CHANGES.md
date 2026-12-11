@@ -85,6 +85,11 @@ OpenSSL 4.2
 
    *Viktor Dukhovni*
 
+ * Fixed `SMIME_crlf_copy()` treating BIO read errors as end-of-file.
+   <!-- https://github.com/openssl/openssl/issues/33820 -->
+
+   *Alaric Dailey*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*
