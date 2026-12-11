@@ -29,6 +29,9 @@ OpenSSL 4.2
 
 ### Major changes between OpenSSL 4.1 and OpenSSL 4.2 [under development]
 
+  * Added an opt-in RFC 9919 lightweight OCSP mode to `openssl ocsp`, including
+    SHA-256 certificate identifiers, HTTP GET support and response caching.
+
   * TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
   * Added support for Java keytool PKCS#12 files with symmetric keys.
