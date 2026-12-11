@@ -10,7 +10,9 @@ BIO_dgram_send_timedout,
 BIO_dgram_get_peer,
 BIO_dgram_set_peer,
 BIO_dgram_detect_peer_addr,
-BIO_dgram_get_mtu_overhead - Network BIO with datagram semantics
+BIO_dgram_get_mtu_overhead,
+BIO_dgram_set_gso,
+BIO_dgram_get_gso - Network BIO with datagram semantics
 
 =head1 SYNOPSIS
 
@@ -27,6 +29,8 @@ BIO_dgram_get_mtu_overhead - Network BIO with datagram semantics
  int BIO_dgram_set_peer(BIO *bio, const BIO_ADDR *peer);
  int BIO_dgram_get_mtu_overhead(BIO *bio);
  int BIO_dgram_detect_peer_addr(BIO *bio, BIO_ADDR *peer);
+ int BIO_dgram_set_gso(BIO *bio, int enable);
+ int BIO_dgram_get_gso(BIO *bio);
 
 =head1 DESCRIPTION
 
@@ -231,6 +235,39 @@ yield the same datagram until peek mode is disabled.
 
 L<BIO_recvmmsg(3)> is not affected by this control.
 
+=item BIO_dgram_set_gso (BIO_CTRL_DGRAM_SET_GSO)
+
+Allows the use of UDP Generic Segmentation Offload (GSO) for datagrams sent
+through this BIO if I<enable> is nonzero, and forbids it if I<enable> is zero.
+It is allowed by default.
+
+With GSO, a run of equal-sized datagrams destined for the same peer is passed to
+the kernel in a single system call, to be split into the individual datagrams
+by the kernel or by the network device. This substantially reduces the cost of
+sending each datagram. GSO is currently used only by the QUIC implementation,
+and only on Linux; see L<openssl-quic(7)>. Datagrams which an application sends
+itself, using L<BIO_sendmmsg(3)>, L<BIO_write(3)> or similar functions, are not
+affected.
+
+The setting belongs to the BIO: it can be made before the BIO is given a socket
+and is kept if the BIO is given another one. A change applies to the datagrams
+sent after it. Like other controls, it must not be made while another thread
+may be using the BIO, for example while a QUIC connection or listener which uses
+the BIO is in thread assisted mode. The call succeeds whether or not GSO is
+available, so an application does not need to know that before making it.
+
+An application may want to forbid GSO where it is known not to work correctly,
+for example because of a defective network driver or virtual network device,
+or under a user-mode emulator which passes the segment size to the kernel
+incorrectly, as QEMU does for big-endian programs on a little-endian host.
+
+=item BIO_dgram_get_gso (BIO_CTRL_DGRAM_GET_GSO)
+
+Returns 1 if GSO may be used for datagrams sent through this BIO: that is, if it
+has not been forbidden using BIO_dgram_set_gso() and the socket of the BIO
+supports it, which takes a UDP socket and Linux 4.18 or later. Returns 0
+otherwise.
+
 =back
 
 BIO_new_dgram() is a helper function which instantiates a BIO_s_datagram() and
@@ -254,13 +291,20 @@ on the circumstance; see discussion above.
 
 BIO_dgram_get_mtu_overhead() returns a value in bytes.
 
+BIO_dgram_set_gso() returns 1 on success.
+
+BIO_dgram_get_gso() returns 1 if GSO may be used and 0 otherwise.
+
 =head1 SEE ALSO
 
-L<BIO_sendmmsg(3)>, L<BIO_s_dgram_pair(3)>, L<DTLSv1_listen(3)>, L<bio(7)>
+L<BIO_sendmmsg(3)>, L<BIO_s_dgram_pair(3)>, L<DTLSv1_listen(3)>, L<bio(7)>,
+L<openssl-quic(7)>
 
 =head1 HISTORY
 
 BIO_dgram_detect_peer_addr() was added in OpenSSL 3.2.
+
+BIO_dgram_set_gso() and BIO_dgram_get_gso() were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

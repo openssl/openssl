@@ -13,6 +13,7 @@
 #include "internal/quic_ackm.h"
 #include "internal/quic_cc.h"
 #include "internal/quic_ssl.h"
+#include "internal/bio.h"
 #include "testutil.h"
 #include "quic_record_test_util.h"
 
@@ -3883,6 +3884,251 @@ static int test_tx_script(int idx)
     return tx_run_script(tx_scripts[idx]);
 }
 
+/*
+ * UDP GSO requests
+ * ================
+ *
+ * When the QTX writes to a datagram BIO that allows it, it asks for UDP GSO by
+ * passing the internal flag BIO_SENDMMSG_FLAG_GSO to BIO_sendmmsg(). These
+ * tests give the QTX a BIO of our own, which records what it is asked and
+ * answers as a datagram BIO would.
+ */
+#define GSO_BIO_MAX_CALLS 16
+
+struct gso_bio {
+    /* What BIO_dgram_get_gso() answers. */
+    int gso;
+    /* If not zero, the most messages one BIO_sendmmsg() call processes. */
+    size_t max_per_call;
+    /*
+     * Whether the kernel refuses GSO, which the BIO reports in the first
+     * message of a call: 1 as the datagram BIO does, to a call that asked for
+     * GSO; 2 to every call, asked or not.
+     */
+    int refuse;
+    /* The BIO_sendmmsg() calls made so far. */
+    size_t num_calls;
+    struct {
+        uint64_t flags;
+        size_t num_msg;
+    } call[GSO_BIO_MAX_CALLS];
+};
+
+static long gso_bio_ctrl(BIO *bio, int cmd, long num, void *ptr)
+{
+    struct gso_bio *state = BIO_get_data(bio);
+
+    return cmd == BIO_CTRL_DGRAM_GET_GSO ? state->gso : 0;
+}
+
+static int gso_bio_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
+    size_t num_msg, uint64_t flags, size_t *msgs_processed)
+{
+    struct gso_bio *state = BIO_get_data(bio);
+    size_t i;
+
+    *msgs_processed = 0;
+    if (!TEST_size_t_eq(stride, sizeof(BIO_MSG))
+        || !TEST_size_t_lt(state->num_calls, GSO_BIO_MAX_CALLS))
+        return 0;
+
+    state->call[state->num_calls].flags = flags;
+    state->call[state->num_calls].num_msg = num_msg;
+    ++state->num_calls;
+
+    if (state->max_per_call > 0 && num_msg > state->max_per_call)
+        num_msg = state->max_per_call;
+    for (i = 0; i < num_msg; ++i)
+        msg[i].flags = 0;
+    if (state->refuse == 2
+        || (state->refuse == 1 && (flags & BIO_SENDMMSG_FLAG_GSO) != 0))
+        msg[0].flags = BIO_MSG_FLAG_GSO_REFUSED;
+
+    *msgs_processed = num_msg;
+    return 1;
+}
+
+/*
+ * Creates a BIO of the given type whose state is |state|. With |with_ctrl|
+ * zero the BIO has no control function at all.
+ */
+static BIO *gso_bio_new(int type, int with_ctrl, struct gso_bio *state,
+    BIO_METHOD **pmeth)
+{
+    BIO *bio = NULL;
+
+    if (!TEST_ptr(*pmeth = BIO_meth_new(type, "QTX GSO test"))
+        || !TEST_true(BIO_meth_set_sendmmsg(*pmeth, gso_bio_sendmmsg))
+        || (with_ctrl && !TEST_true(BIO_meth_set_ctrl(*pmeth, gso_bio_ctrl)))
+        || !TEST_ptr(bio = BIO_new(*pmeth)))
+        return NULL;
+
+    memset(state, 0, sizeof(*state));
+    BIO_set_data(bio, state);
+    BIO_set_init(bio, 1);
+    return bio;
+}
+
+/*
+ * Queues |num_dgram| datagrams of the same size and flushes them, then checks
+ * that this took |num_calls| further BIO_sendmmsg() calls and that exactly the
+ * first |num_gso_calls| of them asked for GSO.
+ */
+static int gso_qtx_flush(OSSL_QTX *qtx, struct gso_bio *state, size_t num_dgram,
+    size_t num_calls, size_t num_gso_calls)
+{
+    size_t i, first = state->num_calls;
+
+    for (i = 0; i < num_dgram; ++i)
+        if (!TEST_true(ossl_qtx_write_pkt(qtx, &tx_script_6_pkt)))
+            return 0;
+
+    if (!TEST_int_eq(ossl_qtx_flush_net(qtx), QTX_FLUSH_NET_RES_OK)
+        || !TEST_size_t_eq(state->num_calls - first, num_calls))
+        return 0;
+
+    for (i = 0; i < num_calls; ++i)
+        if (!TEST_int_eq((state->call[first + i].flags & BIO_SENDMMSG_FLAG_GSO) != 0,
+                i < num_gso_calls)
+            || !TEST_uint64_t_eq(state->call[first + i].flags & ~BIO_SENDMMSG_FLAG_GSO, 0))
+            return 0;
+
+    return 1;
+}
+
+/*
+ * 0: a datagram BIO that allows GSO
+ * 1: a datagram BIO that does not allow it, or does not know the question
+ * 2: a datagram BIO without a control function
+ * 3: a BIO of another type that says it allows GSO, such as a filter BIO which
+ *    passes the question on to a datagram BIO beneath it
+ */
+static int test_qtx_gso(int idx)
+{
+    int testresult = 0;
+    int type = idx == 3 ? (BIO_TYPE_FILTER | BIO_get_new_index()) : BIO_TYPE_DGRAM;
+    struct gso_bio state;
+    BIO_METHOD *meth = NULL;
+    BIO *bio = NULL;
+    OSSL_QTX *qtx = NULL;
+    OSSL_QTX_ARGS args = { 0 };
+    size_t asked = idx == 0;
+
+    if (!TEST_ptr(bio = gso_bio_new(type, idx != 2, &state, &meth)))
+        goto err;
+    state.gso = idx != 1;
+
+    args.mdpl = 1472;
+    args.bio = bio;
+    if (!TEST_ptr(qtx = ossl_qtx_new(&args)))
+        goto err;
+
+    ERR_clear_error();
+
+    /* A batch of datagrams is sent with one call, asking for GSO if allowed. */
+    if (!gso_qtx_flush(qtx, &state, 3, 1, asked)
+        || !TEST_size_t_eq(state.call[0].num_msg, 3))
+        goto err;
+
+    /* GSO is of no use for a single datagram, so it is not asked for. */
+    if (!gso_qtx_flush(qtx, &state, 1, 1, 0))
+        goto err;
+
+    /*
+     * When the BIO takes only part of a batch the rest is offered again, and
+     * what was said about a single datagram goes for the last one left over.
+     */
+    state.max_per_call = 2;
+    if (!gso_qtx_flush(qtx, &state, 5, 3, 2 * asked))
+        goto err;
+    state.max_per_call = 0;
+
+    /* What the BIO allows can change at any time and counts from then on. */
+    if (idx == 0) {
+        state.gso = 0;
+        if (!gso_qtx_flush(qtx, &state, 3, 1, 0))
+            goto err;
+        state.gso = 1;
+        if (!gso_qtx_flush(qtx, &state, 3, 1, 1))
+            goto err;
+    }
+
+    /* Finding out must not leave an error behind, whatever the BIO is. */
+    if (!TEST_ulong_eq(ERR_peek_error(), 0))
+        goto err;
+
+    testresult = 1;
+err:
+    ossl_qtx_free(qtx);
+    BIO_free(bio);
+    BIO_meth_free(meth);
+    return testresult;
+}
+
+/*
+ * The datagram BIO reports it when the kernel refuses UDP GSO. The QTX then
+ * stops asking for it, at once and for as long as it keeps the BIO it has.
+ */
+static int test_qtx_gso_refused(void)
+{
+    int testresult = 0;
+    struct gso_bio state;
+    BIO_METHOD *meth = NULL;
+    BIO *bio = NULL;
+    OSSL_QTX *qtx = NULL;
+    OSSL_QTX_ARGS args = { 0 };
+
+    if (!TEST_ptr(bio = gso_bio_new(BIO_TYPE_DGRAM, 1, &state, &meth)))
+        goto err;
+    state.gso = 1;
+
+    args.mdpl = 1472;
+    args.bio = bio;
+    if (!TEST_ptr(qtx = ossl_qtx_new(&args)))
+        goto err;
+
+    /* Nothing speaks against GSO yet. */
+    if (!gso_qtx_flush(qtx, &state, 3, 1, 1))
+        goto err;
+
+    /* The report only means something in answer to a call which asked. */
+    state.refuse = 2;
+    if (!gso_qtx_flush(qtx, &state, 1, 1, 0))
+        goto err;
+    state.refuse = 0;
+    if (!gso_qtx_flush(qtx, &state, 3, 1, 1))
+        goto err;
+
+    /*
+     * Refused: what is left of the same batch already goes out without
+     * asking, and so does everything after it, whether or not the BIO would
+     * still report a refusal.
+     */
+    state.refuse = 1;
+    state.max_per_call = 2;
+    if (!gso_qtx_flush(qtx, &state, 5, 3, 1))
+        goto err;
+    state.max_per_call = 0;
+    if (!gso_qtx_flush(qtx, &state, 3, 1, 0))
+        goto err;
+    state.refuse = 0;
+    if (!gso_qtx_flush(qtx, &state, 3, 1, 0)
+        || !gso_qtx_flush(qtx, &state, 1, 1, 0))
+        goto err;
+
+    /* It was this BIO which was refused. Given a BIO anew, the QTX asks. */
+    ossl_qtx_set_bio(qtx, bio);
+    if (!gso_qtx_flush(qtx, &state, 3, 1, 1))
+        goto err;
+
+    testresult = 1;
+err:
+    ossl_qtx_free(qtx);
+    BIO_free(bio);
+    BIO_meth_free(meth);
+    return testresult;
+}
+
 static int test_qrx_multipkt_alloc_failure(void)
 {
     int testresult = 0;
@@ -3928,6 +4174,8 @@ int setup_tests(void)
      */
     ADD_ALL_TESTS(test_wire_pkt_hdr, NUM_WIRE_PKT_HDR_TESTS + 1);
     ADD_ALL_TESTS(test_tx_script, OSSL_NELEM(tx_scripts));
+    ADD_ALL_TESTS(test_qtx_gso, 4);
+    ADD_TEST(test_qtx_gso_refused);
     ADD_MFAIL_NO_CHECK_TEST(test_qrx_multipkt_alloc_failure);
     return 1;
 }

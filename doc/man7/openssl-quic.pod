@@ -913,6 +913,38 @@ on UDP sockets it receives from application, but no error is reported back
 if the respective C<WSAIoctl()> calls fail. Robust application should set those
 options itself so it can handle error notifications from C<WSAIoctl()> properly.
 
+=head1 LINUX APPLICATION NOTES
+
+On Linux, OpenSSL QUIC uses UDP Generic Segmentation Offload (GSO) to send
+datagrams: when a connection has several datagrams of the same size to send, as
+it does while sending data in bulk, they are passed to the kernel in a single
+system call and split into the individual datagrams by the kernel or by the
+network device. This requires Linux 4.18 or later and is used only if the QUIC
+implementation writes directly to a L<BIO_s_datagram(3)>, which is the case
+when the application passes a socket using L<SSL_set_fd(3)> or passes a
+L<BIO_s_datagram(3)> using L<SSL_set_bio(3)> or similar functions. It is not
+used with any other kind of BIO, including a filter BIO placed on top of a
+L<BIO_s_datagram(3)>.
+
+The kernel may refuse to send datagrams in this way, which it does for example
+where the route to the peer is subject to IPsec. The datagrams are then sent
+individually instead, and the connection concerned does not attempt to use GSO
+again.
+
+GSO does not change what is sent on the network, and it does not change any
+option of the socket. An application which does not want it to be used, for
+example because a network driver or virtual network device in its environment
+does not handle it correctly, or because it runs under a user-mode emulator
+which does not, can turn it off by calling L<BIO_dgram_set_gso(3)> on the
+network BIO, which can be obtained using L<SSL_get_wbio(3)>:
+
+ BIO_dgram_set_gso(SSL_get_wbio(ssl), 0);
+
+The network BIO of a QUIC listener is shared by the connections it accepts, so
+this is done once, on the listener or on the BIO before it is passed to the
+listener. It is best done before the BIO is in use, and must not be done while
+another thread may be using it, as in thread assisted mode.
+
 =head1 SEE ALSO
 
 L<SSL_handle_events(3)>, L<SSL_get_event_timeout(3)>,
@@ -928,7 +960,7 @@ L<SSL_set_incoming_stream_policy(3)>, L<SSL_set_default_stream_mode(3)>,
 L<SSL_new_listener(3)>, L<SSL_new_listener_from(3)>, L<SSL_is_listener(3)>,
 L<SSL_get0_listener(3)>, L<SSL_listen(3)>, L<SSL_accept_connection(3)>,
 L<SSL_get_accept_connection_queue_len(3)>, L<SSL_new_domain(3)>,
-L<SSL_is_domain(3)>, L<SSL_get0_domain(3)>
+L<SSL_is_domain(3)>, L<SSL_get0_domain(3)>, L<BIO_s_datagram(3)>
 
 =head1 COPYRIGHT
 

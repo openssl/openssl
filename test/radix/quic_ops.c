@@ -170,6 +170,11 @@ static int ssl_attach_bio_dgram(SSL *ssl,
         return 0;
     }
 
+    if (!TEST_true(test_dgram_gso_guard(bio))) {
+        BIO_free(bio);
+        return 0;
+    }
+
     return ssl_attach_bio(ssl, bio);
 }
 

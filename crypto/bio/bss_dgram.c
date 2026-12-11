@@ -28,6 +28,31 @@
 #define IP_MTU 14 /* linux is lame */
 #endif
 
+#if defined(OPENSSL_SYS_LINUX)
+#include <netinet/udp.h> /* UDP_SEGMENT (GSO) */
+#ifndef SOL_UDP
+#define SOL_UDP 17
+#endif
+#ifndef UDP_SEGMENT
+/*
+ * Missing from older C library headers. Whether the kernel knows it is found
+ * out at run time, see dgram_detect_gso_capable().
+ */
+#define UDP_SEGMENT 103
+#endif
+/* Keep a coalesced GSO buffer under the ~64 KiB UDP payload maximum. */
+#define OSSL_GSO_MAX_BYTES 61440
+/*
+ * One segmented send carries at most 64 segments (128 since Linux 6.9). Until
+ * Linux 5.16, and in stable kernels without the fix, the kernel counted the IP
+ * and UDP headers as data when it checked that. Leaving room for the largest
+ * IPv4 header and the UDP header keeps a segmented send within what every
+ * kernel accepts.
+ */
+#define OSSL_GSO_MAX_SEGS 64
+#define OSSL_GSO_HDR_MAX (60 + 8)
+#endif
+
 #if OPENSSL_USE_IPV6 && !defined(IPPROTO_IPV6)
 #define IPPROTO_IPV6 41 /* windows is lame */
 #endif
@@ -84,6 +109,14 @@
 #else
 #define M_METHOD M_METHOD_NONE
 #endif
+#endif
+
+/*
+ * UDP GSO is done on the sendmmsg() path of dgram_sendmmsg() only, and needs a
+ * kernel which knows UDP_SEGMENT (Linux).
+ */
+#if M_METHOD == M_METHOD_RECVMMSG && defined(UDP_SEGMENT) && defined(SO_PROTOCOL)
+#define DGRAM_GSO
 #endif
 
 #if defined(OPENSSL_SYS_WINDOWS)
@@ -369,6 +402,28 @@ static void dgram_update_local_addr(BIO *b)
         BIO_ADDR_clear(&data->local_addr);
 }
 
+#ifdef DGRAM_GSO
+/*
+ * Detect whether UDP GSO (UDP_SEGMENT) may be used on this socket. An IP family
+ * check is not sufficient: a non-UDP socket such as an ICMP "ping" socket shares
+ * the AF_INET/AF_INET6 family but silently ignores a UDP_SEGMENT control message
+ * and concatenates the datagrams, and a UDP socket on a kernel without
+ * UDP_SEGMENT support (Linux < 4.18) does the same. Both conditions are detected
+ * here with read-only getsockopt() probes that never modify the socket: the
+ * socket must report IPPROTO_UDP, and the UDP_SEGMENT option must be readable
+ * (it is rejected with an error on sockets and kernels that do not support it).
+ */
+static int dgram_detect_gso_capable(int fd)
+{
+    int proto = 0, seg = 0;
+    socklen_t protolen = sizeof(proto), seglen = sizeof(seg);
+
+    return getsockopt(fd, SOL_SOCKET, SO_PROTOCOL, &proto, &protolen) == 0
+        && proto == IPPROTO_UDP
+        && getsockopt(fd, SOL_UDP, UDP_SEGMENT, &seg, &seglen) == 0;
+}
+#endif
+
 #if M_METHOD == M_METHOD_RECVMMSG || M_METHOD == M_METHOD_RECVMSG || M_METHOD == M_METHOD_WSARECVMSG
 static int dgram_get_sock_family(BIO *b)
 {
@@ -579,6 +634,9 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
         b->shutdown = (int)num;
         b->init = 1;
         dgram_update_local_addr(b);
+#ifdef DGRAM_GSO
+        data->gso_capable = dgram_detect_gso_capable(b->num);
+#endif
         if (getpeername(b->num, (struct sockaddr *)&ss, &ss_len) == 0) {
             BIO_ADDR_make(&data->peer, BIO_ADDR_sockaddr((BIO_ADDR *)&ss));
             data->connected = 1;
@@ -1021,6 +1079,19 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
         pd->value.fd = b->num;
     } break;
 
+    case BIO_CTRL_DGRAM_GET_GSO:
+#ifdef DGRAM_GSO
+        ret = data->gso_capable && !data->gso_disabled;
+#else
+        ret = 0;
+#endif
+        break;
+
+    case BIO_CTRL_DGRAM_SET_GSO:
+        /* Kept on every platform, so that applications need no #ifdef. */
+        data->gso_disabled = (num == 0);
+        break;
+
     default:
         ret = 0;
         break;
@@ -1333,6 +1404,9 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     struct iovec iov[BIO_MAX_MSGS_PER_CALL];
     unsigned char control[BIO_MAX_MSGS_PER_CALL][BIO_CMSG_ALLOC_LEN] = { { 0 } };
     int have_local_enabled = data->local_addr_enabled;
+#ifdef DGRAM_GSO
+    size_t gso_refused_run = 0;
+#endif
 #elif M_METHOD == M_METHOD_RECVMSG
     int sysflags;
     bio_dgram_data *data = (bio_dgram_data *)b->ptr;
@@ -1376,6 +1450,156 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
     if (num_msg > BIO_MAX_MSGS_PER_CALL)
         num_msg = BIO_MAX_MSGS_PER_CALL;
 
+#ifdef DGRAM_GSO
+    /*
+     * UDP GSO: when the caller requests it with the internal flag
+     * BIO_SENDMMSG_FLAG_GSO, coalesce a run of equal-size datagrams destined for
+     * the same peer into a single sendmsg() carrying a UDP_SEGMENT control
+     * message, so the kernel (or NIC) performs the segmentation. This cuts the
+     * per-datagram send cost dramatically for QUIC-style traffic. The iovecs
+     * reference the caller's existing per-datagram buffers, so no extra copy is
+     * made.
+     *
+     * Coalescing is additionally gated on data->gso_capable, detected once when
+     * the fd was set: the socket must be a UDP socket on a UDP_SEGMENT-capable
+     * kernel, otherwise a UDP_SEGMENT control message would be silently ignored
+     * and the datagrams concatenated into one. The application can forbid it
+     * with BIO_dgram_set_gso(). Anything that cannot be coalesced - the flag
+     * unset, an incapable socket, GSO forbidden, a lone message, mixed sizes or
+     * peers, an empty or over-size message, a per-message local address, or a
+     * failed GSO send - falls through to the ordinary sendmmsg() path without
+     * changing any state. A run which is too long for one segmented send is
+     * sent in part, and the rest by the caller's next call. A caller whose GSO
+     * send the kernel refused is told so with BIO_MSG_FLAG_GSO_REFUSED.
+     */
+    if ((flags & BIO_SENDMMSG_FLAG_GSO) != 0
+        && data->gso_capable
+        && !data->gso_disabled
+        && num_msg >= 2
+        && BIO_MSG_N(msg, stride, 0).local == NULL
+        && BIO_MSG_N(msg, stride, 0).data_len > 0) {
+        size_t seg = BIO_MSG_N(msg, stride, 0).data_len;
+        const BIO_ADDR *peer0 = BIO_MSG_N(msg, stride, 0).peer;
+        size_t run = 1, total = seg, k;
+
+        for (k = 1; k < num_msg; ++k) {
+            BIO_MSG *m = &BIO_MSG_N(msg, stride, k);
+
+            if (m->local != NULL)
+                break;
+            /*
+             * An empty datagram is a distinct datagram that buffer
+             * concatenation cannot represent, so it can never be folded into a
+             * GSO batch; stop the run and let it be sent on its own below.
+             */
+            if (m->data_len == 0)
+                break;
+            if ((peer0 == NULL) != (m->peer == NULL))
+                break;
+            if (peer0 != NULL) {
+                const struct sockaddr *sa0 = BIO_ADDR_sockaddr(peer0);
+                const struct sockaddr *sak = BIO_ADDR_sockaddr(m->peer);
+                size_t ps0 = BIO_ADDR_sockaddr_size(peer0);
+
+                if (ps0 != BIO_ADDR_sockaddr_size(m->peer)
+                    || memcmp(sa0, sak, ps0) != 0)
+                    break;
+            }
+            if (total + m->data_len > OSSL_GSO_MAX_BYTES
+                || total + m->data_len + OSSL_GSO_HDR_MAX
+                    > seg * OSSL_GSO_MAX_SEGS)
+                break;
+            if (m->data_len == seg) {
+                ++run;
+                total += m->data_len;
+                continue;
+            }
+            if (m->data_len < seg) {
+                /* The final segment of a GSO batch is allowed to be shorter. */
+                ++run;
+                total += m->data_len;
+            }
+            break;
+        }
+
+        if (run >= 2) {
+            struct msghdr gmh;
+            struct iovec first_iov;
+            struct iovec giov[BIO_MAX_MSGS_PER_CALL];
+            unsigned char first_ctl[BIO_CMSG_ALLOC_LEN];
+            union {
+                struct cmsghdr align;
+                unsigned char buf[CMSG_SPACE(sizeof(uint16_t))];
+            } gctl;
+            struct cmsghdr *cmsg;
+            uint16_t seg16 = (uint16_t)seg;
+            ossl_ssize_t l;
+            size_t j;
+
+            /*
+             * Build the header exactly as the unbatched path would for the first
+             * message: this reuses the existing peer and connected-socket
+             * handling (translate_msg() sends to the connected peer and ignores
+             * msg->peer when the socket is connected), so batching never changes
+             * the destination. Then replace the single iovec with the whole run
+             * and attach the UDP_SEGMENT control message.
+             */
+            translate_msg(b, &gmh, &first_iov, first_ctl,
+                &BIO_MSG_N(msg, stride, 0));
+
+            for (j = 0; j < run; ++j) {
+                giov[j].iov_base = BIO_MSG_N(msg, stride, j).data;
+                giov[j].iov_len = BIO_MSG_N(msg, stride, j).data_len;
+            }
+            gmh.msg_iov = giov;
+            gmh.msg_iovlen = run;
+
+            memset(&gctl, 0, sizeof(gctl));
+            gmh.msg_control = gctl.buf;
+            gmh.msg_controllen = sizeof(gctl.buf);
+            cmsg = CMSG_FIRSTHDR(&gmh);
+            cmsg->cmsg_level = SOL_UDP;
+            cmsg->cmsg_type = UDP_SEGMENT;
+            cmsg->cmsg_len = CMSG_LEN(sizeof(uint16_t));
+            memcpy(CMSG_DATA(cmsg), &seg16, sizeof(seg16));
+
+            l = sendmsg(b->num, &gmh, sysflags);
+            if (l >= 0) {
+                for (j = 0; j < run; ++j)
+                    BIO_MSG_N(msg, stride, j).flags = 0;
+                *num_processed = run;
+                return 1;
+            }
+
+            /*
+             * The kernel did not take the segmented send. Whatever the reason,
+             * the datagrams go to the ordinary sendmmsg() path below. The one
+             * difference from a send without GSO: an error which was pending
+             * on the socket, such as ECONNREFUSED after an ICMP message on a
+             * connected socket, was returned and cleared by the failed
+             * sendmsg(), so this call does not report it.
+             *
+             * EIO, EINVAL and EMSGSIZE are what the kernel answers when it
+             * cannot segment for this socket or route: for instance where the
+             * route is subject to IPsec, where UDP checksums are turned off on
+             * the socket, or where a segment does not fit the path MTU. That
+             * is not going to change from one send to the next, so the caller
+             * is told about it, see below. Any other error, such as EAGAIN,
+             * says nothing about GSO.
+             */
+            switch (get_last_socket_error()) {
+            case EIO:
+            case EINVAL:
+            case EMSGSIZE:
+                gso_refused_run = run;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+#endif /* DGRAM_GSO */
+
     for (i = 0; i < num_msg; ++i) {
         translate_msg(b, &mh[i].msg_hdr, &iov[i],
             control[i], &BIO_MSG_N(msg, stride, i));
@@ -1410,6 +1634,20 @@ static int dgram_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
         BIO_MSG_N(msg, stride, i).data_len = mh[i].msg_len;
         BIO_MSG_N(msg, stride, i).flags = 0;
     }
+
+#ifdef DGRAM_GSO
+    /*
+     * The errors which refuse GSO have other causes too. A datagram that
+     * cannot be sent at all fails again here, so GSO only counts as refused if
+     * the datagrams of the refused run have now been accepted as they are. An
+     * error which was pending on the socket cannot be told apart this way: an
+     * EMSGSIZE from an ICMP message on a connected socket costs the caller
+     * GSO, though no datagram. The BIO remembers nothing: it is for the caller
+     * to stop asking.
+     */
+    if (gso_refused_run > 0 && (size_t)ret >= gso_refused_run)
+        BIO_MSG_N(msg, stride, 0).flags = BIO_MSG_FLAG_GSO_REFUSED;
+#endif
 
     *num_processed = (size_t)ret;
     return 1;

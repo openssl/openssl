@@ -200,6 +200,9 @@ extern "C" {
 
 #define BIO_CTRL_DGRAM_PAIR_SET_PCAP_FILE 95
 
+#define BIO_CTRL_DGRAM_GET_GSO 96
+#define BIO_CTRL_DGRAM_SET_GSO 97
+
 #define BIO_DGRAM_CAP_NONE 0U
 #define BIO_DGRAM_CAP_HANDLES_SRC_ADDR (1U << 0)
 #define BIO_DGRAM_CAP_HANDLES_DST_ADDR (1U << 1)
@@ -392,6 +395,12 @@ typedef struct bio_msg_st {
     BIO_ADDR *peer, *local;
     uint64_t flags;
 } BIO_MSG;
+
+/*
+ * internal BIO, flags argument of BIO_sendmmsg() and flags field of BIO_MSG:
+ * # define BIO_SENDMMSG_FLAG_GSO                  ((uint64_t)1 << 63)
+ * # define BIO_MSG_FLAG_GSO_REFUSED               ((uint64_t)1 << 63)
+ */
 
 typedef struct bio_mmsg_cb_args_st {
     BIO_MSG *msg;
@@ -681,6 +690,10 @@ int BIO_ctrl_reset_read_request(BIO *b);
     (unsigned int)BIO_ctrl((b), BIO_CTRL_DGRAM_GET_NO_TRUNC, 0, NULL)
 #define BIO_dgram_set_no_trunc(b, enable) \
     (int)BIO_ctrl((b), BIO_CTRL_DGRAM_SET_NO_TRUNC, (enable), NULL)
+#define BIO_dgram_get_gso(b) \
+    (int)BIO_ctrl((b), BIO_CTRL_DGRAM_GET_GSO, 0, NULL)
+#define BIO_dgram_set_gso(b, enable) \
+    (int)BIO_ctrl((b), BIO_CTRL_DGRAM_SET_GSO, (enable), NULL)
 #define BIO_dgram_get_mtu(b) \
     (unsigned int)BIO_ctrl((b), BIO_CTRL_DGRAM_GET_MTU, 0, NULL)
 #define BIO_dgram_set_mtu(b, mtu) \

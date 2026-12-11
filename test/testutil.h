@@ -690,6 +690,37 @@ char *glue_strings(const char *list[], size_t *out_len);
 uint32_t test_random(void);
 void test_random_seed(uint32_t sd);
 
+/* The answers of test_dgram_gso_status(). */
+#define TEST_DGRAM_GSO_UNUSED 0
+#define TEST_DGRAM_GSO_WORKS 1
+#define TEST_DGRAM_GSO_MISDELIVERS 2
+
+/**
+ * @brief Finds out what UDP GSO (generic segmentation offload) does here.
+ * Once per test program, the datagram BIO is asked to send a batch of
+ * datagrams to the loopback interface using GSO, and what arrives is checked.
+ * User-mode emulation of a big-endian target on a little-endian host is known
+ * to misdeliver, as it hands the segment size to the kernel byte-swapped.
+ * May be called from any thread.
+ * @returns TEST_DGRAM_GSO_UNUSED if GSO is not used (not supported or not
+ * accepted), TEST_DGRAM_GSO_WORKS if GSO is used and the datagrams arrive as
+ * they were sent, TEST_DGRAM_GSO_MISDELIVERS if GSO is used but what arrives is
+ * not what was sent
+ */
+int test_dgram_gso_status(void);
+
+/**
+ * @brief Turns GSO off on a datagram BIO where GSO misdelivers.
+ * To be called on every datagram BIO (BIO_s_datagram) which a test hands to
+ * QUIC, which uses GSO where it can. Where GSO is found to misdeliver, it is
+ * turned off on the BIO, so that such an environment does not fail tests which
+ * are not about GSO; anywhere else nothing is done, so that the tests use GSO
+ * wherever it works.
+ * @param bio the datagram BIO
+ * @returns 0 if GSO had to be turned off and could not be, 1 otherwise
+ */
+int test_dgram_gso_guard(BIO *bio);
+
 /* Fake non-secure random number generator */
 typedef int fake_random_generate_cb(unsigned char *out, size_t outlen,
     const char *name, EVP_RAND_CTX *ctx);
