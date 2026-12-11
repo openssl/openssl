@@ -129,11 +129,17 @@ GENERATE[sha512-sparcv9.S]=asm/sha512-sparcv9.pl
 INCLUDE[sha512-sparcv9.o]=..
 
 GENERATE[sha1-ppc.s]=asm/sha1-ppc.pl
+DEPEND[sha1-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[sha256-ppc.s]=asm/sha512-ppc.pl
+DEPEND[sha256-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[sha512-ppc.s]=asm/sha512-ppc.pl
+DEPEND[sha512-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[sha256p8-ppc.s]=asm/sha512p8-ppc.pl
+DEPEND[sha256p8-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[sha512p8-ppc.s]=asm/sha512p8-ppc.pl
+DEPEND[sha512p8-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[keccak1600-ppc64.s]=asm/keccak1600-ppc64.pl
+DEPEND[keccak1600-ppc64.s]=../perlasm/ppc-xlate.pl
 
 GENERATE[sha1-parisc.s]=asm/sha1-parisc.pl
 GENERATE[sha256-parisc.s]=asm/sha512-parisc.pl
@@ -147,21 +153,29 @@ GENERATE[sha512-mips.S]=asm/sha512-mips.pl
 INCLUDE[sha512-mips.o]=..
 
 GENERATE[sha1-armv4-large.S]=asm/sha1-armv4-large.pl
+DEPEND[sha1-armv4-large.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha1-armv4-large.o]=..
 GENERATE[sha256-armv4.S]=asm/sha256-armv4.pl
+DEPEND[sha256-armv4.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha256-armv4.o]=..
 GENERATE[sha512-armv4.S]=asm/sha512-armv4.pl
+DEPEND[sha512-armv4.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha512-armv4.o]=..
 GENERATE[keccak1600-armv4.S]=asm/keccak1600-armv4.pl
+DEPEND[keccak1600-armv4.S]=../perlasm/arm-xlate.pl
 INCLUDE[keccak1600-armv4.o]=..
 
 GENERATE[sha1-armv8.S]=asm/sha1-armv8.pl
+DEPEND[sha1-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha1-armv8.o]=..
 GENERATE[sha256-armv8.S]=asm/sha512-armv8.pl
+DEPEND[sha256-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha256-armv8.o]=..
 GENERATE[sha512-armv8.S]=asm/sha512-armv8.pl
+DEPEND[sha512-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[sha512-armv8.o]=..
 GENERATE[keccak1600-armv8.S]=asm/keccak1600-armv8.pl
+DEPEND[keccak1600-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[keccak1600-armv8.o]=..
 
 GENERATE[sha1-s390x.S]=asm/sha1-s390x.pl
@@ -177,7 +191,9 @@ GENERATE[sha256-c64xplus.S]=asm/sha256-c64xplus.pl
 GENERATE[sha512-c64xplus.S]=asm/sha512-c64xplus.pl
 
 GENERATE[sha256-riscv64-zvkb-zvknha_or_zvknhb.S]=asm/sha256-riscv64-zvkb-zvknha_or_zvknhb.pl
+DEPEND[sha256-riscv64-zvkb-zvknha_or_zvknhb.S]=../perlasm/riscv.pm
 GENERATE[sha512-riscv64-zvkb-zvknhb.S]=asm/sha512-riscv64-zvkb-zvknhb.pl
+DEPEND[sha512-riscv64-zvkb-zvknhb.S]=../perlasm/riscv.pm
 
 # These are not yet used and do not support multi-squeeze
 GENERATE[keccak1600-c64x.S]=asm/keccak1600-c64x.pl
@@ -186,5 +202,6 @@ GENERATE[keccak1600-avx512.S]=asm/keccak1600-avx512.pl
 GENERATE[keccak1600-avx512vl.S]=asm/keccak1600-avx512vl.pl
 GENERATE[keccak1600-mmx.S]=asm/keccak1600-mmx.pl
 GENERATE[keccak1600p8-ppc.S]=asm/keccak1600p8-ppc.pl
+DEPEND[keccak1600p8-ppc.S]=../perlasm/ppc-xlate.pl
 
 GENERATE[sha1-thumb.S]=asm/sha1-thumb.pl
