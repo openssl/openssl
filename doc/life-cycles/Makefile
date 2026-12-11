@@ -11,12 +11,14 @@ txt: $(subst .dot,.txt,$(GRAPHS))
 
 # for the dot program:
 #	sudo apt install graphviz
+#	sudo zypper install graphviz	# openSUSE
 %.png: %.dot
 	dot -Tpng -O $<
 	@mv $<.png $@
 
 # for the graph-easy program:
 #	sudo apt install cpanminus
+#	sudo zypper install perl-App-cpanminus	# openSUSE
 #	sudo cpanm Graph::Easy
 %.txt: %.dot
 	graph-easy --from=dot --as_ascii < $< > $@

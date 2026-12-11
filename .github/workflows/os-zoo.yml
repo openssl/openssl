@@ -136,6 +136,8 @@ jobs:
             install: dnf install -y gcc make perl-core
           - image: docker.io/rockylinux/rockylinux:10
             install: dnf install -y gcc make perl-core
+          - image: docker.io/opensuse/leap:16.1
+            install: zypper -n install -y gcc make perl
     runs-on: ubuntu-latest
     container: ${{ matrix.zoo.image }}
     steps:

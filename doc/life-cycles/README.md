@@ -11,7 +11,8 @@ be used for guidance only.
 
 To generate the rendered images, you need to install the following packages:
 
-    sudo apt install graphviz cpanminus
+    sudo apt install graphviz cpanminus              # Debian/Ubuntu
+    sudo zypper install graphviz perl-App-cpanminus  # openSUSE
     sudo cpanm Graph::Easy
 
 Running `make` will produce a number of `.txt` and `.png` files.
