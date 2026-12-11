@@ -40,6 +40,7 @@ typedef struct prov_aes_gcm_siv_ctx_st {
     OSSL_LIB_CTX *libctx;
     OSSL_PROVIDER *provctx;
     size_t aad_len; /* actual AAD length */
+    size_t aad_alloc; /* allocated AAD buffer size */
     size_t key_len;
     uint8_t key_gen_key[32]; /* from user */
     uint8_t msg_enc_key[32]; /* depends on key size */

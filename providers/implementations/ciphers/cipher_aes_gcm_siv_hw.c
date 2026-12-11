@@ -111,25 +111,47 @@ err:
 static int aes_gcm_siv_aad(PROV_AES_GCM_SIV_CTX *ctx,
     const unsigned char *aad, size_t len)
 {
-    size_t to_alloc;
+    uint64_t len64 = len;
+    uint64_t aad64 = ctx->aad_len;
+    uint64_t needed64;
+    size_t needed;
     uint8_t *ptr;
-    uint64_t len64;
 
     if (len == 0)
         return 1;
-    to_alloc = UP16(ctx->aad_len + len);
     /* need to check the size of the AAD per RFC8452 */
-    len64 = to_alloc;
-    if (len64 > ((uint64_t)1 << 36))
+    if (len64 > ((uint64_t)1 << 36)
+        || aad64 > ((uint64_t)1 << 36) - len64)
         return 0;
-    ptr = OPENSSL_realloc(ctx->aad, to_alloc);
-    if (ptr == NULL)
+    needed = UP16(ctx->aad_len + len);
+    needed64 = needed;
+    if (needed64 > ((uint64_t)1 << 36))
         return 0;
-    ctx->aad = ptr;
+
+    if (needed > ctx->aad_alloc) {
+        size_t new_alloc = ctx->aad_alloc > 0 ? ctx->aad_alloc : 16;
+
+        while (new_alloc < needed) {
+            uint64_t alloc64 = new_alloc;
+
+            if (new_alloc > (SIZE_MAX >> 1)
+                || alloc64 >= ((uint64_t)1 << 36)) {
+                new_alloc = needed;
+                break;
+            }
+            new_alloc <<= 1;
+        }
+        ptr = OPENSSL_realloc(ctx->aad, new_alloc);
+        if (ptr == NULL)
+            return 0;
+        ctx->aad = ptr;
+        ctx->aad_alloc = new_alloc;
+    }
+
     memcpy(&ctx->aad[ctx->aad_len], aad, len);
     ctx->aad_len += len;
-    if (to_alloc > ctx->aad_len)
-        memset(&ctx->aad[ctx->aad_len], 0, to_alloc - ctx->aad_len);
+    if (needed > ctx->aad_len)
+        memset(&ctx->aad[ctx->aad_len], 0, needed - ctx->aad_len);
     return 1;
 }
 
@@ -161,7 +183,7 @@ static int aes_gcm_siv_encrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     memset(S_s, 0, TAG_SIZE);
     ossl_polyval_ghash_init(ctx->Htable, (const uint64_t *)ctx->msg_auth_key);
 
-    if (ctx->aad != NULL) {
+    if (ctx->aad_len > 0) {
         /* AAD is allocated with padding, but need to adjust length */
         ossl_polyval_ghash_hash(ctx->Htable, S_s, ctx->aad, UP16(ctx->aad_len));
     }
@@ -224,7 +246,7 @@ static int aes_gcm_siv_decrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     }
     memset(S_s, 0, TAG_SIZE);
     ossl_polyval_ghash_init(ctx->Htable, (const uint64_t *)ctx->msg_auth_key);
-    if (ctx->aad != NULL) {
+    if (ctx->aad_len > 0) {
         /* AAD allocated with padding, but need to adjust length */
         ossl_polyval_ghash_hash(ctx->Htable, S_s, ctx->aad, UP16(ctx->aad_len));
     }
