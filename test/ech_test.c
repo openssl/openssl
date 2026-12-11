@@ -196,6 +196,15 @@ static const char pem_kp3[] = "-----BEGIN PRIVATE KEY-----\n"
                               "AQARZjEuc2VydmVyLmV4YW1wbGUAAA==\n"
                               "-----END ECHCONFIG-----\n";
 
+/* pem_kp1 with an octet after the extensions in the ECHConfig contents */
+static const char pem_kp1_trailing[] = "-----BEGIN PRIVATE KEY-----\n"
+                                       "MC4CAQAwBQYDK2VuBCIEILDIeo9Eqc4K9/uQ0PNAyMaP60qrxiSHT2tNZL3ksIZS\n"
+                                       "-----END PRIVATE KEY-----\n"
+                                       "-----BEGIN ECHCONFIG-----\n"
+                                       "AD/+DQA7bAAgACCY7B0f/3KvHIFdoqFaObdU8YYU+MdBf4vzbLhAAL2QCwAEAAEA\n"
+                                       "AQALZXhhbXBsZS5jb20AAAA=\n"
+                                       "-----END ECHCONFIG-----\n";
+
 /* standard x25519 ECHConfigList with public key example.com */
 static const char pem_pk1[] = "-----BEGIN ECHCONFIG-----\n"
                               "AD7+DQA6bAAgACCY7B0f/3KvHIFdoqFaObdU8YYU+MdBf4vzbLhAAL2QCwAEAAEA\n"
@@ -551,6 +560,37 @@ static const unsigned char bin_ok_exts[] = {
     0x02
 };
 
+/* as bin_ok_exts, but both extensions have the same type */
+static const unsigned char bin_dup_exts[] = {
+    0x00, 0x47, 0xfe, 0x0d, 0x00, 0x43, 0xbb, 0x00,
+    0x20, 0x00, 0x20, 0x62, 0xc7, 0x60, 0x7b, 0xf2,
+    0xc5, 0xfe, 0x11, 0x08, 0x44, 0x6f, 0x13, 0x2c,
+    0xa4, 0x33, 0x9c, 0xf1, 0x9d, 0xf1, 0x55, 0x2e,
+    0x5a, 0x42, 0x96, 0x0f, 0xd0, 0x2c, 0x69, 0x73,
+    0x60, 0x16, 0x3c, 0x00, 0x04, 0x00, 0x01, 0x00,
+    0x01, 0x00, 0x0b, 0x65, 0x78, 0x61, 0x6d, 0x70,
+    0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x00, 0x09,
+    0x0a, 0x0b, 0x00, 0x00, 0x0a, 0x0b, 0x00, 0x01,
+    0x02
+};
+
+/*
+ * as bin_ok_exts, but the extensions length only covers the first one, so
+ * that the contents have 5 octets after the extensions
+ */
+static const unsigned char bin_trailing[] = {
+    0x00, 0x47, 0xfe, 0x0d, 0x00, 0x43, 0xbb, 0x00,
+    0x20, 0x00, 0x20, 0x62, 0xc7, 0x60, 0x7b, 0xf2,
+    0xc5, 0xfe, 0x11, 0x08, 0x44, 0x6f, 0x13, 0x2c,
+    0xa4, 0x33, 0x9c, 0xf1, 0x9d, 0xf1, 0x55, 0x2e,
+    0x5a, 0x42, 0x96, 0x0f, 0xd0, 0x2c, 0x69, 0x73,
+    0x60, 0x16, 0x3c, 0x00, 0x04, 0x00, 0x01, 0x00,
+    0x01, 0x00, 0x0b, 0x65, 0x78, 0x61, 0x6d, 0x70,
+    0x6c, 0x65, 0x2e, 0x63, 0x6f, 0x6d, 0x00, 0x04,
+    0x0a, 0x0b, 0x00, 0x00, 0x0c, 0x0d, 0x00, 0x01,
+    0x02
+};
+
 /* one "mandatory" extension (high bit of type set) */
 static const unsigned char bin_mand_ext[] = {
     0x00, 0x47, 0xfe, 0x0d, 0x00, 0x43, 0xbb, 0x00,
@@ -756,6 +796,9 @@ static ingest_tv_t ingest_tvs[] = {
         1, 0, 0, 0, 0, 0, 0, 0 },
     { "PEM string typo", (unsigned char *)pem_typo, sizeof(pem_typo) - 1,
         1, 0, 0, 0, 0, 0, 0, 0 },
+    { "PEM trailing octet", (unsigned char *)pem_kp1_trailing,
+        sizeof(pem_kp1_trailing) - 1,
+        1, 0, 0, 0, 0, 0, 0, 0 },
     /* downselect from the 2, at each position */
     { "PEM 4->2/0", (unsigned char *)pem_4_to_2, sizeof(pem_4_to_2) - 1,
         1, 1, 0, 2, 0, 1, 0, 1 },
@@ -781,6 +824,10 @@ static ingest_tv_t ingest_tvs[] = {
         0, 1, 0, 1, OSSL_ECHSTORE_LAST, 1, 0, 1 },
     { "bin ok exts", (unsigned char *)bin_ok_exts, sizeof(bin_ok_exts),
         0, 1, 0, 1, OSSL_ECHSTORE_LAST, 1, 0, 1 },
+    { "bin dup exts", (unsigned char *)bin_dup_exts, sizeof(bin_dup_exts),
+        0, 0, 0, 0, 0, 0, 0, 0 },
+    { "bin trailing", (unsigned char *)bin_trailing, sizeof(bin_trailing),
+        0, 0, 0, 0, 0, 0, 0, 0 },
     { "bin bad ver", (unsigned char *)bin_bad_ver, sizeof(bin_bad_ver),
         0, 0, 0, 0, 0, 0, 0, 0 },
     { "bin 2 bad ver", (unsigned char *)bin_bad_ver2, sizeof(bin_bad_ver2),

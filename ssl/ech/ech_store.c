@@ -190,7 +190,10 @@ static int ech_decode_echconfig_exts(OSSL_ECHSTORE_ENTRY *ee, PACKET *exts)
     unsigned char *extval = NULL;
     OSSL_ECHEXT *oe = NULL;
     PACKET ext;
+    unsigned char *seen = NULL; /* bitmap of the 2^16 extension types */
 
+    if ((seen = OPENSSL_zalloc((0xffff + 1) / 8)) == NULL)
+        goto err;
     /*
      * reminder: exts is a two-octet length prefixed list of:
      * - two octet extension type
@@ -210,6 +213,12 @@ static int ech_decode_echconfig_exts(OSSL_ECHSTORE_ENTRY *ee, PACKET *exts)
             ERR_raise(ERR_LIB_SSL, SSL_R_BAD_ECHCONFIG_EXTENSION);
             goto err;
         }
+        /* no extension type may appear twice (RFC 9849, section 4.2) */
+        if ((seen[exttype / 8] & (1 << (exttype % 8))) != 0) {
+            ERR_raise(ERR_LIB_SSL, SSL_R_BAD_ECHCONFIG_EXTENSION);
+            goto err;
+        }
+        seen[exttype / 8] |= 1 << (exttype % 8);
         if (!PACKET_memdup(&ext, &extval, &extlen)) {
             ERR_raise(ERR_LIB_SSL, SSL_R_BAD_ECHCONFIG_EXTENSION);
             goto err;
@@ -232,8 +241,10 @@ static int ech_decode_echconfig_exts(OSSL_ECHSTORE_ENTRY *ee, PACKET *exts)
             goto err;
         }
     }
+    OPENSSL_free(seen);
     return 1;
 err:
+    OPENSSL_free(seen);
     sk_OSSL_ECHEXT_pop_free(ee->exts, ossl_echext_free);
     ee->exts = NULL;
     ossl_echext_free(oe);
@@ -433,10 +444,8 @@ static int ech_decode_one_entry(OSSL_ECHSTORE_ENTRY **rent, PACKET *pkt,
     }
     /*
      * We don't really handle ECHConfig extensions as of now,
-     * (none are well-defined), so we're only skipping over
-     * whatever we find here. If/when adding real extensions
-     * then it may be necessary to also check that the set of
-     * extensions loaded contain no duplicate types.
+     * (none are well-defined), so we're only storing whatever
+     * we find here, after checking that no type is repeated.
      */
     if (!PACKET_get_length_prefixed_2(&ver_pkt, &exts)) {
         ERR_raise(ERR_LIB_SSL, SSL_R_ECH_DECODE_ERROR);
@@ -444,6 +453,11 @@ static int ech_decode_one_entry(OSSL_ECHSTORE_ENTRY **rent, PACKET *pkt,
     }
     if (PACKET_remaining(&exts) > 0
         && ech_decode_echconfig_exts(ee, &exts) != 1) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_ECH_DECODE_ERROR);
+        goto err;
+    }
+    /* the extensions end ECHConfigContents (RFC 9849, section 4) */
+    if (PACKET_remaining(&ver_pkt) != 0) {
         ERR_raise(ERR_LIB_SSL, SSL_R_ECH_DECODE_ERROR);
         goto err;
     }
