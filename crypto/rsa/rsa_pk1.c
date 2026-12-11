@@ -88,7 +88,17 @@ int RSA_padding_check_PKCS1_type_1(unsigned char *to, int tlen,
 
     /* scan over padding data */
     j = flen - 1; /* one for type. */
-    for (i = 0; i < j; i++) {
+    i = 0;
+    while (i + (int)sizeof(uint64_t) <= j) {
+        uint64_t w;
+
+        memcpy(&w, p, sizeof(w));
+        if (w != ~0ULL)
+            break;
+        p += sizeof(uint64_t);
+        i += sizeof(uint64_t);
+    }
+    for (; i < j; i++) {
         if (*p != 0xff) { /* should decrypt to 0xff */
             if (*p == 0) {
                 p++;
