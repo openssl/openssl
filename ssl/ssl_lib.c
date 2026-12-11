@@ -1812,11 +1812,12 @@ void SSL_set_bio(SSL *s, BIO *rbio, BIO *wbio)
         return;
     }
     /*
-     * There is an asymmetry here for historical reasons. If only the rbio is
-     * changed AND the rbio and wbio were originally different, then we only
-     * adopt one reference.
+     * If only the rbio is changed only adopt one reference. This also covers
+     * the case where the rbio and wbio were originally the same BIO: the
+     * reference held for the wbio stays in place. Calling SSL_set0_wbio()
+     * here would free that reference and then store the same pointer again.
      */
-    if (wbio == SSL_get_wbio(s) && SSL_get_rbio(s) != SSL_get_wbio(s)) {
+    if (wbio == SSL_get_wbio(s)) {
         SSL_set0_rbio(s, rbio);
         return;
     }
