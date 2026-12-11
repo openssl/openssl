@@ -169,6 +169,18 @@ int DTLS_RECORD_LAYER_buffered_app_data_pending(const RECORD_LAYER *rl);
 __owur int dtls1_read_bytes(SSL *s, uint8_t type, uint8_t *recvd_type,
     unsigned char *buf, size_t len, int peek,
     size_t *readbytes);
+/**
+ * @brief Count early data against the connection's early data limit.
+ * @param[in,out] s the connection; its early data count is updated
+ * @param[in] length the number of bytes to count
+ * @param[in] overhead the per-record overhead allowed on top of the limit
+ *            when counting ciphertext, 0 for plaintext
+ * @param[in] send 1 when sending early data, 0 when receiving it
+ * @returns 1 if the data fits within the limit, 0 after raising a fatal
+ *          SSL_R_TOO_MUCH_EARLY_DATA error otherwise
+ */
+__owur int ossl_early_data_count_ok(SSL_CONNECTION *s, size_t length,
+    size_t overhead, int send);
 __owur int dtls1_write_bytes(SSL_CONNECTION *s, uint8_t type, const void *buf,
     size_t len, size_t *written);
 int do_dtls1_write(SSL_CONNECTION *s, uint8_t type, const unsigned char *buf,

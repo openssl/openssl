@@ -938,6 +938,18 @@ again:
         goto again;
     }
 
+    /*
+     * Enforce the early data limit, as tls_get_more_records() does. The
+     * records may have been protected by a retained previous epoch.
+     */
+    if (crypto_rl->level == OSSL_RECORD_PROTECTION_LEVEL_EARLY
+        && rr->type == SSL3_RT_APPLICATION_DATA
+        && !rlayer_early_data_count_ok(crypto_rl, rr->length, 0, 0)) {
+        /* RLAYERfatal already called */
+        rl->alert = crypto_rl->alert;
+        return OSSL_RECORD_RETURN_FATAL;
+    }
+
     rl->num_recs = 1;
     return OSSL_RECORD_RETURN_SUCCESS;
 }

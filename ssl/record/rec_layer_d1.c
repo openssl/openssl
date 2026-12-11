@@ -887,6 +887,12 @@ int dtls1_write_bytes(SSL_CONNECTION *s, uint8_t type, const void *buf,
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return -1;
     }
+    if (type == SSL3_RT_APPLICATION_DATA
+        && s->early_data_state == SSL_EARLY_DATA_WRITING
+        && !ossl_early_data_count_ok(s, len, 0, 1)) {
+        /* SSLfatal() already called */
+        return -1;
+    }
     s->rwstate = SSL_NOTHING;
     i = do_dtls1_write(s, type, buf, len, written);
     return i;
