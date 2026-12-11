@@ -214,41 +214,6 @@ static void felem_scalar128(widefelem out, limb scalar)
         out[i] *= scalar;
 }
 
-/*-
- * felem_neg sets |out| to |-in|
- * On entry:
- *   in[i] < 2^60 - 2^29
- * On exit:
- *   out[i] < 2^60
- */
-static void felem_neg(felem out, const felem in)
-{
-    /*
-     * In order to prevent underflow, we add a multiple of p before subtracting.
-     * Use telescopic sums to represent 2^12 * p redundantly with each limb
-     * of the form 2^60 + ...
-     */
-    static const limb two60m52m4 = (((limb)1) << 60)
-        - (((limb)1) << 52)
-        - (((limb)1) << 4);
-    static const limb two60p44m12 = (((limb)1) << 60)
-        + (((limb)1) << 44)
-        - (((limb)1) << 12);
-    static const limb two60m28m4 = (((limb)1) << 60)
-        - (((limb)1) << 28)
-        - (((limb)1) << 4);
-    static const limb two60m4 = (((limb)1) << 60)
-        - (((limb)1) << 4);
-
-    out[0] = two60p44m12 - in[0];
-    out[1] = two60m52m4 - in[1];
-    out[2] = two60m28m4 - in[2];
-    out[3] = two60m4 - in[3];
-    out[4] = two60m4 - in[4];
-    out[5] = two60m4 - in[5];
-    out[6] = two60m4 - in[6];
-}
-
 #if defined(ECP_NISTP384_ASM)
 void p384_felem_diff64(felem out, const felem in);
 void p384_felem_diff128(widefelem out, const widefelem in);
@@ -768,6 +733,23 @@ static void felem_mul_wrapper(widefelem out, const felem in1, const felem in2)
 #define felem_square_reduce felem_square_reduce_ref
 #define felem_mul_reduce felem_mul_reduce_ref
 #endif
+
+/*-
+ * felem_neg sets |out| to |-in|
+ * On entry:
+ *   in[i] < 2^63
+ * On exit:
+ *   out[i] < 2^56 for i < 6,
+ *   out[6] <= 2^48
+ */
+static void felem_neg(felem out, const felem in)
+{
+    widefelem tmp;
+
+    memset(tmp, 0, sizeof(tmp));
+    felem_diff_128_64(tmp, in); /* tmp[i] < 2^64 + 2^48 */
+    felem_reduce(out, tmp);
+}
 
 /*-
  * felem_inv calculates |out| = |in|^{-1}
