@@ -1787,6 +1787,40 @@ static int ec_encode_to_data_multi(void)
     OSSL_ENCODER_CTX_free(ectx);
     return ret;
 }
+
+/* Selecting just the key must encode the same as with its parameters */
+static int ec_encode_key_only_selection(void)
+{
+    static const struct {
+        int selection;
+        int full_selection;
+        const char *structure;
+    } tests[] = {
+        { OSSL_KEYMGMT_SELECT_PRIVATE_KEY, EVP_PKEY_KEYPAIR, "PrivateKeyInfo" },
+        { OSSL_KEYMGMT_SELECT_PUBLIC_KEY, EVP_PKEY_PUBLIC_KEY,
+            "SubjectPublicKeyInfo" },
+    };
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(testctx, "", "EC", "P-256");
+    size_t i;
+    int ret = TEST_ptr(key);
+
+    for (i = 0; ret && i < OSSL_NELEM(tests); i++) {
+        void *enc = NULL, *full_enc = NULL;
+        long enc_len = 0, full_enc_len = 0;
+
+        ret = TEST_true(encode_EVP_PKEY_prov(__FILE__, __LINE__, &enc, &enc_len,
+                  key, tests[i].selection, "DER",
+                  tests[i].structure, NULL, NULL))
+            && TEST_true(encode_EVP_PKEY_prov(__FILE__, __LINE__, &full_enc,
+                &full_enc_len, key, tests[i].full_selection, "DER",
+                tests[i].structure, NULL, NULL))
+            && TEST_mem_eq(enc, enc_len, full_enc, full_enc_len);
+        OPENSSL_free(enc);
+        OPENSSL_free(full_enc);
+    }
+    EVP_PKEY_free(key);
+    return ret;
+}
 #endif /* OPENSSL_NO_EC */
 
 typedef enum OPTION_choice {
@@ -2023,6 +2057,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_EC
         ADD_TEST(ec_encode_to_data_multi);
+        ADD_TEST(ec_encode_key_only_selection);
         ADD_TEST_SUITE(EC);
         ADD_TEST_SUITE_PARAMS(EC);
         ADD_TEST_SUITE_LEGACY(EC);
