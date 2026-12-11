@@ -53,8 +53,8 @@ For example, with a 7 byte prefix there are only 256 CIDs per listener.
 =head1 RETURN VALUES
 
 SSL_CTX_set_quic_cid_prefix() returns 1 on success or 0 on failure.
-Failure occurs if I<prefix_len> is greater than 8 and if built without QUIC
-support.
+Failure occurs if I<prefix_len> is 8 or greater, if I<prefix> is NULL and
+I<prefix_len> is not 0, or if built without QUIC support.
 
 =head1 SEE ALSO
 
