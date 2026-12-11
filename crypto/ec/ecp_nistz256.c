@@ -1268,27 +1268,25 @@ static int ecp_nistz256_inv_mod_ord(const EC_GROUP *group, BIGNUM *r,
         TOBN(0, 1), TOBN(0, 0), TOBN(0, 0), TOBN(0, 0)
     };
     /*
-     * We don't use entry 0 in the table, so we omit it and address
-     * with -1 offset.
+     * Table entries are named after the power of x they hold, written in
+     * decimal: table[i_1359] holds x^1359 (in Montgomery form).
      */
-    BN_ULONG table[15][P256_LIMBS];
+    BN_ULONG table[12][P256_LIMBS];
     BN_ULONG out[P256_LIMBS], t[P256_LIMBS];
     int i, ret = 0;
     enum {
         i_1 = 0,
-        i_10,
-        i_11,
+        i_20,
+        i_25,
+        i_50,
         i_101,
-        i_111,
-        i_1010,
-        i_1111,
-        i_10101,
-        i_101010,
-        i_101111,
-        i_x6,
-        i_x8,
-        i_x16,
-        i_x32
+        i_151,
+        i_755,
+        i_775,
+        i_1359,
+        i_21845,
+        i_22499,
+        i_65535
     };
 
     /*
@@ -1316,112 +1314,59 @@ static int ecp_nistz256_inv_mod_ord(const EC_GROUP *group, BIGNUM *r,
     }
 
     ecp_nistz256_ord_mul_mont(table[0], t, RR);
-#if 0
-    /*
-     * Original sparse-then-fixed-window algorithm, retained for reference.
-     */
-    for (i = 2; i < 16; i += 2) {
-        ecp_nistz256_ord_sqr_mont(table[i-1], table[i/2-1], 1);
-        ecp_nistz256_ord_mul_mont(table[i], table[i-1], table[0]);
-    }
 
     /*
-     * The top 128bit of the exponent are highly redudndant, so we
-     * perform an optimized flow
-     */
-    ecp_nistz256_ord_sqr_mont(t, table[15-1], 4);   /* f0 */
-    ecp_nistz256_ord_mul_mont(t, t, table[15-1]);   /* ff */
-
-    ecp_nistz256_ord_sqr_mont(out, t, 8);           /* ff00 */
-    ecp_nistz256_ord_mul_mont(out, out, t);         /* ffff */
-
-    ecp_nistz256_ord_sqr_mont(t, out, 16);          /* ffff0000 */
-    ecp_nistz256_ord_mul_mont(t, t, out);           /* ffffffff */
-
-    ecp_nistz256_ord_sqr_mont(out, t, 64);          /* ffffffff0000000000000000 */
-    ecp_nistz256_ord_mul_mont(out, out, t);         /* ffffffff00000000ffffffff */
-
-    ecp_nistz256_ord_sqr_mont(out, out, 32);        /* ffffffff00000000ffffffff00000000 */
-    ecp_nistz256_ord_mul_mont(out, out, t);         /* ffffffff00000000ffffffffffffffff */
-
-    /*
-     * The bottom 128 bit of the exponent are processed with fixed 4-bit window
-     */
-    for (i = 0; i < 32; i++) {
-        /* expLo - the low 128 bits of the exponent we use (ord(p256) - 2),
-         * split into nibbles */
-        static const unsigned char expLo[32]  = {
-            0xb,0xc,0xe,0x6,0xf,0xa,0xa,0xd,0xa,0x7,0x1,0x7,0x9,0xe,0x8,0x4,
-            0xf,0x3,0xb,0x9,0xc,0xa,0xc,0x2,0xf,0xc,0x6,0x3,0x2,0x5,0x4,0xf
-        };
-
-        ecp_nistz256_ord_sqr_mont(out, out, 4);
-        /* The exponent is public, no need in constant-time access */
-        ecp_nistz256_ord_mul_mont(out, out, table[expLo[i]-1]);
-    }
-#else
-    /*
-     * https://briansmith.org/ecc-inversion-addition-chains-01#p256_scalar_inversion
+     * Addition chain for ord(p256) - 2 with 253 squarings and 28
+     * multiplications (281 operations), from
+     * https://github.com/verifyhash/p256-scalar-inv-281
+     * (also listed at https://additionchains.com/LargeChains.html).
      *
-     * Even though this code path spares 12 squarings, 4.5%, and 13
-     * multiplications, 25%, on grand scale sign operation is not that
-     * much faster, not more that 2%...
+     * The comments give the power of x reached, in decimal for the
+     * small powers and in hex for the long ones.
      */
 
     /* pre-calculate powers */
-    ecp_nistz256_ord_sqr_mont(table[i_10], table[i_1], 1);
+    ecp_nistz256_ord_sqr_mont(t, table[i_1], 2); /* 4 */
+    ecp_nistz256_ord_mul_mont(t, t, table[i_1]); /* 5 */
+    ecp_nistz256_ord_sqr_mont(table[i_20], t, 2); /* 20 */
+    ecp_nistz256_ord_mul_mont(table[i_25], table[i_20], t); /* 25 */
+    ecp_nistz256_ord_sqr_mont(table[i_50], table[i_25], 1); /* 50 */
+    ecp_nistz256_ord_sqr_mont(out, table[i_50], 1); /* 100 */
+    ecp_nistz256_ord_mul_mont(table[i_101], out, table[i_1]); /* 101 */
+    ecp_nistz256_ord_mul_mont(table[i_151], table[i_101], table[i_50]); /* 151 */
+    ecp_nistz256_ord_sqr_mont(out, table[i_151], 2); /* 604 */
+    ecp_nistz256_ord_mul_mont(table[i_755], out, table[i_151]); /* 755 */
+    ecp_nistz256_ord_mul_mont(table[i_775], table[i_755], table[i_20]); /* 775 */
+    ecp_nistz256_ord_mul_mont(table[i_1359], table[i_755], out); /* 1359 */
+    ecp_nistz256_ord_sqr_mont(out, table[i_1359], 4); /* 21744 */
+    ecp_nistz256_ord_mul_mont(table[i_21845], out, table[i_101]); /* 21845 */
+    ecp_nistz256_ord_mul_mont(table[i_22499], out, table[i_755]); /* 22499 */
+    ecp_nistz256_ord_sqr_mont(t, table[i_21845], 1); /* 43690 */
+    ecp_nistz256_ord_mul_mont(table[i_65535], t, table[i_21845]); /* 0xffff */
 
-    ecp_nistz256_ord_mul_mont(table[i_11], table[i_1], table[i_10]);
+    /* the top 128 bits, ffffffff00000000ffffffffffffffff */
+    ecp_nistz256_ord_sqr_mont(t, table[i_65535], 16);
+    ecp_nistz256_ord_mul_mont(t, t, table[i_65535]); /* 0xffffffff */
+    ecp_nistz256_ord_sqr_mont(out, t, 64);
+    ecp_nistz256_ord_mul_mont(out, out, t);
+    ecp_nistz256_ord_sqr_mont(out, out, 32);
+    ecp_nistz256_ord_mul_mont(out, out, t);
 
-    ecp_nistz256_ord_mul_mont(table[i_101], table[i_11], table[i_10]);
-
-    ecp_nistz256_ord_mul_mont(table[i_111], table[i_101], table[i_10]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_1010], table[i_101], 1);
-
-    ecp_nistz256_ord_mul_mont(table[i_1111], table[i_1010], table[i_101]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_10101], table[i_1010], 1);
-    ecp_nistz256_ord_mul_mont(table[i_10101], table[i_10101], table[i_1]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_101010], table[i_10101], 1);
-
-    ecp_nistz256_ord_mul_mont(table[i_101111], table[i_101010], table[i_101]);
-
-    ecp_nistz256_ord_mul_mont(table[i_x6], table[i_101010], table[i_10101]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_x8], table[i_x6], 2);
-    ecp_nistz256_ord_mul_mont(table[i_x8], table[i_x8], table[i_11]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_x16], table[i_x8], 8);
-    ecp_nistz256_ord_mul_mont(table[i_x16], table[i_x16], table[i_x8]);
-
-    ecp_nistz256_ord_sqr_mont(table[i_x32], table[i_x16], 16);
-    ecp_nistz256_ord_mul_mont(table[i_x32], table[i_x32], table[i_x16]);
-
-    /* calculations */
-    ecp_nistz256_ord_sqr_mont(out, table[i_x32], 64);
-    ecp_nistz256_ord_mul_mont(out, out, table[i_x32]);
-
-    for (i = 0; i < 27; i++) {
+    /* the bottom 128 bits */
+    for (i = 0; i < 15; i++) {
         static const struct {
             unsigned char p, i;
-        } chain[27] = {
-            { 32, i_x32 }, { 6, i_101111 }, { 5, i_111 },
-            { 4, i_11 }, { 5, i_1111 }, { 5, i_10101 },
-            { 4, i_101 }, { 3, i_101 }, { 3, i_101 },
-            { 5, i_111 }, { 9, i_101111 }, { 6, i_1111 },
-            { 2, i_1 }, { 5, i_1 }, { 6, i_1111 },
-            { 5, i_111 }, { 4, i_111 }, { 5, i_111 },
-            { 5, i_101 }, { 3, i_11 }, { 10, i_101111 },
-            { 2, i_11 }, { 5, i_11 }, { 5, i_11 },
-            { 3, i_1 }, { 7, i_10101 }, { 6, i_1111 }
+        } chain[15] = {
+            { 11, i_1359 }, { 5, i_775 }, { 4, i_65535 },
+            { 15, i_21845 }, { 5, i_775 }, { 13, i_755 },
+            { 7, i_101 }, { 4, i_50 }, { 8, i_755 },
+            { 9, i_20 }, { 6, i_22499 }, { 6, i_151 },
+            { 14, i_22499 }, { 8, i_25 }, { 13, i_1359 }
         };
 
         ecp_nistz256_ord_sqr_mont(out, out, chain[i].p);
         ecp_nistz256_ord_mul_mont(out, out, table[chain[i].i]);
     }
-#endif
     ecp_nistz256_ord_mul_mont(out, out, one);
 
     /*

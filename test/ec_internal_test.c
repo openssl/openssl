@@ -572,6 +572,79 @@ err:
     return ret;
 }
 
+static int check_inverse_ord(const EC_GROUP *group, const BIGNUM *order,
+    const BIGNUM *x, BN_CTX *ctx)
+{
+    BIGNUM *got, *want;
+    int ret = 0;
+
+    BN_CTX_start(ctx);
+    got = BN_CTX_get(ctx);
+    if (!TEST_ptr(want = BN_CTX_get(ctx))
+        || !TEST_true(ossl_ec_group_do_inverse_ord(group, got, x, ctx)))
+        goto err;
+    /* the generic code path returns a "fixed top" result */
+    bn_correct_top(got);
+    if (!TEST_ptr(BN_mod_inverse(want, x, order, ctx))
+        || !TEST_BN_eq(got, want))
+        goto err;
+
+    ret = 1;
+err:
+    BN_CTX_end(ctx);
+    return ret;
+}
+
+/*
+ * Checks ossl_ec_group_do_inverse_ord() against BN_mod_inverse() on each
+ * built-in curve; some EC_METHODs (e.g. ecp_nistz256 for P-256) use their
+ * own addition chain.
+ */
+static int inverse_mod_ord_test(int n)
+{
+    BN_CTX *ctx = NULL;
+    EC_GROUP *group = NULL;
+    BIGNUM *x, *nm1;
+    const BIGNUM *order;
+    int nid = curves[n].nid;
+    int ret = 0;
+
+    if (nid == NID_ipsec4 || nid == NID_ipsec3)
+        return TEST_skip("curve %s has non-prime order", OBJ_nid2sn(nid));
+
+    TEST_info("Testing curve %s\n", OBJ_nid2sn(nid));
+
+    if (!TEST_ptr(ctx = BN_CTX_new()))
+        return 0;
+    BN_CTX_start(ctx);
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(nid)))
+        goto err;
+
+    x = BN_CTX_get(ctx);
+    if (!TEST_ptr(nm1 = BN_CTX_get(ctx))
+        || !TEST_ptr(order = EC_GROUP_get0_order(group))
+        || !TEST_true(BN_sub(nm1, order, BN_value_one())))
+        goto err;
+
+    /* test 1, 2, order - 1, and one random value in [1, order) */
+    if (!TEST_true(BN_one(x))
+        || !check_inverse_ord(group, order, x, ctx)
+        || !TEST_true(BN_set_word(x, 2))
+        || !check_inverse_ord(group, order, x, ctx)
+        || !check_inverse_ord(group, order, nm1, ctx)
+        || !TEST_true(BN_rand_range(x, nm1))
+        || !TEST_true(BN_add_word(x, 1))
+        || !check_inverse_ord(group, order, x, ctx))
+        goto err;
+
+    ret = 1;
+err:
+    BN_CTX_end(ctx);
+    BN_CTX_free(ctx);
+    EC_GROUP_free(group);
+    return ret;
+}
+
 int setup_tests(void)
 {
     crv_len = EC_get_builtin_curves(NULL, 0);
@@ -594,6 +667,7 @@ int setup_tests(void)
     ADD_TEST(ecpkparams_reuse_error_test);
     ADD_ALL_TESTS(ecpkparams_i2d2i_test, (int)crv_len);
     ADD_TEST(named_group_creation_test);
+    ADD_ALL_TESTS(inverse_mod_ord_test, (int)crv_len);
 
     return 1;
 }
