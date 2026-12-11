@@ -310,14 +310,12 @@ int fips_provider_version_lt(OSSL_LIB_CTX *libctx, int major, int minor, int pat
 int fips_provider_version_gt(OSSL_LIB_CTX *libctx, int major, int minor, int patch);
 int fips_provider_version_ge(OSSL_LIB_CTX *libctx, int major, int minor, int patch);
 
-/*
- * This function matches fips provider version with (potentially multiple)
- * <operator>maj.min.patch version strings in versions.
- * The operator can be one of = ! <= or > comparison symbols.
- * If the fips provider matches all the version comparisons (or if there is no
- * fips provider available) the function returns 1.
- * If the fips provider does not match the version comparisons, it returns 0.
- * On error the function returns -1.
+/**
+ * @brief Match a FIPS provider version expression.
+ * @param[in] libctx library context, or NULL for the default context
+ * @param[in] versions NUL-terminated version expression to evaluate
+ * @returns 1 on a match or if no FIPS provider is available, 0 on a mismatch,
+ *          or -1 on error
  */
 int fips_provider_version_match(OSSL_LIB_CTX *libctx, const char *versions);
 
