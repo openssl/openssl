@@ -230,6 +230,13 @@ static void stream_map_mark_active(QUIC_STREAM_MAP *qsm, QUIC_STREAM *s)
         qsm->rr_cur = s;
 
     s->active = 1;
+
+    /*
+     * The stream map can become active due to an application action (for
+     * example SSL_write) rather than network input. Make sure the port ticks
+     * this channel so the new data is actually sent.
+     */
+    ossl_quic_channel_mark_active(qsm->ch);
 }
 
 static void stream_map_mark_inactive(QUIC_STREAM_MAP *qsm, QUIC_STREAM *s)
@@ -384,8 +391,16 @@ void ossl_quic_stream_map_update_state(QUIC_STREAM_MAP *qsm, QUIC_STREAM *s)
 
     if (!s->ready_for_gc) {
         s->ready_for_gc = qsm_ready_for_gc(qsm, s);
-        if (s->ready_for_gc)
+        if (s->ready_for_gc) {
             list_insert_tail(&qsm->ready_for_gc_list, &s->ready_for_gc_node);
+
+            /*
+             * The stream may become ready for GC due to an application action
+             * (for example SSL_free on a stream). GC only happens in a full
+             * channel tick, so make sure one is scheduled.
+             */
+            ossl_quic_channel_mark_active(qsm->ch);
+        }
     }
 
     should_be_active
@@ -404,6 +419,19 @@ void ossl_quic_stream_map_update_state(QUIC_STREAM_MAP *qsm, QUIC_STREAM *s)
         stream_map_mark_active(qsm, s);
     else
         stream_map_mark_inactive(qsm, s);
+
+    /*
+     * Retiring bytes on the stream RXFC also updates the connection-level RXFC.
+     * The connection-level window can need a MAX_DATA frame while the stream
+     * window does not, in which case the stream does not become active above.
+     * Make sure the channel is still ticked so MAX_DATA is sent.
+     */
+    if (ossl_quic_stream_has_recv(s)) {
+        QUIC_RXFC *conn_rxfc = ossl_quic_rxfc_get_parent(&s->rxfc);
+
+        if (conn_rxfc != NULL && ossl_quic_rxfc_has_cwm_changed(conn_rxfc, 0))
+            ossl_quic_channel_mark_active(qsm->ch);
+    }
 }
 
 /*
@@ -825,8 +853,18 @@ void ossl_quic_stream_map_retire_stream_credit(QUIC_STREAM_MAP *qsm,
 {
     QUIC_RXFC *max_streams_rxfc;
 
-    if ((max_streams_rxfc = qsm_get_max_streams_rxfc(qsm, s)) != NULL)
-        (void)ossl_quic_rxfc_on_retire(max_streams_rxfc, 1, rtt);
+    if ((max_streams_rxfc = qsm_get_max_streams_rxfc(qsm, s)) == NULL)
+        return;
+
+    (void)ossl_quic_rxfc_on_retire(max_streams_rxfc, 1, rtt);
+
+    /*
+     * This is reached from SSL_accept_stream. If more stream credit is now
+     * available to the peer, make sure the channel is ticked so MAX_STREAMS is
+     * sent.
+     */
+    if (ossl_quic_rxfc_has_cwm_changed(max_streams_rxfc, 0))
+        ossl_quic_channel_mark_active(qsm->ch);
 }
 
 void ossl_quic_stream_map_remove_from_accept_queue(QUIC_STREAM_MAP *qsm,
@@ -860,6 +898,20 @@ void ossl_quic_stream_map_gc(QUIC_STREAM_MAP *qsm)
     while ((qs = ready_for_gc_head(&qsm->ready_for_gc_list)) != NULL) {
         ossl_quic_stream_map_release(qsm, qs);
     }
+}
+
+int ossl_quic_stream_map_has_pending_work(const QUIC_STREAM_MAP *qsm)
+{
+    if (qsm == NULL || qsm->map == NULL)
+        return 0;
+
+    /*
+     * The active list holds every stream with something to send, retransmit
+     * or signal. The ready-for-GC list holds streams which still need to be
+     * reclaimed. Neither can be serviced without a full channel tick.
+     */
+    return qsm->active_list.next != &qsm->active_list
+        || qsm->ready_for_gc_list.next != &qsm->ready_for_gc_list;
 }
 
 static int eligible_for_shutdown_flush(QUIC_STREAM *qs)

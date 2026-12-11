@@ -14,6 +14,9 @@
 #include "internal/quic_ssl.h"
 #include "internal/time.h"
 #include "../../ssl/rio/poll_builder.h"
+#include "internal/quic_record_tx.h"
+#include "../../ssl/quic/quic_channel_local.h"
+#include "../../ssl/quic/quic_port_local.h"
 
 #if defined(_AIX)
 /*
@@ -1118,6 +1121,632 @@ DEF_SCRIPT(check_cwm, "check stream obeys cwm")
 
     /* We now expect writes to fail */
     OP_WRITE_FAIL(C);
+}
+
+/*
+ * Test: conn_max_data_after_read
+ * ------------------------------
+ *
+ * Reading from a stream retires bytes on both the stream-level and the
+ * connection-level RXFC. With several streams, the connection-level window can
+ * need a MAX_DATA frame while no single stream window needs MAX_STREAM_DATA,
+ * so no stream becomes active. The channel must still be ticked so MAX_DATA is
+ * sent; otherwise a peer blocked on connection credit stalls until some
+ * unrelated timer fires (OpenSSL does not send DATA_BLOCKED).
+ *
+ * Default windows are 512 KiB per stream and 768 KiB per connection, and a
+ * window is bumped once 1/4 of it has been retired. Reading 100 KiB from each
+ * of 4 streams retires 400 KiB on the connection (well over 192 KiB) but only
+ * 100 KiB per stream (under 128 KiB).
+ *
+ * All data is received before reading starts, and the reads happen within a
+ * single op so fake time does not advance and no timer can tick the channel.
+ * The only tick that can send MAX_DATA is the autotick inside SSL_read.
+ */
+#define FC_TEST_NUM_STREAMS 4
+#define FC_TEST_STREAM_BYTES (100 * 1024)
+
+DEF_FUNC(wait_for_pending)
+{
+    int ok = 0;
+    SSL *ssl;
+    uint64_t expect;
+
+    F_POP(expect);
+    REQUIRE_SSL(ssl);
+
+    if ((uint64_t)SSL_pending(ssl) < expect)
+        F_SPIN_AGAIN();
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_FUNC(check_conn_max_data_sent)
+{
+    int ok = 0;
+    SSL *conn, *stream[FC_TEST_NUM_STREAMS];
+    QUIC_CHANNEL *ch;
+    QUIC_STREAM *qs = NULL;
+    QUIC_RXFC *conn_rxfc;
+    unsigned char buf[4096];
+    size_t i, total, want, bytes_read;
+
+    REQUIRE_SSL_5(conn, stream[0], stream[1], stream[2], stream[3]);
+
+    if (!TEST_ptr(ch = ossl_quic_conn_get_channel(conn)))
+        goto err;
+
+    for (i = 0; i < FC_TEST_NUM_STREAMS; ++i) {
+        for (total = 0; total < FC_TEST_STREAM_BYTES; total += bytes_read) {
+            want = FC_TEST_STREAM_BYTES - total;
+            if (want > sizeof(buf))
+                want = sizeof(buf);
+
+            if (!TEST_true(SSL_read_ex(stream[i], buf, want, &bytes_read)))
+                goto err;
+        }
+
+        qs = ossl_quic_stream_map_get_by_id(ossl_quic_channel_get_qsm(ch),
+            SSL_get_stream_id(stream[i]));
+        if (!TEST_ptr(qs))
+            goto err;
+
+        /*
+         * Precondition: the stream-level window was not bumped, so this
+         * stream did not become active and cannot be what schedules the
+         * channel.
+         */
+        if (!TEST_false(ossl_quic_rxfc_has_cwm_changed(&qs->rxfc, 0)))
+            goto err;
+    }
+
+    if (!TEST_ptr(conn_rxfc = ossl_quic_rxfc_get_parent(&qs->rxfc)))
+        goto err;
+
+    /* Precondition: the connection-level window was bumped. */
+    if (!TEST_uint64_t_gt(ossl_quic_rxfc_get_cwm(conn_rxfc), 768 * 1024))
+        goto err;
+
+    /*
+     * The TX packetiser clears the flag when it sends MAX_DATA. If it is still
+     * set, the channel was not ticked after the window was bumped.
+     */
+    if (!TEST_false(ossl_quic_rxfc_has_cwm_changed(conn_rxfc, 0)))
+        goto err;
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_SCRIPT(conn_max_data_after_read,
+    "MAX_DATA is sent when only the connection-level window needs updating")
+{
+    OP_SIMPLE_PAIR_CONN_ND();
+
+    /* Open 4 client streams; the server learns of each when it gets data. */
+    OP_NEW_STREAM(C, C0, 0);
+    OP_WRITE_B(C0, "s");
+    OP_NEW_STREAM(C, C1, 0);
+    OP_WRITE_B(C1, "s");
+    OP_NEW_STREAM(C, C2, 0);
+    OP_WRITE_B(C2, "s");
+    OP_NEW_STREAM(C, C3, 0);
+    OP_WRITE_B(C3, "s");
+
+    /*
+     * Accept order may differ from creation order; this does not matter as
+     * every stream carries the same data.
+     */
+    OP_ACCEPT_CONN_WAIT1_ND(L, La, 0);
+    OP_ACCEPT_STREAM_WAIT(La, La0, 0);
+    OP_READ_EXPECT_B(La0, "s");
+    OP_ACCEPT_STREAM_WAIT(La, La1, 0);
+    OP_READ_EXPECT_B(La1, "s");
+    OP_ACCEPT_STREAM_WAIT(La, La2, 0);
+    OP_READ_EXPECT_B(La2, "s");
+    OP_ACCEPT_STREAM_WAIT(La, La3, 0);
+    OP_READ_EXPECT_B(La3, "s");
+
+    /* 400 KiB total: fits both the stream and the connection windows. */
+    OP_WRITE_RAND(La0, FC_TEST_STREAM_BYTES);
+    OP_WRITE_RAND(La1, FC_TEST_STREAM_BYTES);
+    OP_WRITE_RAND(La2, FC_TEST_STREAM_BYTES);
+    OP_WRITE_RAND(La3, FC_TEST_STREAM_BYTES);
+
+    /* Let everything arrive at the client without reading any of it. */
+    OP_SELECT_SSL(0, C0);
+    OP_PUSH_U64(FC_TEST_STREAM_BYTES);
+    OP_FUNC(wait_for_pending);
+    OP_SELECT_SSL(0, C1);
+    OP_PUSH_U64(FC_TEST_STREAM_BYTES);
+    OP_FUNC(wait_for_pending);
+    OP_SELECT_SSL(0, C2);
+    OP_PUSH_U64(FC_TEST_STREAM_BYTES);
+    OP_FUNC(wait_for_pending);
+    OP_SELECT_SSL(0, C3);
+    OP_PUSH_U64(FC_TEST_STREAM_BYTES);
+    OP_FUNC(wait_for_pending);
+
+    OP_SELECT_SSL(0, C);
+    OP_SELECT_SSL(1, C0);
+    OP_SELECT_SSL(2, C1);
+    OP_SELECT_SSL(3, C2);
+    OP_SELECT_SSL(4, C3);
+    OP_FUNC(check_conn_max_data_sent);
+}
+
+/*
+ * Test: max_streams_after_accept
+ * ------------------------------
+ *
+ * Two application actions create work which only a full channel tick can do:
+ *
+ *   - SSL_accept_stream retires stream credit. The default stream count window
+ *     is a fixed 100 and is bumped once 1/4 of it (25 streams) is retired,
+ *     at which point MAX_STREAMS must be sent;
+ *
+ *   - SSL_free on a stream whose receive part is terminal makes it ready for
+ *     GC, and GC only runs in a channel tick.
+ *
+ * Neither marks a stream active, so the channel must be scheduled explicitly.
+ * As in conn_max_data_after_read, the checks run within one op, so fake time
+ * does not advance and the only tick is the explicit SSL_handle_events call.
+ */
+#define MS_TEST_NUM_STREAMS 25
+
+DEF_FUNC(open_uni_streams)
+{
+    int ok = 0;
+    SSL *conn, *s;
+    size_t i, written;
+
+    REQUIRE_SSL(conn);
+
+    for (i = 0; i < MS_TEST_NUM_STREAMS; ++i) {
+        if (!TEST_ptr(s = SSL_new_stream(conn, SSL_STREAM_FLAG_UNI)))
+            goto err;
+
+        /* Concluded, so freeing the stream does not reset it. */
+        if (!TEST_true(SSL_write_ex(s, "x", 1, &written))
+            || !TEST_true(SSL_stream_conclude(s, 0))) {
+            SSL_free(s);
+            goto err;
+        }
+
+        SSL_free(s);
+    }
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_FUNC(wait_for_accept_queue)
+{
+    int ok = 0;
+    SSL *conn;
+    uint64_t expect;
+
+    F_POP(expect);
+    REQUIRE_SSL(conn);
+
+    if ((uint64_t)SSL_get_accept_stream_queue_len(conn) < expect)
+        F_SPIN_AGAIN();
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_FUNC(check_max_streams_and_gc)
+{
+    int ok = 0;
+    SSL *conn, *s[MS_TEST_NUM_STREAMS] = { NULL };
+    uint64_t id[MS_TEST_NUM_STREAMS];
+    QUIC_CHANNEL *ch;
+    QUIC_STREAM_MAP *qsm;
+    QUIC_STREAM *qs;
+    QUIC_RXFC *ms_rxfc;
+    size_t i;
+
+    REQUIRE_SSL(conn);
+
+    if (!TEST_ptr(ch = ossl_quic_conn_get_channel(conn))
+        || !TEST_ptr(qsm = ossl_quic_channel_get_qsm(ch))
+        || !TEST_ptr(ms_rxfc = qsm->max_streams_uni_rxfc))
+        goto err;
+
+    /* Precondition: nothing pending before we start accepting. */
+    if (!TEST_false(ossl_quic_rxfc_has_cwm_changed(ms_rxfc, 0)))
+        goto err;
+
+    for (i = 0; i < MS_TEST_NUM_STREAMS; ++i) {
+        /* Only the uni streams are queued; the bidi C0 was accepted earlier. */
+        if (!TEST_ptr(s[i] = SSL_accept_stream(conn, 0)))
+            goto err;
+
+        id[i] = SSL_get_stream_id(s[i]);
+    }
+
+    /* Precondition: the stream count window was bumped. */
+    if (!TEST_uint64_t_gt(ossl_quic_rxfc_get_cwm(ms_rxfc),
+            (uint64_t)MS_TEST_NUM_STREAMS * 4))
+        goto err;
+
+    /*
+     * One tick must send MAX_STREAMS; the TX packetiser clears the flag when
+     * it does.
+     */
+    SSL_handle_events(conn);
+    if (!TEST_false(ossl_quic_rxfc_has_cwm_changed(ms_rxfc, 0)))
+        goto err;
+
+    /*
+     * The peer sent each stream's data and FIN, so the receive parts are
+     * terminal and freeing the streams makes them ready for GC.
+     */
+    for (i = 0; i < MS_TEST_NUM_STREAMS; ++i) {
+        SSL_free(s[i]);
+        s[i] = NULL;
+
+        qs = ossl_quic_stream_map_get_by_id(qsm, id[i]);
+        if (!TEST_ptr(qs) || !TEST_true(qs->ready_for_gc))
+            goto err;
+    }
+
+    /* One tick must GC them. */
+    SSL_handle_events(conn);
+    for (i = 0; i < MS_TEST_NUM_STREAMS; ++i)
+        if (!TEST_ptr_null(ossl_quic_stream_map_get_by_id(qsm, id[i])))
+            goto err;
+
+    ok = 1;
+err:
+    for (i = 0; i < MS_TEST_NUM_STREAMS; ++i)
+        SSL_free(s[i]);
+    return ok;
+}
+
+DEF_SCRIPT(max_streams_after_accept,
+    "MAX_STREAMS is sent after SSL_accept_stream and freed streams are GC'd")
+{
+    OP_SIMPLE_PAIR_CONN_ND();
+
+    /* Establish the server-side connection object. */
+    OP_NEW_STREAM(C, C0, 0);
+    OP_WRITE_B(C0, "s");
+    OP_ACCEPT_CONN_WAIT1_ND(L, La, 0);
+    OP_ACCEPT_STREAM_WAIT(La, La0, 0);
+    OP_READ_EXPECT_B(La0, "s");
+
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(open_uni_streams);
+
+    OP_SELECT_SSL(0, La);
+    OP_PUSH_U64(MS_TEST_NUM_STREAMS);
+    OP_FUNC(wait_for_accept_queue);
+
+    OP_SELECT_SSL(0, La);
+    OP_FUNC(check_max_streams_and_gc);
+}
+
+/*
+ * Test: port_tick_fallback_scan
+ * -----------------------------
+ *
+ * If the port timer heap cannot be grown, the port marks it broken and falls
+ * back to ticking every channel on every port tick (using ch_tick_can_skip to
+ * avoid needless full ticks). Allocation failure is impractical to provoke
+ * here (it needs more than 64 channels on one port), so force the broken
+ * state on both the client and server ports of a live connection and check
+ * that the connection keeps working: data both ways, a new stream, FIN.
+ */
+DEF_FUNC(force_timer_heap_broken)
+{
+    int ok = 0;
+    SSL *conn;
+    QUIC_CHANNEL *ch;
+    QUIC_PORT *port;
+
+    REQUIRE_SSL(conn);
+
+    if (!TEST_ptr(ch = ossl_quic_conn_get_channel(conn))
+        || !TEST_ptr(port = ossl_quic_channel_get0_port(ch)))
+        goto err;
+
+    port->timer_heap_broken = 1;
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_SCRIPT(port_tick_fallback_scan,
+    "connection keeps working when the port falls back to a full channel scan")
+{
+    OP_SIMPLE_PAIR_CONN_ND();
+
+    OP_NEW_STREAM(C, C0, 0);
+    OP_WRITE_B(C0, "apple");
+    OP_ACCEPT_CONN_WAIT1_ND(L, La, 0);
+    OP_ACCEPT_STREAM_WAIT(La, La0, 0);
+    OP_READ_EXPECT_B(La0, "apple");
+
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(force_timer_heap_broken);
+    OP_SELECT_SSL(0, La);
+    OP_FUNC(force_timer_heap_broken);
+
+    OP_WRITE_B(La0, "orange");
+    OP_READ_EXPECT_B(C0, "orange");
+
+    OP_NEW_STREAM(C, C1, 0);
+    OP_WRITE_B(C1, "strawberry");
+    OP_ACCEPT_STREAM_WAIT(La, La1, 0);
+    OP_READ_EXPECT_B(La1, "strawberry");
+
+    OP_CONCLUDE(C1);
+    OP_EXPECT_FIN(La1);
+    OP_WRITE_B(La1, "kiwi");
+    OP_READ_EXPECT_B(C1, "kiwi");
+    OP_CONCLUDE(La1);
+    OP_EXPECT_FIN(C1);
+}
+
+/*
+ * Test: blocked_write_retried
+ * ---------------------------
+ *
+ * When the network write blocks (e.g. a full UDP send buffer), datagrams stay
+ * queued in the channel's QTX. The channel must stay scheduled so the next
+ * tick retries the flush; nothing else would (no RX, timers not due).
+ *
+ * A filter BIO on the client's wbio reports "0 messages sent", which QTX
+ * treats as a transient failure. With the filter blocking, data is written;
+ * then, within a single op (fake time frozen, so no timer can fire), the
+ * filter is unblocked and one SSL_handle_events must drain the queue.
+ */
+#define BIO_TYPE_BLOCKW_FILTER (0x81 | BIO_TYPE_FILTER)
+static BIO_METHOD *blockw_filter_meth;
+static int blockw_blocked;
+
+static int blockw_sendmmsg(BIO *b, BIO_MSG *msg, size_t stride,
+    size_t num_msg, uint64_t flags, size_t *msgs_processed)
+{
+    BIO *next = BIO_next(b);
+
+    if (next == NULL)
+        return 0;
+
+    if (blockw_blocked) {
+        /* Transient failure: nothing sent, datagrams stay queued. */
+        *msgs_processed = 0;
+        return 1;
+    }
+
+    return BIO_sendmmsg(next, msg, stride, num_msg, flags, msgs_processed);
+}
+
+static long blockw_ctrl(BIO *b, int cmd, long larg, void *parg)
+{
+    BIO *next = BIO_next(b);
+
+    if (next == NULL)
+        return -1;
+
+    return BIO_ctrl(next, cmd, larg, parg);
+}
+
+DEF_FUNC(blockw_arm)
+{
+    int ok = 0;
+    SSL *conn;
+    BIO *filter, *real_wbio;
+
+    REQUIRE_SSL(conn);
+
+    if (blockw_filter_meth == NULL) {
+        if (!TEST_ptr(blockw_filter_meth = BIO_meth_new(BIO_TYPE_BLOCKW_FILTER,
+                          "Blocking write filter")))
+            goto err;
+        if (!TEST_true(BIO_meth_set_sendmmsg(blockw_filter_meth,
+                blockw_sendmmsg))
+            || !TEST_true(BIO_meth_set_ctrl(blockw_filter_meth, blockw_ctrl)))
+            goto err;
+    }
+
+    if (!TEST_ptr(real_wbio = SSL_get_wbio(conn))
+        || !TEST_true(BIO_up_ref(real_wbio)))
+        goto err;
+
+    if (!TEST_ptr(filter = BIO_new(blockw_filter_meth))) {
+        BIO_free(real_wbio);
+        goto err;
+    }
+
+    if (!TEST_ptr(BIO_push(filter, real_wbio))) {
+        BIO_free(real_wbio);
+        BIO_free(filter);
+        goto err;
+    }
+
+    blockw_blocked = 1;
+    SSL_set0_wbio(conn, filter);
+
+    ok = 1;
+err:
+    return ok;
+}
+
+DEF_FUNC(blockw_check_retry)
+{
+    int ok = 0;
+    SSL *conn;
+    QUIC_CHANNEL *ch;
+
+    REQUIRE_SSL(conn);
+
+    if (!TEST_ptr(ch = ossl_quic_conn_get_channel(conn)))
+        goto err;
+
+    /* Precondition: the blocked write left datagrams queued. */
+    if (!TEST_size_t_gt(ossl_qtx_get_queue_len_datagrams(ch->qtx), 0))
+        goto err;
+
+    blockw_blocked = 0;
+
+    /* One tick must retry the flush. */
+    SSL_handle_events(conn);
+    if (!TEST_size_t_eq(ossl_qtx_get_queue_len_datagrams(ch->qtx), 0))
+        goto err;
+
+    ok = 1;
+err:
+    blockw_blocked = 0;
+    return ok;
+}
+
+DEF_SCRIPT(blocked_write_retried,
+    "datagrams left queued by a blocked network write are retried")
+{
+    OP_SIMPLE_PAIR_CONN_ND();
+
+    OP_NEW_STREAM(C, C0, 0);
+    OP_WRITE_B(C0, "apple");
+    OP_ACCEPT_CONN_WAIT1_ND(L, La, 0);
+    OP_ACCEPT_STREAM_WAIT(La, La0, 0);
+    OP_READ_EXPECT_B(La0, "apple");
+
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(blockw_arm);
+
+    OP_WRITE_B(C0, "orange");
+
+    OP_SELECT_SSL(0, C);
+    OP_FUNC(blockw_check_retry);
+
+    OP_READ_EXPECT_B(La0, "orange");
+}
+
+/*
+ * Test: idle_timeout_fires
+ * ------------------------
+ *
+ * With no traffic and no application calls, only the timer heap can tick a
+ * channel. Let the connection go quiet, skip fake time past the negotiated
+ * idle timeout (30 s by default) and check both sides terminate with the
+ * local idle timeout cause.
+ */
+DEF_SCRIPT(idle_timeout_fires,
+    "idle timeout terminates a quiet connection on both sides")
+{
+    OP_SIMPLE_PAIR_CONN_ND();
+
+    OP_NEW_STREAM(C, C0, 0);
+    OP_WRITE_B(C0, "apple");
+    OP_ACCEPT_CONN_WAIT1_ND(L, La, 0);
+    OP_ACCEPT_STREAM_WAIT(La, La0, 0);
+    OP_READ_EXPECT_B(La0, "apple");
+
+    /*
+     * Real UDP sockets: give in-flight datagrams (e.g. ACKs) time to arrive
+     * and be processed before skipping time, so nothing refreshes the idle
+     * timer afterwards.
+     */
+    OP_SLEEP(100);
+    OP_SLEEP(1);
+    OP_SLEEP(1);
+
+    OP_SKIP_TIME(35000);
+
+    OP_EXPECT_CONN_CLOSE_INFO(C, OSSL_QUIC_LOCAL_ERR_IDLE_TIMEOUT, 0, 0);
+    OP_EXPECT_CONN_CLOSE_INFO(La, OSSL_QUIC_LOCAL_ERR_IDLE_TIMEOUT, 0, 0);
+}
+
+/*
+ * Test: many_conns_partial_teardown
+ * ---------------------------------
+ *
+ * Several connections on one listener port, so the server port's timer heap
+ * and active list hold many channels. Free half of them (client and server
+ * side) while the others stay up, then keep exchanging data on the rest. This
+ * exercises channel removal from the active list and the timer heap under
+ * live traffic.
+ *
+ * RADIX object names are normally stringified macro arguments; generated
+ * names need storage which outlives script execution, hence the static
+ * arrays and the MC_* variants of the ops below.
+ */
+#define MC_NUM_CONNS 12
+
+static char mc_c_name[MC_NUM_CONNS][16];
+static char mc_s_name[MC_NUM_CONNS][16];
+
+#define MC_SELECT(slot, namep) \
+    (OP_PUSH_U64(slot), OP_PUSH_PZ(namep), OP_FUNC(hf_select_ssl))
+
+#define MC_NEW_SSL_C(namep) \
+    (OP_PUSH_PZ(namep), OP_PUSH_U64(0), OP_FUNC(hf_new_ssl))
+
+#define MC_SET_PEER_ADDR_FROM_L(namep) \
+    (MC_SELECT(0, namep), OP_SELECT_SSL(1, L), OP_FUNC(hf_set_peer_addr_from))
+
+#define MC_CONNECT_WAIT(namep) \
+    (MC_SELECT(0, namep), OP_PUSH_U64(0), OP_FUNC(hf_connect_wait))
+
+#define MC_ACCEPT_CONN_WAIT_L(namep)                         \
+    (OP_SELECT_SSL(0, L), OP_PUSH_PZ(namep), OP_PUSH_U64(0), \
+        OP_FUNC(hf_accept_conn))
+
+#define MC_WRITE_B(namep, buf) \
+    (MC_SELECT(0, namep), OP_PUSH_BUFP((buf), sizeof(buf)), OP_FUNC(hf_write))
+
+#define MC_READ_EXPECT_B(namep, buf)                        \
+    (MC_SELECT(0, namep), OP_PUSH_BUFP((buf), sizeof(buf)), \
+        OP_FUNC(hf_read_expect))
+
+#define MC_UNBIND(namep) \
+    (OP_PUSH_PZ(namep), OP_FUNC(hf_unbind))
+
+DEF_SCRIPT(many_conns_partial_teardown,
+    "many connections on one listener, half torn down under live traffic")
+{
+    size_t i;
+
+    OP_NEW_SSL_L_LISTEN(L);
+
+    /*
+     * Connect and accept one at a time so client i maps to server
+     * connection i. The default stream is used for data.
+     */
+    for (i = 0; i < MC_NUM_CONNS; ++i) {
+        snprintf(mc_c_name[i], sizeof(mc_c_name[i]), "Cm%zu", i);
+        snprintf(mc_s_name[i], sizeof(mc_s_name[i]), "Sm%zu", i);
+
+        MC_NEW_SSL_C(mc_c_name[i]);
+        MC_SET_PEER_ADDR_FROM_L(mc_c_name[i]);
+        MC_CONNECT_WAIT(mc_c_name[i]);
+        MC_WRITE_B(mc_c_name[i], "hello");
+        MC_ACCEPT_CONN_WAIT_L(mc_s_name[i]);
+        MC_READ_EXPECT_B(mc_s_name[i], "hello");
+    }
+
+    /* Free every other connection, both sides. */
+    for (i = 0; i < MC_NUM_CONNS; i += 2) {
+        MC_UNBIND(mc_c_name[i]);
+        MC_UNBIND(mc_s_name[i]);
+    }
+
+    /* The remaining connections must be unaffected. */
+    for (i = 1; i < MC_NUM_CONNS; i += 2) {
+        MC_WRITE_B(mc_c_name[i], "ping");
+        MC_READ_EXPECT_B(mc_s_name[i], "ping");
+        MC_WRITE_B(mc_s_name[i], "pong");
+        MC_READ_EXPECT_B(mc_c_name[i], "pong");
+    }
 }
 
 struct mutcbk_ctx {
@@ -6365,6 +6994,12 @@ static SCRIPT_INFO *const scripts[] = {
     USE(poll_multi_reactor_cleanup),
     USE(poll_notification_generation),
     USE(check_cwm),
+    USE(conn_max_data_after_read),
+    USE(max_streams_after_accept),
+    USE(port_tick_fallback_scan),
+    USE(blocked_write_retried),
+    USE(idle_timeout_fires),
+    USE(many_conns_partial_teardown),
     USE(check_pc_flood),
     USE(check_ctx_cbks),
     USE(check_thread_assisted_idle),

@@ -314,6 +314,14 @@ void ossl_quic_channel_inject(QUIC_CHANNEL *ch, QUIC_URXE *e);
 
 void ossl_quic_channel_inject_pkt(QUIC_CHANNEL *ch, OSSL_QRX_PKT *qpkt);
 
+/**
+ * @brief Mark a channel as having work which requires a full tick on the next
+ * port tick. Safe to call from QUIC API functions and the demux path. Ignored
+ * while the channel is being ticked, since that tick services the work.
+ * @param ch the channel, may be NULL (no-op)
+ */
+void ossl_quic_channel_mark_active(QUIC_CHANNEL *ch);
+
 /*
  * Queries and Accessors
  * =====================
