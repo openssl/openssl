@@ -188,7 +188,7 @@ void evp_cleanup_int(void)
      */
     OBJ_NAME_cleanup(-1);
 
-    EVP_PBE_cleanup();
+    ossl_evp_pbe_cleanup_int();
     OBJ_sigid_free();
 }
 
