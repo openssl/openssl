@@ -2197,6 +2197,155 @@ end:
 
     return testresult;
 }
+
+#ifndef OPENSSL_NO_CT
+#define NUM_SCT_SINGLES 3
+
+struct ocsp_der {
+    unsigned char *der;
+    int len;
+};
+
+/*
+ * An OCSP response with NUM_SCT_SINGLES SingleResponses, each carrying an
+ * SCT list extension with one SCT.
+ */
+static int make_multi_sct_ocsp_resp(struct ocsp_der *resp)
+{
+    unsigned char log_id[CT_V1_HASHLEN] = { 0 };
+    unsigned char sig[8] = { 0 };
+    BIO *bio = NULL;
+    X509 *x = NULL;
+    EVP_PKEY *pkey = NULL;
+    EVP_MD *md = NULL;
+    EVP_MD_CTX *mctx = NULL;
+    ASN1_INTEGER *serial = NULL;
+    ASN1_TIME *thisupd = NULL;
+    OCSP_CERTID *cid = NULL;
+    OCSP_SINGLERESP *single;
+    OCSP_BASICRESP *bs = NULL;
+    OCSP_RESPONSE *rsp = NULL;
+    STACK_OF(SCT) *scts = NULL;
+    SCT *sct = NULL;
+    int i, ret = 0;
+
+    if (!TEST_ptr(bio = BIO_new_file(cert, "r"))
+        || !TEST_ptr(x = X509_new_ex(libctx, NULL))
+        || !TEST_ptr(PEM_read_bio_X509(bio, &x, NULL, NULL)))
+        goto end;
+    BIO_free(bio);
+    if (!TEST_ptr(bio = BIO_new_file(privkey, "r"))
+        || !TEST_ptr(pkey = PEM_read_bio_PrivateKey_ex(bio, NULL, NULL, NULL,
+                         libctx, NULL))
+        || !TEST_ptr(md = EVP_MD_fetch(libctx, "SHA256", NULL))
+        || !TEST_ptr(serial = ASN1_INTEGER_new())
+        || !TEST_ptr(thisupd = X509_gmtime_adj(NULL, 0))
+        || !TEST_ptr(bs = OCSP_BASICRESP_new()))
+        goto end;
+
+    for (i = 0; i < NUM_SCT_SINGLES; i++) {
+        if (!TEST_true(ASN1_INTEGER_set(serial, i + 1))
+            || !TEST_ptr(cid = OCSP_cert_id_new(md, X509_get_subject_name(x),
+                             X509_get0_pubkey_bitstr(x), serial))
+            || !TEST_ptr(single = OCSP_basic_add1_status(bs, cid,
+                             V_OCSP_CERTSTATUS_GOOD, 0, NULL, thisupd, NULL))
+            || !TEST_ptr(scts = sk_SCT_new_null())
+            || !TEST_ptr(sct = SCT_new())
+            || !TEST_true(SCT_set_version(sct, SCT_VERSION_V1))
+            || !TEST_true(SCT_set1_log_id(sct, log_id, sizeof(log_id)))
+            || !TEST_true(SCT_set_signature_nid(sct, NID_ecdsa_with_SHA256))
+            || !TEST_true(SCT_set1_signature(sct, sig, sizeof(sig)))
+            || !TEST_true(sk_SCT_push(scts, sct)))
+            goto end;
+        sct = NULL;
+        if (!TEST_true(OCSP_SINGLERESP_add1_ext_i2d(single, NID_ct_cert_scts,
+                scts, 0, 0)))
+            goto end;
+        SCT_LIST_free(scts);
+        scts = NULL;
+        OCSP_CERTID_free(cid);
+        cid = NULL;
+    }
+
+    if (!TEST_ptr(mctx = EVP_MD_CTX_new())
+        || !TEST_true(EVP_DigestSignInit_ex(mctx, NULL, "SHA256", libctx, NULL,
+            pkey, NULL))
+        || !TEST_true(OCSP_basic_sign_ctx(bs, x, mctx, NULL, OCSP_NOCERTS))
+        || !TEST_ptr(rsp = OCSP_response_create(OCSP_RESPONSE_STATUS_SUCCESSFUL,
+                         bs))
+        || !TEST_int_gt(resp->len = i2d_OCSP_RESPONSE(rsp, &resp->der), 0))
+        goto end;
+
+    ret = 1;
+end:
+    BIO_free(bio);
+    X509_free(x);
+    EVP_PKEY_free(pkey);
+    EVP_MD_free(md);
+    EVP_MD_CTX_free(mctx);
+    ASN1_INTEGER_free(serial);
+    ASN1_TIME_free(thisupd);
+    OCSP_CERTID_free(cid);
+    OCSP_BASICRESP_free(bs);
+    OCSP_RESPONSE_free(rsp);
+    SCT_LIST_free(scts);
+    SCT_free(sct);
+    return ret;
+}
+
+static int ocsp_server_multi_sct_cb(SSL *s, void *arg)
+{
+    struct ocsp_der *resp = arg;
+    unsigned char *copy;
+
+    if (!TEST_ptr(copy = OPENSSL_memdup(resp->der, resp->len)))
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    if (!TEST_true(SSL_set_tlsext_status_ocsp_resp(s, copy, resp->len))) {
+        OPENSSL_free(copy);
+        return SSL_TLSEXT_ERR_ALERT_FATAL;
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/*
+ * Test that the SCTs from every SingleResponse of a stapled OCSP response are
+ * returned, without leaking the per-SingleResponse lists.
+ */
+static int test_ocsp_stapled_scts(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    const STACK_OF(SCT) *scts;
+    struct ocsp_der resp = { NULL, 0 };
+    int testresult = 0;
+
+    if (!TEST_true(make_multi_sct_ocsp_resp(&resp))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    SSL_CTX_set_tlsext_status_cb(sctx, ocsp_server_multi_sct_cb);
+    SSL_CTX_set_tlsext_status_arg(sctx, &resp);
+    if (!TEST_true(SSL_CTX_set_tlsext_status_type(cctx, TLSEXT_STATUSTYPE_ocsp))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(scts = SSL_get0_peer_scts(clientssl))
+        || !TEST_int_eq(sk_SCT_num(scts), NUM_SCT_SINGLES))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(resp.der);
+    return testresult;
+}
+#endif
 #endif
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2)
@@ -15514,6 +15663,9 @@ int setup_tests(void)
     ADD_TEST(test_cleanse_plaintext);
 #ifndef OPENSSL_NO_OCSP
     ADD_TEST(test_tlsext_status_type);
+#ifndef OPENSSL_NO_CT
+    ADD_TEST(test_ocsp_stapled_scts);
+#endif
 #endif
     ADD_TEST(test_session_with_only_int_cache);
     ADD_TEST(test_session_with_only_ext_cache);
