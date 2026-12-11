@@ -712,7 +712,7 @@ static int qrx_validate_hdr_early(OSSL_QRX *qrx, RXE *rxe,
      * ID must match the one in that packet.
      */
     if (first_dcid != NULL) {
-        if (!ossl_assert(first_dcid->id_len < QUIC_MAX_CONN_ID_LEN)
+        if (!ossl_assert(first_dcid->id_len <= QUIC_MAX_CONN_ID_LEN)
             || !ossl_quic_conn_id_eq(first_dcid,
                 &rxe->hdr.dst_conn_id))
             return 0;
