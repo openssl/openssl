@@ -3218,6 +3218,13 @@ static int test_new_token_same_server(void)
     SSL_handle_events(qlistener);
     if (!TEST_size_t_eq(SSL_get_accept_connection_queue_len(qlistener), 1)
         || !TEST_ptr(serverssl2 = SSL_accept_connection(qlistener, 0))
+        /*
+         * The token does not validate the client's address: the server stays
+         * under the anti-amplification limit until the client sends a
+         * Handshake packet.
+         */
+        || !TEST_false(ossl_quic_tx_packetiser_check_unvalidated_credit(
+            ossl_quic_conn_get_channel(serverssl2)->txp, 100000))
         || !TEST_true(create_bare_ssl_connection(serverssl2, clientssl2,
             SSL_ERROR_NONE, 0, 0)))
         goto err;
