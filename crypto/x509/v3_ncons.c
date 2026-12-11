@@ -346,6 +346,7 @@ static int cn2dnsid(const ASN1_STRING *cn, unsigned char **dnsid, size_t *idlen)
     unsigned char *utf8_value;
     int i;
     int isdnsname = 0;
+    int first_label = 1;
 
     /* Don't leave outputs uninitialized */
     *dnsid = NULL;
@@ -397,6 +398,9 @@ static int cn2dnsid(const ASN1_STRING *cn, unsigned char **dnsid, size_t *idlen)
     for (i = 0; i < utf8_length; ++i) {
         unsigned char c = utf8_value[i];
 
+        /* The host check may match a '*' in the first label as a wildcard */
+        if (c == '*' && first_label)
+            continue;
         if ((c >= 'a' && c <= 'z')
             || (c >= 'A' && c <= 'Z')
             || (c >= '0' && c <= '9')
@@ -417,6 +421,7 @@ static int cn2dnsid(const ASN1_STRING *cn, unsigned char **dnsid, size_t *idlen)
                 && utf8_value[i - 1] != '-'
                 && utf8_value[i + 1] != '-') {
                 isdnsname = 1;
+                first_label = 0;
                 continue;
             }
         }

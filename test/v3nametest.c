@@ -803,6 +803,57 @@ err:
 }
 #endif
 
+/*
+ * A CN that the host check may match as a wildcard must be subject to DNS
+ * name constraints like any other DNS-like CN.
+ */
+static const struct {
+    const char *cn;
+    int expected;
+} cn_nc_tests[] = {
+    { "www.example.com", X509_V_OK },
+    { "*.example.com", X509_V_OK },
+    { "w*.example.com", X509_V_OK },
+    { "www.evil.com", X509_V_ERR_PERMITTED_VIOLATION },
+    { "*.evil.com", X509_V_ERR_PERMITTED_VIOLATION },
+    { "w*.evil.com", X509_V_ERR_PERMITTED_VIOLATION },
+    { "*w.evil.com", X509_V_ERR_PERMITTED_VIOLATION },
+    /* Not a DNS name: '*' outside the first label, or a single label */
+    { "a.*.evil.com", X509_V_OK },
+    { "*", X509_V_OK },
+};
+
+static int test_cn_name_constraints(int i)
+{
+    X509 *crt = NULL;
+    X509_NAME *name = NULL;
+    X509_EXTENSION *ext = NULL;
+    NAME_CONSTRAINTS *nc = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(crt = X509_new())
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_NID(name, NID_commonName,
+            MBSTRING_ASC, (const unsigned char *)cn_nc_tests[i].cn, -1, -1, 0))
+        || !TEST_true(X509_set_subject_name(crt, name))
+        || !TEST_ptr(ext = X509V3_EXT_nconf_nid(NULL, NULL,
+                         NID_name_constraints, "permitted;DNS:example.com"))
+        || !TEST_ptr(nc = X509V3_EXT_d2i(ext)))
+        goto err;
+    if (!TEST_int_eq(NAME_CONSTRAINTS_check_CN(crt, nc),
+            cn_nc_tests[i].expected)) {
+        TEST_info("CN=%s", cn_nc_tests[i].cn);
+        goto err;
+    }
+    ret = 1;
+err:
+    NAME_CONSTRAINTS_free(nc);
+    X509_EXTENSION_free(ext);
+    X509_NAME_free(name);
+    X509_free(crt);
+    return ret;
+}
+
 int setup_tests(void)
 {
 #if !defined(OPENSSL_NO_DEPRECATED_4_1)
@@ -811,6 +862,7 @@ int setup_tests(void)
     ADD_TEST(test_check_subject_flags);
 #endif /* !defined(OPENSSL_NO_DEPRECATED_4_1) */
     ADD_TEST(test_GENERAL_NAME_cmp);
+    ADD_ALL_TESTS(test_cn_name_constraints, OSSL_NELEM(cn_nc_tests));
 
 #if !defined(OPENSSL_NO_RFC3779)
     ADD_TEST(test_x509v3_addr_get_safi);
