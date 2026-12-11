@@ -58,7 +58,7 @@ L<SSL_CTX_new(3)>, L<OSSL_QUIC_client_method(3)>
 
 =head1 HISTORY
 
-SSL_CTX_set_quic_cid_prefix() was added in OpenSSL 4.0.
+SSL_CTX_set_quic_cid_prefix() was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
