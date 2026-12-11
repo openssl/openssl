@@ -237,6 +237,7 @@ DECLARE_ASN1_FUNCTIONS(OSSL_CMP_CRLSTATUS)
  * declared already here as it will be used in OSSL_CMP_MSG (nested) and
  * infoType and infoValue
  */
+DEFINE_STACK_OF(OSSL_CMP_MSG)
 typedef STACK_OF(OSSL_CMP_MSG) OSSL_CMP_MSGS;
 DECLARE_ASN1_FUNCTIONS(OSSL_CMP_MSGS)
 
@@ -992,6 +993,32 @@ int ossl_cmp_msg_add_extraCerts(OSSL_CMP_CTX *ctx, OSSL_CMP_MSG *msg);
 ASN1_BIT_STRING *ossl_cmp_calc_protection(const OSSL_CMP_CTX *ctx,
     const OSSL_CMP_MSG *msg);
 int ossl_cmp_msg_protect(OSSL_CMP_CTX *ctx, OSSL_CMP_MSG *msg);
+
+/* from cmp_print.c */
+/**
+ * @brief Print a CMP message in human-readable form, for logging and debugging.
+ * @param[in] bio the BIO to print to
+ * @param[in] msg the CMP message to print
+ * @param[in] indent the number of spaces to indent the output
+ * @returns 1 on success, 0 on error
+ */
+int ossl_cmp_msg_print(BIO *bio, const OSSL_CMP_MSG *msg, int indent);
+/**
+ * @brief Output a CMP message in human-readable form via the log callback
+ * of the given context if its log verbosity is OSSL_CMP_LOG_TRACE.
+ * @param[in] ctx the CMP context providing the log callback and verbosity
+ * @param[in] func the function name to report as source location
+ * @param[in] file the file name to report as source location
+ * @param[in] line the line number to report as source location
+ * @param[in] intro the text to follow the message type in the first line
+ *            of the output, such as "to be sent" or "received",
+ *            or NULL to omit that first line
+ * @param[in] msg the CMP message to output
+ * @returns 1 on success or if there is nothing to output,
+ *          0 on error, including failure reported by the log callback
+ */
+int ossl_cmp_log_msg_at(const OSSL_CMP_CTX *ctx, const char *func, const char *file, int line,
+    const char *intro, const OSSL_CMP_MSG *msg);
 
 /* from cmp_vfy.c */
 typedef int (*ossl_cmp_allow_unprotected_cb_t)(const OSSL_CMP_CTX *ctx,

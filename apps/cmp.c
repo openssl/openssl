@@ -176,6 +176,7 @@ static char *opt_tls_host = NULL;
 #endif
 
 /* client-side debugging */
+static int opt_text = 0;
 static int opt_batch = 0;
 static int opt_repeat = 1;
 static char *opt_reqin = NULL;
@@ -326,6 +327,7 @@ typedef enum OPTION_choice {
     OPT_TLS_HOST,
 #endif
 
+    OPT_TEXT,
     OPT_BATCH,
     OPT_REPEAT,
     OPT_REQIN,
@@ -606,6 +608,8 @@ const OPTIONS cmp_options[] = {
 #endif
 
     OPT_SECTION("Client-side debugging"),
+    { "text", OPT_TEXT, '-',
+        "Print CMP requests and responses (as with -verbosity 8)" },
     { "batch", OPT_BATCH, '-',
         "Do not interactively prompt for input when a password is required etc." },
     { "repeat", OPT_REPEAT, 'p',
@@ -761,6 +765,7 @@ static varref cmp_vars[] = { /* must be in same order as enumerated above! */
     { &opt_tls_extra }, { &opt_tls_trusted }, { &opt_tls_host },
 #endif
 
+    { (char **)&opt_text },
     { (char **)&opt_batch }, { (char **)&opt_repeat },
     { &opt_reqin }, { (char **)&opt_reqin_new_tid },
     { &opt_reqout }, { &opt_reqout_only }, { &opt_rspin }, { &opt_rspout },
@@ -820,6 +825,9 @@ static varref cmp_vars[] = { /* must be in same order as enumerated above! */
 static int print_to_bio_out(const char *func, const char *file, int line,
     OSSL_CMP_severity level, const char *msg)
 {
+    /* with -text, the CMP context has TRACE verbosity: filter other output */
+    if (level > opt_verbosity && !(opt_text && level == OSSL_CMP_LOG_TRACE))
+        return 1;
     return OSSL_CMP_print_to_bio(bio_out, func, file, line, level, msg);
 }
 
@@ -982,6 +990,8 @@ static OSSL_CMP_MSG *read_write_req_resp(OSSL_CMP_CTX *ctx,
          */
         if (!OSSL_CMP_MSG_update_recipNonce(ctx, req_new))
             goto err;
+        if (!OSSL_CMP_MSG_log(ctx, "actually to be sent (from -reqin)", req_new))
+            CMP_warn("cannot log request message read via -reqin");
     }
 
     if (opt_rspin != NULL) {
@@ -3193,6 +3203,9 @@ static int get_opts(int argc, char **argv)
                 goto opthelp;
             break;
 
+        case OPT_TEXT:
+            opt_text = 1;
+            break;
         case OPT_BATCH:
             opt_batch = 1;
             break;
@@ -3791,7 +3804,7 @@ int cmp_main(int argc, char **argv)
     if (opt_batch)
         set_base_ui_method(UI_null());
 
-    OSSL_CMP_CTX_set_log_verbosity(cmp_ctx, opt_verbosity);
+    OSSL_CMP_CTX_set_log_verbosity(cmp_ctx, opt_text ? OSSL_CMP_LOG_TRACE : opt_verbosity);
     if (!OSSL_CMP_CTX_set_log_cb(cmp_ctx, print_to_bio_out)) {
         CMP_err1("Cannot set up error reporting and logging for %s", prog);
         goto err;
