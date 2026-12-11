@@ -741,7 +741,11 @@ static struct stack_traces *get_stack_traces(bool init)
 
     if (!traces && init) {
         traces = init_contention_data();
-        CRYPTO_THREAD_set_local(&thread_contention_data, traces);
+        if (traces != NULL
+            && !CRYPTO_THREAD_set_local(&thread_contention_data, traces)) {
+            destroy_contention_data(traces);
+            traces = NULL;
+        }
     }
 
     return traces;
