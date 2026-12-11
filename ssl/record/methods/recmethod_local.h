@@ -290,6 +290,13 @@ struct ossl_record_layer_st {
 
     /* cryptographic state */
     EVP_CIPHER_CTX *enc_ctx;
+    /* Cached cipher properties */
+    unsigned long enc_flags;
+    int enc_mode;
+    int enc_bs;
+    int has_mac;
+    /* GCM AAD pad, 0 until first known */
+    int gcm_aad_pad;
     /* cryptographic state for DTLS 1.3 encrypted sequence numbers */
     EVP_CIPHER_CTX *sn_enc_ctx;
 
@@ -475,6 +482,26 @@ int dtls_crypt_sequence_number(EVP_CIPHER_CTX *ctx, unsigned char *seq, size_t s
 int dtls_get_more_records(OSSL_RECORD_LAYER *rl);
 int dtls_prev_epoch_allows_type(const OSSL_RECORD_LAYER *crypto_rl, int type);
 
+/**
+ * @brief Check if a record can use ossl_dtls_write_record_direct().
+ * Needs DTLS 1.0/1.2 with an AEAD cipher, no MAC, no compression, no
+ * message callback, and a write buffer that already fits the record.
+ * @param rl the record layer
+ * @param templ the record to write
+ * @returns 1 if it can, 0 if the standard write must be used
+ */
+int ossl_dtls_can_write_record_direct(OSSL_RECORD_LAYER *rl,
+    const OSSL_RECORD_TEMPLATE *templ);
+
+/**
+ * @brief Write one DTLS record straight into the write buffer, skipping
+ * WPACKET. Call ossl_dtls_can_write_record_direct() first.
+ * @param rl the record layer
+ * @param templ the record to write
+ * @returns 1 on success, 0 on fatal error (RLAYERfatal() already called)
+ */
+int ossl_dtls_write_record_direct(OSSL_RECORD_LAYER *rl,
+    OSSL_RECORD_TEMPLATE *templ);
 int dtls_prepare_record_header(OSSL_RECORD_LAYER *rl,
     WPACKET *thispkt,
     OSSL_RECORD_TEMPLATE *templ,
