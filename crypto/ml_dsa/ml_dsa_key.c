@@ -338,7 +338,7 @@ static int public_from_private(const ML_DSA_KEY *key, EVP_MD_CTX *md_ctx,
     const ML_DSA_PARAMS *params = key->params;
     uint32_t k = (uint32_t)params->k, l = (uint32_t)params->l;
     POLY *polys;
-    void *polys_freeptr;
+    void *polys_freeptr = NULL;
     MATRIX a_ntt;
     VECTOR s1_ntt;
     VECTOR t;
@@ -358,8 +358,8 @@ static int public_from_private(const ML_DSA_KEY *key, EVP_MD_CTX *md_ctx,
     polys_freeptr = raw;
 #undef POLY_ALIGN
 #else
-    polys = OPENSSL_malloc_array(k + l + (size_t)k * l, sizeof(*polys));
-    polys_freeptr = polys;
+    polys = OPENSSL_aligned_alloc((k + l + (size_t)k * l) * sizeof(*polys),
+        64, &polys_freeptr);
     if (polys == NULL)
         return 0;
 #endif
@@ -450,8 +450,8 @@ int ossl_ml_dsa_key_pairwise_check(const ML_DSA_KEY *key)
     }
 #undef POLY_ALIGN
 #else
-    polys = OPENSSL_malloc_array(2 * k, sizeof(*polys));
-    polys_freeptr = polys;
+    polys = OPENSSL_aligned_alloc(2 * (size_t)k * sizeof(*polys), 64,
+        &polys_freeptr);
     if (polys == NULL)
         return 0;
 #endif
