@@ -796,7 +796,8 @@ static void print_stack_traces(struct stack_traces *traces)
             iov[0].iov_base = (char *)no_bt;
             iov[0].iov_len = sizeof(no_bt) - 1;
         }
-        writev(traces->fd, iov, iovcnt);
+        if (writev(traces->fd, iov, iovcnt) < 0)
+            perror("lock contention log write failed");
         free(traces->stacks[traces->idx].strings);
     }
 }
