@@ -10517,6 +10517,77 @@ end:
 }
 
 /*
+ * As the peers exchange certificates in an RFC 9973 handshake, a certificate
+ * type (RFC 7250) mismatch is fatal as in a full handshake. The client offers
+ * only raw public keys, but the server only has X.509 certificates:
+ * Test 0: for the server certificate
+ * Test 1: for the client certificate, which the server requires
+ */
+static int test_cert_with_extern_psk_cert_type(int idx)
+{
+    static const unsigned char cert_type_rpk[] = { TLSEXT_cert_type_rpk };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    char *rootcert = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(rootcert = test_mk_file_path(certsdir, "rootcert.pem"))
+        || !TEST_true(setup_cert_with_extern_psk_test(&sctx, &cctx, rootcert,
+            0)))
+        goto end;
+
+    SSL_CTX_set_options(cctx, SSL_OP_CERT_WITH_EXTERN_PSK);
+    SSL_CTX_set_options(sctx, SSL_OP_CERT_WITH_EXTERN_PSK);
+
+    if (idx == 0) {
+        if (!TEST_true(SSL_CTX_set1_server_cert_type(cctx, cert_type_rpk,
+                sizeof(cert_type_rpk))))
+            goto end;
+    } else {
+        if (!TEST_true(SSL_CTX_set1_client_cert_type(cctx, cert_type_rpk,
+                sizeof(cert_type_rpk))))
+            goto end;
+        SSL_CTX_set_verify(sctx,
+            SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    clientpsk = create_a_psk(clientssl, SHA256_DIGEST_LENGTH);
+    if (!TEST_ptr(clientpsk) || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+        goto end;
+    serverpsk = clientpsk;
+
+    /* The server accepts the external PSK, then aborts */
+    if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL))
+        || !TEST_true(SSL_cert_with_extern_psk_negotiated(serverssl))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_WRONG_CERTIFICATE_TYPE))
+        goto end;
+
+    /* Let the client read the server's alert */
+    ERR_clear_error();
+    if (!TEST_int_le(SSL_connect(clientssl), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLS_ALERT_UNSUPPORTED_CERTIFICATE))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(rootcert);
+    return testresult;
+}
+
+/*
  * Server side PSK callbacks must be able to observe the server random via
  * SSL_get_server_random(). Prior to the fix for issue #26404 the server
  * random was only generated after the ClientHello extensions had been
@@ -22456,6 +22527,7 @@ int setup_tests(void)
     ADD_TEST(test_cert_with_extern_psk_early_data);
     ADD_ALL_TESTS(test_cert_with_extern_psk_full_hs_paths, 5);
     ADD_TEST(test_cert_with_extern_psk_no_cert);
+    ADD_ALL_TESTS(test_cert_with_extern_psk_cert_type, 2);
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 #if !defined(OSSL_NO_USABLE_TLS1_3)
 #ifndef OPENSSL_NO_TLS1_2
