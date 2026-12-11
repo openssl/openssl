@@ -18,6 +18,7 @@
 #include <openssl/dsa.h>
 
 #include <crypto/asn1.h>
+#include "crypto/x509.h" /* for ossl_x509_print_pubkey() */
 
 #ifndef OPENSSL_NO_STDIO
 int X509_REQ_print_fp(FILE *fp, const X509_REQ *x)
@@ -36,11 +37,10 @@ int X509_REQ_print_fp(FILE *fp, const X509_REQ *x)
 }
 #endif
 
-int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigned long cflag)
+int ossl_x509_req_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigned long cflag, int brief)
 {
     long l;
     int i;
-    EVP_PKEY *pkey;
     STACK_OF(X509_EXTENSION) *exts = NULL;
     char mlch = ' ';
     int nmindent = 0, printok = 0;
@@ -80,28 +80,8 @@ int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigne
             goto err;
     }
     if (!(cflag & X509_FLAG_NO_PUBKEY)) {
-        X509_PUBKEY *xpkey;
-        ASN1_OBJECT *koid;
-        if (BIO_write(bp, "        Subject Public Key Info:\n", 33) <= 0)
+        if (!ossl_x509_print_pubkey(bp, 8, X509_REQ_get_X509_PUBKEY(x), brief, 1))
             goto err;
-        if (BIO_printf(bp, "%12sPublic Key Algorithm: ", "") <= 0)
-            goto err;
-        xpkey = X509_REQ_get_X509_PUBKEY(x);
-        X509_PUBKEY_get0_param(&koid, NULL, NULL, NULL, xpkey);
-        if (i2a_ASN1_OBJECT(bp, koid) <= 0)
-            goto err;
-        if (BIO_puts(bp, "\n") <= 0)
-            goto err;
-
-        pkey = X509_REQ_get0_pubkey(x);
-        if (pkey == NULL) {
-            if (BIO_printf(bp, "%12sUnable to load Public Key\n", "") <= 0)
-                goto err;
-            ERR_print_errors(bp);
-        } else {
-            if (EVP_PKEY_print_public(bp, pkey, 16, NULL) <= 0)
-                goto err;
-        }
     }
 
     if (!(cflag & X509_FLAG_NO_ATTRIBUTES)) {
@@ -202,7 +182,9 @@ int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigne
         const X509_ALGOR *sig_alg;
         const ASN1_BIT_STRING *sig;
         X509_REQ_get0_signature(x, &sig, &sig_alg);
-        if (!X509_signature_print(bp, sig_alg, sig))
+        if (brief
+                ? !ossl_x509_print_signature_brief(bp, 4, sig_alg, sig)
+                : !X509_signature_print(bp, sig_alg, sig))
             goto err;
     }
 
@@ -211,6 +193,11 @@ err:
     sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
     ERR_raise(ERR_LIB_X509, ERR_R_BUF_LIB);
     return 0;
+}
+
+int X509_REQ_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigned long cflag)
+{
+    return ossl_x509_req_print_ex(bp, x, nmflags, cflag, 0);
 }
 
 int X509_REQ_print(BIO *bp, const X509_REQ *x)
