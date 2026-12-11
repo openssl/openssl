@@ -123,6 +123,7 @@ static int rej_ntt_poly(EVP_MD_CTX *g_ctx, const EVP_MD *md,
     const uint8_t *seed, size_t seed_len, POLY *out)
 {
     int j = 0;
+    uint32_t *coeff = out->coeff;
     uint8_t blocks[SHAKE128_BLOCKSIZE], *b, *end = blocks + sizeof(blocks);
 
     /*
@@ -134,7 +135,7 @@ static int rej_ntt_poly(EVP_MD_CTX *g_ctx, const EVP_MD *md,
 
     while (1) {
         for (b = blocks; b < end; b += 3) {
-            if (coeff_from_three_bytes(b, &(out->coeff[j]))) {
+            if (coeff_from_three_bytes(b, &coeff[j])) {
                 if (++j >= ML_DSA_NUM_POLY_COEFFICIENTS)
                     return 1; /* finished */
             }
@@ -168,6 +169,7 @@ static int rej_bounded_poly(EVP_MD_CTX *h_ctx, const EVP_MD *md,
     int ret = 0;
     int j = 0;
     uint32_t z0, z1;
+    uint32_t *coeff = out->coeff;
     uint8_t blocks[SHAKE256_BLOCKSIZE], *b, *end = blocks + sizeof(blocks);
 
     /* Instead of just squeezing 1 byte at a time, we grab a whole block */
@@ -179,12 +181,12 @@ static int rej_bounded_poly(EVP_MD_CTX *h_ctx, const EVP_MD *md,
             z0 = *b & 0x0F; /* lower nibble of byte */
             z1 = *b >> 4; /* high nibble of byte */
 
-            if (coef_from_nibble(z0, &out->coeff[j])
+            if (coef_from_nibble(z0, &coeff[j])
                 && ++j >= ML_DSA_NUM_POLY_COEFFICIENTS) {
                 ret = 1;
                 goto err;
             }
-            if (coef_from_nibble(z1, &out->coeff[j])
+            if (coef_from_nibble(z1, &coeff[j])
                 && ++j >= ML_DSA_NUM_POLY_COEFFICIENTS) {
                 ret = 1;
                 goto err;
@@ -226,10 +228,12 @@ static int matrix_expand_A_scalar(EVP_MD_CTX *g_ctx, const EVP_MD *md,
      * protections.
      */
 
+    const size_t k = out->k, l = out->l;
+
     /* The seed used for each matrix element is rho + column_index + row_index */
     memcpy(derived_seed, rho, ML_DSA_RHO_BYTES);
-    for (i = 0; i < out->k; i++) {
-        for (j = 0; j < out->l; j++) {
+    for (i = 0; i < k; i++) {
+        for (j = 0; j < l; j++) {
             derived_seed[ML_DSA_RHO_BYTES + 1] = (uint8_t)i;
             derived_seed[ML_DSA_RHO_BYTES] = (uint8_t)j;
             /* Generate the polynomial for each matrix element using a unique seed */
