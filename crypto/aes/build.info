@@ -95,6 +95,7 @@ ENDIF
 
 GENERATE[aes-ia64.s]=asm/aes-ia64.S
 GENERATE[bsaes-armv8.S]=asm/bsaes-armv8.pl
+DEPEND[bsaes-armv8.S]=../perlasm/arm-xlate.pl
 
 GENERATE[aes-586.S]=asm/aes-586.pl
 DEPEND[aes-586.S]=../perlasm/x86asm.pl
@@ -129,8 +130,11 @@ GENERATE[aesfx-sparcv9.S]=asm/aesfx-sparcv9.pl
 INCLUDE[aesfx-sparcv9.o]=..
 
 GENERATE[aes-ppc.s]=asm/aes-ppc.pl
+DEPEND[aes-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[vpaes-ppc.s]=asm/vpaes-ppc.pl
+DEPEND[vpaes-ppc.s]=../perlasm/ppc-xlate.pl
 GENERATE[aesp8-ppc.s]=asm/aesp8-ppc.pl
+DEPEND[aesp8-ppc.s]=../perlasm/ppc-xlate.pl
 
 GENERATE[aes-parisc.s]=asm/aes-parisc.pl
 
@@ -139,25 +143,36 @@ INCLUDE[aes-mips.o]=..
 
 GENERATE[aes-riscv64.s]=asm/aes-riscv64.pl
 GENERATE[aes-riscv64-zkn.s]=asm/aes-riscv64-zkn.pl
+DEPEND[aes-riscv64-zkn.s]=../perlasm/riscv.pm
 GENERATE[aes-riscv32-zkn.s]=asm/aes-riscv32-zkn.pl
 GENERATE[aes-riscv64-zvkb-zvkned.s]=asm/aes-riscv64-zvkb-zvkned.pl
+DEPEND[aes-riscv64-zvkb-zvkned.s]=../perlasm/riscv.pm
 GENERATE[aes-riscv64-zvkned.s]=asm/aes-riscv64-zvkned.pl
+DEPEND[aes-riscv64-zvkned.s]=../perlasm/riscv.pm
 GENERATE[aes-riscv64-zvbb-zvkg-zvkned.s]=asm/aes-riscv64-zvbb-zvkg-zvkned.pl
+DEPEND[aes-riscv64-zvbb-zvkg-zvkned.s]=../perlasm/riscv.pm
 
 GENERATE[aesv8-armx.S]=asm/aesv8-armx.pl
+DEPEND[aesv8-armx.S]=../perlasm/arm-xlate.pl
 INCLUDE[aesv8-armx.o]=..
 GENERATE[vpaes-armv8.S]=asm/vpaes-armv8.pl
+DEPEND[vpaes-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[vpaes-armv8.o]=..
 GENERATE[aes-sha1-armv8.S]=asm/aes-sha1-armv8.pl
+DEPEND[aes-sha1-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[aes-sha1-armv8.o]=..
 GENERATE[aes-sha256-armv8.S]=asm/aes-sha256-armv8.pl
+DEPEND[aes-sha256-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[aes-sha256-armv8.o]=..
 GENERATE[aes-sha512-armv8.S]=asm/aes-sha512-armv8.pl
+DEPEND[aes-sha512-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[aes-sha512-armv8.o]=..
 
 GENERATE[aes-armv4.S]=asm/aes-armv4.pl
+DEPEND[aes-armv4.S]=../perlasm/arm-xlate.pl
 INCLUDE[aes-armv4.o]=..
 GENERATE[bsaes-armv7.S]=asm/bsaes-armv7.pl
+DEPEND[bsaes-armv7.S]=../perlasm/arm-xlate.pl
 INCLUDE[bsaes-armv7.o]=..
 
 GENERATE[aes-s390x.S]=asm/aes-s390x.pl
