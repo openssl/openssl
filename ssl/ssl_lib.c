@@ -4946,9 +4946,6 @@ out:
     return ret;
 err:
     SSL_CTX_free(ret);
-#ifndef OPENSSL_NO_SSLKEYLOG
-    BIO_free(keylog_bio);
-#endif
     return NULL;
 }
 

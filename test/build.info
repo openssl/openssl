@@ -93,6 +93,10 @@ IF[{- !$disabled{tests} -}]
     PROGRAMS{noinst}=rpktest
   ENDIF
 
+  IF[{- !$disabled{'sslkeylog'} -}]
+    PROGRAMS{noinst}=sslkeylogfile_test
+  ENDIF
+
   IF[{- !$disabled{'allocfail-tests'} -}]
     PROGRAMS{noinst}=handshake-memfail load_key_certs_crls_memfail
   ENDIF
@@ -1339,6 +1343,10 @@ IF[{- !$disabled{tests} -}]
     INCLUDE[tls13secretstest]=.. ../include ../apps/include
     DEPEND[tls13secretstest]=../libcrypto ../libssl libtestutil.a
   ENDIF
+
+  SOURCE[sslkeylogfile_test]=sslkeylogfile_test.c helpers/ssltestlib.c
+  INCLUDE[sslkeylogfile_test]=../include ../apps/include
+  DEPEND[sslkeylogfile_test]=../libcrypto ../libssl libtestutil.a
 
   SOURCE[sslbuffertest]=sslbuffertest.c helpers/ssltestlib.c
   INCLUDE[sslbuffertest]=../include ../apps/include
