@@ -7593,7 +7593,7 @@ int SSL_CTX_set_quic_cid_prefix(SSL_CTX *c,
     const unsigned char *prefix, size_t prefix_len)
 {
 #ifndef OPENSSL_NO_QUIC
-    if (prefix_len > QUIC_INIT_DCID_LEN)
+    if (prefix_len >= QUIC_INIT_DCID_LEN)
         return 0;
     if (prefix == NULL)
         return 0;
