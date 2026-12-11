@@ -1226,7 +1226,18 @@ static int rlayer_dtls_block_for_write(void *cbarg)
         || !ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s)))
         return 0;
 
-    return ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s));
+    if (ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s)))
+        return 1;
+
+    /*
+     * The wait could not be performed, so the listener has failed and a retry
+     * would never succeed. Report a permanent error, as statem_flush() does.
+     * SSL_get_error() looks at error_state before the retry flags of the BIO,
+     * so they are left alone: the write BIO is shared by every connection of
+     * the listener.
+     */
+    s->statem.error_state = ERROR_STATE_SYSCALL;
+    return 0;
 }
 #endif
 
