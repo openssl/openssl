@@ -375,28 +375,22 @@ int ossl_cmp_print_log(OSSL_CMP_severity level, const OSSL_CMP_CTX *ctx,
     if (level_str == NULL)
         level_str = "(unset level string)";
 
-#ifndef OPENSSL_NO_TRACE
-    if (OSSL_TRACE_ENABLED(CMP)) {
-        OSSL_TRACE_BEGIN(CMP)
-        {
-            int printed = snprintf(hugebuf, sizeof(hugebuf),
-                "%s:%s:%d:" OSSL_CMP_LOG_PREFIX "%s: ",
-                func, file, line, level_str);
-            if (printed > 0 && (size_t)printed < sizeof(hugebuf)) {
-                if (vsnprintf(hugebuf + printed,
-                        sizeof(hugebuf) - printed, format, args)
-                    > 0)
-                    res = BIO_puts(trc_out, hugebuf) > 0;
+    if (vsnprintf(hugebuf, sizeof(hugebuf), format, args) >= 0) {
+        /* log via the log_cb also if CMP output via the trace API is enabled */
+        res = ctx->log_cb(func, file, line, level, hugebuf);
+
+#ifndef OPENSSL_NO_TRACE /* note: typically the whole trace API is disabled */
+        if (OSSL_TRACE_ENABLED(CMP)) {
+            OSSL_TRACE_BEGIN(CMP)
+            {
+                res = BIO_printf(trc_out, "%s:%s:%d:" OSSL_CMP_LOG_PREFIX "%s: %s",
+                          func, file, line, level_str, hugebuf)
+                    > 0;
             }
+            OSSL_TRACE_END(CMP);
         }
-        OSSL_TRACE_END(CMP);
-    }
-#else /* compensate for disabled trace API */
-    {
-        if (vsnprintf(hugebuf, sizeof(hugebuf), format, args) > 0)
-            res = ctx->log_cb(func, file, line, level, hugebuf);
-    }
 #endif
+    }
     va_end(args);
     return res;
 }
