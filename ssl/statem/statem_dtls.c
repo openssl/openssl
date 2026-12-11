@@ -828,6 +828,7 @@ int dtls1_has_buffered_ready_message(SSL_CONNECTION *s)
 static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     const struct hm_header_st *msg_hdr)
 {
+    pitem *replace = NULL;
     hm_fragment *frag = NULL;
     pitem *item = NULL;
     int i = -1, is_complete;
@@ -846,6 +847,18 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     /* Try to find item in queue */
     item = pqueue_find_u64(&s->d1->rcvd_messages, msg_hdr->seq);
 
+    /*
+     * Fragments of one message share its type and length. A mismatch
+     * restarts reassembly from the incoming fragment, preventing an earlier
+     * spoofed fragment from blocking the genuine message.
+     */
+    if (item != NULL
+        && (((hm_fragment *)item->data)->msg_header.msg_len != msg_hdr->msg_len
+            || ((hm_fragment *)item->data)->msg_header.type != msg_hdr->type)) {
+        replace = item;
+        item = NULL;
+    }
+
     if (item == NULL) {
         frag = dtls1_hm_fragment_new(msg_hdr->msg_len, 1);
         if (frag == NULL)
@@ -855,11 +868,6 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
         frag->msg_header.frag_off = 0;
     } else {
         frag = (hm_fragment *)item->data;
-        if (frag->msg_header.msg_len != msg_hdr->msg_len) {
-            item = NULL;
-            frag = NULL;
-            goto err;
-        }
     }
 
     /*
@@ -899,7 +907,11 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     if (is_complete)
         frag->reassembly = NULL;
 
-    if (item == NULL) {
+    if (replace != NULL) {
+        dtls1_hm_fragment_free((hm_fragment *)replace->data);
+        replace->data = frag;
+        item = replace;
+    } else if (item == NULL) {
         item = pitem_new_u64(msg_hdr->seq, frag);
         if (item == NULL)
             goto err;

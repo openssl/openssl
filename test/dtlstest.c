@@ -654,6 +654,151 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+#define INJECTED_FRAG_MAX_LEN 16
+
+/*
+ * Write an epoch 0 handshake fragment as datagram |pktnum|, ahead of anything
+ * the client sends. The test BIO numbers epoch 0 records in delivery order, so
+ * the record sequence number is left at 0.
+ */
+static int inject_fragment(SSL *clientssl, int pktnum, unsigned short seq,
+    unsigned char msg_type, size_t msg_len, size_t frag_off, size_t frag_len)
+{
+    unsigned char rec[DTLS1_RT_HEADER_LENGTH + DTLS1_HM_HEADER_LENGTH
+        + INJECTED_FRAG_MAX_LEN];
+    unsigned char *p = rec;
+    int len;
+
+    if (!TEST_size_t_le(frag_len, INJECTED_FRAG_MAX_LEN))
+        return 0;
+
+    /* Record header, epoch 0 */
+    *p++ = SSL3_RT_HANDSHAKE;
+    s2n(DTLS1_2_VERSION, p);
+    memset(p, 0, 8);
+    p += 8;
+    s2n(DTLS1_HM_HEADER_LENGTH + frag_len, p);
+
+    /* Handshake message header and fragment payload */
+    *p++ = msg_type;
+    l2n3(msg_len, p);
+    s2n(seq, p);
+    l2n3(frag_off, p);
+    l2n3(frag_len, p);
+    memset(p, 0xfe, frag_len);
+    p += frag_len;
+
+    len = (int)(p - rec);
+    return TEST_int_eq(mempacket_test_inject(SSL_get_wbio(clientssl),
+                           (char *)rec, len, pktnum, INJECT_PACKET),
+        len);
+}
+
+/* Long enough that nothing is retransmitted while a test runs */
+static unsigned int no_retransmit_timer_cb(SSL *s, unsigned int timer_us)
+{
+    return 60 * 1000 * 1000;
+}
+
+/*
+ * Handshake fragments for the same message_seq that disagree on message
+ * length or type must restart reassembly from the incoming fragment.
+ * A small MTU with a long server name fragments both ClientHellos, and the
+ * long client timer prevents recovery by retransmission.
+ *
+ * Tests 0 and 1 (DTLS 1.2 and 1.3): three spoofed message_seq 1 fragments
+ * claiming different lengths ahead of the fragmented second ClientHello.
+ * Tests 2 and 3 (DTLS 1.2 and 1.3): two complementary 1-byte message_seq 0
+ * fragments with the same length (2) and different types ahead of the
+ * fragmented first ClientHello.
+ */
+static int test_dtls_fragment_mismatch(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int version = idx % 2 == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    char name[201];
+    int ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_cookie_generate_cb(sctx, generate_cookie_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, verify_cookie_cb);
+#ifndef OPENSSL_NO_DTLS1_3
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_cb);
+#endif
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    memset(name, 'a', sizeof(name) - 1);
+    name[sizeof(name) - 1] = '\0';
+    SSL_set_options(clientssl, SSL_OP_NO_QUERY_MTU);
+    if (!TEST_true(SSL_set_mtu(clientssl, 256))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, name)))
+        goto end;
+    DTLS_set_timer_cb(clientssl, no_retransmit_timer_cb);
+
+    if (idx < 2) {
+        if (!TEST_true(inject_fragment(clientssl, 0, 1, SSL3_MT_CLIENT_HELLO,
+                150, 0, 1))
+            || !TEST_true(inject_fragment(clientssl, 1, 1, SSL3_MT_CLIENT_HELLO,
+                100, 0, 12))
+            || !TEST_true(inject_fragment(clientssl, 2, 1, SSL3_MT_CLIENT_HELLO,
+                120, 0, 1)))
+            goto end;
+    } else {
+        if (!TEST_true(inject_fragment(clientssl, 0, 0, SSL3_MT_SERVER_HELLO,
+                2, 0, 1))
+            || !TEST_true(inject_fragment(clientssl, 1, 0, SSL3_MT_CLIENT_HELLO,
+                2, 1, 1)))
+            goto end;
+    }
+
+    /*
+     * Queue the first ClientHello behind the injected fragments. The server
+     * must answer it and wait for the second ClientHello.
+     */
+    ret = SSL_connect(clientssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_accept(serverssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif /* !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3) */
+
 #ifndef OPENSSL_NO_DTLS1_2
 static int old_cookie_verify_count, new_cookie_verify_count;
 static int old_cookie_ctx_freed;
@@ -3215,6 +3360,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cookie_exchange, 5);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+    ADD_ALL_TESTS(test_dtls_fragment_mismatch, 4);
+#endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_ALL_TESTS(test_cookie_ctx_switch, 2);
 #endif
