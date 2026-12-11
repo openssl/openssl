@@ -737,9 +737,12 @@ int setup_tests(void)
     ADD_TEST(slh_dsa_key_eq_test);
     /*
      * Older FIPS providers do not enforce the immutability checks, so only
-     * run this test where the provider (if any) is at least 4.2.0.
+     * run this test where the provider (if any) has them: 3.5.11 and later
+     * 3.5 releases, 4.0.5 and later 4.0 releases, or 4.1.2 and later.
      */
-    if (fips_provider_version_ge(lib_ctx, 3, 5, 10))
+    if (fips_provider_version_match(lib_ctx, ">=3.5.11 <3.6.0")
+        || fips_provider_version_match(lib_ctx, ">=4.0.5 <4.1.0")
+        || fips_provider_version_ge(lib_ctx, 4, 1, 2))
         ADD_TEST(slh_dsa_key_immutable_test);
     ADD_TEST(slh_dsa_usage_test);
     ADD_TEST(slh_dsa_deterministic_usage_test);
