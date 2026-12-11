@@ -1412,7 +1412,14 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
      */
     s->ext.psk_resumption_offered = tls13_check_resumption_psk(s, handmd);
     edsess = s->ext.psk_resumption_offered ? s->session : psksess;
+    /*
+     * Early data is not permitted after a HelloRetryRequest (RFC 8446
+     * 4.2.10), so it is never offered in the second ClientHello. Over TCP
+     * early_data_state has already moved on by then, but with the third
+     * party QUIC API it stays SSL_EARLY_DATA_CONNECTING.
+     */
     if (s->early_data_state != SSL_EARLY_DATA_CONNECTING
+        || s->hello_retry_request == SSL_HRR_PENDING
         || edsess == NULL
         || edsess->ext.max_early_data == 0
         || !tls13_early_cipher_offered(s, edsess)
