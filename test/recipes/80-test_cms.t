@@ -784,7 +784,8 @@ my @incorrect_attribute_cms_test = (
     "bad_signtime_attr.cms",
     "no_ct_attr.cms",
     "no_md_attr.cms",
-    "ct_multiple_attr.cms"
+    "ct_multiple_attr.cms",
+    "algprot_multiple_attr.cms"
 );
 
 # Runs a standard loop on the input array
