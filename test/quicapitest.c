@@ -3674,6 +3674,102 @@ err:
     return testresult;
 }
 
+/*
+ * Test SSL_CTX_set_quic_cid_prefix().
+ * idx == 0: a prefix is set and must appear in the server's CIDs.
+ * idx == 1: a prefix is set, then cleared with NULL/0 before the listener is
+ *           created; the listener must still work with fully random CIDs.
+ */
+static int test_quic_cid_prefix(int idx)
+{
+    static const unsigned char prefix[] = { 0xca, 0xfe, 0x42, 0x17 };
+    static const unsigned char long_prefix[QUIC_MAX_CONN_ID_LEN] = { 0 };
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *qlistener = NULL;
+    QUIC_CHANNEL *cch, *sch;
+    int testresult = 0;
+    int ret, i;
+
+    if (!TEST_ptr(sctx = create_server_ctx())
+        || !TEST_ptr(cctx = create_client_ctx()))
+        goto err;
+
+    if (!TEST_true(SSL_CTX_set_quic_cid_prefix(sctx, prefix, sizeof(prefix))))
+        goto err;
+
+    /* Invalid calls must fail and leave the configured prefix untouched */
+    if (!TEST_false(SSL_CTX_set_quic_cid_prefix(sctx, long_prefix, 8))
+        || !TEST_false(SSL_CTX_set_quic_cid_prefix(sctx, long_prefix,
+            sizeof(long_prefix)))
+        || !TEST_false(SSL_CTX_set_quic_cid_prefix(sctx, NULL, 4))
+        || !TEST_mem_eq(sctx->quic_cid_prefix, sctx->quic_cid_prefix_len,
+            prefix, sizeof(prefix)))
+        goto err;
+
+    /* The longest permitted prefix is accepted */
+    if (!TEST_true(SSL_CTX_set_quic_cid_prefix(cctx, long_prefix, 7))
+        || !TEST_size_t_eq(cctx->quic_cid_prefix_len, 7))
+        goto err;
+
+    if (idx == 1
+        && (!TEST_true(SSL_CTX_set_quic_cid_prefix(sctx, NULL, 0))
+            || !TEST_size_t_eq(sctx->quic_cid_prefix_len, 0)))
+        goto err;
+
+    /* Creates the listener with SSL_new_listener() */
+    if (!create_quic_ssl_objects(sctx, cctx, &qlistener, &clientssl))
+        goto err;
+
+    /* Send ClientHello and server retry */
+    for (i = 0; i < 2; i++) {
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ))
+            goto err;
+        SSL_handle_events(qlistener);
+    }
+
+    if (!TEST_ptr(serverssl = SSL_accept_connection(qlistener, 0)))
+        goto err;
+
+    if (!TEST_true(create_bare_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE, 0, 0)))
+        goto err;
+
+    if (!TEST_ptr(cch = ossl_quic_conn_get_channel(clientssl))
+        || !TEST_ptr(sch = ossl_quic_conn_get_channel(serverssl)))
+        goto err;
+
+    /*
+     * The server's CID as seen by the client and as held by the server. The
+     * client uses zero-length CIDs, so its own prefix has no effect.
+     */
+    if (!TEST_size_t_eq(cch->cur_remote_dcid.id_len, 8)
+        || !TEST_mem_eq(cch->cur_remote_dcid.id, cch->cur_remote_dcid.id_len,
+            sch->cur_local_cid.id, sch->cur_local_cid.id_len)
+        || !TEST_size_t_eq(cch->cur_local_cid.id_len, 0))
+        goto err;
+
+#ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    /* The prefix is not applied in fuzzing builds, see lcidm_generate_cid() */
+    if (idx == 0
+        && !TEST_mem_eq(sch->cur_local_cid.id, sizeof(prefix),
+            prefix, sizeof(prefix)))
+        goto err;
+#endif
+
+    testresult = 1;
+
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(qlistener);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
 #define CLIENT_PORT 4080
 #define SERVER_PORT 8040
 #define QUIC_MDPL 1200
@@ -6341,6 +6437,7 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_server_method_with_ssl_new);
     ADD_TEST(test_ssl_accept_connection);
+    ADD_ALL_TESTS(test_quic_cid_prefix, 2);
     ADD_TEST(test_quic_amplification_limit);
     ADD_TEST(test_quic_retry_token_refused);
     ADD_TEST(test_quic_retry_split_client_hello);
