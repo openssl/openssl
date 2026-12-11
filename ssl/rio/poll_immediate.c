@@ -282,24 +282,22 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
             /* Tell the listener we need to receive notifications. */
             if (!poll_register_dtls_listener(wctx, ssl))
                 return 0;
-
-            /*
-             * Only after the above call returns is it guaranteed that any
-             * readiness events will cause the notifier to become readable.
-             * Therefore it is possible the listener became ready after the
-             * readout which decided we needed to block. Re-check now.
-             */
-            if (!ossl_dtls_listener_poll_events(ssl, events, /*do_tick=*/0,
-                    &revents))
-                return 0;
-
-            if (revents != 0 || ossl_dtls_listener_has_failed(dl)
-                || ossl_dtls_listener_has_pending_input(ssl)) {
-                *abort_blocking = 1;
-                return 1;
-            }
         }
     }
+
+    /*
+     * The listener can have become ready since the readout read this item.
+     * A tick for one of its connections, in this call or in another thread,
+     * can queue an incoming connection without leaving the socket readable.
+     * Re-check without ticking, after any registration above, and whether
+     * or not the listener has a notifier.
+     */
+    if (!ossl_dtls_listener_poll_events(ssl, events, /*do_tick=*/0, &revents))
+        return 0;
+
+    if (revents != 0 || ossl_dtls_listener_has_failed(dl)
+        || ossl_dtls_listener_has_pending_input(ssl))
+        *abort_blocking = 1;
 
     return 1;
 }
