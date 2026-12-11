@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed DTLS 1.3 to enforce the early data limit set with
+   SSL_CTX_set_max_early_data() and SSL_CTX_set_recv_max_early_data(). A
+   server now aborts the connection when a client sends more early data than
+   allowed, and a client refuses to send more than its ticket allows, as TLS
+   1.3 already did. Previously the limit was ignored for DTLS 1.3.
+   <!-- https://github.com/openssl/openssl/pull/34372 -->
+
+   *Areg Gasparyan*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

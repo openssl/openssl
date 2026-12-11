@@ -472,6 +472,8 @@ uint64_t dtls13_reconstruct_seq_num(uint64_t max_seq_num, uint64_t truncated,
 size_t dtls_get_rec_header_size(uint8_t hdr_first_byte);
 int dtls_crypt_sequence_number(EVP_CIPHER_CTX *ctx, unsigned char *seq, size_t seqlen,
     unsigned char *rec_data);
+int rlayer_early_data_count_ok(OSSL_RECORD_LAYER *rl, size_t length,
+    size_t overhead, int send);
 int dtls_get_more_records(OSSL_RECORD_LAYER *rl);
 int dtls_prev_epoch_allows_type(const OSSL_RECORD_LAYER *crypto_rl, int type);
 
