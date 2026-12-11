@@ -208,7 +208,9 @@ static const int kPrime = ML_KEM_PRIME;
 static const unsigned int kBarrettShift = BARRETT_SHIFT;
 static const size_t kBarrettMultiplier = (1ull << BARRETT_SHIFT) / ML_KEM_PRIME;
 static const uint16_t kHalfPrime = (ML_KEM_PRIME - 1) / 2;
+#if !defined(L_ENDIAN)
 static const uint16_t kInverseDegree = INVERSE_DEGREE;
+#endif
 
 /*
  * Python helper:
@@ -271,6 +273,31 @@ static const uint16_t kInverseNTTRoots[128] = {
     0xbd9, 0x62f, 0xac8, 0x045, 0x21f, 0x9e4, 0xc40, 0x582,
     0x8db, 0x9b1, 0x598, 0xa8b, 0x2af, 0x028, 0x2ed, 0x640
 };
+
+#if defined(L_ENDIAN)
+/*
+ * Montgomery-form inverse NTT roots: (root * 2^16) mod 3329, for 2-way SWAR
+ * Montgomery reduction in scalar_inverse_ntt_generic.
+ */
+static const uint16_t kInverseNTTRootsMont[128] = {
+    0x8ed, 0x6a5, 0x70f, 0x5b4, 0x943, 0x922, 0x91d, 0x134,
+    0x06c, 0xb23, 0x366, 0x356, 0x5e6, 0x9e7, 0x4fe, 0x5fa,
+    0x4a1, 0x67b, 0x4a3, 0xc25, 0x36a, 0x537, 0x83f, 0x088,
+    0x4bf, 0xb81, 0x5b9, 0x505, 0x7d7, 0xa9f, 0xaa6, 0x8b8,
+    0x9d0, 0x04b, 0x09c, 0xbb8, 0xb5f, 0xba4, 0x368, 0xa7d,
+    0x636, 0x8a2, 0x25a, 0x736, 0x309, 0x093, 0x87a, 0x9f7,
+    0x0f6, 0x68c, 0x6db, 0x1cc, 0x123, 0x0eb, 0xc50, 0xab6,
+    0xb5b, 0xc98, 0x6f3, 0x99a, 0x4e3, 0x9b6, 0xad6, 0xb53,
+    0x44f, 0x4fb, 0xa5c, 0x429, 0xb41, 0x2d5, 0x5e4, 0x940,
+    0x18e, 0x3b7, 0x0f7, 0x58d, 0xc96, 0x9c3, 0x10f, 0x05a,
+    0x355, 0x744, 0xc83, 0x48a, 0x652, 0x29a, 0x140, 0x008,
+    0xafd, 0x608, 0x11a, 0x72e, 0x50d, 0x90a, 0x228, 0xa75,
+    0x83a, 0x623, 0x0cd, 0xb66, 0x606, 0xaa1, 0xa25, 0x908,
+    0x2a9, 0x082, 0x642, 0x74f, 0x33d, 0xb82, 0xbf9, 0x52d,
+    0xac4, 0x745, 0x5c2, 0x4b2, 0x93f, 0xc4b, 0x6d8, 0xa93,
+    0x0ab, 0xc37, 0xbe2, 0x773, 0x72c, 0x5ed, 0x167, 0x2f6
+};
+#endif
 
 /*
  * Second precomputed array from Appendix A of FIPS 203 (normalised positive),
@@ -751,6 +778,7 @@ static __owur uint16_t reduce(uint32_t x)
     return reduce_once(remainder);
 }
 
+#if !defined(L_ENDIAN)
 /* Multiply a scalar by a constant. */
 static void scalar_mult_const(scalar *s, uint16_t a)
 {
@@ -761,6 +789,71 @@ static void scalar_mult_const(scalar *s, uint16_t a)
         *curr++ = tmp;
     } while (curr < end);
 }
+#endif
+
+#if defined(L_ENDIAN)
+static ossl_inline uint64_t load_u64_coeff(const uint16_t *p)
+{
+    uint64_t v;
+
+    OPENSSL_load_u64_le(&v, (const uint8_t *)p);
+    return v;
+}
+
+static ossl_inline void store_u64_coeff(uint16_t *p, uint64_t v)
+{
+    OPENSSL_store_u64_le((uint8_t *)p, v);
+}
+
+/*
+ * 4-way SWAR reduce_once: reduces 4 packed uint16_t lanes in [0, 2*kPrime)
+ * modulo kPrime (3329) in constant time.
+ * Adding (0x8000 - 3329) = 0x72FF to each 16-bit lane sets bit 15 iff the
+ * lane >= 3329, without carrying into bit 16 (6657 + 0x72FF = 0x8D00).
+ */
+static ossl_inline uint64_t reduce_once_4x(uint64_t x)
+{
+    uint64_t ovf = (x + 0x72FF72FF72FF72FFULL) & 0x8000800080008000ULL;
+
+    return x - (ovf >> 15) * (uint64_t)ML_KEM_PRIME;
+}
+
+/*
+ * 2-way SWAR Montgomery reduction: given two 32-bit products x0, x1 < 2*q^2
+ * packed in a uint64_t (bits 0..31 and 32..63), computes
+ * ((x_i * 2^-16) mod q) in [0, q) at bits 0..15 and 32..47.
+ * Uses -q^-1 mod 2^16 = 3327.
+ */
+static ossl_inline uint64_t mont_reduce_2x(uint64_t x)
+{
+    const uint64_t mask16 = 0x0000FFFF0000FFFFULL;
+    uint64_t t = ((x & mask16) * 3327ULL) & mask16;
+    uint64_t u = ((x + t * (uint64_t)ML_KEM_PRIME) >> 16) & mask16;
+    uint64_t ovf = (u + 0x000072FF000072FFULL) & 0x0000800000008000ULL;
+
+    return u - (ovf >> 15) * (uint64_t)ML_KEM_PRIME;
+}
+
+/*
+ * Multiply a scalar by kInverseDegree (= 128^-1 mod 3329) using 4-way SWAR
+ * Montgomery reduction. Since (kInverseDegree * 2^16) mod 3329 = 512 = 2^9,
+ * multiplying by kInverseDegree in Montgomery form is a left shift by 9.
+ */
+static void scalar_mult_inv_degree(scalar *s)
+{
+    const uint64_t mask16 = 0x0000FFFF0000FFFFULL;
+    uint16_t *curr = s->c, *end = curr + DEGREE;
+
+    do {
+        uint64_t v = load_u64_coeff(curr);
+        uint64_t lo = mont_reduce_2x((v & mask16) << 9);
+        uint64_t hi = mont_reduce_2x(((v >> 16) & mask16) << 9);
+
+        store_u64_coeff(curr, lo | (hi << 16));
+        curr += 4;
+    } while (curr < end);
+}
+#endif
 
 /*-
  * FIPS 203, Section 4.3, Algorithm 9: "NTT".
@@ -809,6 +902,54 @@ void ossl_ml_kem_scalar_inverse_ntt_generic(scalar *s)
     uint16_t *end = s->c + DEGREE;
     int offset = 2;
 
+#if defined(L_ENDIAN)
+    {
+        uint16_t *curr = s->c, *peer;
+
+        do {
+            uint16_t *pause = curr + 2, even, odd;
+            uint32_t zeta = *++roots;
+
+            peer = pause;
+            do {
+                even = *curr;
+                odd = *peer;
+                *peer++ = reduce(zeta * (even - odd + kPrime));
+                *curr++ = reduce_once(odd + even);
+            } while (curr < pause);
+        } while ((curr = peer) < end);
+    }
+    {
+        const uint16_t *roots_mont = kInverseNTTRootsMont + (roots - kInverseNTTRoots);
+        const uint64_t mask16 = 0x0000FFFF0000FFFFULL;
+        const uint64_t q4 = 0x0D010D010D010D01ULL;
+
+        offset = 4;
+        do {
+            uint16_t *curr = s->c, *peer;
+
+            do {
+                uint16_t *pause = curr + offset;
+                uint64_t zeta_mont = *++roots_mont;
+
+                peer = pause;
+                do {
+                    uint64_t even4 = load_u64_coeff(curr);
+                    uint64_t odd4 = load_u64_coeff(peer);
+                    uint64_t diff4 = even4 + q4 - odd4;
+                    uint64_t p_lo = mont_reduce_2x((diff4 & mask16) * zeta_mont);
+                    uint64_t p_hi = mont_reduce_2x(((diff4 >> 16) & mask16) * zeta_mont);
+
+                    store_u64_coeff(curr, reduce_once_4x(even4 + odd4));
+                    store_u64_coeff(peer, p_lo | (p_hi << 16));
+                    curr += 4;
+                    peer += 4;
+                } while (curr < pause);
+            } while ((curr = peer) < end);
+        } while ((offset <<= 1) < DEGREE);
+    }
+    scalar_mult_inv_degree(s);
+#else
     do {
         uint16_t *curr = s->c, *peer;
 
@@ -826,6 +967,7 @@ void ossl_ml_kem_scalar_inverse_ntt_generic(scalar *s)
         } while ((curr = peer) < end);
     } while ((offset <<= 1) < DEGREE);
     scalar_mult_const(s, kInverseDegree);
+#endif
 }
 
 /* Addition updating the LHS scalar in-place. */
@@ -833,8 +975,17 @@ static void scalar_add(scalar *lhs, const scalar *rhs)
 {
     int i;
 
+#if defined(L_ENDIAN)
+    for (i = 0; i < DEGREE; i += 4) {
+        uint64_t a = load_u64_coeff(lhs->c + i);
+        uint64_t b = load_u64_coeff(rhs->c + i);
+
+        store_u64_coeff(lhs->c + i, reduce_once_4x(a + b));
+    }
+#else
     for (i = 0; i < DEGREE; i++)
         lhs->c[i] = reduce_once(lhs->c[i] + rhs->c[i]);
+#endif
 }
 
 /* Subtraction updating the LHS scalar in-place. */
@@ -842,8 +993,19 @@ static void scalar_sub(scalar *lhs, const scalar *rhs)
 {
     int i;
 
+#if defined(L_ENDIAN)
+    const uint64_t q4 = 0x0D010D010D010D01ULL;
+
+    for (i = 0; i < DEGREE; i += 4) {
+        uint64_t a = load_u64_coeff(lhs->c + i);
+        uint64_t b = load_u64_coeff(rhs->c + i);
+
+        store_u64_coeff(lhs->c + i, reduce_once_4x(a + q4 - b));
+    }
+#else
     for (i = 0; i < DEGREE; i++)
         lhs->c[i] = reduce_once(lhs->c[i] - rhs->c[i] + kPrime);
+#endif
 }
 
 /*
@@ -927,6 +1089,18 @@ static void scalar_encode(uint8_t *out, const scalar *s, int bits)
  */
 static void scalar_encode_1(uint8_t out[DEGREE / 8], const scalar *s)
 {
+#if defined(L_ENDIAN)
+    int i;
+
+    for (i = 0; i < DEGREE; i += 8) {
+        uint64_t lo = load_u64_coeff(s->c + i) & 0x0001000100010001ULL;
+        uint64_t hi = load_u64_coeff(s->c + i + 4) & 0x0001000100010001ULL;
+        uint8_t b_lo = (uint8_t)((lo * 0x0001000200040008ULL) >> 48) & 0x0F;
+        uint8_t b_hi = (uint8_t)((hi * 0x0001000200040008ULL) >> 48) & 0x0F;
+
+        *out++ = b_lo | (b_hi << 4);
+    }
+#else
     int i, j;
     uint8_t out_byte;
 
@@ -937,6 +1111,7 @@ static void scalar_encode_1(uint8_t out[DEGREE / 8], const scalar *s)
         *out = out_byte;
         out++;
     }
+#endif
 }
 
 /*-
@@ -1025,6 +1200,27 @@ static __owur int scalar_decode_12(scalar *out, const uint8_t in[3 * DEGREE / 2]
 static void
 scalar_decode_decompress_add(scalar *out, const uint8_t in[DEGREE / 8])
 {
+#if defined(L_ENDIAN)
+    const uint64_t half_q_plus_1 = (uint64_t)((ML_KEM_PRIME >> 1) + 1);
+    const uint8_t *end_in = in + DEGREE / 8;
+    uint16_t *curr = out->c;
+
+    while (in < end_in) {
+        uint8_t b = *in++;
+        uint64_t m_lo = (((uint64_t)(b & 0x0F) * 0x1000200040008000ULL)
+                            & 0x8000800080008000ULL)
+            >> 15;
+        uint64_t m_hi = (((uint64_t)(b >> 4) * 0x1000200040008000ULL)
+                            & 0x8000800080008000ULL)
+            >> 15;
+
+        store_u64_coeff(curr,
+            reduce_once_4x(load_u64_coeff(curr) + m_lo * half_q_plus_1));
+        store_u64_coeff(curr + 4,
+            reduce_once_4x(load_u64_coeff(curr + 4) + m_hi * half_q_plus_1));
+        curr += 8;
+    }
+#else
     static const uint16_t half_q_plus_1 = (ML_KEM_PRIME >> 1) + 1;
     uint16_t *curr = out->c, *end = curr + DEGREE;
     uint16_t mask;
@@ -1055,6 +1251,7 @@ scalar_decode_decompress_add(scalar *out, const uint8_t in[DEGREE / 8])
         decode_decompress_add_bit;
     } while (curr < end);
 #undef decode_decompress_add_bit
+#endif
 }
 
 /*
@@ -1326,14 +1523,37 @@ static __owur int cbd_3(scalar *out, uint8_t in[ML_KEM_RANDOM_BYTES + 1],
 {
     uint16_t *curr = out->c, *end = curr + DEGREE;
     uint8_t randbuf[6 * DEGREE / 8], *r = randbuf; /* 64 * eta slots */
+#if defined(L_ENDIAN)
+    const uint64_t q4 = 0x0D010D010D010D01ULL;
+#else
     uint8_t b1, b2, b3;
     uint16_t value, mask;
+#endif
 
     if (!prf(randbuf, sizeof(randbuf), in, mdctx, key)) {
         OPENSSL_cleanse((void *)randbuf, sizeof(randbuf));
         return 0;
     }
 
+#if defined(L_ENDIAN)
+    do {
+        uint32_t t = (uint32_t)r[0] | ((uint32_t)r[1] << 8) | ((uint32_t)r[2] << 16);
+        uint32_t d = (t & 0x00249249U) + ((t >> 1) & 0x00249249U)
+            + ((t >> 2) & 0x00249249U);
+        uint64_t a = (d & 7)
+            | (((uint64_t)(d >> 6) & 7) << 16)
+            | (((uint64_t)(d >> 12) & 7) << 32)
+            | (((uint64_t)(d >> 18) & 7) << 48);
+        uint64_t b_val = ((d >> 3) & 7)
+            | (((uint64_t)(d >> 9) & 7) << 16)
+            | (((uint64_t)(d >> 15) & 7) << 32)
+            | (((uint64_t)(d >> 21) & 7) << 48);
+
+        store_u64_coeff(curr, reduce_once_4x(a + q4 - b_val));
+        r += 3;
+        curr += 4;
+    } while (curr < end);
+#else
     do {
         b1 = *r++;
         b2 = *r++;
@@ -1366,6 +1586,7 @@ static __owur int cbd_3(scalar *out, uint8_t in[ML_KEM_RANDOM_BYTES + 1],
         mask = constish_time_true(value >> 15);
         *curr++ = value + (kPrime & mask);
     } while (curr < end);
+#endif
 
     OPENSSL_cleanse((void *)randbuf, sizeof(randbuf));
     return 1;
