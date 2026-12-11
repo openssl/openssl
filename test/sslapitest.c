@@ -14058,6 +14058,8 @@ end:
  *                  sends CertificateRequest, client reads and ignores it
  * Test 6: TLSv1.3, server continues to read/write after client shutdown, client
  *                  doesn't read it
+ * Test 7: DTLSv1.3, server continues to read/write after client shutdown,
+ *                   client doesn't read it
  */
 static int test_shutdown(int tst)
 {
@@ -14074,15 +14076,20 @@ static int test_shutdown(int tst)
         return 1;
 #endif
 #ifdef OSSL_NO_USABLE_TLS1_3
-    if (tst >= 2)
+    if (tst >= 2 && tst <= 6)
+        return 1;
+#endif
+#ifdef OSSL_NO_USABLE_DTLS1_3
+    if (tst == 7)
         return 1;
 #endif
 
-    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
-            TLS_client_method(),
-            TLS1_VERSION,
-            (tst <= 1) ? TLS1_2_VERSION
-                       : TLS1_3_VERSION,
+    if (!TEST_true(create_ssl_ctx_pair(libctx,
+            tst == 7 ? DTLS_server_method() : TLS_server_method(),
+            tst == 7 ? DTLS_client_method() : TLS_client_method(),
+            tst == 7 ? DTLS1_3_VERSION : TLS1_VERSION,
+            tst == 7 ? DTLS1_3_VERSION
+                     : (tst <= 1 ? TLS1_2_VERSION : TLS1_3_VERSION),
             &sctx, &cctx, cert, privkey)))
         goto end;
 
@@ -14192,14 +14199,17 @@ static int test_shutdown(int tst)
             goto end;
     } else {
         /*
-         * tst == 6
+         * tst == 6 || tst == 7
          *
          * The client has sent close_notify and is expecting a close_notify
          * back, but instead there is application data first. The shutdown
          * should fail with a fatal error.
          */
+        ERR_clear_error();
         if (!TEST_int_eq(SSL_shutdown(clientssl), -1)
-            || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL))
+            || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_SSL)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                SSL_R_APPLICATION_DATA_AFTER_CLOSE_NOTIFY))
             goto end;
     }
 
@@ -21304,7 +21314,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_clienthello_cb_server_random, 2);
 #endif
     ADD_TEST(test_ticket_abort_session_leak);
-    ADD_ALL_TESTS(test_shutdown, 7);
+    ADD_ALL_TESTS(test_shutdown, 8);
     ADD_TEST(test_async_shutdown);
     ADD_ALL_TESTS(test_send_fatal_alert, 8);
     ADD_ALL_TESTS(test_send_fatal_alert_pending_write, 2);

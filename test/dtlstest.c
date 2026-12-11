@@ -3188,6 +3188,375 @@ end:
     return testresult;
 }
 
+/* What an endpoint writes after it has sent close_notify */
+struct after_close_trace {
+    int sent_close;
+    int writes;
+};
+
+static void after_close_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct after_close_trace *t = arg;
+    const unsigned char *msg = buf;
+
+    if (!write_p || len == 0 || content_type == SSL3_RT_HEADER
+        || content_type == SSL3_RT_INNER_CONTENT_TYPE)
+        return;
+    if (t->sent_close) {
+        t->writes++;
+        return;
+    }
+    if (content_type == SSL3_RT_ALERT && len == 2
+        && msg[1] == SSL_AD_CLOSE_NOTIFY)
+        t->sent_close = 1;
+}
+
+static const struct {
+    int version;
+    /* Which side sends close_notify first */
+    int server_closes;
+    /* How the client completes its shutdown, if it closes first */
+    int finish_with_shutdown;
+    /* The server sends application data before its close_notify */
+    int server_data;
+    /* The client reads with SSL_MODE_AUTO_RETRY cleared */
+    int no_auto_retry;
+} bidi_shutdown_tests[] = {
+    { DTLS1_2_VERSION, 0, 0, 0, 0 },
+    { DTLS1_3_VERSION, 0, 0, 0, 0 },
+    { DTLS1_3_VERSION, 0, 0, 1, 0 },
+    { DTLS1_3_VERSION, 0, 0, 0, 1 },
+    { DTLS1_3_VERSION, 0, 1, 0, 0 },
+    { DTLS1_3_VERSION, 1, 0, 0, 0 },
+};
+
+/*
+ * Check a bidirectional shutdown where the client sends close_notify first,
+ * before reading anything after the handshake. With DTLS 1.3 the server's
+ * post-handshake NewSessionTickets are still queued for the client, ahead of
+ * the server's reply close_notify. The client must still get through to that
+ * close_notify: otherwise it can never learn that the peer closed cleanly,
+ * and SSL_read() fails with SSL_ERROR_SYSCALL on an empty error queue instead
+ * (issue #33654). Application data the server sends before its close_notify
+ * must still reach the client: close_notify closes only our write side
+ * (RFC 8446 section 6.1).
+ *
+ * The client must not answer the tickets: in DTLS 1.3 that would take an ACK
+ * (RFC 9147 section 7.1), and after close_notify it sends nothing. Without
+ * SSL_MODE_AUTO_RETRY, SSL_read() returns after discarding them, as with TLS.
+ *
+ * When the server closes first, the client's ACKs for the tickets are queued
+ * ahead of its close_notify, and the server must get through them.
+ */
+static int test_dtls_bidi_shutdown(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    struct after_close_trace trace = { 0 };
+    static const unsigned char msg[] = { 'G', 'O', 'O', 'D' };
+    unsigned char buf[64];
+    int version = bidi_shutdown_tests[idx].version;
+    int ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    /* Do not read anything after the handshake, like the issue's client */
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 2))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
+            NULL, NULL))
+        || !TEST_true(create_bare_ssl_connection(sssl, cssl, SSL_ERROR_NONE,
+            0, 0)))
+        goto end;
+
+    if (!bidi_shutdown_tests[idx].server_closes) {
+        /* The client initiates the shutdown */
+        SSL_set_msg_callback(cssl, after_close_cb);
+        SSL_set_msg_callback_arg(cssl, &trace);
+        if (!TEST_int_eq(SSL_shutdown(cssl), 0))
+            goto end;
+
+        /* The server sees the client's close_notify and replies */
+        ret = SSL_read(sssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_ZERO_RETURN))
+            goto end;
+        if (bidi_shutdown_tests[idx].server_data
+            && !TEST_int_eq(SSL_write(sssl, msg, sizeof(msg)), (int)sizeof(msg)))
+            goto end;
+        if (!TEST_int_eq(SSL_shutdown(sssl), 1))
+            goto end;
+
+        /* The client must see the server's data and close_notify */
+        if (!bidi_shutdown_tests[idx].finish_with_shutdown) {
+            if (bidi_shutdown_tests[idx].server_data
+                && (!TEST_int_eq(SSL_read(cssl, buf, sizeof(buf)),
+                        (int)sizeof(msg))
+                    || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg))))
+                goto end;
+            if (bidi_shutdown_tests[idx].no_auto_retry) {
+                SSL_clear_mode(cssl, SSL_MODE_AUTO_RETRY);
+                ret = SSL_read(cssl, buf, sizeof(buf));
+                if (!TEST_int_le(ret, 0)
+                    || !TEST_int_eq(SSL_get_error(cssl, ret),
+                        SSL_ERROR_WANT_READ))
+                    goto end;
+                SSL_set_mode(cssl, SSL_MODE_AUTO_RETRY);
+            }
+            ret = SSL_read(cssl, buf, sizeof(buf));
+            if (!TEST_int_le(ret, 0)
+                || !TEST_int_eq(SSL_get_error(cssl, ret),
+                    SSL_ERROR_ZERO_RETURN))
+                goto end;
+        }
+        if (!TEST_int_eq(SSL_shutdown(cssl), 1)
+            || !TEST_int_eq(SSL_get_shutdown(cssl),
+                SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)
+            || !TEST_int_eq(trace.writes, 0))
+            goto end;
+    } else {
+        /* The server closes with its tickets not yet acknowledged */
+        SSL_set_msg_callback(sssl, after_close_cb);
+        SSL_set_msg_callback_arg(sssl, &trace);
+        if (!TEST_int_eq(SSL_shutdown(sssl), 0))
+            goto end;
+
+        /* The client ACKs the tickets, sees the close_notify and replies */
+        ret = SSL_read(cssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN)
+            || !TEST_int_eq(SSL_shutdown(cssl), 1))
+            goto end;
+
+        /* The server must get through the ACKs to the client's close_notify */
+        if (!TEST_int_eq(SSL_shutdown(sssl), 1)
+            || !TEST_int_eq(SSL_get_shutdown(sssl),
+                SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)
+            || !TEST_int_eq(trace.writes, 0))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+
+#ifndef OPENSSL_NO_DTLS1_3
+/*
+ * The peer sends a KeyUpdate that requests one in return, and it arrives
+ * after we have sent close_notify. We send nothing in reply, neither an ACK
+ * nor a KeyUpdate: after close_notify we send no more messages (RFC 8446
+ * section 6.1). Nor are we left in init or with a retransmission timer, so we
+ * keep waiting for the peer's close_notify without failing.
+ */
+static int test_dtls13_keyupdate_after_close(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL, *closer, *peer;
+    struct after_close_trace trace = { 0 };
+    struct timeval tv;
+    unsigned char buf[64];
+    int i, ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        /* No tickets, so that only the KeyUpdate is in flight */
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
+            NULL, NULL))
+        || !TEST_true(create_bare_ssl_connection(sssl, cssl, SSL_ERROR_NONE,
+            0, 0)))
+        goto end;
+
+    closer = idx == 0 ? cssl : sssl;
+    peer = idx == 0 ? sssl : cssl;
+    SSL_set_msg_callback(closer, after_close_cb);
+    SSL_set_msg_callback_arg(closer, &trace);
+
+    /* The peer's KeyUpdate is in flight when we close */
+    if (!TEST_true(SSL_key_update(peer, SSL_KEY_UPDATE_REQUESTED)))
+        goto end;
+    ret = SSL_do_handshake(peer);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(peer, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(SSL_shutdown(closer), 0))
+        goto end;
+
+    /* Read past the KeyUpdate */
+    for (i = 0; i < 2; i++) {
+        ret = SSL_read(closer, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(closer, ret), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+
+    if (!TEST_int_eq(trace.writes, 0)
+        || !TEST_false(SSL_in_init(closer))
+        || !TEST_int_eq((int)DTLSv1_get_timeout(closer, &tv), 0))
+        goto end;
+
+    /* Still waiting for the peer's close_notify, but not failing */
+    ret = SSL_shutdown(closer);
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(closer, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+
+/*
+ * The server requests post-handshake authentication and sends close_notify
+ * while the client's response is in flight. Reading past the response, the
+ * server sends nothing: no ACK and no session tickets (RFC 8446 section 6.1),
+ * and it is not left in init.
+ */
+static int test_dtls13_pha_after_close(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    struct after_close_trace trace = { 0 };
+    static const unsigned char sid_ctx[] = "dtlstest";
+    unsigned char buf[64];
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        /* Without a session ID context no tickets would follow the response */
+        || !TEST_true(SSL_CTX_set_session_id_context(sctx, sid_ctx,
+            sizeof(sid_ctx) - 1))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 2)))
+        goto end;
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        /* This also lets the client read the initial tickets */
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Let the server read the client's ACKs for the initial tickets */
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /* The client sends its response, then the server closes */
+    SSL_set_verify(sssl, SSL_VERIFY_PEER, NULL);
+    if (!TEST_true(SSL_verify_client_post_handshake(sssl))
+        || !TEST_int_eq(SSL_do_handshake(sssl), 1))
+        goto end;
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    SSL_set_msg_callback(sssl, after_close_cb);
+    SSL_set_msg_callback_arg(sssl, &trace);
+    if (!TEST_int_eq(SSL_shutdown(sssl), 0))
+        goto end;
+
+    /* The server reads past the response */
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(trace.writes, 0)
+        || !TEST_false(SSL_in_init(sssl)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+
+/*
+ * The server's post-handshake CertificateRequest arrives after the client has
+ * sent close_notify. The client must read past it to the server's
+ * close_notify, but must not answer it: after close_notify it sends no more
+ * messages (RFC 8446 section 6.1). Nor is it left waiting on anything, so
+ * both sides can complete the shutdown.
+ */
+static int test_dtls13_certreq_after_close(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    struct after_close_trace trace = { 0 };
+    struct timeval tv;
+    unsigned char buf[64];
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        /* No tickets, so that only the CertificateRequest is in flight */
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0)))
+        goto end;
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* The server's CertificateRequest is in flight when the client closes */
+    SSL_set_verify(sssl, SSL_VERIFY_PEER, NULL);
+    if (!TEST_true(SSL_verify_client_post_handshake(sssl))
+        || !TEST_int_eq(SSL_do_handshake(sssl), 1))
+        goto end;
+    SSL_set_msg_callback(cssl, after_close_cb);
+    SSL_set_msg_callback_arg(cssl, &trace);
+    if (!TEST_int_eq(SSL_shutdown(cssl), 0))
+        goto end;
+
+    /* The client reads past the CertificateRequest */
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(trace.writes, 0)
+        || !TEST_false(SSL_in_init(cssl))
+        || !TEST_int_eq((int)DTLSv1_get_timeout(cssl, &tv), 0))
+        goto end;
+
+    /* The server gets the client's close_notify, and closes too */
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_ZERO_RETURN)
+        || !TEST_false(SSL_in_init(sssl))
+        || !TEST_int_eq(SSL_shutdown(sssl), 1)
+        || !TEST_int_eq(SSL_shutdown(cssl), 1)
+        || !TEST_int_eq(trace.writes, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+#endif
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -3253,6 +3622,12 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
+#endif
+    ADD_ALL_TESTS(test_dtls_bidi_shutdown, OSSL_NELEM(bidi_shutdown_tests));
+#ifndef OPENSSL_NO_DTLS1_3
+    ADD_ALL_TESTS(test_dtls13_keyupdate_after_close, 2);
+    ADD_TEST(test_dtls13_pha_after_close);
+    ADD_TEST(test_dtls13_certreq_after_close);
 #endif
 
     return 1;
