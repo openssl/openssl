@@ -654,6 +654,8 @@ static int add_provider_sigalgs(const OSSL_PARAM params[], void *data)
             /* sanity check: Without successful registration don't use alg */
             if ((OBJ_txt2nid(sinf->sigalg_name) == NID_undef) || (OBJ_nid2obj(OBJ_txt2nid(sinf->sigalg_name)) == NULL)) {
                 ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+                EVP_KEYMGMT_free(keymgmt);
+                ERR_clear_last_mark();
                 goto err;
             }
             if (sinf->sig_name != NULL)
