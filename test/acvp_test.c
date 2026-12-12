@@ -1220,6 +1220,61 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_ML_KEM
+/*
+ * An explicit "ikmE" applies to just the next encapsulation, so the
+ * indicator must report only that operation as unapproved.  A second
+ * encapsulation on the same context, without a new "ikmE", uses fresh
+ * randomness and must be reported as approved.
+ */
+static int ml_kem_ikme_indicator_test(void)
+{
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    unsigned char ikme[32];
+    unsigned char ct1[1088], ct2[1088], ss[32];
+    size_t ct1len = sizeof(ct1), ct2len = sizeof(ct2), sslen;
+    int ret = 0, approved = -1;
+    OSSL_PARAM init_params[] = {
+        OSSL_PARAM_octet_string(OSSL_KEM_PARAM_IKME, ikme, sizeof(ikme)),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM indicator_params[] = {
+        OSSL_PARAM_int(OSSL_KEM_PARAM_FIPS_APPROVED_INDICATOR, &approved),
+        OSSL_PARAM_END
+    };
+
+    memset(ikme, 0x5a, sizeof(ikme));
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(libctx, NULL, "ML-KEM-768"))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_encapsulate_init(ctx, init_params), 0))
+        goto err;
+
+    sslen = sizeof(ss);
+    if (!TEST_int_gt(EVP_PKEY_encapsulate(ctx, ct1, &ct1len, ss, &sslen), 0)
+        || !TEST_true(EVP_PKEY_CTX_get_params(ctx, indicator_params))
+        || !TEST_true(OSSL_PARAM_modified(indicator_params))
+        || !TEST_int_eq(approved, 0))
+        goto err;
+
+    approved = -1;
+    sslen = sizeof(ss);
+    OSSL_PARAM_set_all_unmodified(indicator_params);
+    if (!TEST_int_gt(EVP_PKEY_encapsulate(ctx, ct2, &ct2len, ss, &sslen), 0)
+        || !TEST_mem_ne(ct1, ct1len, ct2, ct2len)
+        || !TEST_true(EVP_PKEY_CTX_get_params(ctx, indicator_params))
+        || !TEST_true(OSSL_PARAM_modified(indicator_params))
+        || !TEST_int_eq(approved, 1))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+#endif /* OPENSSL_NO_ML_KEM */
+
 #ifndef OPENSSL_NO_DH
 static int dh_create_pkey(EVP_PKEY **pkey, const char *group_name,
     const unsigned char *pub, size_t pub_len,
@@ -1835,6 +1890,10 @@ int setup_tests(void)
         ADD_TEST(aes_gcm_gen_iv_internal_test);
     if (fips_provider_version_ge(libctx, 3, 5, 0))
         ADD_TEST(aes_gcm_replace_generated_iv_test);
+#ifndef OPENSSL_NO_ML_KEM
+    if (fips_provider_version_ge(libctx, 4, 2, 0))
+        ADD_TEST(ml_kem_ikme_indicator_test);
+#endif
 
     pass_sig_gen_params = fips_provider_version_ge(libctx, 3, 4, 0);
     rsa_sign_x931_pad_allowed = fips_provider_version_lt(libctx, 3, 4, 0);
