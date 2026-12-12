@@ -3188,6 +3188,94 @@ end:
     return testresult;
 }
 
+/*
+ * Check that a write of more than SSL3_RT_MAX_PLAIN_LENGTH bytes is reported
+ * as SSL_ERROR_SSL whatever the previous call on the connection returned, and
+ * that the connection can still be used after it.
+ */
+static int test_dtls_write_too_big(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    static unsigned char big[SSL3_RT_MAX_PLAIN_LENGTH + 1];
+    static const char msg[] = "hello";
+    unsigned char buf[64];
+    size_t written;
+    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* After a call that succeeded */
+    if (!TEST_int_eq(SSL_write(cssl, msg, sizeof(msg)), (int)sizeof(msg))
+        || !TEST_int_eq(SSL_read(sssl, buf, sizeof(buf)), (int)sizeof(msg)))
+        goto end;
+    ERR_clear_error();
+    ret = SSL_write(cssl, big, sizeof(big));
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_DTLS_MESSAGE_TOO_BIG))
+        goto end;
+
+    /* After a call that returned SSL_ERROR_WANT_READ */
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ERR_clear_error();
+    ret = SSL_write(cssl, big, sizeof(big));
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_DTLS_MESSAGE_TOO_BIG))
+        goto end;
+
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_false(SSL_write_ex(cssl, big, sizeof(big), &written))
+        || !TEST_int_eq(SSL_get_error(cssl, 0), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_DTLS_MESSAGE_TOO_BIG))
+        goto end;
+
+    /* The connection is still usable in both directions */
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_write(cssl, msg, sizeof(msg)), (int)sizeof(msg))
+        || !TEST_int_eq(SSL_read(sssl, buf, sizeof(buf)), (int)sizeof(msg))
+        || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg))
+        || !TEST_int_eq(SSL_write(sssl, msg, sizeof(msg)), (int)sizeof(msg))
+        || !TEST_int_eq(SSL_read(cssl, buf, sizeof(buf)), (int)sizeof(msg))
+        || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -3251,6 +3339,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls_server_retransmit_dtls13);
 #endif
     ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
+    ADD_ALL_TESTS(test_dtls_write_too_big, 2);
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
