@@ -377,6 +377,9 @@ static int b64_read(BIO *b, char *out, int outl)
             ctx->buf_len = 0;
             break;
         }
+        /* At a soft EOF, a retried read before it no longer applies */
+        if (i == 0)
+            ret_code = 0;
 
         if (ctx->buf_len <= outl)
             i = ctx->buf_len;
@@ -393,7 +396,9 @@ static int b64_read(BIO *b, char *out, int outl)
         outl -= i;
         out += i;
     }
-    BIO_copy_next_retry(b);
+    /* After EOF or an error the next BIO is not read again */
+    if (ctx->cont > 0)
+        BIO_copy_next_retry(b);
     return ret == 0 ? ret_code : ret;
 }
 
