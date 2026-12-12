@@ -2335,6 +2335,102 @@ static int test_dyn_script_1(int idx)
     return 1;
 }
 
+/* A short Initial packet coalesced with a Handshake packet is still padded. */
+static const unsigned char dyn_script_2_crypto_1a[41];
+static const unsigned char dyn_script_2_crypto_1b[1120];
+
+static struct script_op dyn_script_2[] = {
+    OP_PROVIDE_SECRET(QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM, secret_1),
+    OP_PROVIDE_SECRET(QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM, secret_1),
+    OP_TXP_GENERATE_NONE(),
+    OP_CRYPTO_SEND(QUIC_PN_SPACE_INITIAL, dyn_script_2_crypto_1a), /* [initial_idx] */
+    OP_CRYPTO_SEND(QUIC_PN_SPACE_HANDSHAKE, dyn_script_2_crypto_1b), /* [handshake_idx] */
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+    OP_EXPECT_DGRAM_LEN(1200, 1200),
+    OP_CHECK(check_is_initial),
+    OP_RX_PKT(),
+    OP_EXPECT_DGRAM_LEN(1200, 1200),
+    OP_CHECK(check_is_handshake),
+    OP_END
+};
+
+static const size_t dyn_script_2_initial_idx = 3;
+static const size_t dyn_script_2_handshake_idx = 4;
+static const size_t dyn_script_2_start_from = 1070;
+
+static int test_dyn_script_2(int idx)
+{
+    size_t initial_size = (size_t)idx + 1, handshake_size;
+
+    dyn_script_2[dyn_script_2_initial_idx].buf_len = initial_size;
+
+    for (handshake_size = dyn_script_2_start_from;
+        handshake_size <= sizeof(dyn_script_2_crypto_1b);
+        ++handshake_size) {
+        dyn_script_2[dyn_script_2_handshake_idx].buf_len = handshake_size;
+
+        if (!run_script(idx, dyn_script_2)) {
+            TEST_error("failed dyn script 2 with sizes %zu and %zu",
+                initial_size, handshake_size);
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+/* A short Handshake packet padded for a coalesced 1-RTT PATH_RESPONSE. */
+static const unsigned char dyn_script_3_crypto_1[64];
+static const unsigned char dyn_script_3_path_response[] = {
+    OSSL_QUIC_FRAME_TYPE_PATH_RESPONSE, 1, 2, 3, 4, 5, 6, 7, 8
+};
+
+static int schedule_path_response(struct helper *h)
+{
+    return TEST_ptr(ossl_quic_cfq_add_frame(h->args.cfq, 1, QUIC_PN_SPACE_APP,
+        OSSL_QUIC_FRAME_TYPE_PATH_RESPONSE, 0,
+        dyn_script_3_path_response,
+        sizeof(dyn_script_3_path_response),
+        NULL, NULL));
+}
+
+static int check_is_1rtt(struct helper *h)
+{
+    return h->qrx_pkt->hdr->type == QUIC_PKT_TYPE_1RTT;
+}
+
+static struct script_op dyn_script_3[] = {
+    OP_PROVIDE_SECRET(QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM, secret_1),
+    OP_PROVIDE_SECRET(QUIC_ENC_LEVEL_1RTT, QRL_SUITE_AES128GCM, secret_1),
+    OP_CRYPTO_SEND(QUIC_PN_SPACE_HANDSHAKE, dyn_script_3_crypto_1), /* [crypto_idx] */
+    OP_CHECK(schedule_path_response),
+    OP_TXP_GENERATE(),
+    OP_RX_PKT(),
+    OP_EXPECT_DGRAM_LEN(1200, 1200),
+    OP_CHECK(check_is_handshake),
+    OP_RX_PKT(),
+    OP_EXPECT_DGRAM_LEN(1200, 1200),
+    OP_CHECK(check_is_1rtt),
+    OP_END
+};
+
+static const size_t dyn_script_3_crypto_idx = 2;
+
+static int test_dyn_script_3(int idx)
+{
+    size_t target_size = (size_t)idx + 1;
+
+    dyn_script_3[dyn_script_3_crypto_idx].buf_len = target_size;
+
+    if (!run_script(idx, dyn_script_3)) {
+        TEST_error("failed dyn script 3 with target size %zu", target_size);
+        return 0;
+    }
+
+    return 1;
+}
+
 int setup_tests(void)
 {
     fill_pto_crypto(pto_crypto_1, sizeof(pto_crypto_1));
@@ -2346,5 +2442,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dyn_script_1,
         (int)(OSSL_NELEM(dyn_script_1_crypto_1a)
             - dyn_script_1_start_from + 1));
+    ADD_ALL_TESTS(test_dyn_script_2, (int)OSSL_NELEM(dyn_script_2_crypto_1a));
+    ADD_ALL_TESTS(test_dyn_script_3, (int)OSSL_NELEM(dyn_script_3_crypto_1));
     return 1;
 }

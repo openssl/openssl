@@ -1623,6 +1623,62 @@ err:
     return testresult;
 }
 
+/* A Length below 64 is encoded in 2 bytes when len_2b is set. */
+static const unsigned char len_2b_encoded[] = {
+    0xc1, /* Long Header, Initial, 2-byte PN */
+    0x00, 0x00, 0x00, 0x01, /* Version 1 */
+    0x00, /* DCID */
+    0x08, 0xf0, 0x67, 0xa5, 0x50, 0x2a, 0x42, 0x62, 0xb5, /* SCID */
+    0x00, /* Token Length */
+    0x40, 0x15, /* Length */
+    0x33, 0x44, /* PN */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* Payload */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+};
+
+static int test_wire_pkt_hdr_len_2b(void)
+{
+    int testresult = 0;
+    PACKET pkt = { 0 };
+    WPACKET wpkt;
+    QUIC_PKT_HDR hdr = { 0 };
+    unsigned char buf[sizeof(len_2b_encoded)] = { 0 };
+    size_t hdr_len = sizeof(len_2b_encoded) - 19, l = 0;
+    int have_wpkt = 0;
+
+    if (!TEST_true(PACKET_buf_init(&pkt, len_2b_encoded,
+            sizeof(len_2b_encoded))))
+        goto err;
+
+    hdr.len_2b = 1;
+    if (!TEST_true(ossl_quic_wire_decode_pkt_hdr(&pkt, 0, 0, 0, &hdr, NULL, NULL))
+        || !TEST_int_eq(hdr.type, QUIC_PKT_TYPE_INITIAL)
+        || !TEST_size_t_eq(hdr.len, 19)
+        || !TEST_int_eq(hdr.len_2b, 0)
+        || !TEST_size_t_eq(ossl_quic_wire_get_encoded_pkt_hdr_len(0, &hdr),
+            hdr_len - 1))
+        goto err;
+
+    hdr.len_2b = 1;
+    if (!TEST_size_t_eq(ossl_quic_wire_get_encoded_pkt_hdr_len(0, &hdr), hdr_len))
+        goto err;
+
+    if (!TEST_true(WPACKET_init_static_len(&wpkt, buf, sizeof(buf), 0)))
+        goto err;
+
+    have_wpkt = 1;
+    if (!TEST_true(ossl_quic_wire_encode_pkt_hdr(&wpkt, 0, &hdr, NULL))
+        || !TEST_true(WPACKET_get_total_written(&wpkt, &l))
+        || !TEST_mem_eq(buf, l, len_2b_encoded, hdr_len))
+        goto err;
+
+    testresult = 1;
+err:
+    if (have_wpkt)
+        WPACKET_finish(&wpkt);
+    return testresult;
+}
+
 /* is_minimal=0 test */
 static const unsigned char non_minimal_1[] = {
     0x40, 0x00
@@ -1695,6 +1751,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_wire_ack, OSSL_NELEM(ack_cases));
     ADD_ALL_TESTS(test_wire_pkt_hdr_pn, OSSL_NELEM(pn_tests));
     ADD_TEST(test_wire_retry_integrity_tag);
+    ADD_TEST(test_wire_pkt_hdr_len_2b);
     ADD_ALL_TESTS(test_wire_minimal, OSSL_NELEM(non_minimal_len));
     return 1;
 }
