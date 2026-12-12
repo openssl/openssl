@@ -207,7 +207,6 @@ static int rsa_cms_sign(CMS_SignerInfo *si)
     X509_ALGOR *alg;
     EVP_PKEY_CTX *pkctx = CMS_SignerInfo_get0_pkey_ctx(si);
     unsigned char aid[128];
-    const unsigned char *pp = aid;
     size_t aid_len = 0;
     OSSL_PARAM params[2];
 
@@ -245,9 +244,7 @@ static int rsa_cms_sign(CMS_SignerInfo *si)
         return 0;
     if ((aid_len = params[0].return_size) == 0)
         return 0;
-    if (d2i_X509_ALGOR(&alg, &pp, (long)aid_len) == NULL)
-        return 0;
-    return 1;
+    return ossl_x509_algor_set1_from_der(alg, aid, aid_len);
 }
 
 static int rsa_cms_verify(CMS_SignerInfo *si)
