@@ -1081,6 +1081,10 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
     }
 
     md_type = OBJ_obj2nid(si->digest_alg->algorithm);
+    if (md_type == NID_undef) {
+        ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
+        goto err;
+    }
 
     btmp = bio;
     for (;;) {

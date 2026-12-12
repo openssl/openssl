@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -1106,14 +1106,18 @@ subtest "CMS parse authenticatedData authAttrs and unauthAttrs\n" => sub {
        "unauthAttrs parsed as SET OF Attribute");
 };
 
-# Replace all occurrences of a DER encoded OID in a file
+# Replace all or only the last occurrence of a DER encoded OID in a file
 sub replace_der_oid {
-    my ($file, $from_hex, $to_hex) = @_;
+    my ($file, $from_hex, $to_hex, %opts) = @_;
     my $from = pack("H*", $from_hex);
     my $to = pack("H*", $to_hex);
     my $der = slurp_file($file, binary => 1);
 
-    $der =~ s/\Q$from\E/$to/g;
+    if ($opts{last}) {
+        $der =~ s/^(.*)\Q$from\E/$1$to/s;
+    } else {
+        $der =~ s/\Q$from\E/$to/g;
+    }
     open(my $fh, ">", $file) or die "Cannot write $file: $!";
     binmode $fh;
     print $fh $der;
@@ -1140,6 +1144,32 @@ subtest "reject signature algorithm OID as digestAlgorithm\n" => sub {
                          "-in", $sig, "-inform", "DER",
                          "-out", "$sig.txt"])),
                "must not verify with signature algorithm OID ($app, $attrs)");
+        }
+    }
+};
+
+subtest "reject unknown OID as SignerInfo digestAlgorithm\n" => sub {
+    plan tests => 12;
+
+    foreach my $app ("cms", "smime") {
+        foreach my $attrs ("attrs", "noattr") {
+            my @noattr = $attrs eq "noattr" ? ("-noattr") : ();
+            my $sig = "digunk-$app-$attrs.der";
+            my @verify = ("openssl", $app, @defaultprov, "-verify", "-noverify",
+                          "-in", $sig, "-inform", "DER", "-out", "$sig.txt");
+
+            ok(run(app(["openssl", $app, @defaultprov, "-sign", "-in", $smcont,
+                        "-outform", "DER", "-nodetach", "-md", "sha256",
+                        @noattr, "-signer", $smrsa1, "-out", $sig])),
+               "sign ($app, $attrs)");
+            ok(run(app([@verify])), "verify ($app, $attrs)");
+
+            # Replace the sha256 OID with an unknown one in the SignerInfo only
+            replace_der_oid($sig, "608648016503040201", "608648016503040263",
+                            last => 1);
+
+            ok(!run(app([@verify])),
+               "must not verify with unknown digest OID ($app, $attrs)");
         }
     }
 };
