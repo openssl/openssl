@@ -573,6 +573,25 @@ static int ossl_cms_adjust_md(const CMS_CTX *ctx, EVP_PKEY *pk, const EVP_MD **m
     return 1;
 }
 
+/*
+ * True when the SignedData already contains a signer with a signature,
+ * i.e. the structure is already signed (the resign case). Signers of a
+ * structure that is still being built have no signature yet.
+ */
+static int sd_has_signed_signer(CMS_SignedData *sd)
+{
+    int i;
+
+    for (i = 0; i < sk_CMS_SignerInfo_num(sd->signerInfos); i++) {
+        CMS_SignerInfo *si = sk_CMS_SignerInfo_value(sd->signerInfos, i);
+        ASN1_OCTET_STRING *sig = CMS_SignerInfo_get0_signature(si);
+
+        if (sig != NULL && ASN1_STRING_get_length(sig) > 0)
+            return 1;
+    }
+    return 0;
+}
+
 CMS_SignerInfo *CMS_add1_signer(CMS_ContentInfo *cms,
     X509 *signer, EVP_PKEY *pk, const EVP_MD *md,
     unsigned int flags)
@@ -591,6 +610,22 @@ CMS_SignerInfo *CMS_add1_signer(CMS_ContentInfo *cms,
     sd = cms_signed_data_init(cms);
     if (sd == NULL)
         goto err;
+    /*
+     * Without signed attributes the signature is computed over the content
+     * itself, which a copied messageDigest cannot stand in for. When the
+     * signer is being added to a structure that is already signed and no
+     * finalisation follows (the resign path), the new SignerInfo would
+     * otherwise be left with an empty signature and no error. Allow the
+     * combination while the structure is still being built, since
+     * CMS_final() then signs the content itself.
+     */
+    if ((flags & (CMS_REUSE_DIGEST | CMS_NOATTR | CMS_PARTIAL))
+            == (CMS_REUSE_DIGEST | CMS_NOATTR)
+        && sd_has_signed_signer(sd)) {
+        ERR_raise_data(ERR_LIB_CMS, ERR_R_PASSED_INVALID_ARGUMENT,
+            "CMS_REUSE_DIGEST cannot be combined with CMS_NOATTR");
+        goto err;
+    }
     si = M_ASN1_new_of(CMS_SignerInfo);
     if (si == NULL) {
         ERR_raise(ERR_LIB_CMS, ERR_R_ASN1_LIB);
