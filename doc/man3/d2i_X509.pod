@@ -517,6 +517,11 @@ B<i2d_I<TYPE>_fp>() is similar to B<i2d_I<TYPE>>() except it writes
 the encoding of the structure I<a> to FILE pointer I<fp> and it
 returns 1 for success and 0 for failure.
 
+The B<_bio> and B<_fp> variants do not exist for every I<TYPE>.
+The B<NAME> section lists those described on this page.
+Some others are documented elsewhere, for example in L<d2i_PrivateKey(3)>
+and L<d2i_RSAPrivateKey(3)>.
+
 These routines do not encrypt private keys and therefore offer no
 security; use L<PEM_write_PrivateKey(3)> or similar for writing to files.
 
