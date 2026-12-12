@@ -15,6 +15,7 @@
 #if !defined(OPENSSL_SYS_WINDOWS)
 #include <unistd.h>
 #include <sys/socket.h>
+#include <netdb.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
 
@@ -281,6 +282,8 @@ int main(int argc, char **argv)
     }
     /* Else client */
     else {
+        struct addrinfo hints;
+        struct addrinfo *resolved = NULL;
 
         printf("We are the client\n\n");
 
@@ -289,9 +292,17 @@ int main(int argc, char **argv)
 
         /* Create "bare" socket */
         client_skt = create_socket(false);
-        /* Set up connect address */
-        addr.sin_family = AF_INET;
-        inet_pton(AF_INET, rem_server_name, &addr.sin_addr.s_addr);
+        /* Resolve the server hostname and set up the connect address */
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(rem_server_name, NULL, &hints, &resolved) != 0) {
+            fprintf(stderr, "Unable to resolve server hostname: %s\n",
+                rem_server_name);
+            goto exit;
+        }
+        memcpy(&addr, resolved->ai_addr, sizeof(addr));
+        freeaddrinfo(resolved);
         addr.sin_port = htons(server_port);
         /* Do TCP connect with server */
         if (connect(client_skt, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
