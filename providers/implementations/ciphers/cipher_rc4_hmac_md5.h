@@ -21,6 +21,7 @@ typedef struct prov_rc4_hmac_md5_ctx_st {
         RC4_KEY ks;
     } ks;
     MD5_CTX head, tail, md;
+    int mac_key_set;
     size_t payload_length;
     size_t tls_aad_pad_sz;
 } PROV_RC4_HMAC_MD5_CTX;

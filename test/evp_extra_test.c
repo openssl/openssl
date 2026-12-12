@@ -25,6 +25,7 @@
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/param_build.h>
+#include <openssl/prov_ssl.h>
 #include <openssl/dsa.h>
 #include <openssl/dh.h>
 #include <openssl/aes.h>
@@ -7500,6 +7501,123 @@ end:
     return ret;
 }
 
+struct stitched_mac_key_order_test_st {
+    const char *name;
+    const char *properties;
+    size_t key_len;
+};
+
+static const struct stitched_mac_key_order_test_st stitched_mac_key_order_tests[] = {
+    { "AES-128-CBC-HMAC-SHA1", "provider=default", 16 },
+    { "AES-256-CBC-HMAC-SHA1", "provider=default", 32 },
+    { "AES-128-CBC-HMAC-SHA256", "provider=default", 16 },
+    { "AES-256-CBC-HMAC-SHA256", "provider=default", 32 },
+#ifndef OPENSSL_NO_RC4
+    { "RC4-HMAC-MD5", "provider=legacy", 16 },
+#endif
+};
+
+/* A MAC key set before the cipher key must not be silently discarded. */
+static int test_stitched_mac_key_order(void)
+{
+    static const unsigned char key1[32] = {
+        0xfe, 0xfe, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c,
+        0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
+        0x6c, 0xc0, 0x28, 0x95, 0x2f, 0xa7, 0xc1, 0xee,
+        0x09, 0xfc, 0x78, 0xb7, 0x54, 0x9a, 0xe0, 0x4d
+    };
+    static const unsigned char mac1[16] = {
+        0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad,
+        0xde, 0xca, 0xf8, 0x88, 0x01, 0x02, 0x03, 0x04
+    };
+    static const unsigned char mac2[16] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff
+    };
+    static const unsigned char iv[16] = {
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    };
+    static const unsigned char plaintext[32] = {
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+    };
+    size_t i;
+    int ran = 0;
+
+    for (i = 0; i < OSSL_NELEM(stitched_mac_key_order_tests); i++) {
+        const struct stitched_mac_key_order_test_st *test =
+            &stitched_mac_key_order_tests[i];
+        EVP_CIPHER *cipher = NULL;
+        unsigned char out[2][128];
+        int out_len[2], tmplen, j;
+
+        if (strcmp(test->properties, "provider=legacy") == 0
+            && lgcyprov == NULL)
+            continue;
+        cipher = EVP_CIPHER_fetch(testctx, test->name, test->properties);
+        if (cipher == NULL) {
+            ERR_clear_error();
+            continue;
+        }
+        ran = 1;
+
+        for (j = 0; j < 2; j++) {
+            EVP_CIPHER_CTX *ctx = NULL;
+            unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = {
+                0x90, 0xa1, 0xb2, 0xc3, 0xe4, 0xf5, 0x06,
+                0x17, 0x28, 0x03, 0x01, 0x00, sizeof(plaintext)
+            };
+            int tls_version = TLS1_VERSION;
+            OSSL_PARAM params[2];
+
+            if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+                || !TEST_true(EVP_CipherInit_ex2(ctx, cipher, NULL, NULL,
+                                                  1, NULL))
+                || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
+                                      EVP_CTRL_AEAD_SET_MAC_KEY,
+                                      sizeof(mac1), (void *)(j == 0 ? mac1 : mac2)))
+                || !TEST_true(EVP_CipherInit_ex(ctx, NULL, NULL, key1,
+                                                (strcmp(test->name,
+                                                        "RC4-HMAC-MD5") == 0)
+                                                ? NULL : iv, -1))
+                || !TEST_size_t_eq(EVP_CIPHER_CTX_key_length(ctx),
+                                   test->key_len))
+                goto end_case;
+
+            params[0] = OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_TLS_VERSION,
+                                                  &tls_version);
+            params[1] = OSSL_PARAM_construct_end();
+            if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx, params))
+                || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
+                                      EVP_CTRL_AEAD_TLS1_AAD,
+                                      sizeof(aad), aad))
+                || !TEST_true(EVP_CIPHER_CTX_set_padding(ctx, 0))
+                || !TEST_true(EVP_CipherUpdate(ctx, out[j], &out_len[j],
+                                                plaintext, sizeof(plaintext)))
+                || !TEST_true(EVP_CipherFinal_ex(ctx, out[j] + out_len[j],
+                                                 &tmplen)))
+                goto end_case;
+            out_len[j] += tmplen;
+            EVP_CIPHER_CTX_free(ctx);
+            continue;
+
+end_case:
+            EVP_CIPHER_CTX_free(ctx);
+            EVP_CIPHER_free(cipher);
+            return 0;
+        }
+        if (!TEST_true(!TEST_mem_eq(out[0], out_len[0], out[1], out_len[1]))) {
+            EVP_CIPHER_free(cipher);
+            return 0;
+        }
+        EVP_CIPHER_free(cipher);
+    }
+    return ran ? 1 : TEST_skip("Stitched MAC ciphers are not available");
+}
+
 #ifndef OPENSSL_NO_ECX
 static int ecxnids[] = {
     NID_X25519,
@@ -9712,6 +9830,7 @@ int setup_tests(void)
     ADD_TEST(test_aes_xts_rejects_missing_iv);
 
     ADD_TEST(test_evp_cipher_pipeline);
+    ADD_TEST(test_stitched_mac_key_order);
 
     ADD_ALL_TESTS(test_rsasve_degenerate_exponent, 2);
     ADD_ALL_TESTS(test_rsasve_degenerate_ciphertext, 3);

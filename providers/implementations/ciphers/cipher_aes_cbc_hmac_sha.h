@@ -56,11 +56,13 @@ typedef struct prov_aes_hmac_sha_ctx_st {
 typedef struct prov_aes_hmac_sha1_ctx_st {
     PROV_AES_HMAC_SHA_CTX base_ctx;
     SHA_CTX head, tail, md;
+    int mac_key_set;
 } PROV_AES_HMAC_SHA1_CTX;
 
 typedef struct prov_aes_hmac_sha256_ctx_st {
     PROV_AES_HMAC_SHA_CTX base_ctx;
     SHA256_CTX head, tail, md;
+    int mac_key_set;
 } PROV_AES_HMAC_SHA256_CTX;
 
 #define NO_PAYLOAD_LENGTH ((size_t)-1)
