@@ -2,7 +2,7 @@
 
 =head1 NAME
 
-CMS_verify, CMS_SignedData_verify, CMS_get0_signers, CMS_SignerInfo_verify,
+CMS_verify, CMS_set1_tsa_verify_store, CMS_SignedData_verify, CMS_get0_signers, CMS_SignerInfo_verify,
 CMS_SignerInfo_verify_content, CMS_SignerInfo_verify_ex
 - verify CMS SignedData and SignedInfo structures
 
@@ -13,6 +13,7 @@ CMS_SignerInfo_verify_content, CMS_SignerInfo_verify_ex
  int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
                 X509_STORE *store,
                 BIO *detached_data, BIO *out, unsigned int flags);
+ int CMS_set1_tsa_verify_store(CMS_ContentInfo *cms, X509_STORE *store);
  BIO *CMS_SignedData_verify(CMS_SignedData *sd, BIO *detached_data,
                             const STACK_OF(X509) *scerts, X509_STORE *store,
                             const STACK_OF(X509) *extra,
@@ -45,6 +46,19 @@ I<detached_data> refers to the signed data if the content is detached from I<cms
 Otherwise I<detached_data> should be NULL and the signed data must be in I<cms>.
 The content is written to the BIO I<out> unless it is NULL.
 I<flags> is an optional set of flags, which can be used to modify the operation.
+
+If I<flags> includes B<CMS_CADES>, and the SignedData contains a
+CAdES-Baseline-T (or higher) timeStampToken unsigned attribute, the TSA
+(timestamping authority) signer certificate chain embedded in that
+timestamp token is, by default, verified against the same I<store> that
+is used for the CMS signer. CMS_set1_tsa_verify_store() can be used
+beforehand to configure an independent trust store specifically for
+verifying that TSA certificate chain, which is useful when the CMS
+signer and the timestamping authority belong to different PKI
+hierarchies. I<store> is internally up-ref'd; the caller retains
+ownership of its own reference. Passing NULL clears any previously set
+TSA trust store, causing verification to fall back to using the main
+I<store> argument of CMS_verify() again.
 
 CMS_SignedData_verify() is like CMS_verify() except that
 it operates on B<CMS SignedData> input in the I<sd> argument,
@@ -140,6 +154,11 @@ If B<CMS_CADES> is set, each signer certificate is checked against the
 ESS signingCertificate or ESS signingCertificateV2 extension
 that is required in the signed attributes of the signature.
 
+If in CAdES mode the signature contains a NID_id_smime_aa_timeStampToken
+in the unsigned attributes, it is evaluated using the X509_STORE
+supplied. If the evaluation is passed, the time used to verify the
+X509 certificate of the signer is taken from this token.
+
 If B<CMS_NO_CONTENT_VERIFY> is set then the content digest is not checked.
 
 =head1 NOTES
@@ -172,6 +191,8 @@ timestamp).
 
 CMS_verify() returns 1 for a successful verification and 0 if an error occurred.
 
+CMS_set1_tsa_verify_store() returns 1 on success and 0 if an error occurred.
+
 CMS_SignedData_verify() returns a memory BIO containing the verified content,
 or NULL on error.
 
@@ -201,6 +222,8 @@ L<ERR_get_error(3)>, L<CMS_sign(3)>
 CMS_SignedData_verify() was added in OpenSSL 3.2.
 
 The B<CMS_VERIFY_PARTIAL> flag was added in OpenSSL 4.1.
+
+CMS_set1_tsa_verify_store() was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

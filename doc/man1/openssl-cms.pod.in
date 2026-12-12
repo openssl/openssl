@@ -37,6 +37,7 @@ Operation options:
 [B<-data_create>]
 [B<-data_out>]
 [B<-cmsout>]
+[B<-extend_signature_tst> I<ts response file>]
 
 File format options:
 
@@ -49,6 +50,7 @@ File format options:
 [B<-binary>]
 [B<-crlfeol>]
 [B<-asciicrlf>]
+[B<-token_in>]
 
 Keys and password options:
 
@@ -106,6 +108,9 @@ Verification options:
 [B<-cades>]
 [B<-verify_partial>]
 [B<-verify_retcode>]
+[B<-tsa_CAfile> I<file>]
+[B<-tsa_CApath> I<directory>]
+[B<-tsa_CAstore> I<uri>]
 {- $OpenSSL::safe::opt_trust_synopsis -}
 
 Output options:
@@ -117,6 +122,7 @@ Output options:
 [B<-to> I<addr>]
 [B<-from> I<addr>]
 [B<-subject> I<subj>]
+[B<-signature> I<file>]
 
 Printing options:
 
@@ -271,6 +277,15 @@ B<Data> type and output the content.
 
 Takes an input message and writes out a PEM encoded CMS structure.
 
+=item B<-extend_signature_tst> I<ts response file>]
+
+Extend an existing CMS signature by adding a timestamp token to create
+a CAdES Baseline-T signature. This function only supports exactly one
+signature. The input file is a timestamp response file including the
+timestamp token, unless the B<-token_in> option is additionally set.
+
+This option is only available in B<-cades> mode.
+
 =back
 
 =head2 File format options
@@ -330,6 +345,11 @@ the encapsulated content type. This option is normally used with detached
 content and an output signature format of DER. This option is not normally
 needed when verifying as it is enabled automatically if the encapsulated
 content format is detected.
+
+=item B<-token_in>
+
+If a timestamp is used to extend a signature to CAdES Baseline-T, treat
+the input file as a Timestamp Token (PKCS7) instead of a timestamp reply.
 
 =back
 
@@ -617,6 +637,22 @@ aspect(s).
 
 Exit nonzero on verification failure.
 
+=item B<-tsa_CAfile> I<file>, B<-tsa_CApath> I<directory>, B<-tsa_CAstore> I<uri>
+
+Use an independent trust store, separate from the one configured via
+B<-CAfile>/B<-CApath>/B<-CAstore>, when verifying the certificate chain of
+the TSA (timestamp authority) that signed the timeStampToken unsigned
+attribute embedded in a CAdES Baseline-T (or higher) signature. This
+allows the CMS signer and the timestamping authority to belong to
+different PKI hierarchies. These options only take effect with
+B<-verify> B<-cades>; they have no effect with B<-verify_receipt> or
+when B<-cades> is not given.
+
+If none of B<-tsa_CAfile>, B<-tsa_CApath>, and B<-tsa_CAstore> is given,
+the TSA certificate chain is verified against the same trust store as
+the CMS signer. If at least one of them is given, the TSA trust store
+is built exclusively from the components that were explicitly specified.
+
 {- $OpenSSL::safe::opt_trust_item -}
 
 =back
@@ -654,6 +690,12 @@ The relevant email headers. These are included outside the signed
 portion of a message so they may be included manually. If signing
 then many S/MIME mail clients check the signers certificate's email
 address matches that specified in the From: address.
+
+=item B<-signature> I<file>
+
+Write the raw SignatureValue embedded in the CMS-signature object to
+I<file> to be used in (external) timestamping for creating a CAdES
+Baseline-T signature. This option is only available in B<-cades> mode.
 
 =back
 
