@@ -372,12 +372,9 @@ static int key_to_spki_pem_pub_bio(BIO *out, const void *key,
  * Note that these functions completely ignore p2s, and rather rely entirely
  * on k2d to do the complete work.
  */
-static int key_to_type_specific_der_bio(BIO *out, const void *key,
-    int key_nid,
-    ossl_unused const char *pemname,
-    key_to_paramstring_fn *p2s,
+static int key_to_type_specific_der(BIO *out, const void *key,
     OSSL_i2d_of_void_ctx *k2d,
-    KEY2ANY_CTX *ctx)
+    KEY2ANY_CTX *ctx, int clear)
 {
     unsigned char *der = NULL;
     int derlen;
@@ -389,10 +386,33 @@ static int key_to_type_specific_der_bio(BIO *out, const void *key,
     }
 
     ret = BIO_write(out, der, derlen);
-    OPENSSL_free(der);
+    if (clear)
+        OPENSSL_clear_free(der, derlen);
+    else
+        OPENSSL_free(der);
     return ret > 0;
 }
-#define key_to_type_specific_der_priv_bio key_to_type_specific_der_bio
+
+static int key_to_type_specific_der_priv_bio(BIO *out, const void *key,
+    int key_nid,
+    ossl_unused const char *pemname,
+    key_to_paramstring_fn *p2s,
+    OSSL_i2d_of_void_ctx *k2d,
+    KEY2ANY_CTX *ctx)
+{
+    /* The DER holds the whole private key, so clear it before freeing */
+    return key_to_type_specific_der(out, key, k2d, ctx, 1);
+}
+
+static int key_to_type_specific_der_bio(BIO *out, const void *key,
+    int key_nid,
+    ossl_unused const char *pemname,
+    key_to_paramstring_fn *p2s,
+    OSSL_i2d_of_void_ctx *k2d,
+    KEY2ANY_CTX *ctx)
+{
+    return key_to_type_specific_der(out, key, k2d, ctx, 0);
+}
 #define key_to_type_specific_der_pub_bio key_to_type_specific_der_bio
 #define key_to_type_specific_der_param_bio key_to_type_specific_der_bio
 
