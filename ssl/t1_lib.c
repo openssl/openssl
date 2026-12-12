@@ -3889,15 +3889,64 @@ int SSL_get0_shared_sigalg(SSL *s, int idx, unsigned int *codepoint,
     return numsigalgs;
 }
 
-/* Maximum possible number of unique entries in sigalgs array */
-#define TLS_MAX_SIGALGCNT (OSSL_NELEM(sigalg_lookup_tbl) * 2)
-
 typedef struct {
     size_t sigalgcnt;
+    size_t sigalgmax;
     /* TLSEXT_SIGALG_XXX values */
-    uint16_t sigalgs[TLS_MAX_SIGALGCNT];
+    uint16_t *sigalgs;
     SSL_CTX *ctx;
 } sig_cb_st;
+
+static int sigalg_add(sig_cb_st *sarg, uint16_t sigalg)
+{
+    size_t i;
+
+    /* Ignore duplicates */
+    for (i = 0; i < sarg->sigalgcnt; i++) {
+        if (sarg->sigalgs[i] == sigalg)
+            return 1;
+    }
+
+    if (sarg->sigalgcnt == sarg->sigalgmax)
+        return 0;
+    sarg->sigalgs[sarg->sigalgcnt++] = sigalg;
+    return 1;
+}
+
+static void sigalg_remove(sig_cb_st *sarg, uint16_t sigalg)
+{
+    size_t i;
+
+    for (i = 0; i < sarg->sigalgcnt; i++) {
+        if (sarg->sigalgs[i] == sigalg) {
+            sarg->sigalgcnt--;
+            memmove(sarg->sigalgs + i, sarg->sigalgs + i + 1,
+                (sarg->sigalgcnt - i) * sizeof(*sarg->sigalgs));
+            return;
+        }
+    }
+}
+
+static int sigalg_add_defaults(sig_cb_st *sarg)
+{
+    const uint16_t *sigalgs;
+    size_t i, sigalgslen;
+
+    if (sarg->ctx != NULL) {
+        sigalgs = sarg->ctx->tls12_sigalgs;
+        sigalgslen = sarg->ctx->tls12_sigalgs_len;
+    } else {
+        /* This is a syntax check, so there is no context-specific list. */
+        sigalgs = tls12_sigalgs;
+        sigalgslen = OSSL_NELEM(tls12_sigalgs);
+    }
+
+    for (i = 0; i < sigalgslen; i++) {
+        if (!sigalg_add(sarg, sigalgs[i]))
+            return 0;
+    }
+    return 1;
+}
 
 static void get_sigorhash(int *psig, int *phash, const char *str)
 {
@@ -3922,12 +3971,13 @@ static void get_sigorhash(int *psig, int *phash, const char *str)
 static int sig_cb(const char *elem, int len, void *arg)
 {
     sig_cb_st *sarg = arg;
-    size_t i = 0;
-    const SIGALG_LOOKUP *s;
+    const SIGALG_LOOKUP *lookups, *s = NULL;
+    size_t i, lookup_len;
     char etmp[TLS_MAX_SIGSTRING_LEN], *p;
     const char *iana, *alias;
     int sig_alg = NID_undef, hash_alg = NID_undef;
     int ignore_unknown = 0;
+    int remove_sigalg = 0;
 
     if (elem == NULL)
         return 0;
@@ -3935,49 +3985,45 @@ static int sig_cb(const char *elem, int len, void *arg)
         ignore_unknown = 1;
         ++elem;
         --len;
+    } else if (elem[0] == '-') {
+        remove_sigalg = 1;
+        ++elem;
+        --len;
     }
-    if (sarg->sigalgcnt == TLS_MAX_SIGALGCNT)
-        return 0;
     if (len > (int)(sizeof(etmp) - 1))
         return 0;
     memcpy(etmp, elem, len);
     etmp[len] = 0;
+
+    if (!remove_sigalg && !ignore_unknown
+        && OPENSSL_strcasecmp(etmp, "DEFAULT") == 0)
+        return sigalg_add_defaults(sarg);
+
+    if (sarg->ctx != NULL) {
+        lookups = sarg->ctx->sigalg_lookup_cache;
+        lookup_len = sarg->ctx->sigalg_lookup_cache_len;
+    } else {
+        /* Syntax checks use the built-in sigalgs. */
+        lookups = sigalg_lookup_tbl;
+        lookup_len = OSSL_NELEM(sigalg_lookup_tbl);
+    }
+
     p = strchr(etmp, '+');
     /*
-     * We only allow SignatureSchemes listed in the sigalg_lookup_tbl;
-     * if there's no '+' in the provided name, look for the new-style combined
-     * name.  If not, match both sig+hash to find the needed SIGALG_LOOKUP.
+     * Look up a named scheme by its name or alias, or a sig+hash pair by NIDs.
      * Just sig+hash is not unique since TLS 1.3 adds rsa_pss_pss_* and
      * rsa_pss_rsae_* that differ only by public key OID; in such cases
      * we will pick the _rsae_ variant, by virtue of them appearing earlier
      * in the table.
      */
     if (p == NULL) {
-        if (sarg->ctx != NULL) {
-            for (i = 0; i < sarg->ctx->sigalg_lookup_cache_len; i++) {
-                iana = sarg->ctx->sigalg_lookup_cache[i].name;
-                alias = sarg->ctx->sigalg_lookup_cache[i].name12;
-                if ((alias != NULL && OPENSSL_strcasecmp(etmp, alias) == 0)
-                    || OPENSSL_strcasecmp(etmp, iana) == 0) {
-                    /* Ignore known, but unavailable sigalgs. */
-                    if (!sarg->ctx->sigalg_lookup_cache[i].available)
-                        return 1;
-                    sarg->sigalgs[sarg->sigalgcnt++] = sarg->ctx->sigalg_lookup_cache[i].sigalg;
-                    goto found;
-                }
-            }
-        } else {
-            /* Syntax checks use the built-in sigalgs */
-            for (i = 0, s = sigalg_lookup_tbl;
-                i < OSSL_NELEM(sigalg_lookup_tbl); i++, s++) {
-                iana = s->name;
-                alias = s->name12;
-                if ((alias != NULL && OPENSSL_strcasecmp(etmp, alias) == 0)
-                    || OPENSSL_strcasecmp(etmp, iana) == 0) {
-                    sarg->sigalgs[sarg->sigalgcnt++] = s->sigalg;
-                    goto found;
-                }
-            }
+        for (i = 0; i < lookup_len; i++) {
+            s = &lookups[i];
+            iana = s->name;
+            alias = s->name12;
+            if ((alias != NULL && OPENSSL_strcasecmp(etmp, alias) == 0)
+                || OPENSSL_strcasecmp(etmp, iana) == 0)
+                break;
         }
     } else {
         *p = 0;
@@ -3986,40 +4032,25 @@ static int sig_cb(const char *elem, int len, void *arg)
             return 0;
         get_sigorhash(&sig_alg, &hash_alg, etmp);
         get_sigorhash(&sig_alg, &hash_alg, p);
-        if (sig_alg != NID_undef && hash_alg != NID_undef) {
-            if (sarg->ctx != NULL) {
-                for (i = 0; i < sarg->ctx->sigalg_lookup_cache_len; i++) {
-                    s = &sarg->ctx->sigalg_lookup_cache[i];
-                    if (s->hash == hash_alg && s->sig == sig_alg) {
-                        /* Ignore known, but unavailable sigalgs. */
-                        if (!sarg->ctx->sigalg_lookup_cache[i].available)
-                            return 1;
-                        sarg->sigalgs[sarg->sigalgcnt++] = s->sigalg;
-                        goto found;
-                    }
-                }
-            } else {
-                for (i = 0; i < OSSL_NELEM(sigalg_lookup_tbl); i++) {
-                    s = &sigalg_lookup_tbl[i];
-                    if (s->hash == hash_alg && s->sig == sig_alg) {
-                        sarg->sigalgs[sarg->sigalgcnt++] = s->sigalg;
-                        goto found;
-                    }
-                }
-            }
+        if (sig_alg == NID_undef || hash_alg == NID_undef)
+            return ignore_unknown;
+        for (i = 0; i < lookup_len; i++) {
+            s = &lookups[i];
+            if (s->hash == hash_alg && s->sig == sig_alg)
+                break;
         }
     }
-    /* Ignore unknown algorithms if ignore_unknown */
-    return ignore_unknown;
 
-found:
-    /* Ignore duplicates */
-    for (i = 0; i < sarg->sigalgcnt - 1; i++) {
-        if (sarg->sigalgs[i] == sarg->sigalgs[sarg->sigalgcnt - 1]) {
-            sarg->sigalgcnt--;
-            return 1;
-        }
-    }
+    if (i == lookup_len)
+        return ignore_unknown;
+    /* Ignore known, but unavailable sigalgs. */
+    if (sarg->ctx != NULL && !s->available)
+        return 1;
+    if (remove_sigalg)
+        sigalg_remove(sarg, s->sigalg);
+    else if (!sigalg_add(sarg, s->sigalg))
+        return 0;
+
     return 1;
 }
 
@@ -4029,19 +4060,31 @@ found:
  */
 int tls1_set_sigalgs_list(SSL_CTX *ctx, CERT *c, const char *str, int client)
 {
-    sig_cb_st sig;
-    sig.sigalgcnt = 0;
+    sig_cb_st sig = { 0 };
+    int ret = 0;
+
+    /* Without a context the defaults can include provider-only code points. */
+    sig.sigalgmax = ctx != NULL ? ctx->sigalg_lookup_cache_len
+                                : OSSL_NELEM(sigalg_lookup_tbl)
+            + OSSL_NELEM(tls12_sigalgs);
+    sig.sigalgs = OPENSSL_malloc_array(sig.sigalgmax, sizeof(*sig.sigalgs));
+    if (sig.sigalgs == NULL)
+        goto end;
     sig.ctx = ctx;
     if (!CONF_parse_list(str, ':', 1, sig_cb, &sig))
-        return 0;
+        goto end;
     if (sig.sigalgcnt == 0) {
         ERR_raise_data(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT,
             "No valid signature algorithms in '%s'", str);
-        return 0;
+        goto end;
     }
-    if (c == NULL)
-        return 1;
-    return tls1_set_raw_sigalgs(c, sig.sigalgs, sig.sigalgcnt, client);
+    if (c != NULL && !tls1_set_raw_sigalgs(c, sig.sigalgs, sig.sigalgcnt, client))
+        goto end;
+    ret = 1;
+
+end:
+    OPENSSL_free(sig.sigalgs);
+    return ret;
 }
 
 int tls1_set_raw_sigalgs(CERT *c, const uint16_t *psigs, size_t salglen,

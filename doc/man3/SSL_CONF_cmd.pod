@@ -164,8 +164,11 @@ Signature scheme names and public key algorithm names (but not the hash names)
 in the B<algorithm+hash> form are case-insensitive.
 See L<provider-base(7)>.
 
-If this option is not set then all signature algorithms supported by all
-activated providers are permissible.
+If this option is not set, OpenSSL uses its default signature algorithms.
+Use C<DEFAULT> to include the default list and C<-> before a signature
+algorithm to remove it from the preceding list. For example,
+C<DEFAULT:-rsa_pkcs1_sha256> keeps the other defaults in preference order.
+See L<SSL_CTX_set1_sigalgs(3)> for the list syntax.
 
 Note: algorithms which specify a PKCS#1 v1.5 signature scheme (either by
 using B<RSA> as the B<algorithm> or by using one of the B<rsa_pkcs1_*>
@@ -469,8 +472,11 @@ in the B<algorithm+hash> form are case-insensitive.
 Additional providers may make available further signature schemes via the
 TLS_SIGALG capability. See L<provider-base(7)/CAPABILITIES>.
 
-If this option is not set then all signature algorithms supported by all
-activated providers are permissible.
+If this option is not set, OpenSSL uses its default signature algorithms.
+Use C<DEFAULT> to include the default list and C<-> before a signature
+algorithm to remove it from the preceding list. For example,
+C<DEFAULT:-rsa_pkcs1_sha256> keeps the other defaults in preference order.
+See L<SSL_CTX_set1_sigalgs(3)> for the list syntax.
 
 Note: algorithms which specify a PKCS#1 v1.5 signature scheme (either by
 using B<RSA> as the B<algorithm> or by using one of the B<rsa_pkcs1_*>
