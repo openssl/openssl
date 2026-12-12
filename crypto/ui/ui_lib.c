@@ -115,6 +115,11 @@ static UI_STRING *general_allocate_prompt(UI *ui, const char *prompt,
     return ret;
 }
 
+/*
+ * On failure, the strings passed to general_allocate_string()
+ * and general_allocate_boolean() are not freed, even if prompt_freeable is set.
+ * The caller is responsible for managing the memory of them.
+ */
 static int general_allocate_string(UI *ui, const char *prompt,
     int prompt_freeable,
     enum UI_string_types type, int input_flags,
@@ -134,10 +139,10 @@ static int general_allocate_string(UI *ui, const char *prompt,
             /* sk_push() returns 0 on error.  Let's adapt that */
             if (ret <= 0) {
                 ret--;
-                free_string(s);
+                OPENSSL_free(s);
             }
         } else
-            free_string(s);
+            OPENSSL_free(s);
     }
     return ret;
 }
@@ -180,10 +185,10 @@ static int general_allocate_boolean(UI *ui,
                  */
                 if (ret <= 0) {
                     ret--;
-                    free_string(s);
+                    OPENSSL_free(s);
                 }
             } else
-                free_string(s);
+                OPENSSL_free(s);
         }
     }
     return ret;
