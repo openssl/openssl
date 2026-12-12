@@ -133,7 +133,6 @@ static int linebuffer_write(BIO *b, const char *in, int inl)
          */
         while ((foundnl || p - in > ctx->obuf_size - ctx->obuf_len)
             && ctx->obuf_len > 0) {
-            int orig_olen = ctx->obuf_len;
             int llen = (int)(p - in);
 
             i = ctx->obuf_size - ctx->obuf_len;
@@ -154,7 +153,6 @@ static int linebuffer_write(BIO *b, const char *in, int inl)
             }
             i = BIO_write(b->next_bio, ctx->obuf, ctx->obuf_len);
             if (i <= 0) {
-                ctx->obuf_len = orig_olen;
                 BIO_copy_next_retry(b);
 
                 if (i < 0)
