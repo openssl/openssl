@@ -1685,6 +1685,9 @@ static int crl_extension_match(X509_CRL *a, X509_CRL *b, int nid)
 /* See if a base and delta are compatible */
 static int check_delta_base(X509_CRL *delta, X509_CRL *base)
 {
+    /* A CRL that failed to decode fully cannot be processed */
+    if ((delta->flags & EXFLAG_INVALID) != 0)
+        return 0;
     /* Delta CRL must be a delta */
     if (delta->base_crl_number == NULL)
         return 0;
@@ -1752,6 +1755,7 @@ static void get_delta_sk(X509_STORE_CTX *ctx, X509_CRL **dcrl, int *pscore,
  * selected.
  *
  * The CRL is rejected outright (score 0) if any of the following hold:
+ *  - it failed to decode fully (EXFLAG_INVALID);
  *  - its issuingDistributionPoint extension is invalid (IDP_INVALID);
  *  - it is a delta CRL (has a BaseCRLNumber). Deltas are considered
  *    separately by get_delta_sk() once a base CRL has been chosen;
@@ -1807,6 +1811,9 @@ static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer,
 
     /* First see if we can reject CRL straight away */
 
+    /* A CRL that failed to decode fully cannot be processed */
+    if ((crl->flags & EXFLAG_INVALID) != 0)
+        return 0;
     /* Invalid IDP cannot be processed */
     if ((crl->idp_flags & IDP_INVALID) != 0)
         return 0;
