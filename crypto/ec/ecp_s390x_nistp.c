@@ -222,11 +222,7 @@ static ECDSA_SIG *ecdsa_s390x_nistp_sign_sig(const unsigned char *dgst,
         do {
             int res = 0;
 
-            if (dgst != NULL)
-                res = ossl_bn_gen_dsa_nonce_fixed_top(k, order, privkey,
-                    dgst, dgstlen, bn_ctx);
-            else
-                res = ossl_bn_priv_rand_range_fixed_top(k, order, 0, bn_ctx);
+            res = ossl_bn_priv_rand_range_fixed_top(k, order, 0, bn_ctx);
 
             if (!res) {
                 ERR_raise(ERR_LIB_EC, EC_R_RANDOM_NUMBER_GENERATION_FAILED);
