@@ -292,9 +292,12 @@ err:
 }
 
 /*
- * Helper: drive handshake between client and listener, return accepted connection.
+ * Helper: drive handshake between client and listener, return accepted
+ * connection. Each of at most |max_rounds| rounds waits |poll_usec| for the
+ * listener to have a connection to accept.
  */
-static int do_handshake(SSL *client, SSL *listener, SSL **server_conn)
+static int do_handshake_ex(SSL *client, SSL *listener, SSL **server_conn,
+    long poll_usec, int max_rounds)
 {
     SSL_POLL_ITEM poll_item;
     struct timeval poll_timeout;
@@ -307,7 +310,7 @@ static int do_handshake(SSL *client, SSL *listener, SSL **server_conn)
     SSL_set_connect_state(client);
 
     while (*server_conn == NULL) {
-        if (!TEST_int_le(++abortctr, 100))
+        if (!TEST_int_le(++abortctr, max_rounds))
             return 0;
 
         retc = SSL_connect(client);
@@ -322,7 +325,7 @@ static int do_handshake(SSL *client, SSL *listener, SSL **server_conn)
         poll_item.events = SSL_POLL_EVENT_IC;
         poll_item.revents = 0;
         poll_timeout.tv_sec = 0;
-        poll_timeout.tv_usec = 100000;
+        poll_timeout.tv_usec = poll_usec;
 
         if (!TEST_true(SSL_poll(&poll_item, 1, sizeof(poll_item),
                 &poll_timeout, 0, &poll_result)))
@@ -339,6 +342,11 @@ static int do_handshake(SSL *client, SSL *listener, SSL **server_conn)
         return 0;
 
     return 1;
+}
+
+static int do_handshake(SSL *client, SSL *listener, SSL **server_conn)
+{
+    return do_handshake_ex(client, listener, server_conn, 100000, 100);
 }
 
 #define NUM_LISTENER_THREADS 2
@@ -706,6 +714,230 @@ err:
 }
 
 /*
+ * Connections come and go while others receive.
+ *
+ * A thread that reads from one connection takes datagrams off the socket for
+ * all of them and routes each to its connection. So while a few connections
+ * echo what their clients send, each in a thread of its own, this thread
+ * keeps establishing connections, enough at a time to make the table of
+ * established connections grow, and freeing them again: the table changes
+ * between the searches of the threads that route to it, and a connection
+ * that is freed is one they may just have found.
+ */
+#define CHURN_ECHOERS 3
+#define CHURN_ROUNDS 2
+#define CHURN_CONNS 70 /* the table starts with 64 buckets */
+#define CHURN_BYE "bye"
+
+struct echo_thread_args {
+    SSL *conn;
+    CRYPTO_THREAD *thread;
+    int result; /* 1 = success, 0 = failure */
+};
+
+/* Set once the connections have come and gone: the clients say goodbye. */
+static int churn_done;
+static CRYPTO_RWLOCK *churn_lock;
+
+/* Read one message, waiting for it as long as the other tests here do. */
+static int echo_read(SSL *conn, char *buf, size_t buflen, size_t *readbytes)
+{
+    SSL_POLL_ITEM item;
+    struct timeval timeout;
+    size_t result_count;
+    int ret, retries;
+
+    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    item.desc.value.ssl = conn;
+    item.events = SSL_POLL_EVENT_R;
+    timeout.tv_sec = POLL_TIMEOUT_SEC;
+    timeout.tv_usec = 0;
+
+    for (retries = 0; retries < MAX_POLL_RETRIES; retries++) {
+        item.revents = 0;
+        if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout, 0,
+                &result_count)))
+            return 0;
+        if (result_count == 0 || (item.revents & SSL_POLL_EVENT_R) == 0)
+            continue;
+        ret = SSL_read_ex(conn, buf, buflen, readbytes);
+        if (ret == 1)
+            return 1;
+        if (!TEST_int_eq(SSL_get_error(conn, ret), SSL_ERROR_WANT_READ))
+            return 0;
+    }
+    TEST_error("no message");
+    return 0;
+}
+
+/* Thread function: send back whatever comes in, the farewell included. */
+static unsigned int echo_server_thread(void *arg)
+{
+    struct echo_thread_args *ta = arg;
+    char buf[64];
+    size_t readbytes, written;
+
+    ta->result = 0;
+    do {
+        if (!echo_read(ta->conn, buf, sizeof(buf), &readbytes)
+            || !TEST_true(SSL_write_ex(ta->conn, buf, readbytes, &written)))
+            return 0;
+    } while (readbytes != strlen(CHURN_BYE)
+        || memcmp(buf, CHURN_BYE, readbytes) != 0);
+    ta->result = 1;
+    return 0;
+}
+
+/*
+ * Thread function: one message at a time, each answered before the next,
+ * for as long as connections come and go.
+ */
+static unsigned int echo_client_thread(void *arg)
+{
+    struct echo_thread_args *ta = arg;
+    char msg[64], buf[64];
+    size_t readbytes, written;
+    int i, done = 0;
+
+    ta->result = 0;
+    for (i = 0; !done; i++) {
+        if (!TEST_true(CRYPTO_atomic_load_int(&churn_done, &done, churn_lock)))
+            return 0;
+        if (!done)
+            snprintf(msg, sizeof(msg), "ping %d", i);
+        else
+            OPENSSL_strlcpy(msg, CHURN_BYE, sizeof(msg));
+        if (!TEST_true(SSL_write_ex(ta->conn, msg, strlen(msg), &written))
+            || !echo_read(ta->conn, buf, sizeof(buf), &readbytes)
+            || !TEST_mem_eq(buf, readbytes, msg, strlen(msg)))
+            return 0;
+    }
+    ta->result = 1;
+    return 0;
+}
+
+static int test_dtls_route_churn(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL;
+    SSL *clients[CHURN_ECHOERS] = { NULL }, *conns[CHURN_ECHOERS] = { NULL };
+    SSL *cclients[CHURN_CONNS] = { NULL }, *cconns[CHURN_CONNS] = { NULL };
+    int fds[CHURN_ECHOERS], cfds[CHURN_CONNS];
+    struct echo_thread_args server_args[CHURN_ECHOERS];
+    struct echo_thread_args client_args[CHURN_ECHOERS];
+    BIO_ADDR *server_addr = NULL;
+    int server_fd = -1;
+    int testresult = 0;
+    int i, round;
+
+    memset(server_args, 0, sizeof(server_args));
+    memset(client_args, 0, sizeof(client_args));
+    for (i = 0; i < CHURN_ECHOERS; i++)
+        fds[i] = -1;
+    for (i = 0; i < CHURN_CONNS; i++)
+        cfds[i] = -1;
+    churn_done = 0;
+
+    if (!TEST_ptr(churn_lock = CRYPTO_THREAD_lock_new())
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            0, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto err;
+
+    if (!TEST_true(create_listener(sctx, &listener, &server_addr, &server_fd))
+        /* As in test_dtls_multithread(): this thread drives both ends */
+        || !TEST_true(SSL_set_blocking_mode(listener, 0)))
+        goto err;
+
+    for (i = 0; i < CHURN_ECHOERS; i++)
+        if (!TEST_true(create_client(cctx, server_addr, &clients[i], &fds[i]))
+            || !TEST_true(do_handshake(clients[i], listener, &conns[i])))
+            goto err;
+
+    for (i = 0; i < CHURN_ECHOERS; i++) {
+        server_args[i].conn = conns[i];
+        server_args[i].thread = ossl_crypto_thread_native_start(
+            echo_server_thread, &server_args[i], 1);
+        if (!TEST_ptr(server_args[i].thread))
+            goto err;
+    }
+    for (i = 0; i < CHURN_ECHOERS; i++) {
+        client_args[i].conn = clients[i];
+        client_args[i].thread = ossl_crypto_thread_native_start(
+            echo_client_thread, &client_args[i], 1);
+        if (!TEST_ptr(client_args[i].thread))
+            goto err;
+    }
+
+    for (round = 0; round < CHURN_ROUNDS; round++) {
+        for (i = 0; i < CHURN_CONNS; i++)
+            if (!TEST_true(create_client(cctx, server_addr, &cclients[i],
+                    &cfds[i]))
+                /* Many of them: no longer a wait than it takes */
+                || !TEST_true(do_handshake_ex(cclients[i], listener,
+                    &cconns[i], 1000, 10000)))
+                goto err;
+        for (i = 0; i < CHURN_CONNS; i++) {
+            SSL_free(cconns[i]);
+            SSL_free(cclients[i]);
+            BIO_closesocket(cfds[i]);
+            cconns[i] = cclients[i] = NULL;
+            cfds[i] = -1;
+        }
+    }
+
+    testresult = 1;
+
+err:
+    /* Whatever happened, let the threads finish */
+    if (churn_lock != NULL
+        && !TEST_true(CRYPTO_atomic_store_int(&churn_done, 1, churn_lock)))
+        testresult = 0;
+    for (i = 0; i < CHURN_ECHOERS; i++) {
+        if (client_args[i].thread != NULL) {
+            ossl_crypto_thread_native_join(client_args[i].thread, NULL);
+            ossl_crypto_thread_native_clean(client_args[i].thread);
+            if (!TEST_int_eq(client_args[i].result, 1))
+                testresult = 0;
+        }
+    }
+    for (i = 0; i < CHURN_ECHOERS; i++) {
+        if (server_args[i].thread != NULL) {
+            ossl_crypto_thread_native_join(server_args[i].thread, NULL);
+            ossl_crypto_thread_native_clean(server_args[i].thread);
+            if (!TEST_int_eq(server_args[i].result, 1))
+                testresult = 0;
+        }
+    }
+
+    for (i = 0; i < CHURN_CONNS; i++) {
+        SSL_free(cconns[i]);
+        SSL_free(cclients[i]);
+        if (cfds[i] >= 0)
+            BIO_closesocket(cfds[i]);
+    }
+    for (i = 0; i < CHURN_ECHOERS; i++) {
+        SSL_free(clients[i]);
+        SSL_free(conns[i]);
+        if (fds[i] >= 0)
+            BIO_closesocket(fds[i]);
+    }
+
+    SSL_free(listener);
+    BIO_ADDR_free(server_addr);
+    if (server_fd >= 0)
+        BIO_closesocket(server_fd);
+
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    CRYPTO_THREAD_lock_free(churn_lock);
+    churn_lock = NULL;
+
+    return testresult;
+}
+
+/*
  * Per-thread state for the blocking accept
  */
 struct accept_thread_args {
@@ -1040,6 +1272,7 @@ int setup_tests(void)
         return 0;
 
     ADD_TEST(test_dtls_multithread);
+    ADD_TEST(test_dtls_route_churn);
     ADD_TEST(test_dtls_listener_clear_race);
     ADD_TEST(test_dtls_listener_clear_replace_race);
     ADD_TEST(test_dtls_blocking_accept);
