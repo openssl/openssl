@@ -108,14 +108,7 @@ CRYPTO_MUTEX *ossl_crypto_mutex_new(void)
 
 int ossl_crypto_mutex_try_lock(CRYPTO_MUTEX *mutex)
 {
-    pthread_mutex_t *mutex_p;
-
-    mutex_p = (pthread_mutex_t *)mutex;
-
-    if (pthread_mutex_trylock(mutex_p) == EBUSY)
-        return 0;
-
-    return 1;
+    return pthread_mutex_trylock((pthread_mutex_t *)mutex) == 0;
 }
 
 void ossl_crypto_mutex_lock(CRYPTO_MUTEX *mutex)
