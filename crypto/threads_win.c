@@ -684,6 +684,20 @@ int CRYPTO_atomic_or(uint64_t *val, uint64_t op, uint64_t *ret,
 #endif
 }
 
+/*
+ * On x64, naturally aligned 32-bit and 64-bit loads are atomic. The SDK
+ * acquire helpers use volatile reads on this target and rely on MSVC's
+ * default /volatile:ms ordering (exclude clang-cl, where older versions do
+ * not define _ISO_VOLATILE under /volatile:iso). Older SDKs and non-desktop
+ * WINAPI_FAMILY partitions (such as UWP) lack the ReadLongPtrAcquire alias
+ * and the associated helpers.
+ */
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_X64) \
+    && !defined(_M_ARM64EC) && !defined(_ISO_VOLATILE)          \
+    && defined(ReadLongPtrAcquire)
+#define USE_ACQUIRE_LOADS
+#endif
+
 int CRYPTO_atomic_load(uint64_t *val, uint64_t *ret, CRYPTO_RWLOCK *lock)
 {
 #if (!defined(OSSL_USE_INTERLOCKEDOR64))
@@ -692,12 +706,12 @@ int CRYPTO_atomic_load(uint64_t *val, uint64_t *ret, CRYPTO_RWLOCK *lock)
     *ret = *val;
     if (!CRYPTO_THREAD_unlock(lock))
         return 0;
-
-    return 1;
+#elif defined(USE_ACQUIRE_LOADS)
+    *ret = (uint64_t)ReadAcquire64((const volatile LONG64 *)val);
 #else
     *ret = (uint64_t)InterlockedOr64((LONG64 volatile *)val, 0);
-    return 1;
 #endif
+    return 1;
 }
 
 int CRYPTO_atomic_store(uint64_t *dst, uint64_t val, CRYPTO_RWLOCK *lock)
@@ -724,13 +738,15 @@ int CRYPTO_atomic_load_int(int *val, int *ret, CRYPTO_RWLOCK *lock)
     *ret = *val;
     if (!CRYPTO_THREAD_unlock(lock))
         return 0;
-
-    return 1;
 #else
-    /* On Windows, LONG (but not long) is always the same size as int. */
+    /* On Windows, LONG and int are both 32 bits. */
+#ifdef USE_ACQUIRE_LOADS
+    *ret = (int)ReadAcquire((const volatile LONG *)val);
+#else
     *ret = (int)InterlockedOr((LONG volatile *)val, 0);
-    return 1;
 #endif
+#endif
+    return 1;
 }
 
 int CRYPTO_atomic_store_int(int *dst, int val, CRYPTO_RWLOCK *lock)
@@ -751,14 +767,15 @@ int CRYPTO_atomic_store_int(int *dst, int val, CRYPTO_RWLOCK *lock)
 
 int CRYPTO_atomic_load_ptr(void **ptr, void **ret, CRYPTO_RWLOCK *lock)
 {
+#ifdef USE_ACQUIRE_LOADS
+    *ret = ReadPointerAcquire(ptr);
+#else
     /*
-     * Windows doesn't have an atomic to do this properly, but the ms learn
-     * site here:
-     * https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-interlockedcompareexchangepointer
-     * suggests that using InterlockedCompareExchangePointer can be used to
-     * devise a load operation
+     * Use compare exchange with NULL as both arguments to read the
+     * pointer atomically without changing its value.
      */
     *ret = InterlockedCompareExchangePointer(ptr, NULL, NULL);
+#endif
     return 1;
 }
 
