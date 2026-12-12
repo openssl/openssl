@@ -28,6 +28,7 @@
 #include <openssl/posix_time.h>
 #include <openssl/core_names.h>
 #include "internal/dane.h"
+#include "internal/security_level.h"
 #include "crypto/x509.h"
 #include "x509_local.h"
 
@@ -4319,13 +4320,6 @@ err:
     return result;
 }
 
-/*
- * note that there's a corresponding minbits_table in ssl/ssl_cert.c
- * in ssl_get_security_level_bits that's used for selection of DH parameters
- */
-static const int minbits_table[] = { 80, 112, 128, 192, 256 };
-static const int NUM_AUTH_LEVELS = OSSL_NELEM(minbits_table);
-
 /*-
  * Check whether the given public key meets the security level of `ctx`.
  * Returns 1 on success, 0 otherwise.
@@ -4347,10 +4341,7 @@ static int check_key_level(X509_STORE_CTX *ctx, EVP_PKEY *pkey)
     if (pkey == NULL)
         return 0;
 
-    if (level > NUM_AUTH_LEVELS)
-        level = NUM_AUTH_LEVELS;
-
-    return EVP_PKEY_get_security_bits(pkey) >= minbits_table[level - 1];
+    return EVP_PKEY_get_security_bits(pkey) >= ossl_security_level_bits(level, NULL);
 }
 
 /*-
@@ -4399,12 +4390,9 @@ static int check_sig_level(X509_STORE_CTX *ctx, X509 *cert)
 
     if (level <= 0)
         return 1;
-    if (level > NUM_AUTH_LEVELS)
-        level = NUM_AUTH_LEVELS;
-
     if (!ossl_x509_get_signature_info_ex(cert, NULL, NULL, &secbits, NULL,
             ctx->libctx, ctx->propq))
         return 0;
 
-    return secbits >= minbits_table[level - 1];
+    return secbits >= ossl_security_level_bits(level, NULL);
 }

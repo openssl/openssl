@@ -23,6 +23,7 @@
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
 #include "internal/refcount.h"
+#include "internal/security_level.h"
 #include "ssl_local.h"
 #include "ssl_cert_table.h"
 #include "internal/thread_once.h"
@@ -1218,27 +1219,13 @@ int ssl_cert_get_cert_store(CERT *c, X509_STORE **pstore, int chain)
 int ssl_get_security_level_bits(const SSL *s, const SSL_CTX *ctx, int *levelp)
 {
     int level;
-    /*
-     * note that there's a corresponding minbits_table
-     * in crypto/x509/x509_vfy.c that's used for checking the security level
-     * of RSA and DSA keys
-     */
-    static const int minbits_table[5 + 1] = { 0, 80, 112, 128, 192, 256 };
 
     if (ctx != NULL)
         level = SSL_CTX_get_security_level(ctx);
     else
         level = SSL_get_security_level(s);
 
-    if (level > 5)
-        level = 5;
-    else if (level < 0)
-        level = 0;
-
-    if (levelp != NULL)
-        *levelp = level;
-
-    return minbits_table[level];
+    return ossl_security_level_bits(level, levelp);
 }
 
 static int ssl_security_default_callback(const SSL *s, const SSL_CTX *ctx,
