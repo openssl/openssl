@@ -1898,6 +1898,7 @@ end:
 typedef struct {
     BIO *bio;
     int allowed; /* number of fragment writes to let through before suspending */
+    int no_retry; /* reject a write without setting the retry flag */
     int write_calls; /* number of times frag_write() has been invoked at all */
     /*
      * Offset at which the next plaintext handshake fragment must start for the
@@ -1970,7 +1971,8 @@ static int frag_write(BIO *bio, const char *buf, size_t len, size_t *written)
             memcpy(f->rejected, buf, len);
             f->rejected_len = len;
         }
-        BIO_set_retry_write(bio);
+        if (!f->no_retry)
+            BIO_set_retry_write(bio);
         *written = 0;
         return 0;
     }
@@ -2650,6 +2652,8 @@ static void frag_retry_msg_cb(int write_p, int version, int content_type,
  *            BIO. Fragments that size bypass the buffer, so the rejection is
  *            returned by the record write itself, not by the flush, and the
  *            retry has to rebuild the fragment.
+ * idx bit 3: the BIO rejects the write without the retry flag. The call fails
+ *            with SSL_ERROR_SYSCALL, and the next call sends the fragment.
  */
 static int test_dtls_fragment_write_retry(int idx)
 {
@@ -2657,6 +2661,8 @@ static int test_dtls_fragment_write_retry(int idx)
     SSL *serverssl = NULL, *clientssl = NULL;
     int testresult = 0;
     int dtls13 = idx & 1, msg_cb = (idx >> 1) & 1, large = (idx >> 2) & 1;
+    int no_retry = (idx >> 3) & 1;
+    int expected = no_retry ? SSL_ERROR_SYSCALL : SSL_ERROR_WANT_WRITE;
     int ret, i;
     static unsigned char alpn[14000];
     size_t j, used = 0;
@@ -2725,18 +2731,19 @@ static int test_dtls_fragment_write_retry(int idx)
         goto end;
     }
     fb = BIO_get_data(frag_wbio);
+    fb->no_retry = no_retry;
     SSL_set0_wbio(clientssl, frag_wbio);
 
     ret = SSL_connect(clientssl);
     if (!TEST_int_le(ret, 0)
-        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_WRITE))
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), expected))
         goto end;
 
     /* Each retry is rejected again, with the BIO still blocked. */
     for (i = 0; i < 3; i++) {
         ret = SSL_connect(clientssl);
         if (!TEST_int_le(ret, 0)
-            || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_WRITE))
+            || !TEST_int_eq(SSL_get_error(clientssl, ret), expected))
             goto end;
     }
 
@@ -2759,6 +2766,274 @@ static int test_dtls_fragment_write_retry(int idx)
 
     testresult = 1;
 end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * A filter BIO that fails reads or writes without setting a retry flag, as a
+ * connected UDP socket does after an ICMP error such as port unreachable.
+ */
+typedef struct {
+    int skip_reads; /* number of reads to pass on before failing one */
+    int fail_reads; /* number of reads to fail */
+    int fail_writes; /* number of writes to fail */
+    int failed; /* number of reads and writes that were failed */
+    int raise; /* the msg callback raises an unrelated error */
+    int raised; /* number of errors the msg callback raised */
+} ioerr_ctx;
+
+static int ioerr_write(BIO *bio, const char *in, int inl)
+{
+    ioerr_ctx *c = BIO_get_data(bio);
+    int ret;
+
+    BIO_clear_retry_flags(bio);
+    if (c->fail_writes > 0) {
+        c->fail_writes--;
+        c->failed++;
+        return -1;
+    }
+    ret = BIO_write(BIO_next(bio), in, inl);
+    BIO_copy_next_retry(bio);
+    return ret;
+}
+
+static int ioerr_read(BIO *bio, char *out, int outl)
+{
+    ioerr_ctx *c = BIO_get_data(bio);
+    int ret;
+
+    BIO_clear_retry_flags(bio);
+    if (c->fail_reads > 0 && c->skip_reads-- <= 0) {
+        c->fail_reads--;
+        c->failed++;
+        return -1;
+    }
+    ret = BIO_read(BIO_next(bio), out, outl);
+    BIO_copy_next_retry(bio);
+    return ret;
+}
+
+static long ioerr_ctrl(BIO *bio, int cmd, long num, void *ptr)
+{
+    /* A failed read is not the end of the data. */
+    if (cmd == BIO_CTRL_EOF)
+        return 0;
+    return BIO_ctrl(BIO_next(bio), cmd, num, ptr);
+}
+
+static int ioerr_create(BIO *bio)
+{
+    ioerr_ctx *c = OPENSSL_zalloc(sizeof(*c));
+
+    if (c == NULL)
+        return 0;
+    BIO_set_data(bio, c);
+    BIO_set_init(bio, 1);
+    return 1;
+}
+
+static int ioerr_destroy(BIO *bio)
+{
+    OPENSSL_free(BIO_get_data(bio));
+    BIO_set_data(bio, NULL);
+    BIO_set_init(bio, 0);
+    return 1;
+}
+
+static BIO_METHOD *ioerr_method(void)
+{
+    static BIO_METHOD *m = NULL;
+
+    if (m == NULL) {
+        m = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_FILTER,
+            "I/O error filter");
+        BIO_meth_set_write(m, ioerr_write);
+        BIO_meth_set_read(m, ioerr_read);
+        BIO_meth_set_ctrl(m, ioerr_ctrl);
+        BIO_meth_set_create(m, ioerr_create);
+        BIO_meth_set_destroy(m, ioerr_destroy);
+    }
+    return m;
+}
+
+/* Put the filter on top of the read BIO of |ssl|, or of its write BIO. */
+static ioerr_ctx *ioerr_push(SSL *ssl, int rbio)
+{
+    BIO *next = rbio ? SSL_get_rbio(ssl) : SSL_get_wbio(ssl);
+    BIO *f;
+
+    if (!TEST_ptr(next) || !TEST_ptr(f = BIO_new(ioerr_method())))
+        return NULL;
+    if (!TEST_true(BIO_up_ref(next))) {
+        BIO_free(f);
+        return NULL;
+    }
+    BIO_push(f, next);
+    if (rbio)
+        SSL_set0_rbio(ssl, f);
+    else
+        SSL_set0_wbio(ssl, f);
+    return BIO_get_data(f);
+}
+
+/*
+ * Raises an unrelated error while a record header is read or written, which
+ * is during the handshake call and before the BIO call that fails.
+ */
+static void ioerr_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    ioerr_ctx *c = arg;
+
+    if (c->raise && content_type == SSL3_RT_HEADER) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+        c->raised++;
+    }
+}
+
+/*
+ * A BIO read or write that fails without a retry flag does not end a DTLS
+ * connection. The call fails with SSL_ERROR_SYSCALL, and the handshake or the
+ * exchange of application data goes on with the next call.
+ *
+ * idx bit 0: DTLS 1.3, otherwise DTLS 1.2
+ * idx bits 1-2: the call that fails: 0 a read of application data, 1 a write
+ *               of application data, 2 a read during the handshake, 3 a write
+ *               during the handshake
+ * idx bit 3: an unrelated error is on the error queue when the BIO fails. It
+ *            is raised before SSL_read() or SSL_write(), or by the msg
+ *            callback during SSL_connect().
+ */
+static int test_dtls_bio_error(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int dtls13 = idx & 1, mode = (idx >> 1) & 3, raise = (idx >> 3) & 1;
+    int version = dtls13 ? DTLS1_3_VERSION : DTLS1_2_VERSION;
+    unsigned char buf[16];
+    ioerr_ctx *c;
+    int ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (!dtls13)
+        return TEST_skip("DTLS 1.2 is disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (dtls13)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (mode >= 2) {
+        if (!TEST_ptr(c = ioerr_push(clientssl, mode == 2)))
+            goto end;
+        SSL_set_msg_callback(clientssl, ioerr_msg_cb);
+        SSL_set_msg_callback_arg(clientssl, c);
+
+        if (mode == 2) {
+            /*
+             * The server's first flight takes several datagrams. The client
+             * reads and processes the first, and its read of the second
+             * fails.
+             */
+            SSL_set_options(serverssl, SSL_OP_NO_QUERY_MTU);
+            if (!TEST_true(SSL_set_mtu(serverssl, 500)))
+                goto end;
+            ret = SSL_connect(clientssl);
+            if (!TEST_int_eq(SSL_get_error(clientssl, ret),
+                    SSL_ERROR_WANT_READ))
+                goto end;
+            ret = SSL_accept(serverssl);
+            if (!TEST_int_eq(SSL_get_error(serverssl, ret),
+                    SSL_ERROR_WANT_READ))
+                goto end;
+            c->skip_reads = 1;
+            c->fail_reads = 1;
+        } else {
+            /* The write of the ClientHello fails. */
+            c->fail_writes = 1;
+        }
+
+        c->raise = raise;
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_eq(ret, -1)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SYSCALL)
+            || !TEST_int_eq(c->failed, 1)
+            || !TEST_int_eq(c->raised > 0, raise))
+            goto end;
+        c->raise = 0;
+        ERR_clear_error();
+
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_eq(ret, -1)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret),
+                SSL_ERROR_WANT_READ)
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE)))
+            goto end;
+
+        testresult = 1;
+        goto end;
+    }
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /*
+     * Exchange data in both directions. This gets the DTLS 1.3 post-handshake
+     * messages and their ACKs out of the way.
+     */
+    if (!TEST_int_eq(SSL_write(serverssl, "abc", 3), 3)
+        || !TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)), 3)
+        || !TEST_int_eq(SSL_write(clientssl, "abc", 3), 3)
+        || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), 3))
+        goto end;
+    ret = SSL_read(clientssl, buf, sizeof(buf));
+    if (!TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ERR_clear_error();
+
+    if (!TEST_ptr(c = ioerr_push(clientssl, mode == 0)))
+        goto end;
+    if (raise)
+        ERR_raise(ERR_LIB_SSL, SSL_R_BAD_LENGTH);
+    if (mode == 0) {
+        c->fail_reads = 1;
+        ret = SSL_read(clientssl, buf, sizeof(buf));
+    } else {
+        c->fail_writes = 1;
+        ret = SSL_write(clientssl, "abc", 3);
+    }
+    if (!TEST_int_eq(ret, -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SYSCALL)
+        || !TEST_int_eq(c->failed, 1))
+        goto end;
+    ERR_clear_error();
+
+    if (!TEST_int_eq(SSL_write(clientssl, "def", 3), 3)
+        || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), 3)
+        || !TEST_mem_eq(buf, 3, "def", 3)
+        || !TEST_int_eq(SSL_write(serverssl, "ghi", 3), 3)
+        || !TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)), 3)
+        || !TEST_mem_eq(buf, 3, "ghi", 3))
+        goto end;
+
+    testresult = 1;
+end:
+    ERR_clear_error();
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
@@ -3252,7 +3527,8 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
-    ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
+    ADD_ALL_TESTS(test_dtls_fragment_write_retry, 16);
+    ADD_ALL_TESTS(test_dtls_bio_error, 16);
 #endif
 
     return 1;

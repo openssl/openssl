@@ -277,6 +277,21 @@ int tls_release_read_buffer(OSSL_RECORD_LAYER *rl)
 }
 
 /*
+ * The return value when a BIO read or write has failed and is not to be
+ * retried. For DTLS it does not end the connection, which can go on after,
+ * for example, ECONNREFUSED or EMSGSIZE on a UDP socket: only this record
+ * layer call fails, and a record that was being written is dropped. Failures
+ * of the record layer itself, such as an allocation failure, stay fatal.
+ */
+static int tls_bio_failure_ret(OSSL_RECORD_LAYER *rl)
+{
+    if (rl->isdtls)
+        return OSSL_RECORD_RETURN_NON_FATAL_ERR;
+
+    return OSSL_RECORD_RETURN_FATAL;
+}
+
+/*
  * Return values are as per SSL_read()
  */
 int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
@@ -445,7 +460,7 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
             } else if (BIO_eof(bio)) {
                 ret = OSSL_RECORD_RETURN_EOF;
             } else {
-                ret = OSSL_RECORD_RETURN_FATAL;
+                ret = tls_bio_failure_ret(rl);
             }
         } else {
             RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, SSL_R_READ_BIO_NOT_SET);
@@ -1987,7 +2002,7 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
                         ERR_clear_last_mark();
                         ERR_raise_data(ERR_LIB_SYS, get_last_sys_error(),
                             "tls_retry_write_records BIO_sendmmsg failure");
-                        ret = OSSL_RECORD_RETURN_FATAL;
+                        ret = tls_bio_failure_ret(rl);
                         i = -1;
                     }
                 }
@@ -2003,12 +2018,12 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
                             ret = OSSL_RECORD_RETURN_RETRY;
                         } else {
                             /*
-                             * Treat this as a fatal I/O condition. Do not queue an
+                             * Treat this as a failed I/O call. Do not queue an
                              * SSL reason: a zero return with no retry flag may come
                              * from a custom BIO and does not imply an SSL library
                              * or protocol error.
                              */
-                            ret = OSSL_RECORD_RETURN_FATAL;
+                            ret = tls_bio_failure_ret(rl);
                         }
                     } else {
                         ret = OSSL_RECORD_RETURN_SUCCESS;
@@ -2019,7 +2034,7 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
                     } else {
                         ERR_raise_data(ERR_LIB_SYS, get_last_sys_error(),
                             "tls_retry_write_records failure");
-                        ret = OSSL_RECORD_RETURN_FATAL;
+                        ret = tls_bio_failure_ret(rl);
                     }
                 }
             }
