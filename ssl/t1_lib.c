@@ -3352,12 +3352,12 @@ SSL_TICKET_STATUS tls_decrypt_ticket(SSL_CONNECTION *s,
     eticklen -= TLSEXT_KEYNAME_LENGTH + ivlen;
     sdec = OPENSSL_malloc(eticklen);
     if (sdec == NULL || EVP_DecryptUpdate(ctx, sdec, &slen, p, (int)eticklen) <= 0) {
-        OPENSSL_free(sdec);
+        OPENSSL_clear_free(sdec, eticklen);
         ret = SSL_TICKET_FATAL_ERR_OTHER;
         goto end;
     }
     if (EVP_DecryptFinal(ctx, sdec + slen, &declen) <= 0) {
-        OPENSSL_free(sdec);
+        OPENSSL_clear_free(sdec, eticklen);
         ret = SSL_TICKET_NO_DECRYPT;
         goto end;
     }
@@ -3371,7 +3371,7 @@ SSL_TICKET_STATUS tls_decrypt_ticket(SSL_CONNECTION *s,
     sctx = SSL_CONNECTION_GET_CTX(s);
     sess = d2i_SSL_SESSION_ex(NULL, &p, slen, sctx->libctx, sctx->propq);
     slen -= (int)(p - sdec);
-    OPENSSL_free(sdec);
+    OPENSSL_clear_free(sdec, eticklen);
     if (sess) {
         /* Some additional consistency checks */
         if (slen != 0) {
