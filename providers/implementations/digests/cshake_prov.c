@@ -421,8 +421,11 @@ static int cshake_final(void *vctx, uint8_t *out, size_t *outl, size_t outsz)
     if (ossl_unlikely(!ossl_prov_is_running()))
         return 0;
 
-    if (outsz > 0)
+    if (outsz > 0) {
+        if (outsz < ctx->xoflen)
+            return 0;
         ret = check_init(ctx) && EVP_DigestFinal_ex(ctx->mdctx, out, &der);
+    }
     *outl = der;
     return ret;
 }
@@ -458,10 +461,8 @@ static int cshake_get_ctx_params(void *vctx, OSSL_PARAM params[])
 
     /* Size is an alias of xoflen */
     if (p.xoflen != NULL || p.size != NULL) {
+        /* The inner context may still hold the previous operation's size */
         size_t xoflen = ctx->xoflen;
-
-        if (ctx->md != NULL)
-            xoflen = EVP_MD_CTX_get_size_ex(ctx->mdctx);
 
         if (p.size != NULL && !OSSL_PARAM_set_size_t(p.size, xoflen)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
