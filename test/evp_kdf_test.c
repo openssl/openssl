@@ -2771,6 +2771,42 @@ static OSSL_PARAM *construct_kbkdf_params(char *digest, char *mac, unsigned char
     return params;
 }
 
+/*
+ * A KBKDF context that has no MAC set yet must duplicate without
+ * dereferencing the missing MAC context, and the copy must then work
+ * like the original once it is configured.
+ */
+static int test_kdf_kbkdf_dup_without_mac(void)
+{
+    int ret = 0;
+    EVP_KDF_CTX *kctx = NULL, *copy = NULL;
+    OSSL_PARAM params[6], *p = params;
+    unsigned char out1[32], out2[32];
+    static unsigned char key[] = "0123456789abcdef0123456789abcdef";
+    static unsigned char label[] = "label";
+
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_MAC, "HMAC", 0);
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, "SHA256", 0);
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, key,
+        sizeof(key) - 1);
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, label,
+        sizeof(label) - 1);
+    *p = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(kctx = get_kdfbyname("KBKDF"))
+        || !TEST_ptr(copy = EVP_KDF_CTX_dup(kctx))
+        || !TEST_int_gt(EVP_KDF_derive(kctx, out1, sizeof(out1), params), 0)
+        || !TEST_int_gt(EVP_KDF_derive(copy, out2, sizeof(out2), params), 0)
+        || !TEST_mem_eq(out1, sizeof(out1), out2, sizeof(out2)))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_KDF_CTX_free(copy);
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
+
 static int test_kdf_kbkdf_invalid_digest(void)
 {
     int ret;
@@ -3915,6 +3951,7 @@ int setup_tests(void)
     ADD_TEST(test_kdf_kbkdf_6803_128);
     ADD_TEST(test_kdf_kbkdf_6803_256);
 #endif
+    ADD_TEST(test_kdf_kbkdf_dup_without_mac);
     ADD_TEST(test_kdf_kbkdf_invalid_digest);
     ADD_TEST(test_kdf_kbkdf_invalid_mac);
     ADD_TEST(test_kdf_kbkdf_invalid_r);
