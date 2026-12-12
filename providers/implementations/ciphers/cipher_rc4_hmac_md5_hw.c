@@ -38,9 +38,11 @@ static int cipher_hw_rc4_hmac_md5_initkey(PROV_CIPHER_CTX *bctx,
     PROV_RC4_HMAC_MD5_CTX *ctx = (PROV_RC4_HMAC_MD5_CTX *)bctx;
 
     RC4_set_key(&ctx->ks.ks, (int)keylen, key);
-    MD5_Init(&ctx->head); /* handy when benchmarking */
-    ctx->tail = ctx->head;
-    ctx->md = ctx->head;
+    if (!ctx->mac_key_set) {
+        MD5_Init(&ctx->head); /* handy when benchmarking */
+        ctx->tail = ctx->head;
+        ctx->md = ctx->head;
+    }
     ctx->payload_length = NO_PAYLOAD_LENGTH;
     bctx->removetlsfixed = MD5_DIGEST_LENGTH;
     return 1;
@@ -214,6 +216,7 @@ static void cipher_hw_rc4_hmac_md5_init_mackey(PROV_CIPHER_CTX *bctx,
         hmac_key[i] ^= 0x36 ^ 0x5c; /* opad */
     MD5_Init(&ctx->tail);
     MD5_Update(&ctx->tail, hmac_key, sizeof(hmac_key));
+    ctx->mac_key_set = 1;
 
     OPENSSL_cleanse(hmac_key, sizeof(hmac_key));
 }
