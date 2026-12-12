@@ -866,6 +866,15 @@ static int IPAddressOrRanges_canonize(IPAddressOrRanges *aors,
     int read, write = 0, n;
     int ret = 0;
 
+    /* A decoded list has no comparison function yet */
+    switch (afi) {
+    case IANA_AFI_IPV4:
+        (void)sk_IPAddressOrRange_set_cmp_func(aors, v4IPAddressOrRange_cmp);
+        break;
+    case IANA_AFI_IPV6:
+        (void)sk_IPAddressOrRange_set_cmp_func(aors, v6IPAddressOrRange_cmp);
+        break;
+    }
     sk_IPAddressOrRange_sort(aors);
     n = sk_IPAddressOrRange_num(aors);
 

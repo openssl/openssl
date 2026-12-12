@@ -387,7 +387,9 @@ static int ASIdentifierChoice_canonize(ASIdentifierChoice *choice)
 
     /*
      * Sort the list, then merge in a single sweep using a write index.
+     * A decoded list has no comparison function yet.
      */
+    (void)sk_ASIdOrRange_set_cmp_func(choice->u.asIdsOrRanges, ASIdOrRange_cmp);
     sk_ASIdOrRange_sort(choice->u.asIdsOrRanges);
     n = sk_ASIdOrRange_num(choice->u.asIdsOrRanges);
 

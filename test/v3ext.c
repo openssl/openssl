@@ -943,6 +943,65 @@ end:
 }
 
 /*
+ * A decoded list has no comparison function, canonize must still sort it.
+ * The lists hold two adjacent entries in decreasing order.
+ */
+static int test_asid_canonize_decoded(void)
+{
+    /* asnum: 64501, 64500 */
+    static const unsigned char der[] = {
+        0x30, 0x0e, 0xa0, 0x0c, 0x30, 0x0a,
+        0x02, 0x03, 0x00, 0xfb, 0xf5, 0x02, 0x03, 0x00, 0xfb, 0xf4
+    };
+    const unsigned char *p = der;
+    ASIdentifiers *asid = NULL;
+    ASIdOrRange *aor;
+    int testresult = 0;
+
+    if (!TEST_ptr(asid = d2i_ASIdentifiers(NULL, &p, sizeof(der)))
+        || !TEST_true(X509v3_asid_canonize(asid))
+        || !TEST_true(X509v3_asid_is_canonical(asid))
+        || !TEST_int_eq(sk_ASIdOrRange_num(asid->asnum->u.asIdsOrRanges), 1)
+        || !TEST_ptr(aor = sk_ASIdOrRange_value(asid->asnum->u.asIdsOrRanges, 0))
+        || !TEST_int_eq(aor->type, ASIdOrRange_range)
+        || !TEST_int_eq(ASN1_INTEGER_get(aor->u.range->min), 64500)
+        || !TEST_int_eq(ASN1_INTEGER_get(aor->u.range->max), 64501))
+        goto err;
+
+    testresult = 1;
+err:
+    ASIdentifiers_free(asid);
+    return testresult;
+}
+
+static int test_addr_canonize_decoded(void)
+{
+    /* IPv4: 10.0.0.2/32, 10.0.0.1/32 */
+    static const unsigned char der[] = {
+        0x30, 0x16, 0x30, 0x14, 0x04, 0x02, 0x00, 0x01, 0x30, 0x0e,
+        0x03, 0x05, 0x00, 0x0a, 0x00, 0x00, 0x02,
+        0x03, 0x05, 0x00, 0x0a, 0x00, 0x00, 0x01
+    };
+    const unsigned char *p = der;
+    IPAddrBlocks *addr = NULL;
+    IPAddressFamily *f;
+    int testresult = 0;
+
+    if (!TEST_ptr(addr = d2i_IPAddrBlocks(NULL, &p, sizeof(der)))
+        || !TEST_true(X509v3_addr_canonize(addr))
+        || !TEST_true(X509v3_addr_is_canonical(addr))
+        || !TEST_ptr(f = sk_IPAddressFamily_value(addr, 0))
+        || !TEST_int_eq(sk_IPAddressOrRange_num(f->ipAddressChoice->u.addressesOrRanges),
+            1))
+        goto err;
+
+    testresult = 1;
+err:
+    sk_IPAddressFamily_pop_free(addr, IPAddressFamily_free);
+    return testresult;
+}
+
+/*
  * Trigger an overlap-detection error partway through the linear
  * merge.  The first V3EXT_TEST_LARGE_N / 2 entries are adjacent and
  * mergeable; entry K is a duplicate of entry K-1 (overlap).  The
@@ -1458,6 +1517,8 @@ int setup_tests(void)
     ADD_TEST(test_addr_large_canonize_merge);
     ADD_TEST(test_asid_interleaved_canonize);
     ADD_TEST(test_addr_interleaved_canonize);
+    ADD_TEST(test_asid_canonize_decoded);
+    ADD_TEST(test_addr_canonize_decoded);
     ADD_TEST(test_asid_canonize_error_midsweep);
     ADD_TEST(test_addr_canonize_error_midsweep);
     ADD_TEST(test_asid_canonize_failure_then_inspect);
