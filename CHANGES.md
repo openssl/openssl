@@ -33,7 +33,45 @@ OpenSSL 4.1
 
 ### Changes between 4.1.1 and 4.1.2 [xx XXX xxxx]
 
- * none yet
+ * Changed TLS 1.3 clients to offer a PSK, and to attempt 0-RTT early data,
+   only when it can actually be used. A resumption ticket or external PSK is
+   offered only if some offered ciphersuite shares its handshake digest, and
+   0-RTT is attempted only if the first offered PSK's exact ciphersuite and,
+   where recorded, its ALPN protocol are offered and, for a ticket, it has not
+   aged out. When 0-RTT is not viable the client keeps the PSK for a 1-RTT
+   handshake. In particular a client-detected ALPN inconsistency now suppresses
+   0-RTT rather than failing with `SSL_R_INCONSISTENT_EARLY_DATA_ALPN`. The
+   client now decides this once per handshake, so the early_data and
+   pre_shared_key extensions always agree on the PSK that protects 0-RTT data.
+
+   Fixed TLS 1.3 clients to reject a `psk_use_session` callback PSK whose master
+   key is empty, with `SSL_R_BAD_PSK`, instead of failing later in binder
+   computation.
+   <!-- https://github.com/openssl/openssl/pull/32542 -->
+
+   *Viktor Dukhovni*
+
+ * Fixed TLS 1.3 servers that switch to another `SSL_CTX`, or change their
+   session ID context, in the servername callback. Since 4.1.0 such a server
+   could withhold session tickets that would resume, or still issue tickets
+   that fail the next handshake. The ticket checks now read the session cache
+   mode from the session context, and the session ID context from the session
+   rather than the connection.
+   <!-- https://github.com/openssl/openssl/pull/33615 -->
+   <!-- https://github.com/openssl/openssl/pull/34301 -->
+
+   *Viktor Dukhovni*
+
+ * Fixed TLS 1.3 servers that supply their certificate from the SNI or
+   certificate callback to fall back to a full handshake again when none of
+   the client's PSK identities is found, for example after the ticket keys
+   change. Since 4.1.0 such handshakes failed with a `decrypt_error` alert.
+   A server with no certificate and no callback to supply one still fails
+   early, with `SSL_R_PSK_IDENTITY_NOT_FOUND`; otherwise the check is made
+   once the callbacks have run, and fails with `SSL_R_NO_CERTIFICATE_SET`.
+   <!-- https://github.com/openssl/openssl/pull/33615 -->
+
+   *Viktor Dukhovni*
 
 ### Changes between 4.1.0 and 4.1.1 [1 Dec 2026]
 
@@ -401,21 +439,6 @@ OpenSSL 4.1
    they expose the indicator.
 
    *Shane Lontis and Paul Dale*
-
- * Changed TLS 1.3 clients to offer a PSK, and to attempt 0-RTT early data,
-   only when it can actually be used. A resumption ticket or external PSK is
-   offered only if some offered ciphersuite shares its handshake digest, and
-   0-RTT is attempted only if the first offered PSK's exact ciphersuite and,
-   where recorded, its ALPN protocol are offered and, for a ticket, it has not
-   aged out. When 0-RTT is not viable the client keeps the PSK for a 1-RTT
-   handshake. In particular a client-detected ALPN inconsistency now suppresses
-   0-RTT rather than failing with `SSL_R_INCONSISTENT_EARLY_DATA_ALPN`.
-
-   Fixed TLS 1.3 clients to reject a `psk_use_session` callback PSK whose master
-   key is empty, with `SSL_R_BAD_PSK`, instead of failing later in binder
-   computation.
-
-   *Viktor Dukhovni*
 
  * Added support for DTLS 1.3 ([RFC 9147]).
    Refer to the `ossl-guide-dtlsv13(7)` manual page for details.
