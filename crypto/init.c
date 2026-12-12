@@ -359,6 +359,15 @@ int OPENSSL_init_crypto(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings)
     }
 
     /*
+     * When the caller specifies OPENSSL_INIT_BASE_ONLY, that should be the
+     * *only* option specified. It is never recorded in optsdone, so go
+     * straight to base initialization and return immediately, skipping a
+     * redundant atomic load on this frequent path through the error subsystem.
+     */
+    if (opts & OPENSSL_INIT_BASE_ONLY)
+        return RUN_ONCE(&base, ossl_init_base);
+
+    /*
      * We ignore failures from this function. It is probably because we are
      * on a platform that doesn't support lockless atomic loads (we may not
      * have created optsdone_lock yet so we can't use it). This is just an
@@ -381,18 +390,11 @@ int OPENSSL_init_crypto(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings)
      * At some point we should look at this function with a view to moving
      * most/all of this into OSSL_LIB_CTX.
      *
-     * When the caller specifies OPENSSL_INIT_BASE_ONLY, that should be the
-     * *only* option specified.  With that option we return immediately after
-     * doing the requested limited initialization.
-     *
      * If we remain the only caller of err_shelve_state() the recursion should
      * perhaps be removed, but if in doubt, it can be left in place.
      */
     if (ossl_unlikely(!RUN_ONCE(&base, ossl_init_base)))
         return 0;
-
-    if (opts & OPENSSL_INIT_BASE_ONLY)
-        return 1;
 
     /*
      * optsdone_lock should definitely be set up now, so we can now repeat the
