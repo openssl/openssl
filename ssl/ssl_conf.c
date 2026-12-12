@@ -739,6 +739,24 @@ static int cmd_NumTickets(SSL_CONF_CTX *cctx, const char *value)
     return rv;
 }
 
+static int cmd_MaxCertList(SSL_CONF_CTX *cctx, const char *value)
+{
+    int rv = 0;
+    unsigned long ul;
+
+    if (OPENSSL_strtoul(value, NULL, 10, &ul) && ul <= LONG_MAX) {
+        if (cctx->ctx != NULL) {
+            SSL_CTX_set_max_cert_list(cctx->ctx, (long)ul);
+            rv = 1;
+        }
+        if (cctx->ssl != NULL) {
+            SSL_set_max_cert_list(cctx->ssl, (long)ul);
+            rv = 1;
+        }
+    }
+    return rv;
+}
+
 typedef struct {
     int (*cmd)(SSL_CONF_CTX *cctx, const char *value);
     const char *str_file;
@@ -843,6 +861,7 @@ static const ssl_conf_cmd_tbl ssl_conf_cmds[] = {
         SSL_CONF_TYPE_FILE),
     SSL_CONF_CMD_STRING(RecordPadding, "record_padding", 0),
     SSL_CONF_CMD_STRING(NumTickets, "num_tickets", SSL_CONF_FLAG_SERVER),
+    SSL_CONF_CMD_STRING(MaxCertList, NULL, 0),
 };
 
 /* Supported switches: must match order of switches in ssl_conf_cmds */
