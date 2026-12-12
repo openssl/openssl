@@ -45,16 +45,19 @@ typedef struct prov_aes_hmac_sha_etm_ctx_st {
 typedef struct prov_aes_hmac_sha1_etm_ctx_st {
     PROV_AES_HMAC_SHA_ETM_CTX base_ctx;
     SHA_CTX head, tail;
+    int mac_key_set;
 } PROV_AES_HMAC_SHA1_ETM_CTX;
 
 typedef struct prov_aes_hmac_sha256_etm_ctx_st {
     PROV_AES_HMAC_SHA_ETM_CTX base_ctx;
     SHA256_CTX head, tail;
+    int mac_key_set;
 } PROV_AES_HMAC_SHA256_ETM_CTX;
 
 typedef struct prov_aes_hmac_sha512_etm_ctx_st {
     PROV_AES_HMAC_SHA_ETM_CTX base_ctx;
     SHA512_CTX head, tail, md;
+    int mac_key_set;
 } PROV_AES_HMAC_SHA512_ETM_CTX;
 
 typedef struct {

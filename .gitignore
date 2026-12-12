@@ -573,3 +573,5 @@ compile_commands.json
 lcov.info
 run_tests
 depend
+config.bat
+node_modules
