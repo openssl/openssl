@@ -396,6 +396,21 @@ KeccakF1600:
 	notq	$A[4][0](%rdi)
 	lea	-100(%rdi),%rdi		# preserve A[][]
 
+	pxor	%xmm0,%xmm0
+	movaps	%xmm0,(%rsp)		# clear stack
+	movaps	%xmm0,0x10(%rsp)
+	movaps	%xmm0,0x20(%rsp)
+	movaps	%xmm0,0x30(%rsp)
+	movaps	%xmm0,0x40(%rsp)
+	movaps	%xmm0,0x50(%rsp)
+	movaps	%xmm0,0x60(%rsp)
+	movaps	%xmm0,0x70(%rsp)
+	movaps	%xmm0,0x80(%rsp)
+	movaps	%xmm0,0x90(%rsp)
+	movaps	%xmm0,0xa0(%rsp)
+	movaps	%xmm0,0xb0(%rsp)
+	movq	%xmm0,0xc0(%rsp)
+
 	add	\$200,%rsp
 .cfi_adjust_cfa_offset	-200
 
@@ -496,6 +511,23 @@ SHA3_absorb:
 	notq	$A[2][2](%rdi)
 	notq	$A[3][2](%rdi)
 	notq	$A[4][0](%rdi)
+
+	pxor	%xmm0,%xmm0
+	movaps	%xmm0,(%rsp)		# clear stack
+	movaps	%xmm0,0x10(%rsp)
+	movaps	%xmm0,0x20(%rsp)
+	movaps	%xmm0,0x30(%rsp)
+	movaps	%xmm0,0x40(%rsp)
+	movaps	%xmm0,0x50(%rsp)
+	movaps	%xmm0,0x60(%rsp)
+	movaps	%xmm0,0x70(%rsp)
+	movaps	%xmm0,0x80(%rsp)
+	movaps	%xmm0,0x90(%rsp)
+	movaps	%xmm0,0xa0(%rsp)
+	movaps	%xmm0,0xb0(%rsp)
+	movaps	%xmm0,0xc0(%rsp)
+	movaps	%xmm0,0xd0(%rsp)
+	movq	%xmm0,0xe0(%rsp)
 
 	add	\$232,%rsp
 .cfi_adjust_cfa_offset	-232
