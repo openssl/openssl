@@ -12,6 +12,7 @@
 #ifndef OSSL_SSL_LOCAL_H
 #define OSSL_SSL_LOCAL_H
 
+#include <stdbool.h>
 #include <stdlib.h>
 #include <time.h>
 #include <errno.h>
@@ -515,6 +516,21 @@ struct ssl_session_st {
      * to disable session caching and tickets.
      */
     int not_resumable;
+    /*
+     * Set when this session's master key was resolved from an external PSK
+     * identity (psk_find_session_cb(), or the legacy psk_server_callback())
+     * rather than from a resumption ticket or session-cache lookup.
+     * ssl_get_prev_session() uses this to exempt such sessions from sid_ctx
+     * checks that only make sense for a real cache lookup.
+     *
+     * Deliberately not part of the SSL_SESSION ASN.1 encoding: it must not
+     * survive a real ticket round-trip (a session reconstructed by
+     * d2i_SSL_SESSION() from a genuine, previously-issued ticket is by
+     * definition not an external-PSK match, and should get the ordinary
+     * sid_ctx treatment). ssl_session_dup() resets it to 0 on every copy,
+     * mirroring not_resumable just above, for the same reason.
+     */
+    int psk_external;
     /* Peer raw public key, if available */
     EVP_PKEY *peer_rpk;
     /* This is the cert and type for the other end. */
@@ -661,6 +677,8 @@ typedef struct {
     PACKET extensions;
     size_t pre_proc_exts_len;
     RAW_EXTENSION *pre_proc_exts;
+    /* Set when SSL_set_SSL_CTX() switches to another SSL_CTX */
+    int ctx_switched;
 } CLIENTHELLO_MSG;
 
 /*
@@ -1728,6 +1746,23 @@ struct ssl_connection_st {
          */
         int tick_identity;
 
+        /*
+         * Cached result of the resumption ticket age/lifetime check for the
+         * ClientHello under construction. Time-dependent, double-checked
+         * within the same flight (see tls13_check_tick_lifetime_hint()).
+         */
+        uint32_t tick_age_ms;
+
+        /*
+         * The first-offered PSK, the one that keys any 0-RTT, recorded while
+         * the ClientHello is built -- the resumption session when we offer it,
+         * else the external psksession; NULL when no 0-RTT is offered. Held
+         * (up-ref'd) so it stays valid across the post-ServerHello swap, and
+         * read by the binder, the early-key derivation, the early exporter and
+         * the byte-budget lookup. Freed at handshake reset and connection free.
+         */
+        SSL_SESSION *early_data_session;
+
         /* This is the list of algorithms the peer supports that we also support */
         int compress_certificate_from_peer[TLSEXT_comp_cert_limit];
         /* indicate that we sent the extension, so we'll accept it */
@@ -1741,6 +1776,58 @@ struct ssl_connection_st {
 #ifndef OPENSSL_NO_ECH
         OSSL_ECH_CONN ech;
 #endif
+
+        /* "bool" fields go last, for slightly better packing */
+
+        /* Was the session found unsuitable for early data? */
+        bool early_data_suppressed;
+
+        /*
+         * Did the server fail to find any of the client's offered PSK
+         * identities?  Server side, TLS 1.3 only.  If the server ends up with
+         * no certificate to authenticate with, the handshake fails as if a
+         * binder had failed to verify.  This describes the latest ClientHello
+         * only, and is cleared before the extensions of the next are parsed.
+         */
+        bool psk_unknown_identity;
+
+        /*
+         * Cached result of the resumption ticket age/lifetime check for the
+         * ClientHello under construction. Time-dependent, double-checked
+         * within the same flight (see tls13_check_tick_lifetime_hint()).
+         */
+        bool tick_age_checked;
+        bool tick_age_ok;
+
+        /*
+         * Client-only. Whether the loaded resumption ticket (s->session)
+         * qualifies as an offered PSK for the ClientHello under construction.
+         * Frozen once by tls_construct_ctos_early_data() (the first consumer,
+         * which also decides 0-RTT from it) so tls_construct_ctos_psk() offers
+         * exactly the same identity 0 -- never re-evaluating the SECOP-dependent
+         * tls13_digest_offered() a second time, which could otherwise drop the
+         * ticket after early_data was already committed and leave the early
+         * secret underived.
+         */
+        bool psk_resumption_offered;
+
+        /*
+         * Client-only. Set in tls_psk_do_binder() when the first-offered PSK's
+         * binder derives s->early_secret for the current ClientHello flight;
+         * reset at the top of tls_construct_ctos_early_data(). The early-write
+         * key install (tls13_change_cipher_state()) refuses to proceed unless it
+         * is set, so 0-RTT can never be keyed off an underived (all-zero)
+         * s->early_secret even if the offer and early_data decisions somehow
+         * diverge.
+         */
+        bool early_secret_derived;
+
+        /*
+         * Records that an early exporter secret actually exists.  It may not
+         * yet be computed if the CH1 write blocks early enough.  Remains
+         * unchanged after CH2.
+         */
+        bool early_exporter_ready;
     } ext;
 
     /*
@@ -2397,6 +2484,33 @@ static ossl_inline int ssl_has_cert(const SSL_CONNECTION *s, int idx)
         && s->cert->pkeys[idx].privatekey != NULL;
 }
 
+/* Returns true if a certificate and private key of any type are present */
+static ossl_inline int ssl_has_any_cert(const SSL_CONNECTION *s)
+{
+    size_t i;
+
+    for (i = 0; i < s->ssl_pkey_num; i++) {
+        if (ssl_has_cert(s, (int)i))
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * A server must not cache or issue a ticket for a session that has no
+ * sid_ctx when SSL_VERIFY_PEER is set: resuming it fails the handshake in
+ * ssl_get_prev_session().  The test uses the session's sid_ctx, which a
+ * ticket carries, and not the connection's, which a servername callback
+ * that switches the SSL_CTX can change after the session is created.
+ *
+ * Returns 1 if the session must not be offered for resumption, 0 otherwise.
+ */
+static ossl_inline int ssl_session_lacks_sid_ctx(const SSL_CONNECTION *s)
+{
+    return (s->verify_mode & SSL_VERIFY_PEER) != 0
+        && s->session->sid_ctx_length == 0;
+}
+
 static ossl_inline void tls1_get_peer_groups(SSL_CONNECTION *s,
     const uint16_t **pgroups,
     size_t *pgroupslen)
@@ -2811,6 +2925,7 @@ __owur int ssl_handshake_hash(SSL_CONNECTION *s,
     unsigned char *out, size_t outlen,
     size_t *hashlen);
 __owur const EVP_MD *ssl_md(SSL_CTX *ctx, int idx);
+__owur int ssl_cipher_get_handshake_digest_nid(const SSL_CIPHER *c);
 int ssl_get_md_idx(int md_nid);
 __owur const EVP_MD *ssl_handshake_md(SSL_CONNECTION *s);
 __owur const EVP_MD *ssl_prf_md(SSL_CONNECTION *s);
