@@ -2334,16 +2334,13 @@ int ssl_choose_server_version(SSL_CONNECTION *s, CLIENTHELLO_MSG *hello,
             return SSL_R_LENGTH_MISMATCH;
         }
 
-        /*
-         * The TLSv1.3 spec says the client MUST set this to TLS1_2_VERSION.
-         * The spec only requires servers to check that it isn't SSLv3:
-         * "Any endpoint receiving a Hello message with
-         * ClientHello.legacy_version or ServerHello.legacy_version set to
-         * 0x0300 MUST abort the handshake with a "protocol_version" alert."
-         * We are slightly stricter and require that it isn't SSLv3 or lower.
-         * We tolerate TLSv1 and TLSv1.1.
+        /*-
+         * RFC 9846 sections 4.2.2 and E.5 require a server to abort the
+         * handshake with a protocol_version alert if a ClientHello carries
+         * a legacy_version other than 0x0303.  This check is applied to
+         * DTLS too, with the DTLS 1.2 value from RFC 9147 section 5.3.
          */
-        if (client_version <= SSL3_VERSION)
+        if (client_version != version1_2)
             return SSL_R_BAD_LEGACY_VERSION;
 
         while (PACKET_get_net_2(&versionslist, (unsigned int *)&candidate_vers)) {
@@ -2449,6 +2446,8 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
     const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
                                                      : TLS1_3_VERSION;
+    const int version1_2 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_2_VERSION
+                                                     : TLS1_2_VERSION;
 
     origv = s->version;
     s->version = version;
@@ -2483,6 +2482,21 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
         return 0;
     }
 #endif
+
+    /*-
+     * RFC 9846 section 4.2.3 requires a client receiving a TLS 1.3
+     * ServerHello whose legacy_version is not 0x0303 to abort the handshake
+     * with a protocol_version alert.  RFC 8446 placed no such requirement
+     * on the client.  The requirement on the server to send 0x0303 is not
+     * new -- it was already in RFC 8446 -- and OpenSSL servers comply, as
+     * do any others we know of.  The same check applies to DTLS 1.3 as per
+     * RFC 9147 section 5.4.
+     */
+    if (s->version == version1_3 && version != version1_2) {
+        s->version = origv;
+        SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_BAD_LEGACY_VERSION);
+        return 0;
+    }
 
     switch (ssl->method->version) {
     default:
