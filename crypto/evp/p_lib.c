@@ -1833,9 +1833,10 @@ void *evp_pkey_export_to_provider(EVP_PKEY *pk, OSSL_LIB_CTX *libctx,
          * to find our keymgmt in the operation cache.  If it has changed,
          * |i| remains zero, and we will clear the cache further down.
          */
+        if (!CRYPTO_THREAD_read_lock(pk->lock))
+            goto end;
+        /* dirty_cnt_copy is written under pk->lock, so read it under it too */
         if (pk->ameth->dirty_cnt(pk) == pk->dirty_cnt_copy) {
-            if (!CRYPTO_THREAD_read_lock(pk->lock))
-                goto end;
             op = evp_keymgmt_util_find_operation_cache(pk, tmp_keymgmt,
                 selection);
 
@@ -1858,8 +1859,8 @@ void *evp_pkey_export_to_provider(EVP_PKEY *pk, OSSL_LIB_CTX *libctx,
                 CRYPTO_THREAD_unlock(pk->lock);
                 goto end;
             }
-            CRYPTO_THREAD_unlock(pk->lock);
         }
+        CRYPTO_THREAD_unlock(pk->lock);
 
         /* Make sure that the keymgmt key type matches the legacy NID */
         if (!EVP_KEYMGMT_is_a(tmp_keymgmt, OBJ_nid2sn(pk->type)))
