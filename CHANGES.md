@@ -139,6 +139,13 @@ OpenSSL 4.2
 
    *kinchpik*
 
+ * Added `SSL_OP_KEYSHARE_LEARNING` and the `-keyshare_learning` option to
+   `openssl s_client`. TLS 1.3 and DTLS 1.3 clients can offer a key share for
+   the group previously negotiated with the same server. This can avoid a
+   HelloRetryRequest on repeat connections.
+
+   *Steven Collison*
+
  * s390x: Disable mod-expo offloading to a crypto card for small exponents.
    Add a new keyword `cex_min_bits:<bits>` for the `OPENSSL_s390xcap`
    environment variable to specify the minimum number of bits that the

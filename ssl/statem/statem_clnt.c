@@ -2266,12 +2266,18 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
     } else {
         /*
          * If we were trying for session-id reuse but the server
-         * didn't resume, make a new SSL_SESSION.
+         * didn't resume, make a new SSL_SESSION. A TLS 1.3 session can
+         * have a ticket but no session ID. If the ticket is declined and
+         * learning is enabled, use a new session so the full handshake
+         * doesn't overwrite the negotiated group in the application's session.
          * In the case of EAP-FAST and PAC, we do not send a session ID,
          * so the PAC-based session secret is always preserved. It'll be
          * overwritten if the server refuses resumption.
          */
-        if (s->session->session_id_length > 0) {
+        if (s->session->session_id_length > 0
+            || (SSL_CONNECTION_IS_VERSION13(s)
+                && (s->options & SSL_OP_KEYSHARE_LEARNING) != 0
+                && SSL_SESSION_has_ticket(s->session))) {
             ssl_tsan_counter(s->session_ctx, &s->session_ctx->stats.sess_miss);
             if (!ssl_get_new_session(s, 0)) {
                 /* SSLfatal() already called */

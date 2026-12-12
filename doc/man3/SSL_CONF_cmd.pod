@@ -105,6 +105,11 @@ In TLSv1.3, on resumption let the server prefer a non-(ec)dhe based key
 exchange mode over an (ec)dhe based one. Requires B<-allow_no_dhe_kex>.
 Equivalent to B<SSL_OP_PREFER_NO_DHE_KEX>. Only used by servers.
 
+=item B<-keyshare_learning>
+
+Enable key share learning for TLSv1.3 and DTLSv1.3 clients.
+Equivalent to B<SSL_OP_KEYSHARE_LEARNING>. See L<SSL_CTX_set1_groups_list(3)>.
+
 =item B<-strict>
 
 Enables strict certificate chain checking. Equivalent to setting
@@ -669,6 +674,9 @@ B<KTLS>: Enables kernel TLS if support has been compiled in, and it is supported
 by the negotiated ciphersuites and extensions. Equivalent to
 B<SSL_OP_ENABLE_KTLS>.
 
+B<KeyShareLearning>: Enables B<SSL_OP_KEYSHARE_LEARNING> for TLSv1.3 and
+DTLSv1.3 clients. See B<-keyshare_learning> above.
+
 B<StrictCertCheck>: Enable strict certificate chain checking. This enforces
 that all certificates in the chain use configured signature algorithms (no
 SHA1 fallback), validates CA certificate parameters against the supported
@@ -927,6 +935,8 @@ OpenSSL 4.2 introduced support for three additional B<hybrid> TLS ECDH PQ key
 exchange groups: B<MLKEM512X25519>, B<SecP256r1MLKEM512>, and B<MLKEM1024X448>.
 
 As of OpenSSL 3.5 key exchange group names are case-insensitive.
+
+B<-keyshare_learning> and B<KeyShareLearning> were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

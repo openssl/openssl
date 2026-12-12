@@ -173,8 +173,8 @@ firewall software may erroneously disrupt the TLS handshake.
 If this is an issue or concern, prepending C<?X25519MLKEM768:> without a C<*>
 prefix leads to its occurrence in the default list to be ignored as a duplicate,
 and along with that also the keyshare prediction.
-The group will then only be selected by servers that specifically expect it,
-after a Hello Retry Request (HRR).
+With key share learning disabled, the group will then only be selected by
+servers that specifically expect it, after a Hello Retry Request (HRR).
 Servers that specifically prefer B<X25519MLKEM768>, are much less likely to be
 found behind problematic firewalls.
 
@@ -194,6 +194,24 @@ of the OpenSSL built-in default list of groups. If no C<*> is used anywhere in t
 a single key share for the leftmost valid group is sent. A maximum of 4 key shares
 are supported. Example: "P-521:*P-256/*P-384" will add P-521, P-256 and P-384 to the
 supported groups extension in a C<ClientHello> and will send key shares for P-256 and P-384.
+
+With B<SSL_OP_KEYSHARE_LEARNING> enabled, a TLS 1.3 or DTLS 1.3 client
+saves the negotiated group in its B<SSL_SESSION> when a handshake with a
+fresh key exchange completes. To retain that session for key share learning,
+call L<SSL_get1_session(3)> after the handshake, even if the server issues
+no ticket.
+
+On a later connection, enable the option and pass the session saved for
+the same server to L<SSL_set_session(3)>. If the session is unexpired and
+the saved group is still allowed, the client will offer one key share for
+that group in place of its configured shares, including those marked with
+C<*>. Otherwise it offers its configured shares. Key share learning does not change the
+groups or their order in the C<supported_groups> extension. The server can
+still request another group in a C<HelloRetryRequest>.
+
+The client can use the learned group even if the server declines resumption.
+With Encrypted ClientHello (ECH), the key share is visible in the outer
+C<ClientHello>.
 
 For a TLS 1.3 server, the groups in the string I<list> will be used to determine which group
 is used for the key agreement. The preference order of the group tuples is determined
@@ -389,6 +407,7 @@ prefers "B", the server will trigger an HRR for "B".
 
 L<ssl(7)>,
 L<SSL_CTX_add_extra_chain_cert(3)>,
+L<SSL_CTX_set_options(3)>,
 L<SSL_get0_group_name(3)>
 
 =head1 HISTORY

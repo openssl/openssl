@@ -596,6 +596,8 @@ struct ssl_session_st {
     unsigned long cipher_id; /* when ASN.1 loaded, this needs to be used to
                               * load the 'cipher' structure */
     unsigned int kex_group; /* TLS group from key exchange */
+    /* Group learned from a completed handshake, or 0 if none */
+    uint16_t key_share_hint;
     CRYPTO_EX_DATA ex_data; /* application specific data */
 
     struct {
@@ -1589,6 +1591,7 @@ struct ssl_connection_st {
         EVP_PKEY *peer_tmp;
         /* The cached group_id candidate for the key exchange key */
         uint16_t group_id_candidate;
+        uint16_t key_share_hint;
     } s3;
 
     struct dtls1_state_st *d1; /* DTLSv1 variables */
