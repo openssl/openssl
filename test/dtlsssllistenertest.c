@@ -7316,6 +7316,74 @@ static int client_step(SSL *client)
     return 1;
 }
 
+static int listener_cert_cb(SSL *ssl, void *arg)
+{
+    return *(int *)arg;
+}
+
+/* A failed handshake must be removed even if its address was validated. */
+static int test_dtls_listener_failed_handshake(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *client = NULL, *accepted = NULL;
+    BIO_ADDR *client_addr = NULL;
+    DTLS_LISTENER *dl;
+    int version = idx < 2 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int validate = idx % 2 == 0;
+    uint64_t flags = SSL_LISTENER_FLAG_SINGLE_THREAD;
+    int cert_ok = 1, ret, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_cert_cb(sctx, listener_cert_cb, &cert_ok);
+    if (!validate)
+        flags |= SSL_LISTENER_FLAG_NO_VALIDATE;
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx, flags,
+            &listener, &client, &client_addr)))
+        goto end;
+    dl = (DTLS_LISTENER *)listener;
+
+    /* Let the listener send its cookie challenge before failing the callback. */
+    if (validate
+        && (!TEST_true(client_step(client)) || !TEST_int_eq(ossl_dtls_tick(dl), 0)))
+        goto end;
+
+    cert_ok = 0;
+    if (!TEST_true(client_step(client))
+        || !TEST_ptr_null(accepted = SSL_accept_connection(listener,
+                              SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_size_t_eq(ossl_dgram_conn_lookup_num_items(dl->pending_conns), 0)
+        || !TEST_size_t_eq(ossl_dgram_conn_lookup_num_items(dl->established_conns), 0))
+        goto end;
+
+    /* Confirm that the client received the callback's fatal alert. */
+    ret = SSL_connect(client);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLSV1_ALERT_INTERNAL_ERROR))
+        goto end;
+    ERR_clear_error();
+    testresult = 1;
+end:
+    SSL_free(accepted);
+    SSL_free(client);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+
 /*
  * Message-callback observation harness: counts outgoing ClientHellos of
  * the "active" client, so a test can confirm it kept retransmitting
@@ -8949,6 +9017,8 @@ int setup_tests(void)
      */
     ADD_TEST(test_dtls_listener_accept_queue_capped);
     ADD_TEST(test_dtls_listener_accept_queue_novalidate_capped);
+    /* Failed handshake regression test; each version and validation mode */
+    ADD_ALL_TESTS(test_dtls_listener_failed_handshake, 4);
     /* Demux free-list bound regression test; runs every enabled version */
     ADD_TEST(test_dtls_listener_flood_then_handshake);
     ADD_TEST(test_dtls_listener_idle_pending_not_driven);
