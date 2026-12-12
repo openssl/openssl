@@ -513,6 +513,13 @@ struct evp_skey_st {
 void openssl_add_all_ciphers_int(void);
 void openssl_add_all_digests_int(void);
 void evp_cleanup_int(void);
+/**
+ * @brief Free the table of added PBE algorithms and the lock guarding it.
+ *
+ * Called from OPENSSL_cleanup() only, when no other thread can be using
+ * the table.
+ */
+void ossl_evp_pbe_cleanup_int(void);
 void *evp_pkey_export_to_provider(EVP_PKEY *pk, OSSL_LIB_CTX *libctx,
     EVP_KEYMGMT **keymgmt,
     const char *propquery);

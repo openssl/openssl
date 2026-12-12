@@ -9,11 +9,13 @@
 
 #include <stdio.h>
 #include "internal/cryptlib.h"
+#include "internal/thread_once.h"
 #include <openssl/evp.h>
 #include <openssl/core.h>
 #include <openssl/core_names.h>
 #include <openssl/pkcs12.h>
 #include <openssl/x509.h>
+#include "crypto/cryptlib.h"
 #include "crypto/evp.h"
 #include "crypto/err.h"
 #include "evp_local.h"
@@ -32,6 +34,26 @@ struct evp_pbe_st {
 };
 
 static STACK_OF(EVP_PBE_CTL) *pbe_algs;
+static CRYPTO_RWLOCK *pbe_algs_lock;
+static CRYPTO_ONCE pbe_algs_once = CRYPTO_ONCE_STATIC_INIT;
+
+DEFINE_RUN_ONCE_STATIC(do_pbe_algs_init)
+{
+    pbe_algs_lock = CRYPTO_THREAD_lock_new();
+    return pbe_algs_lock != NULL;
+}
+
+static int pbe_algs_read_lock(void)
+{
+    return RUN_ONCE(&pbe_algs_once, do_pbe_algs_init)
+        && CRYPTO_THREAD_read_lock(pbe_algs_lock);
+}
+
+static int pbe_algs_write_lock(void)
+{
+    return RUN_ONCE(&pbe_algs_once, do_pbe_algs_init)
+        && CRYPTO_THREAD_write_lock(pbe_algs_lock);
+}
 
 static const EVP_PBE_CTL builtin_pbe[] = {
     { EVP_PBE_TYPE_OUTER, NID_pbeWithMD2AndDES_CBC,
@@ -188,16 +210,8 @@ int EVP_PBE_alg_add_type(int pbe_type, int pbe_nid, int cipher_nid,
 {
     EVP_PBE_CTL *pbe_tmp = NULL;
 
-    if (pbe_algs == NULL) {
-        pbe_algs = sk_EVP_PBE_CTL_new(pbe_cmp);
-        if (pbe_algs == NULL) {
-            ERR_raise(ERR_LIB_EVP, ERR_R_CRYPTO_LIB);
-            goto err;
-        }
-    }
-
     if ((pbe_tmp = OPENSSL_zalloc(sizeof(*pbe_tmp))) == NULL)
-        goto err;
+        return 0;
 
     pbe_tmp->pbe_type = pbe_type;
     pbe_tmp->pbe_nid = pbe_nid;
@@ -205,12 +219,28 @@ int EVP_PBE_alg_add_type(int pbe_type, int pbe_nid, int cipher_nid,
     pbe_tmp->md_nid = md_nid;
     pbe_tmp->keygen = keygen;
 
+    if (!pbe_algs_write_lock())
+        goto err;
+
+    if (pbe_algs == NULL) {
+        pbe_algs = sk_EVP_PBE_CTL_new(pbe_cmp);
+        if (pbe_algs == NULL) {
+            ERR_raise(ERR_LIB_EVP, ERR_R_CRYPTO_LIB);
+            goto err_unlock;
+        }
+    }
+
     if (!sk_EVP_PBE_CTL_push(pbe_algs, pbe_tmp)) {
         ERR_raise(ERR_LIB_EVP, ERR_R_CRYPTO_LIB);
-        goto err;
+        goto err_unlock;
     }
+    /* Sort here, under the write lock, so that lookups only search */
+    sk_EVP_PBE_CTL_sort(pbe_algs);
+    CRYPTO_THREAD_unlock(pbe_algs_lock);
     return 1;
 
+err_unlock:
+    CRYPTO_THREAD_unlock(pbe_algs_lock);
 err:
     OPENSSL_free(pbe_tmp);
     return 0;
@@ -237,23 +267,32 @@ int EVP_PBE_alg_add(int nid, const EVP_CIPHER *cipher, const EVP_MD *md,
 int EVP_PBE_find_ex(int type, int pbe_nid, int *pcnid, int *pmnid,
     EVP_PBE_KEYGEN **pkeygen, EVP_PBE_KEYGEN_EX **pkeygen_ex)
 {
-    EVP_PBE_CTL *pbetmp = NULL, pbelu;
+    const EVP_PBE_CTL *pbetmp = NULL;
+    EVP_PBE_CTL pbelu, found;
     int i;
+
     if (pbe_nid == NID_undef)
         return 0;
 
     pbelu.pbe_type = type;
     pbelu.pbe_nid = pbe_nid;
 
+    if (!pbe_algs_read_lock())
+        return 0;
+
     if (pbe_algs != NULL) {
-        /* Ideally, this would be done under lock */
-        sk_EVP_PBE_CTL_sort(pbe_algs);
         i = sk_EVP_PBE_CTL_find(pbe_algs, &pbelu);
         pbetmp = sk_EVP_PBE_CTL_value(pbe_algs, i);
+        if (pbetmp != NULL) {
+            /* Copy the entry so that it can be used after unlocking */
+            found = *pbetmp;
+            pbetmp = &found;
+        }
     }
-    if (pbetmp == NULL) {
+    CRYPTO_THREAD_unlock(pbe_algs_lock);
+
+    if (pbetmp == NULL)
         pbetmp = OBJ_bsearch_pbe2(&pbelu, builtin_pbe, OSSL_NELEM(builtin_pbe));
-    }
     if (pbetmp == NULL)
         return 0;
     if (pcnid != NULL)
@@ -278,10 +317,26 @@ static void free_evp_pbe_ctl(EVP_PBE_CTL *pbe)
     OPENSSL_free(pbe);
 }
 
-void EVP_PBE_cleanup(void)
+static void pbe_algs_free(void)
 {
     sk_EVP_PBE_CTL_pop_free(pbe_algs, free_evp_pbe_ctl);
     pbe_algs = NULL;
+}
+
+void EVP_PBE_cleanup(void)
+{
+    if (!pbe_algs_write_lock())
+        return;
+    pbe_algs_free();
+    CRYPTO_THREAD_unlock(pbe_algs_lock);
+}
+
+/* Called from OPENSSL_cleanup(), when no other thread can be running */
+void ossl_evp_pbe_cleanup_int(void)
+{
+    pbe_algs_free();
+    CRYPTO_THREAD_lock_free(pbe_algs_lock);
+    pbe_algs_lock = NULL;
 }
 
 int EVP_PBE_get(int *ptype, int *ppbe_nid, size_t num)
