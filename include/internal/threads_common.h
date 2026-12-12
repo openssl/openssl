@@ -86,12 +86,26 @@ void CRYPTO_THREAD_clean_local(void);
 #if defined(__GNUC__) && defined(__ATOMIC_ACQUIRE) && !defined(BROKEN_CLANG_ATOMICS) \
     && !defined(USE_ATOMIC_FALLBACKS)
 #define OSSL_USE_GCC_ATOMICS
+/*
+ * A 64-bit __atomic_*() which the target CPU has no instruction for, such as
+ * on i486, is compiled into a call to libatomic. Testing __atomic_is_lock_free()
+ * first doesn't help, when not known to be true at compile time that is
+ * a libatomic call as well. clang calls libatomic on i386 whatever the CPU,
+ * because a uint64_t is aligned to 4 bytes there. NetBSD doesn't have
+ * libatomic, so the 64-bit operations are only used there when the compiler
+ * has instructions for them.
+ */
+#if !defined(__NetBSD__)                                                           \
+    || (defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE >= 2 \
+        && !(defined(__clang__) && defined(__i386__)))
+#define OSSL_USE_GCC_ATOMICS_64
+#endif
 #elif defined(__sun) && (defined(__SunOS_5_10) || defined(__SunOS_5_11))
 #define OSSL_USE_SOLARIS_ATOMICS
 #endif
 
 /* Allow us to know if atomics will be implemented with a fallback lock or not. */
-#if defined(OSSL_USE_GCC_ATOMICS) || defined(OSSL_USE_SOLARIS_ATOMICS) || defined(OSSL_USE_INTERLOCKEDOR64)
+#if defined(OSSL_USE_GCC_ATOMICS_64) || defined(OSSL_USE_SOLARIS_ATOMICS) || defined(OSSL_USE_INTERLOCKEDOR64)
 #define OSSL_ATOMICS_LOCKLESS
 #endif
 
