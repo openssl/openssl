@@ -1895,6 +1895,58 @@ end:
     return ret;
 }
 
+static const char *pwri_wrap_kek_ciphers[] = {
+    "DES3-WRAP", "AES-128-WRAP", "AES-128-WRAP-PAD"
+};
+
+/*
+ * The RFC 3211 key wrap encrypts the formatted key in place with a block
+ * cipher in a chaining mode, so a key wrap cipher, whose output is longer
+ * than its input, cannot be the KEK cipher of a PasswordRecipientInfo.
+ * CMS_final() must refuse one without writing past the wrapped key buffer.
+ */
+static int test_pwri_wrap_kek_refused(int idx)
+{
+    EVP_CIPHER *kekciph = NULL;
+    CMS_ContentInfo *cms = NULL;
+    BIO *msgbio = NULL;
+    unsigned char *pass = NULL;
+    unsigned long err = 0;
+    int ret = 0;
+
+    kekciph = EVP_CIPHER_fetch(NULL, pwri_wrap_kek_ciphers[idx], NULL);
+    if (kekciph == NULL) {
+        ERR_clear_error();
+        return TEST_skip("%s is not available", pwri_wrap_kek_ciphers[idx]);
+    }
+
+    if (!TEST_ptr(msgbio = BIO_new_mem_buf("secret", 6))
+        || !TEST_ptr(cms = CMS_EnvelopedData_create(EVP_aes_128_cbc()))
+        || !TEST_ptr(pass = (unsigned char *)OPENSSL_strdup("password"))
+        || !TEST_ptr(CMS_add0_recipient_password(cms, -1, NID_undef,
+            NID_undef, pass, -1, kekciph)))
+        goto end;
+    pass = NULL;
+
+    ERR_clear_error();
+    if (!TEST_false(CMS_final(cms, msgbio, NULL, CMS_BINARY)))
+        goto end;
+
+    err = ERR_peek_error();
+    if (!TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_CMS)
+        || !TEST_int_eq(ERR_GET_REASON(err), CMS_R_UNSUPPORTED_KEK_ALGORITHM))
+        goto end;
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    OPENSSL_free(pass);
+    CMS_ContentInfo_free(cms);
+    BIO_free(msgbio);
+    EVP_CIPHER_free(kekciph);
+    return ret;
+}
+
 #if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_X963KDF)
 /*
  * CVE-2026-63072: CMS_decrypt() with a KeyAgreeRecipientInfo naming an
@@ -2065,6 +2117,7 @@ int setup_tests(void)
     ADD_TEST(test_cms_aesgcm_iv_too_long);
     ADD_TEST(test_pwri_kek_unwrap_short_encrypted_key);
     ADD_TEST(test_pwri_kek_unwrap_no_iv_key);
+    ADD_ALL_TESTS(test_pwri_wrap_kek_refused, OSSL_NELEM(pwri_wrap_kek_ciphers));
     if (ed448_cert != NULL && ed448_privkey != NULL) {
         /*
          * We only run the overlong test if we have ec enabled
