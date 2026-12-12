@@ -70,6 +70,22 @@ static int group_order_tests(EC_GROUP *group)
         || !TEST_int_eq(0, EC_POINT_cmp(group, Q, P, ctx)))
         goto err;
 
+    /* Long and negative scalars for the generator */
+    if (!TEST_true(BN_one(n1))
+        /* n1 = 1 - order */
+        || !TEST_true(BN_sub(n1, n1, order))
+        || !TEST_true(EC_POINT_mul(group, Q, n1, NULL, NULL, ctx))
+        || !TEST_int_eq(0, EC_POINT_cmp(group, Q, G, ctx))
+        /* n2 = 1 + order */
+        || !TEST_true(BN_add(n2, order, BN_value_one()))
+        || !TEST_true(EC_POINT_mul(group, Q, n2, NULL, NULL, ctx))
+        || !TEST_int_eq(0, EC_POINT_cmp(group, Q, G, ctx))
+        /* n2 = (1 - order) * (1 + order) = 1 - order^2 */
+        || !TEST_true(BN_mul(n2, n1, n2, ctx))
+        || !TEST_true(EC_POINT_mul(group, Q, n2, NULL, NULL, ctx))
+        || !TEST_int_eq(0, EC_POINT_cmp(group, Q, G, ctx)))
+        goto err;
+
     for (i = 1; i <= 2; i++) {
 #ifndef OPENSSL_NO_DEPRECATED_3_0
         const BIGNUM *scalars[6];
