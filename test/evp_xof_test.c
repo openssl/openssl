@@ -1549,6 +1549,51 @@ static int cshake_custom_test(void)
         && cshake_custom_limit_test_libctx(NULL, "provider=default");
 }
 
+/*
+ * After a cSHAKE operation with a non-default length, re-initialising without
+ * params must report and produce the default length again.
+ */
+static int cshake_reinit_size_test(int tstid)
+{
+    const char *alg = tstid % 2 == 0 ? "CSHAKE128" : "CSHAKE256";
+    int deflen = tstid % 2 == 0 ? 32 : 64;
+    EVP_MD *md = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    size_t xoflen = 8;
+    OSSL_PARAM params[2];
+    unsigned char out[64];
+    unsigned int len = 0;
+    int ret = 0;
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN, &xoflen);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(md = EVP_MD_fetch(NULL, alg, NULL))
+        || !TEST_ptr(ctx = EVP_MD_CTX_new()))
+        goto err;
+    /* tstid 0, 1: length from init params; 2, 3: from EVP_DigestFinalXOF() */
+    if (tstid < 2) {
+        if (!TEST_true(EVP_DigestInit_ex2(ctx, md, params))
+            || !TEST_true(EVP_DigestUpdate(ctx, "abc", 3))
+            || !TEST_true(EVP_DigestFinal_ex(ctx, out, &len))
+            || !TEST_uint_eq(len, 8))
+            goto err;
+    } else {
+        if (!TEST_true(EVP_DigestInit_ex2(ctx, md, NULL))
+            || !TEST_true(EVP_DigestUpdate(ctx, "abc", 3))
+            || !TEST_true(EVP_DigestFinalXOF(ctx, out, 0)))
+            goto err;
+    }
+    ret = TEST_true(EVP_DigestInit_ex2(ctx, md, NULL))
+        && TEST_int_eq(EVP_MD_CTX_get_size_ex(ctx), deflen)
+        && TEST_true(EVP_DigestUpdate(ctx, "abc", 3))
+        && TEST_true(EVP_DigestFinal_ex(ctx, out, &len))
+        && TEST_uint_eq(len, (unsigned int)deflen);
+err:
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(md);
+    return ret;
+}
+
 static int cshake_custom_fips_test(void)
 {
     return cshake_custom_utf8_test_libctx(fips_libctx, "fips=yes")
@@ -1812,6 +1857,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(kt_boundary_test, OSSL_NELEM(kt_boundary_tests));
 #endif
     ADD_TEST(cshake_custom_test);
+    ADD_ALL_TESTS(cshake_reinit_size_test, 4);
     ADD_TEST(xof_fail_test);
     return 1;
 }
