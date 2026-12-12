@@ -1147,6 +1147,58 @@ static int aes_gcm_gen_iv_internal_test(void)
             !enc, pass, out, NULL, NULL);
 }
 
+/*
+ * Reinitialising a context with an explicit IV, after an encryption with an
+ * internally generated IV, must make the next encryption unapproved.
+ */
+static int aes_gcm_reinit_explicit_iv_test(void)
+{
+    const struct cipher_gcm_st *tst = &aes_gcm_enc_data[0];
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_CIPHER *cipher = NULL;
+    unsigned char out[1024];
+    unsigned int iv_generated = 0;
+    int ret = 0, len, out_len, approved = -1;
+    OSSL_PARAM indicator_params[3];
+
+    indicator_params[0] = OSSL_PARAM_construct_uint(
+        OSSL_CIPHER_PARAM_AEAD_IV_GENERATED, &iv_generated);
+    indicator_params[1] = OSSL_PARAM_construct_int(
+        OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR, &approved);
+    indicator_params[2] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, tst->alg, ""))
+        || !TEST_true(EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, 1))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                            (int)tst->iv_len, NULL),
+            0)
+        || !TEST_true(EVP_CipherInit_ex(ctx, NULL, NULL, tst->key, NULL, 1))
+        || !TEST_true(EVP_CipherUpdate(ctx, out, &len,
+            tst->pt, (int)tst->pt_len))
+        || !TEST_true(EVP_CipherFinal_ex(ctx, out + len, &out_len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx, indicator_params))
+        || !TEST_uint_eq(iv_generated, 1)
+        || !TEST_int_eq(approved, 1))
+        goto err;
+
+    approved = -1;
+    if (!TEST_true(EVP_CipherInit_ex(ctx, NULL, NULL, NULL, tst->iv, 1))
+        || !TEST_true(EVP_CipherUpdate(ctx, out, &len,
+            tst->pt, (int)tst->pt_len))
+        || !TEST_true(EVP_CipherFinal_ex(ctx, out + len, &out_len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx, indicator_params))
+        || !TEST_uint_eq(iv_generated, 0)
+        || !TEST_int_eq(approved, 0))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_CIPHER_free(cipher);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
 /* Replacing a generated GCM IV with a full external IV must be unapproved. */
 static int aes_gcm_replace_generated_iv_test(void)
 {
@@ -1788,6 +1840,10 @@ int setup_tests(void)
     ADD_ALL_TESTS(cipher_enc_dec_test, OSSL_NELEM(cipher_enc_data));
     ADD_ALL_TESTS(aes_ccm_enc_dec_test, OSSL_NELEM(aes_ccm_enc_data));
     ADD_ALL_TESTS(aes_gcm_enc_dec_test, OSSL_NELEM(aes_gcm_enc_data));
+    if ((fips_provider_version_ge(libctx, 3, 5, 11)
+            && fips_provider_version_lt(libctx, 3, 6, 0))
+        || fips_provider_version_ge(libctx, 4, 0, 0))
+        ADD_TEST(aes_gcm_reinit_explicit_iv_test);
     if (fips_provider_version_ge(libctx, 3, 4, 0))
         ADD_TEST(aes_gcm_gen_iv_internal_test);
     if (fips_provider_version_ge(libctx, 3, 5, 0))
