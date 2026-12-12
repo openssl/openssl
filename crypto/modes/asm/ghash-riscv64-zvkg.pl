@@ -11,6 +11,7 @@
 # or
 #
 # Copyright (c) 2023, Christoph Müllner <christoph.muellner@vrull.eu>
+# Copyright (c) 2026, Julian Zhu <jz531210@gmail.com>
 # Copyright (c) 2026, Julian Zhu <julian.oerv@isrc.iscas.ac.cn>
 # All rights reserved.
 #
@@ -105,7 +106,47 @@ gcm_init_rv64i_zvkg:
     @{[vgmul_vv $V4, $V2]}           # v4 = H^2 * H^2 = H^4
     addi $TMP0, $TMP0, 16
     @{[vse32_v $V4, $TMP0]}           # Htable[48] = H^4
+
+    # --- Compute H^5..H^8 for the VLEN>=256 8-block path ---
+    # Stored as pairs at Htable[64..223]:
+    #   64:  [H^8, H^8]  main loop
+    #   96:  [H^8, H^7]  last 8 blocks
+    #   128: [H^6, H^5]
+    #   160: [H^4, H^3]
+    #   192: [H^2, H^1]
+    # Skip on VLEN<256 (VLMAX at e32,m1 < 8) since they are never used.
+    li     t1, 8
+    @{[vsetvli "t1", "t1", "e32", "m1", "tu", "mu"]}
+    li     t0, 8
+    bne    t1, t0, .Ldone_zvkg_init
+
+    # vl=8: two H powers per register
+    @{[vmv_v_v $V9, $V4]}
+    @{[vslideup_vi $V9, $V4, 4]}         # v9  = [H^4, H^4]
+    @{[vmv_v_v $V10, $V4]}
+    @{[vslideup_vi $V10, $V3, 4]}        # v10 = [H^4, H^3]
+    @{[vmv_v_v $V11, $V2]}
+    @{[vslideup_vi $V11, $V1, 4]}        # v11 = [H^2, H^1]
+    addi   $TMP0, $Htable, 160
+    @{[vse32_v $V10, $TMP0]}             # 160: [H^4, H^3]
+    addi   $TMP0, $Htable, 192
+    @{[vse32_v $V11, $TMP0]}             # 192: [H^2, H^1]
+
+    @{[vgmul_vv $V10, $V9]}              # v10 = [H^8, H^7]
+    @{[vgmul_vv $V11, $V9]}              # v11 = [H^6, H^5]
+    addi   $TMP0, $Htable, 96
+    @{[vse32_v $V10, $TMP0]}             # 96:  [H^8, H^7]
+    addi   $TMP0, $Htable, 128
+    @{[vse32_v $V11, $TMP0]}             # 128: [H^6, H^5]
+
+    @{[vmv_v_v $V12, $V10]}
+    @{[vslideup_vi $V12, $V10, 4]}       # v12 = [H^8, H^8]
+    addi   $TMP0, $Htable, 64
+    @{[vse32_v $V12, $TMP0]}             # 64:  [H^8, H^8]
+
+.Ldone_zvkg_init:
     ret
+
 .size gcm_init_rv64i_zvkg,.-gcm_init_rv64i_zvkg
 ___
 }
@@ -139,7 +180,41 @@ gcm_init_rv64i_zvkg_zvkb:
     @{[vgmul_vv $V3, $V1]}          # v3 = H^2 * H^2 = H^4
     addi t0, t0, 16
     @{[vse32_v $V3, "t0"]}           # Htable[48] = H^4
+
+    # --- Compute H^5..H^8 for the VLEN>=256 8-block path ---
+    # Same layout as gcm_init_rv64i_zvkg. v0..v3 = H, H^2, H^3, H^4.
+    li     t1, 8
+    @{[vsetvli "t1", "t1", "e32", "m1", "tu", "mu"]}
+    li     t0, 8
+    bne    t1, t0, .Ldone_zvkg_zvkb_init
+
+    # vl=8: two H powers per register
+    @{[vmv_v_v $V9, $V3]}
+    @{[vslideup_vi $V9, $V3, 4]}         # v9  = [H^4, H^4]
+    @{[vmv_v_v $V10, $V3]}
+    @{[vslideup_vi $V10, $V2, 4]}        # v10 = [H^4, H^3]
+    @{[vmv_v_v $V11, $V1]}
+    @{[vslideup_vi $V11, $V0, 4]}        # v11 = [H^2, H^1]
+    addi   t0, $Htable, 160
+    @{[vse32_v $V10, "t0"]}              # 160: [H^4, H^3]
+    addi   t0, $Htable, 192
+    @{[vse32_v $V11, "t0"]}              # 192: [H^2, H^1]
+
+    @{[vgmul_vv $V10, $V9]}              # v10 = [H^8, H^7]
+    @{[vgmul_vv $V11, $V9]}              # v11 = [H^6, H^5]
+    addi   t0, $Htable, 96
+    @{[vse32_v $V10, "t0"]}              # 96:  [H^8, H^7]
+    addi   t0, $Htable, 128
+    @{[vse32_v $V11, "t0"]}              # 128: [H^6, H^5]
+
+    @{[vmv_v_v $V12, $V10]}
+    @{[vslideup_vi $V12, $V10, 4]}       # v12 = [H^8, H^8]
+    addi   t0, $Htable, 64
+    @{[vse32_v $V12, "t0"]}              # 64:  [H^8, H^8]
+
+.Ldone_zvkg_zvkb_init:
     ret
+
 .size gcm_init_rv64i_zvkg_zvkb,.-gcm_init_rv64i_zvkg_zvkb
 ___
 }
@@ -175,17 +250,21 @@ ___
 #
 # input: Xi: current hash value
 #       Htable: copy of H, H^2, H^3, H^4
+#               also the H^8..H pairs for the 8-block path on VLEN>=256 
 #       inp: pointer to input data
 #       len: length of input data in bytes (multiple of block size)
 # output: Xi: Xi+1 (next hash value Xi)
 #
-# Uses 4-block aggregation when len >= 64:
-#   4 independent accumulators (v20-v23), each using vghsh.vv with m1.
+# Uses 8-block aggregation when VLEN >= 256 and len >= 128:
+#   4 accumulators (v8-v11) with vl=8 m1, each holding 2 blocks.
+#   Main loop: all lanes multiply by H^8.
+#   Last 8-block set: lanes multiply by [H^8, H^7, ..., H].
+#   Result = XOR of all accumulators and both element groups.
+#       Otherwise uses 4-block aggregation when len >= 64:
+#   4 accumulators (v1, v21-v23) with vl=4 m1.
 #   Main loop: all 4 lanes multiply by H^4.
 #   Last 4-block set: lanes multiply by [H^4, H^3, H^2, H].
-#   Result = XOR of all 4 lanes.
 #   Tail: single-block loop for remaining 1-3 blocks.
-#   This approach is VLEN-independent (always uses m1 with vl=4).
 {
 my ($Xi,$Htable,$inp,$len) = ("a0","a1","a2","a3");
 my ($vXi,$vH,$vinp) = ("v1","v2","v3");
@@ -199,10 +278,99 @@ gcm_ghash_rv64i_zvkg:
     @{[vle32_v $vH, $Htable]}          # v2 = H
     @{[vle32_v $vXi, $Xi]}            # v1 = Xi
 
-    # Check for 4-block path (need at least 64 bytes)
-    li     t0, 64
-    blt    $len, t0, .Lstep_zvkg
+    # Check for multi-block paths (need at least 64 bytes)
+    li      t0, 64
+    blt     $len, t0, .Lstep_zvkg
 
+    # Check for 8-block path (need at least 128 bytes and VLEN >= 256)
+    li      t1, 128
+    blt     $len, t1, .Lsetup_4x_zvkg
+    @{[vsetivli "t0", 8, "e32", "m1", "tu", "mu"]}
+    li      t1, 8
+    bne     t0, t1, .Lvset_4x_zvkg
+
+    # --- 8-block aggregation path ---
+    # v4 = [H^8, H^8]
+    addi    t0, $Htable, 64
+    @{[vle32_v $V4, "t0"]}
+
+    # Initialize accumulators: v8 = [Xi, 0], v9 = v10 = v11 = 0
+    @{[vmv_v_i $V8, 0]}
+    @{[vmv_v_i $V9, 0]}
+    @{[vmv_v_i $V10, 0]}
+    @{[vmv_v_i $V11, 0]}
+    @{[vsetivli__x0_4_e32_m1_tu_mu]}
+    @{[vle32_v $V8, $Xi]}
+    @{[vsetivli__x0_8_e32_m1_tu_mu]}
+
+    li      t1, 256
+    blt     $len, t1, .Llast_8x_zvkg
+
+.Lghash_8x_zvkg:
+    # Load 8 blocks
+    @{[vle32_v $V16, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V17, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V18, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V19, $inp]}
+    addi    $inp, $inp, 32
+    add     $len, $len, -128
+    # 4 independent GHASH operations with H^8
+    @{[vghsh_vv $V8, $V4, $V16]}
+    @{[vghsh_vv $V9, $V4, $V17]}
+    @{[vghsh_vv $V10, $V4, $V18]}
+    @{[vghsh_vv $V11, $V4, $V19]}
+    li      t1, 256
+    bge     $len, t1, .Lghash_8x_zvkg
+
+.Llast_8x_zvkg:
+    # Last 8-block set: lanes multiply by H^8..H
+    @{[vle32_v $V16, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V17, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V18, $inp]}
+    addi    $inp, $inp, 32
+    @{[vle32_v $V19, $inp]}
+    addi    $inp, $inp, 32
+    add     $len, $len, -128
+
+    addi    t0, $Htable, 96
+    @{[vle32_v $V20, "t0"]}           # [H^8, H^7]
+    addi    t0, t0, 32
+    @{[vle32_v $V21, "t0"]}           # [H^6, H^5]
+    addi    t0, t0, 32
+    @{[vle32_v $V22, "t0"]}           # [H^4, H^3]
+    addi    t0, t0, 32
+    @{[vle32_v $V23, "t0"]}           # [H^2, H^1]
+
+    @{[vghsh_vv $V8, $V20, $V16]}
+    @{[vghsh_vv $V9, $V21, $V17]}
+    @{[vghsh_vv $V10, $V22, $V18]}
+    @{[vghsh_vv $V11, $V23, $V19]}
+
+    # Combine 4 accumulators
+    @{[vxor_vv $V8, $V8, $V9]}
+    @{[vxor_vv $V8, $V8, $V10]}
+    @{[vxor_vv $V8, $V8, $V11]}
+
+    # Combine both element groups
+    @{[vslidedown_vi $V9, $V8, 4]}
+    @{[vsetivli__x0_4_e32_m1_tu_mu]}
+    @{[vxor_vv $vXi, $V8, $V9]}
+
+    # Remaining 0..112 bytes
+    beqz    $len, .Ldone_zvkg
+    li      t0, 64
+    blt     $len, t0, .Lstep_zvkg
+    j       .Lsetup_4x_zvkg
+
+.Lvset_4x_zvkg:
+    @{[vsetivli__x0_4_e32_m1_tu_mu]}
+
+.Lsetup_4x_zvkg:
     # --- 4-block aggregation path ---
     # Load H powers: H^4, H^3, H^2 (H already in v2)
     addi    t0, $Htable, 48
@@ -212,8 +380,7 @@ gcm_ghash_rv64i_zvkg:
     addi    t0, $Htable, 16
     @{[vle32_v $V7, "t0"]}            # v7 = H^2
 
-    # Initialize 4 accumulator lanes: v20=Xi, v21=v22=v23=0
-    @{[vmv_v_v $V20, $vXi]}
+    # Initialize 4 accumulator lanes: v1=Xi, v21=v22=v23=0
     @{[vmv_v_i $V21, 0]}
     @{[vmv_v_i $V22, 0]}
     @{[vmv_v_i $V23, 0]}
@@ -234,7 +401,7 @@ gcm_ghash_rv64i_zvkg:
     addi    $inp, $inp, 16
     add     $len, $len, -64
     # 4 independent GHASH operations with H^4
-    @{[vghsh_vv $V20, $V5, $V8]}
+    @{[vghsh_vv $vXi, $V5, $V8]}
     @{[vghsh_vv $V21, $V5, $V9]}
     @{[vghsh_vv $V22, $V5, $V10]}
     @{[vghsh_vv $V23, $V5, $V11]}
@@ -252,17 +419,16 @@ gcm_ghash_rv64i_zvkg:
     @{[vle32_v $V11, $inp]}
     addi    $inp, $inp, 16
     add     $len, $len, -64
-    @{[vghsh_vv $V20, $V5, $V8]}     # lane 0 x H^4
+    @{[vghsh_vv $vXi, $V5, $V8]}     # lane 0 x H^4
     @{[vghsh_vv $V21, $V6, $V9]}     # lane 1 x H^3
     @{[vghsh_vv $V22, $V7, $V10]}    # lane 2 x H^2
     @{[vghsh_vv $V23, $vH, $V11]}    # lane 3 x H
 
     # Combine 4 lanes: result = S0 ^ S1 ^ S2 ^ S3
-    @{[vxor_vv $V20, $V20, $V21]}
-    @{[vxor_vv $V20, $V20, $V22]}
-    @{[vxor_vv $V20, $V20, $V23]}
+    @{[vxor_vv $vXi, $vXi, $V21]}
+    @{[vxor_vv $vXi, $vXi, $V22]}
+    @{[vxor_vv $vXi, $vXi, $V23]}
 
-    @{[vmv_v_v $vXi, $V20]}          # v1 = combined result
     beqz    $len, .Ldone_zvkg
 
 .Lstep_zvkg:
