@@ -1223,6 +1223,39 @@ static const struct nistp_test_params nistp_tests_params[] = {
         "c477f9f65c22cce20657faa5b2d1d8122336f851a508a1ed04e479c34985bf96",
     },
     {
+        /* P-384 */
+        NID_secp384r1,
+        384,
+        192,
+        /* p */
+        "ffffffffffffffffffffffffffffffff"
+        "fffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff",
+        /* a */
+        "ffffffffffffffffffffffffffffffff"
+        "fffffffffffffffffffffffffffffffeffffffff0000000000000000fffffffc",
+        /* b */
+        "b3312fa7e23ee7e4988e056be3f82d19"
+        "181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef",
+        /* Qx */
+        "3bf701bc9e9d36b4d5f1455343f09126"
+        "f2564390f2b487365071243c61e6471fb9d2ab74657b82f9086489d9ef0f5cb5",
+        /* Qy */
+        "d1a358eafbf952e68d533855ccbdaa6f"
+        "f75b137a5101443199325583552a6295ffe5382d00cfcda30344a9b5b68db855",
+        /* Gx */
+        "aa87ca22be8b05378eb1c71ef320ad74"
+        "6e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7",
+        /* Gy */
+        "3617de4a96262c6f5d9e98bf9292dc29"
+        "f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f",
+        /* order */
+        "ffffffffffffffffffffffffffffffff"
+        "ffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+        /* d */
+        "f92c02ed629e4b48c0584b1c6ce3a3e3"
+        "b4faae4afc6acb0455e73dfc392e6a0ae393a8565e6b9714d1224b57d83f8a08",
+    },
+    {
         /* P-521 */
         NID_secp521r1,
         521,
