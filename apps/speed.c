@@ -3729,8 +3729,8 @@ int speed_main(int argc, char **argv)
             size_t rcv_secret_len;
             unsigned char *out = NULL, *send_secret = NULL, *rcv_secret;
             unsigned int bits;
-            char *name;
-            char sfx[MAX_ALGNAME_SUFFIX];
+            unsigned long bits_ul;
+            char *name, *end;
             OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
             int use_params = 0;
             enum kem_type_t { KEM_RSA = 1,
@@ -3739,10 +3739,13 @@ int speed_main(int argc, char **argv)
                 KEM_X448 } kem_type;
 
             /* no string after rsa<bitcnt> permitted: */
-            if (strlen(kem_name) < MAX_ALGNAME_SUFFIX + 4 /* rsa+digit */
-                && sscanf(kem_name, "rsa%u%s", &bits, sfx) == 1)
+            if (strncmp(kem_name, "rsa", 3) == 0
+                && OPENSSL_strtoul(kem_name + 3, &end, 10, &bits_ul)
+                && *end == '\0'
+                && bits_ul <= UINT_MAX) {
+                bits = (unsigned int)bits_ul;
                 kem_type = KEM_RSA;
-            else if (strncmp(kem_name, "EC", 2) == 0)
+            } else if (strncmp(kem_name, "EC", 2) == 0)
                 kem_type = KEM_EC;
             else if (strcmp(kem_name, "X25519") == 0)
                 kem_type = KEM_X25519;
@@ -3921,10 +3924,11 @@ int speed_main(int argc, char **argv)
             EVP_SIGNATURE *alg = NULL;
             unsigned char md[SHA256_DIGEST_LENGTH];
             unsigned char *sig;
-            char sfx[MAX_ALGNAME_SUFFIX];
             size_t md_len = SHA256_DIGEST_LENGTH;
             size_t max_sig_len, sig_len;
             unsigned int bits;
+            unsigned long bits_ul;
+            char *end;
             OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
             int use_params = 0;
 
@@ -3938,8 +3942,11 @@ int speed_main(int argc, char **argv)
             }
 
             /* no string after rsa<bitcnt> permitted: */
-            if (strlen(sig_name) < MAX_ALGNAME_SUFFIX + 4 /* rsa+digit */
-                && sscanf(sig_name, "rsa%u%s", &bits, sfx) == 1) {
+            if (strncmp(sig_name, "rsa", 3) == 0
+                && OPENSSL_strtoul(sig_name + 3, &end, 10, &bits_ul)
+                && *end == '\0'
+                && bits_ul <= UINT_MAX) {
+                bits = (unsigned int)bits_ul;
                 params[0] = OSSL_PARAM_construct_uint(OSSL_PKEY_PARAM_rsa_bits,
                     &bits);
                 use_params = 1;
