@@ -15,6 +15,7 @@
 #include "internal/provider.h"
 #include "internal/numbers.h" /* includes SIZE_MAX */
 #include "internal/common.h"
+#include "internal/usdt.h"
 #include "evp_local.h"
 
 /*
@@ -51,6 +52,7 @@ static int do_sigver_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx,
     if (ctx->pctx == NULL) {
         reinit = 0;
         ctx->pctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, props);
+        OSSL_USDT_new_child(ctx, ctx->pctx);
     }
     if (ctx->pctx == NULL)
         return 0;
@@ -193,6 +195,8 @@ static int do_sigver_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx,
         ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
         goto err;
     }
+
+    OSSL_USDT_new_child(locpctx, locpctx->op.sig.algctx);
 
 reinitialize:
     if (pctx != NULL)

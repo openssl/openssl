@@ -3159,6 +3159,11 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
             goto err;
         }
 
+        OSSL_USDT_new_context_with_data(s, "tls::verify",
+            { "tls::signature_algorithm", OSSL_USDT_WORD(s->s3.tmp.peer_sigalg->sigalg) });
+
+        OSSL_USDT_new_child(s, md_ctx);
+
         if (EVP_DigestVerifyInit_ex(md_ctx, &pctx,
                 md == NULL ? NULL : EVP_MD_get0_name(md),
                 sctx->libctx, sctx->propq, pkey,
@@ -3190,6 +3195,7 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
             SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_BAD_SIGNATURE);
             goto err;
         }
+        OSSL_USDT_release_context(md_ctx);
         EVP_MD_CTX_free(md_ctx);
         md_ctx = NULL;
     } else {
@@ -3212,6 +3218,7 @@ MSG_PROCESS_RETURN tls_process_key_exchange(SSL_CONNECTION *s, PACKET *pkt)
 
     return MSG_PROCESS_CONTINUE_READING;
 err:
+    OSSL_USDT_release_context(md_ctx);
     EVP_MD_CTX_free(md_ctx);
     return MSG_PROCESS_ERROR;
 }
@@ -3891,6 +3898,13 @@ static int tls_construct_cke_dhe(SSL_CONNECTION *s, WPACKET *pkt)
         goto err;
     }
 
+    /*
+     * The client does not identify the FFDHE group from the parameters,
+     * so this reports 0 as the group
+     */
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
+
     ckey = ssl_generate_pkey(s, skey);
     if (ckey == NULL) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
@@ -3951,6 +3965,9 @@ static int tls_construct_cke_ecdhe(SSL_CONNECTION *s, WPACKET *pkt)
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return 0;
     }
+
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
 
     ckey = ssl_generate_pkey(s, skey);
     if (ckey == NULL) {

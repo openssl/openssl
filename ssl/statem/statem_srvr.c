@@ -2176,6 +2176,13 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
         }
         s->renegotiate = 1;
         s->new_session = 1;
+
+        /*
+         * The state machine didn't know this was a new handshake when it
+         * was entered, so emit the handshake context here.
+         */
+        OSSL_USDT_new_context_with_data(s, "tls::handshake",
+            { "tls::role", OSSL_USDT_STRING("server") });
     }
 
     clienthello = OPENSSL_zalloc(sizeof(*clienthello));
@@ -3740,6 +3747,11 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
             goto err;
         }
 
+        OSSL_USDT_new_context_with_data(s, "tls::sign",
+            { "tls::signature_algorithm", OSSL_USDT_WORD(lu->sigalg) });
+
+        OSSL_USDT_new_child(s, md_ctx);
+
         if (EVP_DigestSignInit_ex(md_ctx, &pctx,
                 md == NULL ? NULL : EVP_MD_get0_name(md),
                 sctx->libctx, sctx->propq, pkey,
@@ -3779,6 +3791,7 @@ CON_FUNC_RETURN tls_construct_server_key_exchange(SSL_CONNECTION *s,
 err:
     EVP_PKEY_free(pkdh);
     OPENSSL_free(encodedPoint);
+    OSSL_USDT_release_context(md_ctx);
     EVP_MD_CTX_free(md_ctx);
     if (freer) {
         BN_free(r[0]);
@@ -4072,6 +4085,10 @@ static int tls_process_cke_dhe(SSL_CONNECTION *s, PACKET *pkt)
         goto err;
     }
 
+    /* kex_group is 0 if custom DH parameters are used */
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
+
     if (ssl_derive(s, skey, ckey, 1) == 0) {
         /* SSLfatal() already called */
         goto err;
@@ -4129,6 +4146,9 @@ static int tls_process_cke_ecdhe(SSL_CONNECTION *s, PACKET *pkt)
             goto err;
         }
     }
+
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(s->session->kex_group) });
 
     if (ssl_derive(s, skey, ckey, 1) == 0) {
         /* SSLfatal() already called */

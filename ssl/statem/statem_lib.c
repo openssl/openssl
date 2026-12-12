@@ -367,6 +367,8 @@ CON_FUNC_RETURN tls_construct_cert_verify(SSL_CONNECTION *s, WPACKET *pkt)
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
+    OSSL_USDT_new_child(s, mctx);
+
     if (EVP_DigestSignInit_ex(mctx, &pctx,
             md == NULL ? NULL : EVP_MD_get0_name(md),
             sctx->libctx, sctx->propq, pkey, params)
@@ -423,10 +425,12 @@ CON_FUNC_RETURN tls_construct_cert_verify(SSL_CONNECTION *s, WPACKET *pkt)
     }
 
     OPENSSL_free(sig);
+    OSSL_USDT_release_context(mctx);
     EVP_MD_CTX_free(mctx);
     return CON_FUNC_SUCCESS;
 err:
     OPENSSL_free(sig);
+    OSSL_USDT_release_context(mctx);
     EVP_MD_CTX_free(mctx);
     return CON_FUNC_ERROR;
 }
@@ -543,6 +547,8 @@ MSG_PROCESS_RETURN tls_process_cert_verify(SSL_CONNECTION *s, PACKET *pkt)
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
+    OSSL_USDT_new_child(s, mctx);
+
     if (EVP_DigestVerifyInit_ex(mctx, &pctx,
             md == NULL ? NULL : EVP_MD_get0_name(md),
             sctx->libctx, sctx->propq, pkey, params)
@@ -600,6 +606,7 @@ MSG_PROCESS_RETURN tls_process_cert_verify(SSL_CONNECTION *s, PACKET *pkt)
 err:
     BIO_free(s->s3.handshake_buffer);
     s->s3.handshake_buffer = NULL;
+    OSSL_USDT_release_context(mctx);
     EVP_MD_CTX_free(mctx);
 #ifndef OPENSSL_NO_GOST
     OPENSSL_free(gost_data);

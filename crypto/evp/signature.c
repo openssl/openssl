@@ -17,6 +17,7 @@
 #include "internal/cryptlib.h"
 #include "internal/provider.h"
 #include "internal/core.h"
+#include "internal/usdt.h"
 #include "crypto/evp.h"
 #include "evp_local.h"
 
@@ -810,6 +811,8 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
         goto err;
     }
 
+    OSSL_USDT_new_child(ctx, ctx->op.sig.algctx);
+
     switch (operation) {
     case EVP_PKEY_OP_SIGN:
         if (signature->sign_init == NULL) {
@@ -862,6 +865,7 @@ static int evp_pkey_signature_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *signature,
     }
 
     if (ret <= 0) {
+        OSSL_USDT_release_context(ctx->op.sig.algctx);
         signature->freectx(ctx->op.sig.algctx);
         ctx->op.sig.algctx = NULL;
         goto err;
