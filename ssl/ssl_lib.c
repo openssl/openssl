@@ -618,6 +618,7 @@ int ossl_ssl_connection_reset(SSL *s)
 
     sc->error = 0;
     sc->hit = 0;
+    sc->ext.psk_deferred = 0;
     sc->shutdown = 0;
     sc->ext.early_data_suppressed = 0;
     sc->ext.psk_unknown_identity = 0;
