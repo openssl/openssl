@@ -15,6 +15,7 @@
 #include <openssl/x509_acert.h>
 
 #include <crypto/asn1.h>
+#include "crypto/x509.h" /* for ossl_x509_print_validity() */
 
 static int print_attribute(BIO *bp, X509_ATTRIBUTE *a)
 {
@@ -207,17 +208,7 @@ int X509_ACERT_print_ex(BIO *bp, X509_ACERT *x, unsigned long nmflags,
     }
 
     if ((cflag & X509_FLAG_NO_VALIDITY) == 0) {
-        if (BIO_printf(bp, "%8sValidity\n", "") <= 0)
-            goto err;
-        if (BIO_printf(bp, "%12sNot Before: ", "") <= 0)
-            goto err;
-        if (ASN1_GENERALIZEDTIME_print(bp, X509_ACERT_get0_notBefore(x)) == 0)
-            goto err;
-        if (BIO_printf(bp, "\n%12sNot After : ", "") <= 0)
-            goto err;
-        if (ASN1_GENERALIZEDTIME_print(bp, X509_ACERT_get0_notAfter(x)) == 0)
-            goto err;
-        if (BIO_write(bp, "\n", 1) <= 0)
+        if (!ossl_x509_print_validity(bp, 8, X509_ACERT_get0_notBefore(x), X509_ACERT_get0_notAfter(x)))
             goto err;
     }
 

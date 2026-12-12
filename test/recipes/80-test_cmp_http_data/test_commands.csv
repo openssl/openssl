@@ -124,6 +124,14 @@ expected,description, -section,val, -cmd,val,val2, -cacertsout,val,val2, -infoty
 0,geninfo bad int syntax: double ':', -section,, -cmd,cr,, -cert,signer.crt,, -key,signer.p12,, -keypass,pass:12345,BLANK,, -geninfo,1.2.3:int::987,,,,
 0,geninfo bad int syntax: extra char, -section,, -cmd,cr,, -cert,signer.crt,, -key,signer.p12,, -keypass,pass:12345,BLANK,, -geninfo,1.2.3:int:987@,,,,
 ,,,,,,,,,,,,,,,,,,,
+1,text ir,                            -section,, -cmd,ir,  -text, BLANK,,,                                    BLANK,,BLANK,,BLANK
+1,text rr,                            -section,, -cmd,rr,  -text, BLANK,,,                                    BLANK,,                    -oldcert,_RESULT_DIR/test.cert.pem, -revreason,1
+1,text genm,                          -section,, -cmd,genm,-text, BLANK,,,                                    BLANK,,BLANK,,BLANK
+1,text genm crlStatusList,            -section,, -cmd,genm,-text, BLANK,,,                                    -infotype,crlStatusList,   -crlcert,signer_only.crt, -crlout,_RESULT_DIR/test.crlout6.pem
+1,text genm rootCaCert,               -section,, -cmd,genm,-text, BLANK,,,                                    -infotype,rootCaCert,      -oldwithold, oldWithOld.pem, -newwithnew, _RESULT_DIR/test.newwithnew2.pem
+1,text genm caCerts,                  -section,, -cmd,genm,-text, -cacertsout,_RESULT_DIR/test.cacerts2.pem,, -infotype,caCerts
+1,text genm certReqTemplate,          -section,, -cmd,genm,-text, BLANK,,,                                    -infotype,certReqTemplate, -template,_RESULT_DIR/test.template1.der, -keyspec,_RESULT_DIR/test.keyspec1.der
+,,,,,,,,,,,,,,,,,,,
 1,reqout ir+certConf rspout ip+pkiConf, -section,, -cmd,ir,,-reqout,_RESULT_DIR/ir.der _RESULT_DIR/certConf.der,,-rspout,_RESULT_DIR/ip.der _RESULT_DIR/pkiConf.der,,BLANK,,BLANK,
 1,reqout cr rspout cp, -section,, -cmd,cr,,-reqout,_RESULT_DIR/cr.der,,-rspout,_RESULT_DIR/cp.der,,BLANK,,BLANK,
 1,reqin old tid, -section,, -cmd,ir,,-reqin,_RESULT_DIR/ir.der _RESULT_DIR/certConf.der,,BLANK,,,BLANK,,BLANK,BLANK
