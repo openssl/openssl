@@ -3120,6 +3120,93 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+
+#define EARLY_DATA_LIMIT 1000
+
+/*
+ * Check that DTLS 1.3 enforces the early data limit, as TLS 1.3 does.
+ * Test 0: the client refuses to send more early data than the ticket allows
+ * Test 1: the server aborts the connection when it receives more early data
+ *         than its recv_max_early_data setting allows
+ */
+static int test_dtls13_early_data_limit(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    SSL_SESSION *sess = NULL;
+    unsigned char chunk[600], rbuf[1024];
+    size_t written, len;
+    uint32_t ticket_limit = idx == 0 ? EARLY_DATA_LIMIT
+                                     : SSL3_RT_MAX_PLAIN_LENGTH;
+    int testresult = 0;
+
+    memset(chunk, 'x', sizeof(chunk));
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_max_early_data(sctx, ticket_limit)))
+        goto end;
+
+    /* Do a full handshake to get a session that allows early data */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(cssl))
+        || !TEST_uint_eq(SSL_SESSION_get_max_early_data(sess), ticket_limit))
+        goto end;
+    shutdown_ssl_connection(sssl, cssl);
+    sssl = cssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(SSL_set_session(cssl, sess)))
+        goto end;
+
+    if (idx == 1
+        && !TEST_true(SSL_set_recv_max_early_data(sssl, EARLY_DATA_LIMIT)))
+        goto end;
+
+    ERR_clear_error();
+
+    /* The first chunk is within the limit */
+    if (!TEST_true(SSL_write_early_data(cssl, chunk, sizeof(chunk), &written))
+        || !TEST_size_t_eq(written, sizeof(chunk)))
+        goto end;
+
+    if (idx == 0) {
+        /* The second chunk would exceed the limit in the ticket */
+        if (!TEST_false(SSL_write_early_data(cssl, chunk, sizeof(chunk),
+                &written))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                SSL_R_TOO_MUCH_EARLY_DATA))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
+
+    /* The ticket allows the second chunk, so the client sends it */
+    if (!TEST_true(SSL_write_early_data(cssl, chunk, sizeof(chunk), &written))
+        || !TEST_size_t_eq(written, sizeof(chunk)))
+        goto end;
+
+    /* The server accepts the first chunk and aborts on the second */
+    if (!TEST_int_eq(SSL_read_early_data(sssl, rbuf, sizeof(rbuf), &len),
+            SSL_READ_EARLY_DATA_SUCCESS)
+        || !TEST_mem_eq(rbuf, len, chunk, sizeof(chunk))
+        || !TEST_int_eq(SSL_read_early_data(sssl, rbuf, sizeof(rbuf), &len),
+            SSL_READ_EARLY_DATA_ERROR)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            SSL_R_TOO_MUCH_EARLY_DATA))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 /*
@@ -3240,6 +3327,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_ccm8_not_offered);
     ADD_TEST(test_dtls13_ack_read_timeout);
     ADD_ALL_TESTS(test_dtls13_early_data_retransmit, 2);
+    ADD_ALL_TESTS(test_dtls13_early_data_limit, 2);
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_client_retransmit);

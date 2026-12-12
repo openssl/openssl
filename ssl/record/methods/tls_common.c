@@ -518,7 +518,7 @@ static int tls_record_app_data_waiting(OSSL_RECORD_LAYER *rl)
     return 1;
 }
 
-static int rlayer_early_data_count_ok(OSSL_RECORD_LAYER *rl, size_t length,
+int rlayer_early_data_count_ok(OSSL_RECORD_LAYER *rl, size_t length,
     size_t overhead, int send)
 {
     uint64_t max_early_data = rl->max_early_data;
