@@ -184,9 +184,24 @@ static int mem_buf_sync(BIO *b)
             memmove(bbm->buf->data, bbm->readp->data, bbm->readp->length);
             bbm->buf->length = bbm->readp->length;
             bbm->readp->data = bbm->buf->data;
+            bbm->readp->max = bbm->buf->max;
         }
     }
     return 0;
+}
+
+/*
+ * A read write BIO that was read from and then switched to read only still
+ * has its unread data at readp.  Move it to the start of buf, which is what
+ * the read only mode reads from and BIO_reset() rewinds to.
+ */
+static void mem_rdonly_sync(BIO *b)
+{
+    BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)b->ptr;
+
+    if ((b->flags & BIO_FLAGS_MEM_RDONLY) != 0
+        && bbm->readp->data > bbm->buf->data)
+        mem_buf_sync(b);
 }
 
 static int mem_read(BIO *b, char *out, int outl)
@@ -195,6 +210,7 @@ static int mem_read(BIO *b, char *out, int outl)
     BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)b->ptr;
     BUF_MEM *bm = bbm->readp;
 
+    mem_rdonly_sync(b);
     if (b->flags & BIO_FLAGS_MEM_RDONLY)
         bm = bbm->buf;
     BIO_clear_retry_flags(b);
@@ -248,6 +264,7 @@ static long mem_ctrl(BIO *b, int cmd, long num, void *ptr)
     BUF_MEM *bm, *bo; /* bio_mem, bio_other */
     ossl_ssize_t off, remain;
 
+    mem_rdonly_sync(b);
     if (b->flags & BIO_FLAGS_MEM_RDONLY) {
         bm = bbm->buf;
         bo = bbm->readp;
@@ -353,6 +370,7 @@ static int mem_gets(BIO *bp, char *buf, int size)
     BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)bp->ptr;
     BUF_MEM *bm = bbm->readp;
 
+    mem_rdonly_sync(bp);
     if (bp->flags & BIO_FLAGS_MEM_RDONLY)
         bm = bbm->buf;
     BIO_clear_retry_flags(bp);
