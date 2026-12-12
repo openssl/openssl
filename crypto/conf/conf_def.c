@@ -53,9 +53,14 @@ static char *scan_quote(CONF *conf, char *p);
 static char *scan_dquote(CONF *conf, char *p);
 #define scan_esc(conf, p) (((IS_EOF((conf), (p)[1])) ? ((p) + 1) : ((p) + 2)))
 #ifndef OPENSSL_NO_POSIX_IO
-static BIO *process_include(char *include, OPENSSL_DIR_CTX **dirctx,
-    char **dirpath);
-static BIO *get_next_file(const char *path, OPENSSL_DIR_CTX **dirctx);
+typedef struct {
+    STACK_OF(OPENSSL_STRING) *files;
+    BIO *current; /* The directory entry being parsed, owned by the caller */
+} CONF_DIR;
+
+static int process_include(const char *path, CONF_DIR *dir, BIO **next);
+static BIO *get_next_file(CONF_DIR *dir);
+static void free_path(char *path);
 #endif
 
 static CONF *def_create(CONF_METHOD *meth);
@@ -222,8 +227,7 @@ static int def_load_bio(CONF *conf, BIO *in, long *line)
     void *h = (void *)(conf->data);
     STACK_OF(BIO) *biosk = NULL;
 #ifndef OPENSSL_NO_POSIX_IO
-    char *dirpath = NULL;
-    OPENSSL_DIR_CTX *dirctx = NULL;
+    CONF_DIR dir = { NULL, NULL };
 #endif
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     int numincludes = 0;
@@ -281,17 +285,14 @@ static int def_load_bio(CONF *conf, BIO *in, long *line)
             BIO *parent;
 
 #ifndef OPENSSL_NO_POSIX_IO
-            /* continue processing with the next file from directory */
-            if (dirctx != NULL) {
+            /* Finish nested file includes before advancing the directory. */
+            if (in != NULL && in == dir.current) {
                 BIO *next;
 
-                if ((next = get_next_file(dirpath, &dirctx)) != NULL) {
+                if ((next = get_next_file(&dir)) != NULL) {
                     BIO_vfree(in);
                     in = next;
                     goto read_retry;
-                } else {
-                    OPENSSL_free(dirpath);
-                    dirpath = NULL;
                 }
             }
 #endif
@@ -490,15 +491,14 @@ static int def_load_bio(CONF *conf, BIO *in, long *line)
 
                 /* get the BIO of the included file */
 #ifndef OPENSSL_NO_POSIX_IO
-                next = process_include(include_path, &dirctx, &dirpath);
-                if (include_path != dirpath) {
-                    /* dirpath will contain include in case of a directory */
+                if (!process_include(include_path, &dir, &next)) {
                     OPENSSL_free(include_path);
+                    goto err;
                 }
 #else
                 next = BIO_new_file(include_path, "r");
-                OPENSSL_free(include_path);
 #endif
+                OPENSSL_free(include_path);
 
                 if (next != NULL) {
                     /* push the currently processing BIO onto stack */
@@ -579,9 +579,7 @@ err:
     }
     sk_BIO_free(biosk);
 #ifndef OPENSSL_NO_POSIX_IO
-    OPENSSL_free(dirpath);
-    if (dirctx != NULL)
-        OPENSSL_DIR_end(&dirctx);
+    sk_OPENSSL_STRING_pop_free(dir.files, free_path);
 #endif
     if (line != NULL)
         *line = eline;
@@ -790,51 +788,60 @@ err:
 }
 
 #ifndef OPENSSL_NO_POSIX_IO
-/*
- * Check whether included path is a directory.
- * Returns next BIO to process and in case of a directory
- * also an opened directory context and the include path.
- */
-static BIO *process_include(char *include, OPENSSL_DIR_CTX **dirctx,
-    char **dirpath)
+static void free_path(char *path)
 {
-    struct stat st;
-    BIO *next;
-
-    if (stat(include, &st) < 0) {
-        ERR_raise_data(ERR_LIB_SYS, errno, "calling stat(%s)", include);
-        /* missing include file is not fatal error */
-        return NULL;
-    }
-
-    if (S_ISDIR(st.st_mode)) {
-        if (*dirctx != NULL) {
-            ERR_raise_data(ERR_LIB_CONF, CONF_R_RECURSIVE_DIRECTORY_INCLUDE,
-                "%s", include);
-            return NULL;
-        }
-        /* a directory, load its contents */
-        if ((next = get_next_file(include, dirctx)) != NULL)
-            *dirpath = include;
-        return next;
-    }
-
-    next = BIO_new_file(include, "r");
-    return next;
+    OPENSSL_free(path);
 }
 
-/*
- * Get next file from the directory path.
- * Returns BIO of the next file to read and updates dirctx.
- */
-static BIO *get_next_file(const char *path, OPENSSL_DIR_CTX **dirctx)
+/* Sort in reverse order so that popping yields the first filename. */
+static int path_cmp(const char *const *a, const char *const *b)
 {
+    return strcmp(*b, *a);
+}
+
+static BIO *get_next_file(CONF_DIR *dir)
+{
+    char *path;
+
+    while ((path = sk_OPENSSL_STRING_pop(dir->files)) != NULL) {
+        dir->current = BIO_new_file(path, "r");
+        OPENSSL_free(path);
+        /* Errors when opening files are non-fatal. */
+        if (dir->current != NULL)
+            return dir->current;
+    }
+    sk_OPENSSL_STRING_free(dir->files);
+    dir->files = NULL;
+    dir->current = NULL;
+    return NULL;
+}
+
+/* On success, *next may be NULL if the include was empty or skipped. */
+static int process_include(const char *path, CONF_DIR *dir, BIO **next)
+{
+    struct stat st;
+    OPENSSL_DIR_CTX *dirctx = NULL;
     const char *filename;
 
-    while ((filename = OPENSSL_DIR_read(dirctx, path)) != NULL) {
-        size_t namelen;
-
-        namelen = strlen(filename);
+    *next = NULL;
+    if (stat(path, &st) < 0) {
+        ERR_raise_data(ERR_LIB_SYS, errno, "calling stat(%s)", path);
+        /* missing include file is not fatal error */
+        return 1;
+    }
+    if (!S_ISDIR(st.st_mode)) {
+        *next = BIO_new_file(path, "r");
+        return 1;
+    }
+    if (dir->files != NULL) {
+        ERR_raise_data(ERR_LIB_CONF, CONF_R_RECURSIVE_DIRECTORY_INCLUDE,
+            "%s", path);
+        return 1;
+    }
+    if ((dir->files = sk_OPENSSL_STRING_new(path_cmp)) == NULL)
+        return 0;
+    while ((filename = OPENSSL_DIR_read(&dirctx, path)) != NULL) {
+        size_t namelen = strlen(filename);
 
         if ((namelen > 5
                 && OPENSSL_strcasecmp(filename + namelen - 5, ".conf") == 0)
@@ -842,7 +849,6 @@ static BIO *get_next_file(const char *path, OPENSSL_DIR_CTX **dirctx)
                 && OPENSSL_strcasecmp(filename + namelen - 4, ".cnf") == 0)) {
             const char *fmt = "%s/%s";
             char *newpath;
-            BIO *bio;
 
 #ifdef OPENSSL_SYS_VMS
             size_t pathlen = strlen(path);
@@ -858,18 +864,21 @@ static BIO *get_next_file(const char *path, OPENSSL_DIR_CTX **dirctx)
                 fmt = "%s%s";
 #endif
             if (ossl_asprintf(&newpath, fmt, path, filename) < 0)
-                break;
-
-            bio = BIO_new_file(newpath, "r");
-            OPENSSL_free(newpath);
-            /* Errors when opening files are non-fatal. */
-            if (bio != NULL)
-                return bio;
+                goto err;
+            if (!sk_OPENSSL_STRING_push(dir->files, newpath)) {
+                OPENSSL_free(newpath);
+                goto err;
+            }
         }
     }
-    OPENSSL_DIR_end(dirctx);
-    *dirctx = NULL;
-    return NULL;
+    OPENSSL_DIR_end(&dirctx);
+    sk_OPENSSL_STRING_sort(dir->files);
+    *next = get_next_file(dir);
+    return 1;
+
+err:
+    OPENSSL_DIR_end(&dirctx);
+    return 0;
 }
 #endif
 
