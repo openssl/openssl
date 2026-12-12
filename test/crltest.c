@@ -1728,23 +1728,13 @@ static int test_crl_extension_duplicate(void)
 
 static int test_crl_extension_duplicate_entry(void)
 {
-    X509 *root = NULL;
-    X509 *leaf = NULL;
     X509_CRL *crl = NULL;
-    STACK_OF(X509_CRL) *crls;
-    unsigned int flags = X509_V_FLAG_CRL_CHECK;
-    unsigned int expect = X509_V_ERR_CERT_REVOKED;
     int test;
 
-    test = TEST_ptr(root = X509_from_strings(kRoot))
-        && TEST_ptr(leaf = X509_from_strings(kLeaf))
-        && TEST_ptr((crl = CRL_from_strings(kCrlExtensionDuplicateEntry)))
-        && TEST_ptr((crls = make_CRL_stack(crl, NULL)))
-        && TEST_int_eq(verify(leaf, root, crls, flags, kVerify), expect);
+    test = TEST_ptr_null((crl = CRL_from_strings(kCrlExtensionDuplicateEntry)))
+        && TEST_err_s("CRL: malformed CRL entry reason code");
 
     X509_CRL_free(crl);
-    X509_free(root);
-    X509_free(leaf);
     return test;
 }
 
