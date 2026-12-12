@@ -12,6 +12,7 @@
 #include <openssl/asn1.h>
 #include <openssl/asn1t.h>
 #include <openssl/err.h>
+#include "internal/sizes.h"
 #include "crypto/asn1.h"
 #include "crypto/evp.h"
 
@@ -214,4 +215,27 @@ err:
     ASN1_STRING_free(stmp);
     X509_ALGOR_free(algtmp);
     return *palg != NULL;
+}
+
+/* Check a signature algorithm ID against the one the provider emits */
+int ossl_x509_algor_check_sig(const X509_ALGOR *alg, EVP_PKEY_CTX *pctx)
+{
+    X509_ALGOR *expected = NULL;
+    char name[OSSL_MAX_NAME_SIZE];
+    int ret;
+
+    ERR_set_mark();
+    ret = EVP_PKEY_CTX_get_algor(pctx, &expected);
+    ERR_pop_to_mark();
+    /* Nothing to compare with if the provider does not report it */
+    if (ret != 1)
+        return 1;
+    ret = X509_ALGOR_cmp(alg, expected) == 0;
+    if (!ret) {
+        OBJ_obj2txt(name, sizeof(name), expected->algorithm, 0);
+        ERR_raise_data(ERR_LIB_ASN1, ASN1_R_INVALID_VALUE,
+            "unexpected signature algorithm identifier for %s", name);
+    }
+    X509_ALGOR_free(expected);
+    return ret;
 }

@@ -1498,6 +1498,8 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
                 goto err;
             if (EVP_PKEY_verify_message_init(pkctx, sig_alg, NULL) != 1)
                 goto err;
+            if (!ossl_x509_algor_check_sig(si->signatureAlgorithm, pkctx))
+                goto err;
 
             has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
             r = cms_EVP_PKEY_verify(pkctx, data, si->signature->data,

@@ -182,6 +182,9 @@ static int item_verify(const ASN1_ITEM *it, const X509_ALGOR *alg,
                 ret = 0;
                 goto err;
             }
+            if (mdnid == NID_undef
+                && !ossl_x509_algor_check_sig(alg, EVP_MD_CTX_get_pkey_ctx(ctx)))
+                goto err;
         }
     }
 
