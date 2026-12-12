@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 
+import utils.transport
+import utils.session
 FUZZER = sys.argv[1]
 
 THIS_DIR = os.path.abspath(os.path.dirname(__file__))

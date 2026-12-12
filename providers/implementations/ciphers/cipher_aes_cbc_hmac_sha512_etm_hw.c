@@ -55,8 +55,10 @@ static int hwaes_cbc_hmac_sha512_init_key(PROV_CIPHER_CTX *vctx,
     else
         ret = aes_v8_set_decrypt_key(key, ctx->base.keylen * 8, &ctx->ks);
 
-    SHA512_Init(&sctx->head); /* handy when benchmarking */
-    sctx->tail = sctx->head;
+    if (!sctx->mac_key_set) {
+        SHA512_Init(&sctx->head); /* handy when benchmarking */
+        sctx->tail = sctx->head;
+    }
 
     return ret < 0 ? 0 : 1;
 }
@@ -171,6 +173,7 @@ static void hwaes_cbc_hmac_sha512_set_mac_key(void *vctx,
         hmac_key[i] ^= 0x36 ^ 0x5c; /* opad */
     SHA512_Init(&ctx->tail);
     sha512_update(&ctx->tail, hmac_key, sizeof(hmac_key));
+    ctx->mac_key_set = 1;
 
     OPENSSL_cleanse(hmac_key, sizeof(hmac_key));
 }
