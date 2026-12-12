@@ -1,0 +1,102 @@
+# Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+#
+# Licensed under the Apache License 2.0 (the "License").  You may not use
+# this file except in compliance with the License.  You can obtain a copy
+# in the file LICENSE in the source distribution or at
+# https://www.openssl.org/source/license.html
+
+# Tests a merge queue candidate: a pull request rebased onto master and
+# pushed as queue/pr-N.  The jobs listed in gate's needs are the required
+# set.  merge_queue: true lets a called workflow pick the jobs a
+# candidate runs: it skips those over 30 minutes and enables the RISC-V
+# and AArch64 extension jobs.  Each caller job is named after the
+# workflow file it calls; the Actions statistics collector relies on it.
+name: Merge queue
+
+on:
+  push:
+    branches:
+      - 'queue/**'
+
+concurrency:
+  group: merge-queue-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+  ci-doc-changes:
+    uses: ./.github/workflows/ci-doc-changes.yml
+  windows:
+    uses: ./.github/workflows/windows.yml
+  windows_comp:
+    uses: ./.github/workflows/windows_comp.yml
+  run-checker-ci:
+    uses: ./.github/workflows/run-checker-ci.yml
+  run-checker-merge:
+    uses: ./.github/workflows/run-checker-merge.yml
+  cross-compiles:
+    uses: ./.github/workflows/cross-compiles.yml
+    with:
+      merge_queue: true
+  fuzz-checker:
+    uses: ./.github/workflows/fuzz-checker.yml
+  perl-minimal-checker:
+    uses: ./.github/workflows/perl-minimal-checker.yml
+  run-checker-daily:
+    uses: ./.github/workflows/run-checker-daily.yml
+    with:
+      merge_queue: true
+  os-zoo:
+    uses: ./.github/workflows/os-zoo.yml
+  ct-validation-daily:
+    uses: ./.github/workflows/ct-validation-daily.yml
+  interop-tests:
+    uses: ./.github/workflows/interop-tests.yml
+    with:
+      merge_queue: true
+  avx512-sde:
+    uses: ./.github/workflows/avx512-sde.yml
+  riscv-more-cross-compiles:
+    uses: ./.github/workflows/riscv-more-cross-compiles.yml
+    with:
+      merge_queue: true
+  aarch64-more-cross-compiles:
+    uses: ./.github/workflows/aarch64-more-cross-compiles.yml
+    with:
+      merge_queue: true
+
+  gate:
+    if: always()
+    needs:
+      - ci
+      - ci-doc-changes
+      - windows
+      - windows_comp
+      - run-checker-ci
+      - run-checker-merge
+      - cross-compiles
+      - fuzz-checker
+      - perl-minimal-checker
+      - run-checker-daily
+      - os-zoo
+      - ct-validation-daily
+      - interop-tests
+      - avx512-sde
+      - riscv-more-cross-compiles
+      - aarch64-more-cross-compiles
+    runs-on: ubuntu-latest
+    steps:
+    - name: check required jobs
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+      run: |
+        jq -r 'to_entries[] | "\(.value.result)\t\(.key)"' <<<"$NEEDS"
+        failed=$(jq -r 'to_entries[] | select(.value.result != "success") | .key' <<<"$NEEDS")
+        if [ -n "$failed" ]; then
+          echo "::error::Required jobs did not succeed: $(echo $failed)"
+          exit 1
+        fi

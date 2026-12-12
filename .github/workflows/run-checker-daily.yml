@@ -25,6 +25,12 @@ on:
         description: 'Internal: openssl-ci-bot check-run ID. Leave empty for a normal manual run.'
         required: false
         type: string
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml when it calls this workflow.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -32,7 +38,7 @@ run-name: >-
   ${{ github.event.inputs.pr && format('ci-dispatch pr={0} head={1} check_run_id={2}', github.event.inputs.pr, github.event.inputs.head_sha, github.event.inputs.check_run_id) || github.workflow }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.pr || github.run_id }}
+  group: run-checker-daily.yml-${{ github.event.inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -429,7 +435,13 @@ jobs:
 
   memory_sanitizer_slh_dsa:
     needs: [validate-dispatch-inputs]
-    if: *upstream_or_dispatch
+    # *upstream_or_dispatch plus !inputs.merge_queue: over 30 minutes, so a
+    # merge queue candidate skips it.
+    if: |
+      !inputs.merge_queue &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
     - *checkout
@@ -478,7 +490,12 @@ jobs:
 
   fuzz_tests_mfail_deep:
     needs: [validate-dispatch-inputs]
-    if: *inputs_valid
+    # *inputs_valid plus !inputs.merge_queue: over 30 minutes, so a merge
+    # queue candidate skips it.
+    if: |
+      !inputs.merge_queue &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
