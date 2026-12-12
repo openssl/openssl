@@ -313,6 +313,35 @@ static int self_signed(X509_STORE *ctx, X509 *cert)
     return ret;
 }
 
+/*
+ * Replace *cert by a finalized copy, encoded and decoded again together with
+ * its trust settings, and replace entry k of certs too unless certs is NULL
+ */
+static int reparse_cert(X509 **cert, STACK_OF(X509) *certs, int k)
+{
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    X509 *copy = NULL;
+    int len = i2d_X509_AUX(*cert, &der);
+
+    if (len > 0
+        && (copy = X509_new_ex(app_get0_libctx(), app_get0_propq())) != NULL) {
+        p = der;
+        if (d2i_X509_AUX(&copy, &p, len) == NULL) {
+            X509_free(copy);
+            copy = NULL;
+        }
+    }
+    OPENSSL_free(der);
+    if (copy == NULL)
+        return 0;
+    if (certs != NULL)
+        (void)sk_X509_set(certs, k, copy);
+    X509_free(*cert);
+    *cert = copy;
+    return 1;
+}
+
 static int add_object(STACK_OF(ASN1_OBJECT) **sk, const char *name,
     const char *desc, const char *prog)
 {
@@ -375,6 +404,7 @@ int x509_main(int argc, char **argv)
     EVP_PKEY *privkey = NULL, *CAkey = NULL, *pubkey = NULL;
     EVP_PKEY *pkey;
     int newcert = 0, newout = 0;
+    int modified;
     char *issu = NULL, *subj = NULL, *digest = NULL;
     X509_NAME *fissu = NULL, *fsubj = NULL;
     const unsigned long chtype = MBSTRING_ASC;
@@ -940,13 +970,18 @@ cert_loop:
     if (multi)
         x = sk_X509_value(certs, k);
 
-    if ((fsubj != NULL || req != NULL)
-        && !X509_set_subject_name(x, fsubj != NULL ? fsubj : X509_REQ_get_subject_name(req)))
-        goto err;
-    if ((pubkey != NULL || privkey != NULL || req != NULL)
-        && !X509_set_pubkey(x, pubkey != NULL ? pubkey : privkey != NULL ? privkey
-                                                                         : X509_REQ_get0_pubkey(req)))
-        goto err;
+    modified = 0;
+    if (fsubj != NULL || req != NULL) {
+        if (!X509_set_subject_name(x, fsubj != NULL ? fsubj : X509_REQ_get_subject_name(req)))
+            goto err;
+        modified = 1;
+    }
+    if (pubkey != NULL || privkey != NULL || req != NULL) {
+        if (!X509_set_pubkey(x, pubkey != NULL ? pubkey : privkey != NULL ? privkey
+                                                                          : X509_REQ_get0_pubkey(req)))
+            goto err;
+        modified = 1;
+    }
 
     if (CAfile != NULL) {
         xca = load_cert_pass(CAfile, CAformat, 1, passin, "CA certificate");
@@ -978,9 +1013,19 @@ cert_loop:
         const X509_EXTENSION *ex = X509_get_ext(x, i);
         const char *sn = OBJ_nid2sn(OBJ_obj2nid(X509_EXTENSION_get_object(ex)));
 
-        if (clrext || (ext_names != NULL && strstr(ext_names, sn) == NULL))
+        if (clrext || (ext_names != NULL && strstr(ext_names, sn) == NULL)) {
             X509_EXTENSION_free(X509_delete_ext(x, i));
+            modified = 1;
+        }
     }
+    /*
+     * Replacing the subject or public key, or deleting an extension, leaves
+     * the certificate not finalized, see x509(7). Parse it again, unless it
+     * is new or made from a request, and finalized by signing below.
+     */
+    if (modified && !newcert && !reqfile
+        && !reparse_cert(&x, multi ? certs : NULL, k))
+        goto err;
 
     issuer_cert = x;
     if (CAfile != NULL) {
@@ -1066,6 +1111,9 @@ cert_loop:
             }
         }
         noout = 1;
+        /* x is modified and not signed: parse it again for the checks below */
+        if (!reparse_cert(&x, multi ? certs : NULL, k))
+            goto err;
     } else if (CAfile != NULL) {
         if ((CAkey = load_key(CAkeyfile, CAkeyformat,
                  0, passin, "CA private key"))

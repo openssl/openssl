@@ -2577,7 +2577,7 @@ int check_cert_might_be_valid(BIO *bio, BIO *b_err, X509 *x, const char *checkho
         goto err;
     }
 
-    ret = X509_verify_cert(ctx);
+    ret = X509_verify_cert(ctx) > 0;
     error = X509_STORE_CTX_get_error(ctx);
     if (!ret) {
 

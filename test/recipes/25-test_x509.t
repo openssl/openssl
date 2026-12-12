@@ -17,7 +17,7 @@ use File::Compare qw/compare_text/;
 
 setup("test_x509");
 
-plan tests => 160;
+plan tests => 167;
 
 # Prevent MSys2 filename munging for arguments that look like file paths but
 # aren't
@@ -120,6 +120,32 @@ ok(run(app(["openssl", "x509", "-in", $ca, "-addreject", "emailProtection",
             "-out", "ca-rejected.pem"])));
 cert_contains("ca-rejected.pem", "Rejected Uses: E-mail Protection",
               1, 'rejected use - E-mail Protection');
+# trust decoration is kept when extensions are deleted
+ok(run(app(["openssl", "x509", "-in", $ca, "-ext", "basicConstraints",
+            "-addreject", "emailProtection", "-out", "ca-rejected-ext.pem"])));
+cert_contains("ca-rejected-ext.pem", "Rejected Uses: E-mail Protection",
+              1, 'rejected use with -ext - E-mail Protection');
+
+# -ext deletes an extension copied from a request
+ok(run(app(["openssl", "x509", "-req", "-copy_extensions", "copy",
+            "-in", srctop_file(@certs, "ext-check.csr"), "-ext", "subjectAltName",
+            "-key", $pkey, "-out", "req-ext-deleted.pem"])),
+   "-req with -ext deleting a copied extension");
+
+# -x509toreq modifies the certificate without signing it
+ok(run(app(["openssl", "x509", "-x509toreq", "-in", $ca, "-key", $pkey,
+            "-out", "x509toreq.csr"])), "-x509toreq");
+ok(!run(app(["openssl", "x509", "-x509toreq", "-in", $ca, "-key", $pkey,
+             "-checkhost", "evil.example", "-noout"])),
+   "-x509toreq with a -checkhost that does not match");
+
+# -subj and -force_pubkey replace parts of a certificate signed again with -CA
+ok(run(app(["openssl", "x509", "-in", $ca, "-CA", $ca, "-CAkey", $pkey,
+            "-subj", "/CN=resigned", "-out", "ca-resigned-subj.pem"])),
+   "-CA with -subj");
+ok(run(app(["openssl", "x509", "-in", $ca, "-CA", $ca, "-CAkey", $pkey,
+            "-force_pubkey", $key, "-out", "ca-resigned-pubkey.pem"])),
+   "-CA with -force_pubkey");
 
 subtest 'x509 -- x.509 v1 certificate' => sub {
     tconversion( -type => 'x509', -prefix => 'x509v1',
