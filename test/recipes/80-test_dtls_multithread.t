@@ -20,6 +20,9 @@ plan skip_all => "test_dtls_multithread needs DTLS enabled"
 plan skip_all => "test_dtls_multithread needs the threads feature enabled"
     if disabled("threads");
 
+plan skip_all => "$test_name needs EC or DH enabled"
+    if disabled("ec") && disabled("dh");
+
 plan tests => 1;
 
 ok(run(test(["dtls_multithread_test", srctop_file("apps", "server.pem"),

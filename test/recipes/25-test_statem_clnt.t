@@ -14,6 +14,9 @@ setup("test_statem_clnt");
 plan skip_all => "No TLS protocol enabled in this build"
     if disabled("tls1_2") && disabled("tls1_3");
 
+plan skip_all => "$test_name needs EC or DH enabled"
+    if disabled("ec") && disabled("dh");
+
 plan tests => 1;
 
 ok(run(test(["statem_clnt_construct_test"])), "statem_clnt construct functions");

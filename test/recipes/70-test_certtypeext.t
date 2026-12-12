@@ -38,6 +38,9 @@ my $clnt_ca = srctop_file("test", "certs", "ca+clientAuth.pem");
 my $key_file = srctop_file("test", "certs", "ee-key.pem");
 my $clnt_ee = srctop_file("test", "certs", "ee-client.pem");
 
+plan skip_all => "$test_name needs EC or DH enabled"
+    if disabled("ec") && disabled("dh");
+
 my $proxy = TLSProxy::Proxy->new(
     undef,
     cmdstr(app(["openssl"]), display => 1),

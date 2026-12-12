@@ -16,6 +16,9 @@ setup($test_name);
 plan skip_all => "$test_name needs DTLS and PSK support enabled"
     if disabled("dtls1_2") || disabled("psk");
 
+plan skip_all => "$test_name needs EC or DH enabled"
+    if disabled("ec") && disabled("dh");
+
 plan tests => 1;
 
 ok(run(test(["dtls_mtu_test",

@@ -20,6 +20,9 @@ plan skip_all => "test_dtls_listener_races needs DTLS enabled"
 plan skip_all => "test_dtls_listener_races needs the threads feature enabled"
     if disabled("threads");
 
+plan skip_all => "$test_name needs EC or DH enabled"
+    if disabled("ec") && disabled("dh");
+
 plan tests => 2;
 
 my @credentials = (srctop_file("apps", "server.pem"),
