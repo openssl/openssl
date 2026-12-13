@@ -92,7 +92,7 @@ int main(int argc, char **argv)
     unsigned char out[16];
     OSSL_LIB_CTX *library_context = NULL;
     size_t out_len = 0;
-    int aes_len = 0;
+    size_t aes_len = 0;
 
     library_context = OSSL_LIB_CTX_new();
     if (library_context == NULL) {
@@ -150,9 +150,8 @@ int main(int argc, char **argv)
      * Computes the value AES_k(n) which we need for our Poly1305-AES
      * computation below.
      */
-    if (!EVP_EncryptUpdate(aesctx, composite_key + 16, &aes_len,
-            test_n, sizeof(test_n))) {
-        fprintf(stderr, "EVP_EncryptUpdate() failed\n");
+    if (!EVP_EncryptUpdate_ex(aesctx, composite_key + 16, &aes_len, 16, test_n, sizeof(test_n))) {
+        fprintf(stderr, "EVP_EncryptUpdate_ex() failed\n");
         goto end;
     }
 

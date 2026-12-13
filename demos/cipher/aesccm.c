@@ -72,7 +72,7 @@ static int aes_ccm_encrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, tmplen;
+    size_t outlen, tmplen, msglen;
     size_t ccm_nonce_len = sizeof(ccm_nonce);
     size_t ccm_tag_len = sizeof(ccm_tag);
     unsigned char outbuf[1024];
@@ -112,23 +112,26 @@ static int aes_ccm_encrypt(void)
         goto err;
 
     /* Set plaintext length: only needed if AAD is used */
-    if (!EVP_EncryptUpdate(ctx, NULL, &outlen, NULL, sizeof(ccm_pt)))
+    msglen = sizeof(ccm_pt);
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &msglen);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_set_params(ctx, params))
         goto err;
 
     /* Zero or one call to specify any AAD */
-    if (!EVP_EncryptUpdate(ctx, NULL, &outlen, ccm_adata, sizeof(ccm_adata)))
+    if (!EVP_CipherUpdateAAD(ctx, ccm_adata, sizeof(ccm_adata)))
         goto err;
 
     /* Encrypt plaintext: can only be called once */
-    if (!EVP_EncryptUpdate(ctx, outbuf, &outlen, ccm_pt, sizeof(ccm_pt)))
+    if (!EVP_EncryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), ccm_pt, sizeof(ccm_pt)))
         goto err;
 
     /* Output encrypted block */
     printf("Ciphertext:\n");
-    BIO_dump_fp(stdout, outbuf, outlen);
+    BIO_dump_fp(stdout, outbuf, (int)outlen);
 
     /* Finalise: note get no output for CCM */
-    if (!EVP_EncryptFinal_ex(ctx, NULL, &tmplen))
+    if (!EVP_EncryptFinal_ex2(ctx, outbuf + outlen, &tmplen, sizeof(outbuf) - outlen))
         goto err;
 
     /* Get tag */
@@ -159,7 +162,8 @@ static int aes_ccm_decrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, rv;
+    size_t outlen, msglen;
+    int rv;
     unsigned char outbuf[1024];
     size_t ccm_nonce_len = sizeof(ccm_nonce);
     OSSL_PARAM params[3] = {
@@ -196,20 +200,23 @@ static int aes_ccm_decrypt(void)
         goto err;
 
     /* Set ciphertext length: only needed if we have AAD */
-    if (!EVP_DecryptUpdate(ctx, NULL, &outlen, NULL, sizeof(ccm_ct)))
+    msglen = sizeof(ccm_ct);
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &msglen);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_set_params(ctx, params))
         goto err;
 
     /* Zero or one call to specify any AAD */
-    if (!EVP_DecryptUpdate(ctx, NULL, &outlen, ccm_adata, sizeof(ccm_adata)))
+    if (!EVP_CipherUpdateAAD(ctx, ccm_adata, sizeof(ccm_adata)))
         goto err;
 
     /* Decrypt plaintext, verify tag: can only be called once */
-    rv = EVP_DecryptUpdate(ctx, outbuf, &outlen, ccm_ct, sizeof(ccm_ct));
+    rv = EVP_DecryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), ccm_ct, sizeof(ccm_ct));
 
     /* Output decrypted block: if tag verify failed we get nothing */
     if (rv > 0) {
         printf("Tag verify successful!\nPlaintext:\n");
-        BIO_dump_fp(stdout, outbuf, outlen);
+        BIO_dump_fp(stdout, outbuf, (int)outlen);
     } else {
         printf("Tag verify failed!\nPlaintext not available\n");
         goto err;
