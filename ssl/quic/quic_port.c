@@ -1102,8 +1102,9 @@ static int encrypt_validation_token(const QUIC_PORT *port,
     unsigned char *ciphertext,
     size_t *ct_len)
 {
-    int iv_len, len, ret = 0;
+    int iv_len, ret = 0;
     int tag_len;
+    size_t len;
     unsigned char *iv = ciphertext, *data, *tag;
 
     if ((tag_len = EVP_CIPHER_CTX_get_tag_length(port->token_ctx)) <= 0
@@ -1121,8 +1122,8 @@ static int encrypt_validation_token(const QUIC_PORT *port,
 
     if (RAND_bytes_ex(port->engine->libctx, ciphertext, iv_len, 0) <= 0
         || !EVP_EncryptInit_ex(port->token_ctx, NULL, NULL, NULL, iv)
-        || !EVP_EncryptUpdate(port->token_ctx, data, &len, plaintext, (int)pt_len)
-        || !EVP_EncryptFinal_ex(port->token_ctx, data + pt_len, &len)
+        || !EVP_EncryptUpdate_ex(port->token_ctx, data, &len, pt_len, plaintext, pt_len)
+        || !EVP_EncryptFinal_ex2(port->token_ctx, data + len, &len, pt_len - len)
         || !EVP_CIPHER_CTX_ctrl(port->token_ctx, EVP_CTRL_GCM_GET_TAG, tag_len, tag))
         goto err;
 
@@ -1152,8 +1153,9 @@ static int decrypt_validation_token(const QUIC_PORT *port,
     unsigned char *plaintext,
     size_t *pt_len)
 {
-    int iv_len, len = 0, ret = 0;
+    int iv_len, ret = 0;
     int tag_len;
+    size_t len = 0;
     const unsigned char *iv = ciphertext, *data, *tag;
 
     if ((tag_len = EVP_CIPHER_CTX_get_tag_length(port->token_ctx)) <= 0
@@ -1174,11 +1176,12 @@ static int decrypt_validation_token(const QUIC_PORT *port,
     tag = ciphertext + ct_len - tag_len;
 
     if (!EVP_DecryptInit_ex(port->token_ctx, NULL, NULL, NULL, iv)
-        || !EVP_DecryptUpdate(port->token_ctx, plaintext, &len, data,
-            (int)(ct_len - iv_len - tag_len))
+        || !EVP_DecryptUpdate_ex(port->token_ctx, plaintext, &len, *pt_len,
+            data, *pt_len)
         || !EVP_CIPHER_CTX_ctrl(port->token_ctx, EVP_CTRL_GCM_SET_TAG, tag_len,
             (void *)tag)
-        || !EVP_DecryptFinal_ex(port->token_ctx, plaintext + len, &len))
+        || !EVP_DecryptFinal_ex2(port->token_ctx, plaintext + len, &len,
+            *pt_len - len))
         goto err;
 
     ret = 1;
