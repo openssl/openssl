@@ -235,6 +235,8 @@ static int ccm_init(void *vctx, const unsigned char *key, size_t keylen,
         }
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_set = 1;
+        /* A message length set for the previous nonce is not valid anymore */
+        ctx->len_set = 0;
     }
     if (key != NULL) {
         if (keylen != ctx->keylen) {

@@ -2839,6 +2839,55 @@ end:
     return ret;
 }
 
+static int ccm_encrypt_msg(EVP_CIPHER_CTX *ctx, const unsigned char *pt, int ptl, unsigned char *ct,
+    unsigned char *tag)
+{
+    int len = 0, flen = 0;
+
+    return TEST_true(EVP_EncryptUpdate(ctx, ct, &len, pt, ptl))
+        && TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &flen))
+        && TEST_int_eq(len + flen, ptl)
+        && TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag));
+}
+
+/*
+ * The message length is set together with the nonce. A new nonce set with
+ * init after an abandoned operation must not use the old message length
+ * and nonce state.
+ */
+static int test_ccm_new_nonce_resets_msglen(void)
+{
+    static const unsigned char key[16] = { 0 }, pt[16] = { 0 };
+    static const unsigned char iv1[7] = { 1 }, iv2[7] = { 2 };
+    unsigned char ct[16], tag[12], ref_ct[16], ref_tag[12];
+    EVP_CIPHER_CTX *ctx = NULL, *ref = NULL;
+    EVP_CIPHER *cipher = NULL;
+    int len, ret = 0;
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, "AES-128-CCM", NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_ptr(ref = EVP_CIPHER_CTX_new())
+        /* Set the message length for the first nonce and abandon the operation */
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv1, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, NULL, sizeof(pt)))
+        /* Encrypt with a new nonce, without AAD */
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv2, NULL))
+        || !ccm_encrypt_msg(ctx, pt, sizeof(pt), ct, tag)
+        /* The same message with the new nonce on a fresh context */
+        || !TEST_true(EVP_EncryptInit_ex2(ref, cipher, key, iv2, NULL))
+        || !ccm_encrypt_msg(ref, pt, sizeof(pt), ref_ct, ref_tag)
+        || !TEST_mem_eq(ct, sizeof(ct), ref_ct, sizeof(ref_ct))
+        || !TEST_mem_eq(tag, sizeof(tag), ref_tag, sizeof(ref_tag)))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_CTX_free(ref);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2880,6 +2929,7 @@ int setup_tests(void)
         OSSL_NELEM(multiblock_ciphers));
 #endif
     ADD_ALL_TESTS(test_stitched_null_output, OSSL_NELEM(stitched_ciphers));
+    ADD_TEST(test_ccm_new_nonce_resets_msglen);
     return 1;
 }
 
