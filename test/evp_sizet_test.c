@@ -1083,6 +1083,232 @@ err:
     return ok;
 }
 
+static const unsigned char long_ptext[] = "Lorem ipsum dolor sit amet, consectetur adipiscing elit, "
+                                          "sed do eiusmod tempor incididunt ut labore et dolore magna";
+
+static const char *aead_ciphers[] = {
+    "AES-128-GCM",
+    "AES-256-GCM",
+#ifndef OPENSSL_NO_OCB
+    "AES-128-OCB",
+#endif
+#ifndef OPENSSL_NO_CHACHA
+    "ChaCha20-Poly1305",
+#endif
+};
+
+/* AAD fragment sizes, not aligned to the cipher block size */
+static const size_t aad_frags[] = { 1, 3, 7, 16, 2, 5 };
+
+static int aead_encrypt(const char *name, int fragment_aad, const unsigned char *aad, size_t aad_len,
+    unsigned char *ct, size_t *ct_len, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = new_ctx(name, NULL, 1, 0);
+    size_t done = 0, n, f = 0;
+    int ok = 0;
+
+    if (ctx == NULL)
+        return 0;
+    if (fragment_aad) {
+        while (done < aad_len) {
+            n = aad_frags[f++ % OSSL_NELEM(aad_frags)];
+            if (n > aad_len - done)
+                n = aad_len - done;
+            if (!TEST_true(EVP_CipherUpdateAAD(ctx, aad + done, n)))
+                goto err;
+            done += n;
+        }
+    } else if (!TEST_true(EVP_CipherUpdateAAD(ctx, aad, aad_len))) {
+        goto err;
+    }
+    if (!TEST_true(EVP_EncryptUpdate_ex(ctx, ct, ct_len, MAX_CT_LEN, long_ptext, sizeof(long_ptext)))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, ct + *ct_len, &n, MAX_CT_LEN - *ct_len))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag)))
+        goto err;
+    *ct_len += n;
+    ok = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+/*
+ * AAD passed in fragments through EVP_CipherUpdateAAD() must give the same
+ * result as AAD passed at once, also for ciphers buffering partial AAD
+ * blocks (OCB).
+ */
+static int test_aad_fragmented(int idx)
+{
+    const char *name = aead_ciphers[idx];
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char aad[61], ct1[MAX_CT_LEN], ct2[MAX_CT_LEN], pt[MAX_CT_LEN];
+    unsigned char tag1[16], tag2[16];
+    size_t ct1_len = 0, ct2_len = 0, pt_len = 0, done = 0, n, f = 0, i;
+    int ok = 0;
+
+    for (i = 0; i < sizeof(aad); i++)
+        aad[i] = (unsigned char)i;
+
+    if (!aead_encrypt(name, 0, aad, sizeof(aad), ct1, &ct1_len, tag1)
+        || !aead_encrypt(name, 1, aad, sizeof(aad), ct2, &ct2_len, tag2)
+        || !TEST_mem_eq(ct1, ct1_len, ct2, ct2_len)
+        || !TEST_mem_eq(tag1, sizeof(tag1), tag2, sizeof(tag2)))
+        goto err;
+
+    /* Decrypt with fragmented AAD, the tag must verify */
+    ctx = new_ctx(name, NULL, 0, 0);
+    if (ctx == NULL || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, tag1)))
+        goto err;
+    while (done < sizeof(aad)) {
+        n = aad_frags[f++ % OSSL_NELEM(aad_frags)];
+        if (n > sizeof(aad) - done)
+            n = sizeof(aad) - done;
+        if (!TEST_true(EVP_CipherUpdateAAD(ctx, aad + done, n)))
+            goto err;
+        done += n;
+    }
+    if (!TEST_true(EVP_DecryptUpdate_ex(ctx, pt, &pt_len, sizeof(pt), ct1, ct1_len))
+        || !TEST_true(EVP_DecryptFinal_ex2(ctx, pt + pt_len, &n, sizeof(pt) - pt_len))
+        || !TEST_mem_eq(pt, pt_len + n, long_ptext, sizeof(long_ptext)))
+        goto err;
+
+    ok = 1;
+err:
+    if (!ok)
+        TEST_info("cipher = %s", name);
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+static const char *compat_ciphers[] = {
+    "AES-128-CBC",
+    "AES-256-CTR",
+    "AES-128-GCM",
+    "AES-256-XTS",
+#ifndef OPENSSL_NO_OCB
+    "AES-128-OCB",
+#endif
+#ifndef OPENSSL_NO_CHACHA
+    "ChaCha20",
+    "ChaCha20-Poly1305",
+#endif
+#ifndef OPENSSL_NO_DES
+    "DES-EDE3-CBC",
+#endif
+};
+
+/* Chunk sizes for the update calls, not aligned to the cipher block size */
+static const size_t chunks[] = { 5, 16, 1, 33, 7 };
+
+/* Size of the next update call. XTS does not support streaming. */
+static size_t next_chunk(EVP_CIPHER_CTX *ctx, size_t *c, size_t remaining)
+{
+    size_t n = chunks[(*c)++ % OSSL_NELEM(chunks)];
+
+    if (EVP_CIPHER_CTX_get_mode(ctx) == EVP_CIPH_XTS_MODE || n > remaining)
+        n = remaining;
+    return n;
+}
+
+static int crypt_int_api(const char *name, int enc, int aead, const unsigned char *in, size_t inl,
+    unsigned char *out, size_t *outl, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = new_ctx(name, NULL, enc, 0);
+    size_t done = 0, n, c = 0;
+    int len, total = 0, ok = 0;
+
+    if (ctx == NULL)
+        return 0;
+    if (aead && !enc && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, tag)))
+        goto err;
+    if (aead && !TEST_true(EVP_CipherUpdate(ctx, NULL, &len, gcm_aad, sizeof(gcm_aad))))
+        goto err;
+    while (done < inl) {
+        n = next_chunk(ctx, &c, inl - done);
+        if (!TEST_true(EVP_CipherUpdate(ctx, out + total, &len, in + done, (int)n)))
+            goto err;
+        total += len;
+        done += n;
+    }
+    if (!TEST_true(EVP_CipherFinal_ex(ctx, out + total, &len)))
+        goto err;
+    total += len;
+    if (aead && enc && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag)))
+        goto err;
+    *outl = (size_t)total;
+    ok = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+static int crypt_sizet_api(const char *name, int enc, int aead, const unsigned char *in, size_t inl,
+    unsigned char *out, size_t *outl, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = new_ctx(name, NULL, enc, 0);
+    size_t done = 0, n, c = 0, len, total = 0;
+    int ok = 0;
+
+    if (ctx == NULL)
+        return 0;
+    if (aead && !enc && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, tag)))
+        goto err;
+    if (aead && !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad))))
+        goto err;
+    while (done < inl) {
+        n = next_chunk(ctx, &c, inl - done);
+        if (!TEST_true(EVP_CipherUpdate_ex(ctx, out + total, &len, MAX_CT_LEN - total, in + done, n)))
+            goto err;
+        total += len;
+        done += n;
+    }
+    if (!TEST_true(EVP_CipherFinal_ex2(ctx, out + total, &len, MAX_CT_LEN - total)))
+        goto err;
+    total += len;
+    if (aead && enc && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16, tag)))
+        goto err;
+    *outl = total;
+    ok = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+/*
+ * The int based and the size_t based API must give the same results,
+ * and data encrypted with one of them must decrypt with the other one.
+ */
+static int test_int_api_compat(int idx)
+{
+    const char *name = compat_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    unsigned char ct1[MAX_CT_LEN], ct2[MAX_CT_LEN], pt[MAX_CT_LEN];
+    unsigned char tag1[16] = { 0 }, tag2[16] = { 0 };
+    size_t ct1_len = 0, ct2_len = 0, pt_len = 0;
+    int aead, ok = 0;
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, name, NULL)))
+        goto err;
+    aead = (EVP_CIPHER_get_flags(cipher) & EVP_CIPH_FLAG_AEAD_CIPHER) != 0;
+
+    if (!crypt_int_api(name, 1, aead, long_ptext, sizeof(long_ptext), ct1, &ct1_len, tag1)
+        || !crypt_sizet_api(name, 1, aead, long_ptext, sizeof(long_ptext), ct2, &ct2_len, tag2)
+        || !TEST_mem_eq(ct1, ct1_len, ct2, ct2_len)
+        || !TEST_mem_eq(tag1, sizeof(tag1), tag2, sizeof(tag2))
+        || !crypt_sizet_api(name, 0, aead, ct1, ct1_len, pt, &pt_len, tag1)
+        || !TEST_mem_eq(pt, pt_len, long_ptext, sizeof(long_ptext))
+        || !crypt_int_api(name, 0, aead, ct2, ct2_len, pt, &pt_len, tag2)
+        || !TEST_mem_eq(pt, pt_len, long_ptext, sizeof(long_ptext)))
+        goto err;
+
+    ok = 1;
+err:
+    if (!ok)
+        TEST_info("cipher = %s", name);
+    EVP_CIPHER_free(cipher);
+    return ok;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_roundtrip_cbc);
@@ -1100,6 +1326,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_aad_rejected, OSSL_NELEM(aad_rejected));
     ADD_TEST(test_ccm_length);
     ADD_TEST(test_ccm_msglen_fallback);
+    ADD_ALL_TESTS(test_aad_fragmented, OSSL_NELEM(aead_ciphers));
+    ADD_ALL_TESTS(test_int_api_compat, OSSL_NELEM(compat_ciphers));
 
     return 1;
 }
