@@ -11,9 +11,6 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-/* We need RAND_set_rand_method() to make RAND_bytes() fail */
-#define OPENSSL_SUPPRESS_DEPRECATED
-
 #include <stdio.h>
 #include <string.h>
 #include <fcntl.h>
@@ -2911,6 +2908,9 @@ static int qc_init(SSL *qconn, BIO_ADDR *dst_addr)
 }
 
 #if !defined(OPENSSL_NO_DEPRECATED_3_0)
+/* We need RAND_set_rand_method() to make RAND_bytes() fail */
+OSSL_BEGIN_ALLOW_DEPRECATED
+
 /** @brief Set until rand_fail_bytes() has failed the 32-byte key request */
 static int rand_fail_key_once;
 
@@ -2983,6 +2983,8 @@ err:
     SSL_CTX_free(sctx);
     return testresult;
 }
+
+OSSL_END_ALLOW_DEPRECATED
 #endif /* !defined(OPENSSL_NO_DEPRECATED_3_0) */
 
 static int test_ssl_new_from_listener(void)
