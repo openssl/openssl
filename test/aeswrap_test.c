@@ -8,6 +8,8 @@
  */
 
 #include <string.h>
+#include <openssl/core_dispatch.h>
+#include <openssl/provider.h>
 #include "testutil.h"
 #include "internal/nelem.h"
 
@@ -155,6 +157,105 @@ static int aeswrap_unwrap_pad_n2_overflow_test(void)
     return aeswrap_unwrap_pad_overflow_test(16);
 }
 
+static const struct {
+    const char *name;
+    size_t inl;
+    size_t outl;
+} wrap_size_tests[] = {
+    { "AES-128-WRAP", 16, 24 },
+    { "AES-128-WRAP-PAD", 16, 24 },
+    { "AES-128-WRAP-PAD", 20, 32 },
+#ifndef OPENSSL_NO_DES
+    { "DES3-WRAP", 16, 32 },
+#endif
+};
+
+/* Wrap inl bytes with the provider update function into a buffer of outsize bytes */
+static int wrap_prov_update(EVP_CIPHER *cipher, const unsigned char *key, size_t inl, size_t outsize, size_t *outl)
+{
+    OSSL_PROVIDER *prov = (OSSL_PROVIDER *)EVP_CIPHER_get0_provider(cipher);
+    const OSSL_ALGORITHM *algs, *alg;
+    const OSSL_DISPATCH *f;
+    OSSL_FUNC_cipher_newctx_fn *newctx = NULL;
+    OSSL_FUNC_cipher_freectx_fn *freectx = NULL;
+    OSSL_FUNC_cipher_encrypt_init_fn *einit = NULL;
+    OSSL_FUNC_cipher_update_fn *update = NULL;
+    const char *name = EVP_CIPHER_get0_name(cipher);
+    size_t namelen = strlen(name);
+    unsigned char in[32] = { 0 }, *out = NULL;
+    void *ctx = NULL;
+    int no_cache, ret = -1;
+
+    if (!TEST_ptr(algs = OSSL_PROVIDER_query_operation(prov, OSSL_OP_CIPHER, &no_cache)))
+        return -1;
+    for (alg = algs; alg->algorithm_names != NULL; alg++)
+        if (OPENSSL_strncasecmp(alg->algorithm_names, name, namelen) == 0
+            && (alg->algorithm_names[namelen] == ':' || alg->algorithm_names[namelen] == '\0'))
+            break;
+    if (!TEST_ptr(alg->algorithm_names))
+        goto err;
+    for (f = alg->implementation; f->function_id != 0; f++) {
+        if (f->function_id == OSSL_FUNC_CIPHER_NEWCTX)
+            newctx = OSSL_FUNC_cipher_newctx(f);
+        else if (f->function_id == OSSL_FUNC_CIPHER_FREECTX)
+            freectx = OSSL_FUNC_cipher_freectx(f);
+        else if (f->function_id == OSSL_FUNC_CIPHER_ENCRYPT_INIT)
+            einit = OSSL_FUNC_cipher_encrypt_init(f);
+        else if (f->function_id == OSSL_FUNC_CIPHER_UPDATE)
+            update = OSSL_FUNC_cipher_update(f);
+    }
+    if (!TEST_true(newctx != NULL && freectx != NULL && einit != NULL && update != NULL)
+        || !TEST_size_t_le(inl, sizeof(in))
+        /* Exact size, a write past the end is detected by ASan */
+        || !TEST_ptr(out = OPENSSL_malloc(outsize))
+        || !TEST_ptr(ctx = newctx(OSSL_PROVIDER_get0_provider_ctx(prov)))
+        || !TEST_true(einit(ctx, key, EVP_CIPHER_get_key_length(cipher), NULL, 0, NULL)))
+        goto err;
+
+    ret = update(ctx, out, outl, outsize, in, inl);
+err:
+    if (ctx != NULL)
+        freectx(ctx);
+    OPENSSL_free(out);
+    OSSL_PROVIDER_unquery_operation(prov, OSSL_OP_CIPHER, algs);
+    return ret;
+}
+
+/*
+ * The provider must reject an output buffer smaller than the wrapped output.
+ * EVP_EncryptUpdate() and EVP_DecryptUpdate() must pass a large enough output size.
+ */
+static int aeswrap_output_size_test(int idx)
+{
+    size_t inl = wrap_size_tests[idx].inl, outl = wrap_size_tests[idx].outl, soutl = 0;
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_CIPHER *cipher = NULL;
+    unsigned char key[32] = { 0 }, in[32] = { 0 }, out[48], dec[48];
+    int len = 0, declen = 0, ret = 0;
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, wrap_size_tests[idx].name, NULL))
+        || !TEST_int_le(EVP_CIPHER_get_key_length(cipher), (int)sizeof(key))
+        || !TEST_int_eq(wrap_prov_update(cipher, key, inl, outl - 1, &soutl), 0)
+        || !TEST_int_eq(wrap_prov_update(cipher, key, inl, outl, &soutl), 1)
+        || !TEST_size_t_eq(soutl, outl))
+        goto err;
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, out, &len, in, (int)inl))
+        || !TEST_size_t_eq((size_t)len, outl)
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !TEST_true(EVP_DecryptUpdate(ctx, dec, &declen, out, len))
+        || !TEST_mem_eq(dec, declen, in, inl))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(aeswrap_input_size_fail_test);
@@ -163,5 +264,6 @@ int setup_tests(void)
         OSSL_NELEM(aeswrap_null_key_ciphers));
     ADD_TEST(aeswrap_unwrap_pad_n1_overflow_test);
     ADD_TEST(aeswrap_unwrap_pad_n2_overflow_test);
+    ADD_ALL_TESTS(aeswrap_output_size_test, OSSL_NELEM(wrap_size_tests));
     return 1;
 }

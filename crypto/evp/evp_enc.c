@@ -477,6 +477,34 @@ int EVP_CipherPipelineDecryptInit(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
         NULL);
 }
 
+/*
+ * Maximal output size of one update call for input length inl.
+ * Block ciphers can output one buffered block more than the input.
+ * Wrap ciphers prepend an IV and append an integrity check value (RFC 3217)
+ * or prepend an integrity block and pad the input up to one block (RFC 5649).
+ */
+int evp_cipher_max_update_output(const EVP_CIPHER *cipher, size_t inl, size_t *outsize)
+{
+    int blocksize = cipher->block_size;
+    size_t extra;
+
+    if (blocksize < 1)
+        return 0;
+
+    if (blocksize == 1)
+        extra = 0;
+    else if (EVP_CIPHER_get_mode(cipher) == EVP_CIPH_WRAP_MODE)
+        extra = 2 * (size_t)blocksize;
+    else
+        extra = (size_t)blocksize;
+
+    if (inl > SIZE_MAX - extra)
+        return 0;
+
+    *outsize = inl + extra;
+    return 1;
+}
+
 int EVP_CipherUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
@@ -654,8 +682,7 @@ int EVP_EncryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
     int ret;
-    size_t soutl, inl_ = (size_t)inl;
-    int blocksize;
+    size_t soutl, outsize, inl_ = (size_t)inl;
 
     if (inl < 0) {
         ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_LENGTH);
@@ -683,16 +710,17 @@ int EVP_EncryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     if (ossl_unlikely(ctx->cipher->prov == NULL))
         return 0;
 
-    blocksize = ctx->cipher->block_size;
-
-    if (ossl_unlikely(ctx->cipher->cupdate == NULL || blocksize < 1)) {
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
         ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
         return 0;
     }
 
-    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl,
-        inl_ + (size_t)(blocksize == 1 ? 0 : blocksize),
-        in, inl_);
+    if (ossl_unlikely(!evp_cipher_max_update_output(ctx->cipher, inl_, &outsize))) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl, outsize, in, inl_);
 
     if (ossl_likely(ret)) {
         if (ossl_unlikely(soutl > INT_MAX)) {
@@ -765,8 +793,7 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
     int ret;
-    size_t soutl, inl_ = (size_t)inl;
-    int blocksize;
+    size_t soutl, outsize, inl_ = (size_t)inl;
 
     if (inl < 0) {
         ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_LENGTH);
@@ -795,15 +822,16 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
         return 0;
     }
 
-    blocksize = EVP_CIPHER_CTX_get_block_size(ctx);
-
-    if (ossl_unlikely(ctx->cipher->cupdate == NULL || blocksize < 1)) {
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
         ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
         return 0;
     }
-    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl,
-        inl_ + (size_t)(blocksize == 1 ? 0 : blocksize),
-        in, inl_);
+
+    if (ossl_unlikely(!evp_cipher_max_update_output(ctx->cipher, inl_, &outsize))) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl, outsize, in, inl_);
 
     if (ossl_likely(ret)) {
         if (ossl_unlikely(soutl > INT_MAX)) {
