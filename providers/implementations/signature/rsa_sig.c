@@ -929,7 +929,7 @@ static int rsa_verify_key_size_allowed(PROV_RSA_CTX *ctx, const char *desc)
         return 1;
     if (!OSSL_FIPS_IND_ON_UNAPPROVED(ctx, OSSL_FIPS_IND_SETTABLE0,
             ctx->libctx, desc, "Key size",
-            FIPS_CONFIG_SECURITY_CHECKS)) {
+            ossl_fips_config_securitycheck_enabled)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
         return 0;
     }
