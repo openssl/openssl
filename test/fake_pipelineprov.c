@@ -119,17 +119,18 @@ int fake_pipeline_update(void *vctx, size_t numpipes,
     const unsigned char **in, const size_t *inl)
 {
     CIPHER_PIPELINE_CTX *ctx = (CIPHER_PIPELINE_CTX *)vctx;
-    int ioutl, inl_;
     size_t i = 0;
 
     for (i = 0; i < numpipes; i++) {
-        inl_ = (int)inl[i];
-        if (!EVP_CipherUpdate(ctx->cipher_ctxs[i],
-                (out != NULL) ? out[i] : NULL,
-                &ioutl,
-                in[i], inl_))
+        if (out == NULL) {
+            /* AAD, report the processed length as the legacy API did */
+            if (!EVP_CipherUpdateAAD(ctx->cipher_ctxs[i], in[i], inl[i]))
+                return 0;
+            outl[i] = inl[i];
+        } else if (!EVP_CipherUpdate_ex(ctx->cipher_ctxs[i], out[i], &outl[i],
+                       outsize[i], in[i], inl[i])) {
             return 0;
-        outl[i] = (size_t)ioutl;
+        }
     }
     return 1;
 }
@@ -139,13 +140,11 @@ int fake_pipeline_final(void *vctx, size_t numpipes,
     const size_t *outsize)
 {
     CIPHER_PIPELINE_CTX *ctx = (CIPHER_PIPELINE_CTX *)vctx;
-    int ioutl;
     size_t i = 0;
 
     for (i = 0; i < numpipes; i++) {
-        if (!EVP_CipherFinal(ctx->cipher_ctxs[i], out[i], &ioutl))
+        if (!EVP_CipherFinal_ex2(ctx->cipher_ctxs[i], out[i], &outl[i], outsize[i]))
             return 0;
-        outl[i] = (size_t)ioutl;
     }
     return 1;
 }
