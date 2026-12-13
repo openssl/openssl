@@ -107,7 +107,7 @@ finish:
 static int test_bio_gets_zero_size(int idx)
 {
     int ok = 0;
-    BIO *bio;
+    BIO *bio = NULL;
     char data[16];
 
     if (idx == 0) {
