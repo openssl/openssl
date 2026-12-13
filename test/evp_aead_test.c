@@ -2788,6 +2788,57 @@ static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
 }
 #endif
 
+/* Stitched TLS ciphers, AEAD flagged but using the generic stream update */
+static const char *const stitched_ciphers[] = {
+    "AES-128-CBC-HMAC-SHA1",
+    "AES-256-CBC-HMAC-SHA1",
+    "AES-128-CBC-HMAC-SHA256",
+    "AES-256-CBC-HMAC-SHA256",
+    "AES-128-CBC-HMAC-SHA1-ETM",
+    "AES-192-CBC-HMAC-SHA1-ETM",
+    "AES-256-CBC-HMAC-SHA1-ETM",
+    "AES-128-CBC-HMAC-SHA256-ETM",
+    "AES-192-CBC-HMAC-SHA256-ETM",
+    "AES-256-CBC-HMAC-SHA256-ETM",
+    "AES-128-CBC-HMAC-SHA512-ETM",
+    "AES-192-CBC-HMAC-SHA512-ETM",
+    "AES-256-CBC-HMAC-SHA512-ETM",
+    "RC4-HMAC-MD5",
+};
+
+/* The stitched ciphers take no AAD, an update with a NULL output buffer must fail */
+static int test_stitched_null_output(int idx)
+{
+    static const unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    static const unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    static const unsigned char in[32] = { 0 };
+    const char *name = stitched_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int enc, outl, ret = 0;
+
+    cipher = EVP_CIPHER_fetch(NULL, name, NULL);
+    if (cipher == NULL) {
+        /* only provided when the CPU has the stitched implementation */
+        ERR_clear_error();
+        return TEST_skip("%s is not available", name);
+    }
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto end;
+    for (enc = 0; enc <= 1; enc++) {
+        if (!TEST_true(EVP_CipherInit_ex2(ctx, cipher, key, iv, enc, NULL))
+            || !TEST_false(EVP_CipherUpdate(ctx, NULL, &outl, in, sizeof(in))))
+            goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2828,6 +2879,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_aes_cbc_hmac_sha_large_multiblock_aad,
         OSSL_NELEM(multiblock_ciphers));
 #endif
+    ADD_ALL_TESTS(test_stitched_null_output, OSSL_NELEM(stitched_ciphers));
     return 1;
 }
 
