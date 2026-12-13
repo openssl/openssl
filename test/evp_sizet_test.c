@@ -9,6 +9,10 @@
 
 #include <openssl/evp.h>
 #include <openssl/err.h>
+#include <openssl/core_names.h>
+#include <openssl/core_dispatch.h>
+#include <openssl/provider.h>
+#include <string.h>
 
 #include "testutil.h"
 
@@ -739,6 +743,346 @@ err:
     return ok;
 }
 
+static int set_ccm_msglen(EVP_CIPHER_CTX *ctx, size_t len)
+{
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &len);
+    params[1] = OSSL_PARAM_construct_end();
+    return EVP_CIPHER_CTX_set_params(ctx, params);
+}
+
+/*
+ * CCM needs the total message length before AAD. The size_t API cannot set
+ * it, the "msglen" parameter must be used. Without AAD the length
+ * is taken from the only update call.
+ */
+static int test_ccm_length(void)
+{
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_CIPHER *cipher = NULL;
+    unsigned char ct[MAX_CT_LEN], pt[MAX_CT_LEN], tag[16];
+    size_t ctl, ptl, n;
+    int ok = 0;
+
+    /* Length cannot be set before key and nonce */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, "AES-128-CCM", NULL))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, NULL, NULL, NULL))
+        || !TEST_false(set_ccm_msglen(ctx, sizeof(ptext_pad))))
+        goto err;
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* AAD without length set must fail */
+    ctx = new_ctx("AES-128-CCM", NULL, 1, 0);
+    if (ctx == NULL || !TEST_int_eq(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)), 0))
+        goto err;
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* Length cannot be changed after AAD */
+    ctx = new_ctx("AES-128-CCM", NULL, 1, 0);
+    if (ctx == NULL || !TEST_true(set_ccm_msglen(ctx, sizeof(ptext_pad)))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_false(set_ccm_msglen(ctx, sizeof(ptext_pad))))
+        goto err;
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* A new nonce discards the length set for the previous one */
+    ctx = new_ctx("AES-128-CCM", NULL, 1, 0);
+    if (ctx == NULL || !TEST_true(set_ccm_msglen(ctx, sizeof(ptext_pad)))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, gcm_iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate_ex(ctx, ct, &ctl, sizeof(ct), ptext_pad, 16))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, ct + ctl, &n, sizeof(ct) - ctl))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+    ctx = new_ctx("AES-128-CCM", gcm_iv, 1, 0);
+    if (ctx == NULL || !TEST_true(EVP_EncryptUpdate_ex(ctx, pt, &ptl, sizeof(pt), ptext_pad, 16))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, pt + ptl, &n, sizeof(pt) - ptl))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, pt + ptl))
+        || !TEST_mem_eq(ct, ctl, pt, ptl) || !TEST_mem_eq(tag, 12, pt + ptl, 12))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* Length through the param, then AAD and data through size_t API */
+    ctx = new_ctx("AES-128-CCM", NULL, 1, 0);
+    if (ctx == NULL || !TEST_true(set_ccm_msglen(ctx, sizeof(ptext_pad)))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_true(EVP_EncryptUpdate_ex(ctx, ct, &ctl, sizeof(ct), ptext_pad, sizeof(ptext_pad)))
+        || !TEST_size_t_eq(ctl, sizeof(ptext_pad))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, ct + ctl, &n, sizeof(ct) - ctl))
+        || !TEST_size_t_eq(n, 0)
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    ctx = new_ctx("AES-128-CCM", NULL, 0, 0);
+    if (ctx == NULL || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 12, tag))
+        || !TEST_true(set_ccm_msglen(ctx, ctl))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_true(EVP_DecryptUpdate_ex(ctx, pt, &ptl, sizeof(pt), ct, ctl))
+        || !TEST_mem_eq(pt, ptl, ptext_pad, sizeof(ptext_pad)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* No AAD, size_t API only */
+    ctx = new_ctx("AES-128-CCM", NULL, 1, 0);
+    if (ctx == NULL
+        || !TEST_true(EVP_EncryptUpdate_ex(ctx, ct, &ctl, sizeof(ct), ptext_pad, sizeof(ptext_pad)))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, ct + ctl, &n, sizeof(ct) - ctl))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    ctx = new_ctx("AES-128-CCM", NULL, 0, 0);
+    if (ctx == NULL || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 12, tag))
+        || !TEST_true(EVP_DecryptUpdate_ex(ctx, pt, &ptl, sizeof(pt), ct, ctl))
+        || !TEST_mem_eq(pt, ptl, ptext_pad, sizeof(ptext_pad)))
+        goto err;
+
+    ok = 1;
+err:
+    EVP_CIPHER_free(cipher);
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+/*
+ * A provider with AES-128-CCM from the default provider, but without the
+ * "msglen" parameter. It rejects "msglen" as an unknown parameter, like
+ * providers that do not ignore unknown parameters.
+ */
+static void *nomsglen_inner_provctx;
+static OSSL_FUNC_cipher_newctx_fn *nomsglen_inner_newctx;
+static OSSL_FUNC_cipher_set_ctx_params_fn *nomsglen_inner_set_ctx_params;
+static OSSL_FUNC_cipher_gettable_params_fn *nomsglen_inner_gettable_params;
+static OSSL_FUNC_cipher_gettable_ctx_params_fn *nomsglen_inner_gettable_ctx_params;
+static OSSL_FUNC_cipher_settable_ctx_params_fn *nomsglen_inner_settable_ctx_params;
+static OSSL_PARAM nomsglen_settable[32];
+static OSSL_DISPATCH nomsglen_ccm_dispatch[32];
+
+static void *nomsglen_newctx(void *provctx)
+{
+    return nomsglen_inner_newctx(nomsglen_inner_provctx);
+}
+
+static int nomsglen_set_ctx_params(void *vctx, const OSSL_PARAM params[])
+{
+    if (OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_AEAD_MSGLEN) != NULL)
+        return 0;
+    return nomsglen_inner_set_ctx_params(vctx, params);
+}
+
+static const OSSL_PARAM *nomsglen_gettable_params(void *provctx)
+{
+    return nomsglen_inner_gettable_params(nomsglen_inner_provctx);
+}
+
+static const OSSL_PARAM *nomsglen_gettable_ctx_params(void *cctx, void *provctx)
+{
+    return nomsglen_inner_gettable_ctx_params(cctx, nomsglen_inner_provctx);
+}
+
+static const OSSL_PARAM *nomsglen_settable_ctx_params(void *cctx, void *provctx)
+{
+    const OSSL_PARAM *p = nomsglen_inner_settable_ctx_params(cctx, nomsglen_inner_provctx);
+    size_t i = 0;
+
+    for (; p->key != NULL && i < OSSL_NELEM(nomsglen_settable) - 1; p++)
+        if (strcmp(p->key, OSSL_CIPHER_PARAM_AEAD_MSGLEN) != 0)
+            nomsglen_settable[i++] = *p;
+    nomsglen_settable[i] = OSSL_PARAM_construct_end();
+    return nomsglen_settable;
+}
+
+static const OSSL_ALGORITHM nomsglen_ciphers[] = {
+    { "AES-128-CCM", "provider=nomsglen", nomsglen_ccm_dispatch, NULL },
+    { NULL, NULL, NULL, NULL }
+};
+
+static const OSSL_ALGORITHM *nomsglen_query(void *provctx, int operation_id, int *no_cache)
+{
+    *no_cache = 0;
+    return operation_id == OSSL_OP_CIPHER ? nomsglen_ciphers : NULL;
+}
+
+static const OSSL_DISPATCH nomsglen_prov_dispatch[] = {
+    { OSSL_FUNC_PROVIDER_QUERY_OPERATION, (void (*)(void))nomsglen_query },
+    OSSL_DISPATCH_END
+};
+
+static int nomsglen_prov_init(const OSSL_CORE_HANDLE *handle, const OSSL_DISPATCH *in,
+    const OSSL_DISPATCH **out, void **provctx)
+{
+    *out = nomsglen_prov_dispatch;
+    *provctx = (void *)handle;
+    return 1;
+}
+
+/* Build the dispatch table from the default provider AES-128-CCM */
+static int nomsglen_setup(OSSL_PROVIDER *defprov)
+{
+    const OSSL_ALGORITHM *alg;
+    const OSSL_DISPATCH *f;
+    size_t i = 0;
+    int no_cache;
+
+    alg = OSSL_PROVIDER_query_operation(defprov, OSSL_OP_CIPHER, &no_cache);
+    for (; alg != NULL && alg->algorithm_names != NULL; alg++)
+        if (strncmp(alg->algorithm_names, "AES-128-CCM:", 12) == 0)
+            break;
+    if (!TEST_ptr(alg) || !TEST_ptr(alg->algorithm_names))
+        return 0;
+    nomsglen_inner_provctx = OSSL_PROVIDER_get0_provider_ctx(defprov);
+
+    for (f = alg->implementation; f->function_id != 0; f++) {
+        OSSL_DISPATCH d = *f;
+
+        switch (f->function_id) {
+        case OSSL_FUNC_CIPHER_NEWCTX:
+            nomsglen_inner_newctx = OSSL_FUNC_cipher_newctx(f);
+            d.function = (void (*)(void))nomsglen_newctx;
+            break;
+        case OSSL_FUNC_CIPHER_SET_CTX_PARAMS:
+            nomsglen_inner_set_ctx_params = OSSL_FUNC_cipher_set_ctx_params(f);
+            d.function = (void (*)(void))nomsglen_set_ctx_params;
+            break;
+        case OSSL_FUNC_CIPHER_GETTABLE_PARAMS:
+            nomsglen_inner_gettable_params = OSSL_FUNC_cipher_gettable_params(f);
+            d.function = (void (*)(void))nomsglen_gettable_params;
+            break;
+        case OSSL_FUNC_CIPHER_GETTABLE_CTX_PARAMS:
+            nomsglen_inner_gettable_ctx_params = OSSL_FUNC_cipher_gettable_ctx_params(f);
+            d.function = (void (*)(void))nomsglen_gettable_ctx_params;
+            break;
+        case OSSL_FUNC_CIPHER_SETTABLE_CTX_PARAMS:
+            nomsglen_inner_settable_ctx_params = OSSL_FUNC_cipher_settable_ctx_params(f);
+            d.function = (void (*)(void))nomsglen_settable_ctx_params;
+            break;
+        default:
+            break;
+        }
+        if (!TEST_size_t_lt(i, OSSL_NELEM(nomsglen_ccm_dispatch) - 1))
+            return 0;
+        nomsglen_ccm_dispatch[i++] = d;
+    }
+    nomsglen_ccm_dispatch[i].function_id = 0;
+    nomsglen_ccm_dispatch[i].function = NULL;
+    return TEST_true(nomsglen_inner_newctx != NULL && nomsglen_inner_set_ctx_params != NULL
+        && nomsglen_inner_gettable_params != NULL && nomsglen_inner_gettable_ctx_params != NULL
+        && nomsglen_inner_settable_ctx_params != NULL);
+}
+
+/* Encrypt with AAD, the length set with set_params or with the init params */
+static int ccm_encrypt(EVP_CIPHER *cipher, int init_params, unsigned char *ct, size_t *ctl,
+    unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = NULL;
+    OSSL_PARAM params[2];
+    size_t len = sizeof(ptext_pad), n;
+    int ok = 0;
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &len);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, gcm_iv, init_params ? params : NULL))
+        || (!init_params && !TEST_true(EVP_CIPHER_CTX_set_params(ctx, params)))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_true(EVP_EncryptUpdate_ex(ctx, ct, ctl, MAX_CT_LEN, ptext_pad, sizeof(ptext_pad)))
+        || !TEST_true(EVP_EncryptFinal_ex2(ctx, ct + *ctl, &n, MAX_CT_LEN - *ctl))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag)))
+        goto err;
+
+    ok = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+/*
+ * EVP sets the CCM message length with the legacy update call for providers
+ * without the "msglen" parameter.
+ * The providers are loaded into a private library context. Loading and
+ * unloading them in the default one would leave it without the default
+ * provider for the tests running afterwards.
+ */
+static int test_ccm_msglen_fallback(void)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    OSSL_PROVIDER *defprov = NULL, *prov = NULL;
+    EVP_CIPHER *cipher = NULL, *defcipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char ct_ref[MAX_CT_LEN], ct[MAX_CT_LEN], pt[MAX_CT_LEN], tag_ref[16], tag[16];
+    size_t ctl_ref, ctl, ptl, len = sizeof(ptext_pad);
+    OSSL_PARAM params[2];
+    int ok = 0;
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &len);
+    params[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(defprov = OSSL_PROVIDER_load(libctx, "default"))
+        || !nomsglen_setup(defprov)
+        || !TEST_true(OSSL_PROVIDER_add_builtin(libctx, "nomsglen", nomsglen_prov_init))
+        || !TEST_ptr(prov = OSSL_PROVIDER_load(libctx, "nomsglen"))
+        || !TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, "AES-128-CCM", "provider=nomsglen"))
+        || !TEST_ptr(defcipher = EVP_CIPHER_fetch(libctx, "AES-128-CCM", "provider=default")))
+        goto err;
+
+    /* The provider must not offer the parameter */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, gcm_iv, NULL))
+        || !TEST_ptr_null(OSSL_PARAM_locate_const(EVP_CIPHER_CTX_settable_params(ctx),
+            OSSL_CIPHER_PARAM_AEAD_MSGLEN)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+    ctx = NULL;
+
+    /* Reference with the default provider */
+    if (!ccm_encrypt(defcipher, 0, ct_ref, &ctl_ref, tag_ref))
+        goto err;
+
+    /* Length through set_params and through the init params */
+    if (!ccm_encrypt(cipher, 0, ct, &ctl, tag)
+        || !TEST_mem_eq(ct, ctl, ct_ref, ctl_ref) || !TEST_mem_eq(tag, 12, tag_ref, 12))
+        goto err;
+    if (!ccm_encrypt(cipher, 1, ct, &ctl, tag)
+        || !TEST_mem_eq(ct, ctl, ct_ref, ctl_ref) || !TEST_mem_eq(tag, 12, tag_ref, 12))
+        goto err;
+
+    /* Decrypt and verify */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, gcm_iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 12, tag_ref))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx, params))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_true(EVP_DecryptUpdate_ex(ctx, pt, &ptl, sizeof(pt), ct_ref, ctl_ref))
+        || !TEST_mem_eq(pt, ptl, ptext_pad, sizeof(ptext_pad)))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* The length cannot be set again after AAD */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, gcm_iv, params))
+        || !TEST_true(EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
+        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params)))
+        goto err;
+    ERR_clear_error();
+
+    ok = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    EVP_CIPHER_free(defcipher);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_PROVIDER_unload(defprov);
+    OSSL_LIB_CTX_free(libctx);
+    return ok;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_roundtrip_cbc);
@@ -754,6 +1098,8 @@ int setup_tests(void)
     ADD_TEST(test_evp_cipher_ctx_max_output_limits);
     ADD_ALL_TESTS(test_wrap_output_size, OSSL_NELEM(wrap_tests));
     ADD_ALL_TESTS(test_aad_rejected, OSSL_NELEM(aad_rejected));
+    ADD_TEST(test_ccm_length);
+    ADD_TEST(test_ccm_msglen_fallback);
 
     return 1;
 }

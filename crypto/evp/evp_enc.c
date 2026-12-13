@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <limits.h>
 #include <assert.h>
 #include <openssl/evp.h>
@@ -24,6 +25,50 @@
 #include "evp_local.h"
 
 #include "crypto/evp/evp_enc.inc"
+
+/*
+ * Providers without the CCM "msglen" parameter ignore it, or reject it as an
+ * unknown parameter. For them the message length is set with an update call
+ * with NULL input and output, which is how the legacy API sets it.
+ */
+static int evp_cipher_ccm_msglen_fallback_needed(EVP_CIPHER_CTX *ctx)
+{
+    const OSSL_PARAM *settable;
+
+    if (EVP_CIPHER_CTX_get_mode(ctx) != EVP_CIPH_CCM_MODE)
+        return 0;
+    settable = EVP_CIPHER_CTX_settable_params(ctx);
+    return OSSL_PARAM_locate_const(settable, OSSL_CIPHER_PARAM_AEAD_MSGLEN) == NULL;
+}
+
+static int evp_cipher_ccm_msglen_fallback(EVP_CIPHER_CTX *ctx, const OSSL_PARAM *p)
+{
+    size_t len, outl = 0;
+
+    if (!OSSL_PARAM_get_size_t(p, &len) || ctx->cipher->cupdate == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+    return ctx->cipher->cupdate(ctx->algctx, NULL, &outl, len, NULL, len);
+}
+
+/* Duplicate params without the "msglen" parameter, it is set by the fallback */
+static OSSL_PARAM *evp_cipher_params_without_msglen(const OSSL_PARAM params[])
+{
+    const OSSL_PARAM *s;
+    OSSL_PARAM *dup, *d;
+    size_t n = 0;
+
+    for (s = params; s->key != NULL; s++)
+        n++;
+    if ((dup = OPENSSL_malloc_array(n + 1, sizeof(*dup))) == NULL)
+        return NULL;
+    for (s = params, d = dup; s->key != NULL; s++)
+        if (strcmp(s->key, OSSL_CIPHER_PARAM_AEAD_MSGLEN) != 0)
+            *d++ = *s;
+    *d = OSSL_PARAM_construct_end();
+    return dup;
+}
 
 OSSL_SAFE_MATH_SIGNED(int, int)
 
@@ -75,6 +120,10 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
     uint8_t is_pipeline,
     const OSSL_PARAM params[])
 {
+    const OSSL_PARAM *msglen = NULL;
+    OSSL_PARAM *params_nomsglen = NULL;
+    int ret = 0;
+
     /*
      * enc == 1 means we are encrypting.
      * enc == 0 means we are decrypting.
@@ -196,11 +245,21 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
                 return 0;
             }
         }
+
+        /* The provider does not know "msglen", pass it after init */
+        if (p.msglen != NULL && evp_cipher_ccm_msglen_fallback_needed(ctx)) {
+            if ((params_nomsglen = evp_cipher_params_without_msglen(params)) == NULL)
+                return 0;
+            params = params_nomsglen;
+            msglen = p.msglen;
+        }
     }
 #endif
 
-    if (is_pipeline)
-        return 1;
+    if (is_pipeline) {
+        ret = 1;
+        goto end;
+    }
 
     if (enc) {
         if (ctx->cipher->einit == NULL) {
@@ -209,24 +268,18 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
              * if the key is not specified and old API is not available
              */
             if (key == NULL && ctx->cipher->einit_skey != NULL) {
-                return ctx->cipher->einit_skey(ctx->algctx, NULL,
-                    iv,
-                    iv == NULL ? 0
-                               : EVP_CIPHER_CTX_get_iv_length(ctx),
-                    params);
+                ret = ctx->cipher->einit_skey(ctx->algctx, NULL, iv,
+                    iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+                goto end;
             }
             ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
-            return 0;
+            goto end;
         }
 
-        return ctx->cipher->einit(ctx->algctx,
-            key,
-            key == NULL ? 0
-                        : EVP_CIPHER_CTX_get_key_length(ctx),
-            iv,
-            iv == NULL ? 0
-                       : EVP_CIPHER_CTX_get_iv_length(ctx),
-            params);
+        ret = ctx->cipher->einit(ctx->algctx, key,
+            key == NULL ? 0 : EVP_CIPHER_CTX_get_key_length(ctx), iv,
+            iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+        goto end;
     }
 
     if (ctx->cipher->dinit == NULL) {
@@ -235,24 +288,23 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
          * if the key is not specified and old API is not available
          */
         if (key == NULL && ctx->cipher->dinit_skey != NULL) {
-            return ctx->cipher->dinit_skey(ctx->algctx, NULL,
-                iv,
-                iv == NULL ? 0
-                           : EVP_CIPHER_CTX_get_iv_length(ctx),
-                params);
+            ret = ctx->cipher->dinit_skey(ctx->algctx, NULL, iv,
+                iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+            goto end;
         }
         ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
-        return 0;
+        goto end;
     }
 
-    return ctx->cipher->dinit(ctx->algctx,
-        key,
-        key == NULL ? 0
-                    : EVP_CIPHER_CTX_get_key_length(ctx),
-        iv,
-        iv == NULL ? 0
-                   : EVP_CIPHER_CTX_get_iv_length(ctx),
-        params);
+    ret = ctx->cipher->dinit(ctx->algctx, key,
+        key == NULL ? 0 : EVP_CIPHER_CTX_get_key_length(ctx), iv,
+        iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+end:
+    /* The message length needs the key and nonce, set it after init */
+    if (ret > 0 && msglen != NULL && !evp_cipher_ccm_msglen_fallback(ctx, msglen))
+        ret = 0;
+    OPENSSL_free(params_nomsglen);
+    return ret;
 }
 
 #ifndef FIPS_MODULE
@@ -1460,11 +1512,21 @@ int EVP_CIPHER_CTX_set_params(EVP_CIPHER_CTX *ctx, const OSSL_PARAM params[])
 {
     int r = 0;
     struct evp_cipher_len_params_st p;
+    OSSL_PARAM *params_nomsglen;
 
     if (ctx->cipher != NULL && ctx->cipher->set_ctx_params != NULL) {
-        r = ctx->cipher->set_ctx_params(ctx->algctx, params);
-        if (r > 0 && !evp_cipher_len_params_decoder(params, &p))
-            r = 0;
+        if (!evp_cipher_len_params_decoder(params, &p))
+            return 0;
+        if (p.msglen != NULL && evp_cipher_ccm_msglen_fallback_needed(ctx)) {
+            if ((params_nomsglen = evp_cipher_params_without_msglen(params)) == NULL)
+                return 0;
+            r = ctx->cipher->set_ctx_params(ctx->algctx, params_nomsglen);
+            OPENSSL_free(params_nomsglen);
+            if (r > 0 && !evp_cipher_ccm_msglen_fallback(ctx, p.msglen))
+                r = 0;
+        } else {
+            r = ctx->cipher->set_ctx_params(ctx->algctx, params);
+        }
         if (r > 0 && p.keylen != NULL
             && !OSSL_PARAM_get_int(p.keylen, &ctx->key_len)) {
             r = 0;

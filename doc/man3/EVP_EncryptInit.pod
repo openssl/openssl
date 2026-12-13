@@ -1172,6 +1172,17 @@ Whether encrypting or decrypting the value written to I<*outl> in the
 OSSL_FUNC_cipher_cipher call should be the length of the payload excluding the explicit
 IV length and the tag length.
 
+=item "msglen" (B<OSSL_CIPHER_PARAM_AEAD_MSGLEN>) <unsigned integer>
+
+Sets the total length of the plaintext or ciphertext for CCM mode ciphers.
+The key and nonce (IV) must be set before this parameter.
+It must be set before any additional authenticated data (AAD) is processed,
+setting it after AAD fails. See L</CCM Mode>.
+For providers that do not support this parameter EVP_CIPHER_CTX_set_params()
+and the init functions with I<params> do not pass it to the provider. They set
+the length through the provider update call with NULL input and output
+buffers, which is how the legacy API sets it.
+
 =item "tlsivinv" (B<OSSL_CIPHER_PARAM_AEAD_TLS1_SET_IV_INV>) <octet string>
 
 Sets the invocation field used for decryption.
@@ -1687,6 +1698,15 @@ EVP_CipherUpdate(), EVP_EncryptUpdate() or EVP_DecryptUpdate() with the output
 and input parameters (I<in> and I<out>) set to NULL and the length passed in
 the I<inl> parameter.
 
+The size_t variants EVP_CipherUpdate_ex(), EVP_EncryptUpdate_ex(),
+EVP_DecryptUpdate_ex() and EVP_CipherUpdateAAD() do not accept NULL
+buffers, so they cannot set the total length. If AAD is used, the length
+B<MUST> be set with the "msglen" (B<OSSL_CIPHER_PARAM_AEAD_MSGLEN>) parameter
+through EVP_CIPHER_CTX_set_params() after the key and nonce are set and
+before EVP_CipherUpdateAAD() is called. Without AAD, the length is taken from
+the single EVP_CipherUpdate_ex(), EVP_EncryptUpdate_ex() or
+EVP_DecryptUpdate_ex() call that processes the whole plaintext or ciphertext.
+
 The following I<ctrl>s are supported in CCM mode.
 
 =over 4
@@ -2118,6 +2138,9 @@ The EVP_EncryptUpdate_ex(), EVP_EncryptFinal_ex2(), EVP_DecryptUpdate_ex(),
 EVP_DecryptFinal_ex2(), EVP_CipherUpdate_ex(), EVP_CipherFinal_ex2(),
 EVP_CipherUpdateAAD(), EVP_CIPHER_CTX_max_update_output(), and
 EVP_CIPHER_CTX_max_final_output() were added in OpenSSL 4.2.
+
+The "msglen" (B<OSSL_CIPHER_PARAM_AEAD_MSGLEN>) parameter was added in
+OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

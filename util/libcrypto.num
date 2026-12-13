@@ -6269,3 +6269,4 @@ EVP_EncryptFinal_ex2                    ?	4_2_0	EXIST::FUNCTION:
 EVP_EncryptUpdate_ex                    ?	4_2_0	EXIST::FUNCTION:
 EVP_CIPHER_CTX_max_update_output        ?	4_2_0	EXIST::FUNCTION:
 EVP_CIPHER_CTX_max_final_output         ?	4_2_0	EXIST::FUNCTION:
+OSSL_CIPHER_PARAM_aead_msglen           ?	4_2_0	EXIST::VARIABLE:

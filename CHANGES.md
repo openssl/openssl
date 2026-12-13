@@ -83,6 +83,13 @@ OpenSSL 4.2
 
    *Milan Brož*
 
+ * Added the "msglen" (OSSL_CIPHER_PARAM_AEAD_MSGLEN) cipher context
+   parameter to set the total message length for CCM mode ciphers.
+   It replaces the legacy update call with NULL input and output buffers
+   that the size_t cipher API does not support.
+
+   *Milan Brož*
+
  * The hybrid ML-KEM-1024 + X448 TLS key exchange group (KEM) has
    been registered by IANA under the name "MLKEM1024X448".  This
    is now supported by OpenSSL TLS implementation under that name.
