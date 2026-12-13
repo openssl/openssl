@@ -13,6 +13,7 @@
 #include <openssl/core_names.h>
 #include <openssl/objects.h>
 #include <openssl/evp.h>
+#include <openssl/params.h>
 #include "internal/numbers.h" /* includes SIZE_MAX */
 #include "internal/cryptlib.h"
 #include "internal/provider.h"
@@ -1226,3 +1227,90 @@ int EVP_PKEY_verify_recover(EVP_PKEY_CTX *ctx,
             "%s verify_recover:%s", signature->type_name, desc);
     return ret;
 }
+
+#ifndef FIPS_MODULE
+const char ossl_signature_post_sign_verify_param[] = "openssl-internal-post-sign-verify";
+
+static int evp_pkey_post_sign_verify_state(EVP_PKEY_CTX *ctx,
+    unsigned int expected)
+{
+    unsigned int active = 0;
+    OSSL_PARAM response[] = {
+        OSSL_PARAM_uint(ossl_signature_post_sign_verify_param, &active),
+        OSSL_PARAM_END
+    };
+
+    /* A provider may accept a get request without touching its output. */
+    return EVP_PKEY_CTX_get_params(ctx, response) > 0
+        && OSSL_PARAM_modified(response) && active == expected;
+}
+
+int EVP_PKEY_sign_init_verified_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[])
+{
+    EVP_SIGNATURE *signature;
+    const OSSL_PROVIDER *provider;
+    unsigned int enable = 1;
+    OSSL_PARAM request[] = {
+        OSSL_PARAM_uint(ossl_signature_post_sign_verify_param, &enable),
+        OSSL_PARAM_END
+    };
+    int ret = 0;
+
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    evp_pkey_ctx_free_old_ops(ctx);
+    ctx->operation = EVP_PKEY_OP_UNDEFINED;
+
+    if (ctx->pkey == NULL || ctx->pkey->keydata == NULL
+        || ctx->keymgmt == NULL || ctx->keymgmt != ctx->pkey->keymgmt
+        || !EVP_KEYMGMT_is_a(ctx->keymgmt, "EC"))
+        goto unsupported;
+    provider = EVP_KEYMGMT_get0_provider(ctx->keymgmt);
+    if (!ossl_provider_is_builtin_default(provider))
+        goto unsupported;
+
+    /* Apply the caller's property query without a second fetch or key export. */
+    signature = EVP_SIGNATURE_fetch(ctx->libctx, "ECDSA", ctx->propquery);
+    if (signature == NULL || EVP_SIGNATURE_get0_provider(signature) != provider
+        || signature->sign_init == NULL || signature->sign == NULL
+        || signature->verify == NULL) {
+        EVP_SIGNATURE_free(signature);
+        goto unsupported;
+    }
+    ctx->operation = EVP_PKEY_OP_SIGN;
+    ctx->op.sig.signature = signature;
+    ctx->op.sig.algctx = signature->newctx(ossl_provider_ctx(signature->prov),
+        ctx->propquery);
+    if (ctx->op.sig.algctx == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
+        goto err;
+    }
+    if (signature->sign_init(ctx->op.sig.algctx, ctx->pkey->keydata, params) <= 0
+        || evp_pkey_ctx_use_cached_data(ctx) <= 0)
+        goto err;
+
+    /* Require the selected context to acknowledge support and then activation. */
+    if (!evp_pkey_post_sign_verify_state(ctx, 0))
+        goto unsupported;
+    if (EVP_PKEY_CTX_set_params(ctx, request) <= 0)
+        goto err;
+    if (!evp_pkey_post_sign_verify_state(ctx, 1)) {
+        ERR_raise_data(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR,
+            "ECDSA post-sign verification did not become active");
+        goto err;
+    }
+    return 1;
+
+unsupported:
+    ERR_raise_data(ERR_LIB_EVP, EVP_R_PROVIDER_SIGNATURE_NOT_SUPPORTED,
+        "verified signing requires prehashed ECDSA and a built-in default provider EC key pair");
+    ret = -2;
+err:
+    evp_pkey_ctx_free_old_ops(ctx);
+    ctx->operation = EVP_PKEY_OP_UNDEFINED;
+    return ret;
+}
+#endif

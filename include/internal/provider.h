@@ -76,6 +76,17 @@ const DSO *ossl_provider_dso(const OSSL_PROVIDER *prov);
 const char *ossl_provider_module_name(const OSSL_PROVIDER *prov);
 const char *ossl_provider_module_path(const OSSL_PROVIDER *prov);
 const OSSL_DISPATCH *ossl_provider_get0_dispatch(const OSSL_PROVIDER *prov);
+#ifndef FIPS_MODULE
+/**
+ * Test whether a provider is registered as the built-in default provider.
+ * @param prov provider to check
+ * @return 1 for built-in default or 0 otherwise
+ */
+int ossl_provider_is_builtin_default(const OSSL_PROVIDER *prov);
+
+/** Parameter key identified by address between EVP and built-in ECDSA. */
+extern const char ossl_signature_post_sign_verify_param[];
+#endif
 OSSL_LIB_CTX *ossl_provider_libctx(const OSSL_PROVIDER *prov);
 
 /* Thin wrappers around calls to the provider */
