@@ -115,13 +115,14 @@ static void ctr_XOR(PROV_DRBG_CTR *ctr, const unsigned char *in, size_t inlen)
 __owur static int ctr_BCC_block(PROV_DRBG_CTR *ctr, unsigned char *out,
     const unsigned char *in, int len)
 {
-    int i, outlen = AES_BLOCK_SIZE;
+    size_t outlen;
+    int i;
 
     for (i = 0; i < len; i++)
         out[i] ^= in[i];
 
-    if (!EVP_CipherUpdate(ctr->ctx_df, out, &outlen, out, len)
-        || outlen != len)
+    if (!EVP_CipherUpdate_ex(ctr->ctx_df, out, &outlen, (size_t)len, out, (size_t)len)
+        || outlen != (size_t)len)
         return 0;
     return 1;
 }
@@ -215,7 +216,7 @@ __owur static int ctr_df(PROV_DRBG_CTR *ctr,
     static unsigned char c80 = 0x80;
     size_t inlen;
     unsigned char *p = ctr->bltmp;
-    int outlen = AES_BLOCK_SIZE;
+    size_t outlen;
 
     if (!ctr_BCC_init(ctr))
         return 0;
@@ -248,17 +249,17 @@ __owur static int ctr_df(PROV_DRBG_CTR *ctr,
     if (!EVP_CipherInit_ex(ctr->ctx_ecb, NULL, NULL, ctr->KX, NULL, -1))
         return 0;
     /* X follows key K */
-    if (!EVP_CipherUpdate(ctr->ctx_ecb, ctr->KX, &outlen, ctr->KX + ctr->keylen,
-            AES_BLOCK_SIZE)
+    if (!EVP_CipherUpdate_ex(ctr->ctx_ecb, ctr->KX, &outlen, AES_BLOCK_SIZE,
+            ctr->KX + ctr->keylen, AES_BLOCK_SIZE)
         || outlen != AES_BLOCK_SIZE)
         return 0;
-    if (!EVP_CipherUpdate(ctr->ctx_ecb, ctr->KX + 16, &outlen, ctr->KX,
-            AES_BLOCK_SIZE)
+    if (!EVP_CipherUpdate_ex(ctr->ctx_ecb, ctr->KX + 16, &outlen,
+            AES_BLOCK_SIZE, ctr->KX, AES_BLOCK_SIZE)
         || outlen != AES_BLOCK_SIZE)
         return 0;
     if (ctr->keylen != 16)
-        if (!EVP_CipherUpdate(ctr->ctx_ecb, ctr->KX + 32, &outlen,
-                ctr->KX + 16, AES_BLOCK_SIZE)
+        if (!EVP_CipherUpdate_ex(ctr->ctx_ecb, ctr->KX + 32, &outlen,
+                AES_BLOCK_SIZE, ctr->KX + 16, AES_BLOCK_SIZE)
             || outlen != AES_BLOCK_SIZE)
             return 0;
     return 1;
@@ -276,7 +277,7 @@ __owur static int ctr_update(PROV_DRBG *drbg,
     const unsigned char *nonce, size_t noncelen)
 {
     PROV_DRBG_CTR *ctr = (PROV_DRBG_CTR *)drbg->data;
-    int outlen = AES_BLOCK_SIZE;
+    size_t outlen;
     unsigned char V_tmp[48], out[48];
     unsigned char len;
 
@@ -291,8 +292,7 @@ __owur static int ctr_update(PROV_DRBG *drbg,
         memcpy(V_tmp + 32, ctr->V, 16);
         len = 48;
     }
-    if (!EVP_CipherUpdate(ctr->ctx_ecb, out, &outlen, V_tmp, len)
-        || outlen != len)
+    if (!EVP_CipherUpdate_ex(ctr->ctx_ecb, out, &outlen, sizeof(out), V_tmp, len) || outlen != len)
         return 0;
     memcpy(ctr->K, out, ctr->keylen);
     memcpy(ctr->V, out + ctr->keylen, 16);
@@ -407,7 +407,8 @@ static int drbg_ctr_generate(PROV_DRBG *drbg,
 {
     PROV_DRBG_CTR *ctr = (PROV_DRBG_CTR *)drbg->data;
     unsigned int ctr32, blocks;
-    int outl, buflen;
+    size_t outl;
+    int buflen;
 
     if (adin != NULL && adinlen != 0) {
         inc_128(ctr);
@@ -441,11 +442,9 @@ static int drbg_ctr_generate(PROV_DRBG *drbg,
             return 0;
 
         /*-
-         * outlen has type size_t while EVP_CipherUpdate takes an
-         * int argument and thus cannot be guaranteed to process more
-         * than 2^31-1 bytes at a time. We process such huge generate
-         * requests in 2^30 byte chunks, which is the greatest multiple
-         * of AES block size lower than or equal to 2^31-1.
+         * We process huge generate requests in 2^30 byte chunks,
+         * which is the greatest multiple of AES block size lower than
+         * or equal to 2^31-1.
          */
         buflen = outlen > (1U << 30) ? (1 << 30) : (int)outlen;
         blocks = (buflen + 15) / 16;
@@ -462,8 +461,8 @@ static int drbg_ctr_generate(PROV_DRBG *drbg,
         }
         PUTU32(ctr->V + 12, ctr32);
 
-        if (!EVP_CipherUpdate(ctr->ctx_ctr, out, &outl, out, buflen)
-            || outl != buflen)
+        if (!EVP_CipherUpdate_ex(ctr->ctx_ctr, out, &outl, (size_t)buflen, out, (size_t)buflen)
+            || outl != (size_t)buflen)
             return 0;
 
         out += buflen;
