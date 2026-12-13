@@ -70,6 +70,19 @@ OpenSSL 4.2
 
    *Viktor Dukhovni*
 
+ * Added size_t variants of the symmetric cipher update and final APIs:
+     EVP_EncryptUpdate_ex(), EVP_EncryptFinal_ex2(),
+     EVP_DecryptUpdate_ex(), EVP_DecryptFinal_ex2(),
+     EVP_CipherUpdate_ex(),  EVP_CipherFinal_ex2(),
+     EVP_CipherUpdateAAD().
+   The new functions take and return size_t lengths and require the
+   caller to declare the size of the output buffer explicitly through
+   a max_outl argument.  They reject a NULL output buffer.
+   Additional authenticated data (AAD) must be passed through
+   EVP_CipherUpdateAAD() instead of the legacy "out == NULL".
+
+   *Milan Brož*
+
  * The hybrid ML-KEM-1024 + X448 TLS key exchange group (KEM) has
    been registered by IANA under the name "MLKEM1024X448".  This
    is now supported by OpenSSL TLS implementation under that name.
