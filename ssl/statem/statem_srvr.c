@@ -2352,9 +2352,12 @@ static int recollect_client_hello_exts(SSL_CONNECTION *s,
     size_t i;
     int ret;
 
-    if (!clienthello->ctx_switched)
-        return 1;
-    clienthello->ctx_switched = 0;
+    /*
+     * The collected extensions are indexed by the custom extensions of the
+     * CERT that was in use when they were collected, and a callback may have
+     * replaced that CERT since.  Nothing needs to be done only when there are
+     * no custom extensions now and none were collected.
+     */
     if (clienthello->pre_proc_exts_len == TLSEXT_IDX_num_builtins
         && s->cert->custext.meths_count == 0)
         return 1;
@@ -2421,8 +2424,8 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     /*
-     * The callback may have switched to an SSL_CTX with a different set of
-     * custom extensions, possibly in an earlier call that returned
+     * The callback may have replaced the CERT, by switching to another SSL_CTX
+     * or by copying a session ID, possibly in an earlier call that returned
      * SSL_CLIENT_HELLO_RETRY.
      */
     if (!recollect_client_hello_exts(s, clienthello)) {
@@ -2684,11 +2687,21 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     /*
      * The callbacks called since the extensions were last collected, such as
      * the PSK callbacks and the ticket key and decrypt callbacks, may also
-     * have switched to another SSL_CTX.  No custom extension has been parsed
-     * yet.
+     * have replaced the CERT.  No custom extension has been parsed yet.
      */
     if (!recollect_client_hello_exts(s, clienthello)) {
         /* SSLfatal() already called */
+        goto err;
+    }
+
+    /*
+     * The parse indexes the collected extensions by the custom extensions of
+     * the current CERT.  recollect_client_hello_exts() has made them agree, so
+     * a mismatch is an internal error.  Fail rather than read past the end.
+     */
+    if (clienthello->pre_proc_exts_len
+        != TLSEXT_IDX_num_builtins + s->cert->custext.meths_count) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
     }
 

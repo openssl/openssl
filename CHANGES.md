@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed a heap buffer overflow in the parsing of ClientHello extensions when a
+   ClientHello callback called `SSL_copy_session_id()` and the copied
+   certificate had more custom extensions than the original. The extensions are
+   now collected again for the certificate in use before they are parsed.
+
+   *Vivek Kumar*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
