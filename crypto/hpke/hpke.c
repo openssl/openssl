@@ -145,15 +145,16 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
 {
     int erv = 0;
     EVP_CIPHER_CTX *ctx = NULL;
-    int len = 0;
+    unsigned char dummy[1];
+    size_t len = 0, ptsize;
     size_t taglen;
 
     taglen = hctx->aead_info->taglen;
-    if (ctlen < taglen || *ptlen < ctlen - taglen
-        || aadlen > INT_MAX || ctlen > INT_MAX) {
+    if (ctlen < taglen || *ptlen < ctlen - taglen) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
     }
+    ptsize = pt != NULL ? *ptlen : 0;
     /* Create and initialise the context */
     if ((ctx = EVP_CIPHER_CTX_new()) == NULL)
         return 0;
@@ -175,13 +176,13 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
     }
     /* Provide AAD. */
     if (aadlen != 0 && aad != NULL) {
-        if (EVP_DecryptUpdate(ctx, NULL, &len, aad, (int)aadlen) != 1) {
+        if (EVP_CipherUpdateAAD(ctx, aad, aadlen) != 1) {
             ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
             goto err;
         }
     }
     if (ctlen > taglen) {
-        if (EVP_DecryptUpdate(ctx, pt, &len, ct, (int)(ctlen - taglen)) != 1) {
+        if (EVP_DecryptUpdate_ex(ctx, pt, &len, ptsize, ct, ctlen - taglen) != 1) {
             ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
             goto err;
         }
@@ -201,8 +202,10 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
      * before C2y, NULL + 0 was undefined. While this will be fixed and applied
      * to old C versions retroactively, we support old compilers and sanitizers.
      * https://developers.redhat.com/articles/2024/12/11/making-memcpynull-null-0-well-defined
+     * The size_t API rejects NULL output buffer, use a dummy buffer
+     * of zero declared size instead.
      */
-    if (EVP_DecryptFinal_ex(ctx, len ? pt + len : pt, &len) <= 0) {
+    if (EVP_DecryptFinal_ex2(ctx, pt != NULL ? pt + len : dummy, &len, ptsize - len) <= 0) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }
@@ -235,16 +238,17 @@ static int hpke_aead_enc(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
 {
     int erv = 0;
     EVP_CIPHER_CTX *ctx = NULL;
-    int len;
+    size_t len, ctsize;
     size_t taglen = 0;
     unsigned char tag[EVP_MAX_AEAD_TAG_LENGTH];
 
     taglen = hctx->aead_info->taglen;
-    if (*ctlen < taglen || ptlen > *ctlen - taglen
-        || aadlen > INT_MAX || ptlen > INT_MAX) {
+    if (*ctlen < taglen || ptlen > *ctlen - taglen) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
     }
+    /* Reserve space for the tag */
+    ctsize = *ctlen - taglen;
     if (!ossl_assert(taglen <= sizeof(tag))) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
@@ -270,13 +274,13 @@ static int hpke_aead_enc(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
     }
     /* Provide any AAD data. */
     if (aadlen != 0 && aad != NULL) {
-        if (EVP_EncryptUpdate(ctx, NULL, &len, aad, (int)aadlen) != 1) {
+        if (EVP_CipherUpdateAAD(ctx, aad, aadlen) != 1) {
             ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
             goto err;
         }
     }
     if (ptlen != 0) {
-        if (EVP_EncryptUpdate(ctx, ct, &len, pt, (int)ptlen) != 1) {
+        if (EVP_EncryptUpdate_ex(ctx, ct, &len, ctsize, pt, ptlen) != 1) {
             ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
             goto err;
         }
@@ -285,7 +289,7 @@ static int hpke_aead_enc(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
     }
     *ctlen = len;
     /* Finalise the encryption. */
-    if (EVP_EncryptFinal_ex(ctx, ct + len, &len) != 1) {
+    if (EVP_EncryptFinal_ex2(ctx, ct + len, &len, ctsize - len) != 1) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }

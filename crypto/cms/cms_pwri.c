@@ -212,7 +212,8 @@ static int kek_unwrap_key(unsigned char *out, size_t *outlen,
 {
     int blocklen = EVP_CIPHER_CTX_get_block_size(ctx);
     unsigned char *tmp;
-    int outl, rv = 0;
+    size_t outl;
+    int rv = 0;
 
     if (blocklen < 4)
         return 0;
@@ -228,22 +229,24 @@ static int kek_unwrap_key(unsigned char *out, size_t *outlen,
     if ((tmp = OPENSSL_malloc(inlen)) == NULL)
         return 0;
     /* setup IV by decrypting last two blocks */
-    if (!EVP_DecryptUpdate(ctx, tmp + inlen - 2 * blocklen, &outl,
-            in + inlen - 2 * blocklen, blocklen * 2)
+    if (!EVP_DecryptUpdate_ex(ctx, tmp + inlen - 2 * blocklen, &outl,
+            2 * (size_t)blocklen, in + inlen - 2 * blocklen,
+            2 * (size_t)blocklen)
         /*
          * Do a decrypt of last decrypted block to set IV to correct value
          * output it to start of buffer so we don't corrupt decrypted block
          * this works because buffer is at least two block lengths long.
          */
-        || !EVP_DecryptUpdate(ctx, tmp, &outl,
-            tmp + inlen - blocklen, blocklen)
+        || !EVP_DecryptUpdate_ex(ctx, tmp, &outl, (size_t)blocklen,
+            tmp + inlen - blocklen, (size_t)blocklen)
         /* Can now decrypt first n - 1 blocks */
-        || !EVP_DecryptUpdate(ctx, tmp, &outl, in, (int)(inlen - blocklen))
+        || !EVP_DecryptUpdate_ex(ctx, tmp, &outl, inlen, in,
+            inlen - blocklen)
 
         /* Reset IV to original value */
         || !EVP_DecryptInit_ex(ctx, NULL, NULL, NULL, NULL)
         /* Decrypt again */
-        || !EVP_DecryptUpdate(ctx, tmp, &outl, tmp, (int)inlen))
+        || !EVP_DecryptUpdate_ex(ctx, tmp, &outl, inlen, tmp, inlen))
         goto err;
     /* Check check bytes */
     if (((tmp[1] ^ tmp[4]) & (tmp[2] ^ tmp[5]) & (tmp[3] ^ tmp[6])) != 0xff) {
@@ -267,8 +270,7 @@ static int kek_wrap_key(unsigned char *out, size_t *outlen,
     EVP_CIPHER_CTX *ctx, const CMS_CTX *cms_ctx)
 {
     size_t blocklen = EVP_CIPHER_CTX_get_block_size(ctx);
-    size_t olen;
-    int dummy;
+    size_t olen, dummy;
 
     /* This cipher can also come from a parsed PasswordRecipientInfo. */
     if (!kek_cipher_supported(EVP_CIPHER_CTX_get0_cipher(ctx))) {
@@ -307,8 +309,8 @@ static int kek_wrap_key(unsigned char *out, size_t *outlen,
                 <= 0)
             return 0;
         /* Encrypt twice */
-        if (!EVP_EncryptUpdate(ctx, out, &dummy, out, (int)olen)
-            || !EVP_EncryptUpdate(ctx, out, &dummy, out, (int)olen))
+        if (!EVP_EncryptUpdate_ex(ctx, out, &dummy, olen, out, olen)
+            || !EVP_EncryptUpdate_ex(ctx, out, &dummy, olen, out, olen))
             return 0;
     }
 

@@ -262,7 +262,7 @@ static int cms_kek_cipher(unsigned char **pout, size_t *poutlen,
     unsigned char kek[EVP_MAX_KEY_LENGTH];
     size_t keklen = kemri->kekLength;
     unsigned char *out = NULL;
-    int outlen = 0;
+    size_t outlen = 0;
     int rv = 0;
     size_t outsize;
 
@@ -280,23 +280,25 @@ static int cms_kek_cipher(unsigned char **pout, size_t *poutlen,
     /* Set KEK in context */
     if (!EVP_CipherInit_ex(kemri->ctx, NULL, NULL, kek, NULL, enc))
         goto err;
-    /* obtain output length of ciphered key */
-    if (!EVP_CipherUpdate(kemri->ctx, NULL, &outlen, in, (int)inlen))
-        goto err;
     /*
+     * Obtain maximal output length of ciphered key.
      * On its integrity-failure paths that primitive writes and cleanses up to
      * inlen bytes of the output buffer. Size the buffer for that worst case so
      * a failed unwrap cannot write past the allocation.
      */
-    outsize = (size_t)outlen < inlen ? inlen : (size_t)outlen;
+    outsize = EVP_CIPHER_CTX_max_update_output(kemri->ctx, inlen);
+    if (outsize == 0)
+        goto err;
+    if (outsize < inlen)
+        outsize = inlen;
     out = OPENSSL_malloc(outsize);
     if (out == NULL)
         goto err;
-    if (!EVP_CipherUpdate(kemri->ctx, out, &outlen, in, (int)inlen))
+    if (!EVP_CipherUpdate_ex(kemri->ctx, out, &outlen, outsize, in, inlen))
         goto err;
     *pout = out;
     out = NULL;
-    *poutlen = (size_t)outlen;
+    *poutlen = outlen;
 
     rv = 1;
 err:

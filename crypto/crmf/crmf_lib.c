@@ -764,7 +764,8 @@ unsigned char *OSSL_CRMF_ENCRYPTEDVALUE_decrypt(const OSSL_CRMF_ENCRYPTEDVALUE *
     unsigned char *iv = NULL; /* initial vector for symmetric encryption */
     int iv_len; /* iv length */
     unsigned char *out = NULL; /* decryption output buffer */
-    int n, ret = 0;
+    size_t out_size, n1, n2;
+    int ret = 0;
     EVP_PKEY_CTX *pkctx = NULL; /* private key context */
     char name[OSSL_MAX_NAME_SIZE];
 
@@ -822,20 +823,21 @@ unsigned char *OSSL_CRMF_ENCRYPTEDVALUE_decrypt(const OSSL_CRMF_ENCRYPTEDVALUE *
         goto end;
     }
 
-    if ((out = OPENSSL_malloc(enc->encValue->length + EVP_CIPHER_get_block_size(cipher))) == NULL
+    out_size = (size_t)enc->encValue->length + EVP_CIPHER_get_block_size(cipher);
+    if ((out = OPENSSL_malloc(out_size)) == NULL
         || (evp_ctx = EVP_CIPHER_CTX_new()) == NULL)
         goto end;
     EVP_CIPHER_CTX_set_padding(evp_ctx, 0);
 
     if (!EVP_DecryptInit(evp_ctx, cipher, ek, iv)
-        || !EVP_DecryptUpdate(evp_ctx, out, outlen,
+        || !EVP_DecryptUpdate_ex(evp_ctx, out, &n1, out_size,
             enc->encValue->data,
-            enc->encValue->length)
-        || !EVP_DecryptFinal(evp_ctx, out + *outlen, &n)) {
+            (size_t)enc->encValue->length)
+        || !EVP_DecryptFinal_ex2(evp_ctx, out + n1, &n2, out_size - n1)) {
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_DECRYPTING_ENCRYPTEDVALUE);
         goto end;
     }
-    *outlen += n;
+    *outlen = (int)(n1 + n2);
     ret = 1;
 
 end:

@@ -875,7 +875,8 @@ static void *do_PVK_body_key(const unsigned char **in,
 #ifndef OPENSSL_NO_RC4
         unsigned int magic;
         char psbuf[PEM_BUFSIZE];
-        int enctmplen, inlen;
+        size_t n1, n2;
+        int inlen;
         unsigned char *q;
 
         if (cb)
@@ -906,9 +907,9 @@ static void *do_PVK_body_key(const unsigned char **in,
             goto err;
         if (!EVP_DecryptInit_ex(cctx, rc4, NULL, keybuf, NULL))
             goto err;
-        if (!EVP_DecryptUpdate(cctx, q, &enctmplen, p, inlen))
+        if (!EVP_DecryptUpdate_ex(cctx, q, &n1, keylen, p, (size_t)inlen))
             goto err;
-        if (!EVP_DecryptFinal_ex(cctx, q + enctmplen, &enctmplen))
+        if (!EVP_DecryptFinal_ex2(cctx, q + n1, &n2, keylen - n1))
             goto err;
         magic = read_ledword((const unsigned char **)&q);
         if (magic != MS_RSA2MAGIC && magic != MS_DSS2MAGIC) {
@@ -916,9 +917,9 @@ static void *do_PVK_body_key(const unsigned char **in,
             memset(keybuf + 5, 0, 11);
             if (!EVP_DecryptInit_ex(cctx, rc4, NULL, keybuf, NULL))
                 goto err;
-            if (!EVP_DecryptUpdate(cctx, q, &enctmplen, p, inlen))
+            if (!EVP_DecryptUpdate_ex(cctx, q, &n1, keylen, p, (size_t)inlen))
                 goto err;
-            if (!EVP_DecryptFinal_ex(cctx, q + enctmplen, &enctmplen))
+            if (!EVP_DecryptFinal_ex2(cctx, q + n1, &n2, keylen - n1))
                 goto err;
             magic = read_ledword((const unsigned char **)&q);
             if (magic != MS_RSA2MAGIC && magic != MS_DSS2MAGIC) {
@@ -1082,7 +1083,8 @@ static int i2b_PVK(unsigned char **out, const EVP_PKEY *pk, int enclevel,
 #ifndef OPENSSL_NO_RC4
         char psbuf[PEM_BUFSIZE];
         unsigned char keybuf[20];
-        int enctmplen, inlen;
+        size_t n1, n2;
+        int inlen;
         if (cb)
             inlen = cb(psbuf, PEM_BUFSIZE, 1, u);
         else
@@ -1102,9 +1104,9 @@ static int i2b_PVK(unsigned char **out, const EVP_PKEY *pk, int enclevel,
         if (!EVP_EncryptInit_ex(cctx, rc4, NULL, keybuf, NULL))
             goto error;
         OPENSSL_cleanse(keybuf, 20);
-        if (!EVP_EncryptUpdate(cctx, p, &enctmplen, p, pklen - 8))
+        if (!EVP_EncryptUpdate_ex(cctx, p, &n1, (size_t)pklen - 8, p, (size_t)pklen - 8))
             goto error;
-        if (!EVP_EncryptFinal_ex(cctx, p + enctmplen, &enctmplen))
+        if (!EVP_EncryptFinal_ex2(cctx, p + n1, &n2, (size_t)pklen - 8 - n1))
             goto error;
 #else
         ERR_raise(ERR_LIB_PEM, PEM_R_UNSUPPORTED_CIPHER);
