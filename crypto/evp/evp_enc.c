@@ -1207,6 +1207,37 @@ int EVP_CIPHER_CTX_set_padding(EVP_CIPHER_CTX *ctx, int pad)
     return ok != 0;
 }
 
+size_t EVP_CIPHER_CTX_max_update_output(const EVP_CIPHER_CTX *ctx, size_t inl)
+{
+    size_t outsize;
+
+    if (ctx == NULL || ctx->cipher == NULL)
+        return 0;
+
+    if (!evp_cipher_max_update_output(ctx->cipher, inl, &outsize))
+        return 0;
+
+    return outsize;
+}
+
+size_t EVP_CIPHER_CTX_max_final_output(const EVP_CIPHER_CTX *ctx)
+{
+    int blocksize;
+
+    if (ctx == NULL || ctx->cipher == NULL)
+        return 0;
+
+    /*
+     * Final call can output at most one (padded) block.
+     * Once the provider API can report specific value, this is a safe way.
+     */
+    blocksize = ctx->cipher->block_size;
+    if (blocksize <= 1)
+        return 0;
+
+    return (size_t)blocksize;
+}
+
 int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
 {
     int ret = EVP_CTRL_RET_UNSUPPORTED;

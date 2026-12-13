@@ -53,6 +53,79 @@ static const unsigned char fake_iv[64] = { 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
+static const struct {
+    const char *name;
+    int is_wrap;
+} ciphers[] = {
+    /* noop cipher */
+    { "NULL", 0 },
+    { "AES-128-CBC", 0 },
+    { "AES-192-CBC", 0 },
+    { "AES-256-CBC", 0 },
+    { "AES-128-ECB", 0 },
+    { "AES-256-ECB", 0 },
+    { "AES-128-CTR", 0 },
+    { "AES-256-CTR", 0 },
+    { "AES-128-GCM", 0 },
+    { "AES-256-GCM", 0 },
+    { "AES-128-CCM", 0 },
+    { "AES-256-CCM", 0 },
+    { "AES-128-OFB", 0 },
+    { "AES-128-CFB", 0 },
+    { "AES-128-CFB1", 0 },
+    { "AES-128-CFB8", 0 },
+    { "AES-128-XTS", 0 },
+    { "AES-256-XTS", 0 },
+    { "AES-128-WRAP", 1 },
+    { "AES-192-WRAP", 1 },
+    { "AES-256-WRAP", 1 },
+    { "AES-128-WRAP-PAD", 1 },
+    { "AES-192-WRAP-PAD", 1 },
+    { "AES-256-WRAP-PAD", 1 },
+#ifndef OPENSSL_NO_OCB
+    { "AES-128-OCB", 0 },
+    { "AES-256-OCB", 0 },
+#endif
+#ifndef OPENSSL_NO_SIV
+    { "AES-128-SIV", 0 },
+    { "AES-256-SIV", 0 },
+#endif
+#ifndef OPENSSL_NO_CHACHA
+    { "ChaCha20", 0 },
+#ifndef OPENSSL_NO_POLY1305
+    { "ChaCha20-Poly1305", 0 },
+#endif
+#endif
+#ifndef OPENSSL_NO_DES
+    { "DES-EDE3-CBC", 0 },
+    { "DES-EDE-CBC", 0 },
+    { "DES-EDE3-ECB", 0 },
+    { "DES-EDE3-CFB1", 0 },
+    { "DES-EDE3-CFB8", 0 },
+    { "DES-EDE3-OFB", 0 },
+    { "DES3-WRAP", 1 },
+#endif
+#ifndef OPENSSL_NO_CAMELLIA
+    { "CAMELLIA-128-CBC", 0 },
+    { "CAMELLIA-256-CBC", 0 },
+    { "CAMELLIA-128-CTR", 0 },
+#endif
+#ifndef OPENSSL_NO_ARIA
+    { "ARIA-128-CBC", 0 },
+    { "ARIA-256-CBC", 0 },
+    { "ARIA-128-CTR", 0 },
+    { "ARIA-128-GCM", 0 },
+    { "ARIA-128-CCM", 0 },
+#endif
+#ifndef OPENSSL_NO_SM4
+    { "SM4-CBC", 0 },
+    { "SM4-ECB", 0 },
+    { "SM4-CTR", 0 },
+    { "SM4-OFB", 0 },
+    { "SM4-CFB", 0 },
+#endif
+};
+
 static EVP_CIPHER_CTX *new_ctx(const char *name, const unsigned char *iv, int enc, int flags)
 {
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
@@ -450,6 +523,179 @@ err:
 }
 #endif
 
+static int max_output_cipher(const char *name, int is_wrap)
+{
+    const size_t test_inl[] = { 0, 1, 15, 16, 17, 100, 1024 };
+    EVP_CIPHER_CTX *ctx = NULL;
+    int blocksize, ret = 0;
+    size_t bs_add, update_add, i;
+
+    ctx = new_ctx(name, NULL, 1, is_wrap ? EVP_CIPHER_CTX_FLAG_WRAP_ALLOW : 0);
+    if (ctx == NULL)
+        return 0;
+
+    blocksize = EVP_CIPHER_CTX_get_block_size(ctx);
+    bs_add = (blocksize == 1) ? 0 : (size_t)blocksize;
+    /* Wrap ciphers add an integrity block and up to one block of padding */
+    update_add = is_wrap ? 2 * bs_add : bs_add;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_final_output(ctx), bs_add))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(test_inl); i++)
+        if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(ctx, test_inl[i]), test_inl[i] + update_add))
+            goto err;
+    ret = 1;
+err:
+    if (ret == 0)
+        TEST_info("cipher = %s, blocksize = %d", name, blocksize);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+static int test_evp_cipher_ctx_max_output(int idx)
+{
+    return max_output_cipher(ciphers[idx].name, ciphers[idx].is_wrap);
+}
+
+static int test_evp_cipher_ctx_max_output_limits(void)
+{
+    EVP_CIPHER_CTX *ctx = NULL;
+    int ret = 0;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(NULL, 42), 0))
+        return 0;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_final_output(NULL), 0))
+        return 0;
+
+    ctx = EVP_CIPHER_CTX_new();
+    if (!TEST_ptr(ctx))
+        return 0;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(ctx, 100), 0))
+        goto err;
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_final_output(ctx), 0))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    ctx = new_ctx("AES-128-CBC", NULL, 1, 0);
+    if (ctx == NULL)
+        return 0;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(ctx, SIZE_MAX), 0))
+        goto err;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(ctx, SIZE_MAX - 16), SIZE_MAX))
+        goto err;
+
+    if (!TEST_size_t_eq(EVP_CIPHER_CTX_max_update_output(ctx, SIZE_MAX - 15), 0))
+        goto err;
+    ret = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+static const struct {
+    const char *name;
+    size_t inl;
+} wrap_tests[] = {
+    { "AES-128-WRAP", 16 },
+    { "AES-256-WRAP", 32 },
+    { "AES-128-WRAP-PAD", 1 },
+    { "AES-128-WRAP-PAD", 7 },
+    { "AES-256-WRAP-PAD", 9 },
+    { "AES-256-WRAP-PAD", 17 },
+#ifndef OPENSSL_NO_DES
+    { "DES3-WRAP", 8 },
+    { "DES3-WRAP", 24 },
+#endif
+};
+
+/*
+ * Wrap ciphers produce more output than input. Check that
+ * EVP_CIPHER_CTX_max_update_output() is large enough, that the output
+ * fits into a buffer of exactly that size and that a smaller buffer
+ * is rejected instead of being overwritten.
+ */
+static int test_wrap_output_size(int idx)
+{
+    const char *name = wrap_tests[idx].name;
+    size_t inl = wrap_tests[idx].inl;
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char *out = NULL, *out2 = NULL, *pt = NULL;
+    size_t max, outl, ptl;
+    int ok = 0, ret;
+
+    ctx = new_ctx(name, NULL, 1, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    if (ctx == NULL)
+        goto err;
+
+    max = EVP_CIPHER_CTX_max_update_output(ctx, inl);
+    if (!TEST_size_t_gt(max, inl) || !TEST_ptr(out = OPENSSL_malloc(max)))
+        goto err;
+
+    /* The output must fit into a buffer of the returned size */
+    if (!TEST_int_eq(EVP_EncryptUpdate_ex(ctx, out, &outl, max, ptext_pad, inl), 1)
+        || !TEST_size_t_le(outl, max))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /*
+     * One byte less than the real output must be rejected. This includes
+     * inl + 8, which the AES-WRAP-PAD provider accepts for older libcrypto.
+     */
+    ctx = new_ctx(name, NULL, 1, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    if (ctx == NULL
+        || !TEST_int_eq(EVP_EncryptUpdate_ex(ctx, out, &ptl, outl - 1, ptext_pad, inl), 0)
+        || !TEST_size_t_eq(ptl, 0))
+        goto err;
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    ctx = new_ctx(name, NULL, 1, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    if (ctx == NULL
+        || (outl > inl + 8
+            && !TEST_int_eq(EVP_EncryptUpdate_ex(ctx, out, &ptl, inl + 8, ptext_pad, inl), 0)))
+        goto err;
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* Unwrap and compare */
+    ctx = new_ctx(name, NULL, 0, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    if (ctx == NULL)
+        goto err;
+    max = EVP_CIPHER_CTX_max_update_output(ctx, outl);
+    if (!TEST_size_t_ge(max, inl) || !TEST_ptr(pt = OPENSSL_malloc(max))
+        || !TEST_int_eq(EVP_DecryptUpdate_ex(ctx, pt, &ptl, max, out, outl), 1)
+        || !TEST_mem_eq(pt, ptl, ptext_pad, inl))
+        goto err;
+    EVP_CIPHER_CTX_free(ctx);
+
+    /* EVP_Cipher() must accept the wrap overhead too */
+    ctx = new_ctx(name, NULL, 1, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
+    if (ctx == NULL || !TEST_ptr(out2 = OPENSSL_malloc(outl)))
+        goto err;
+    ret = EVP_Cipher(ctx, out2, ptext_pad, (unsigned int)inl);
+    if (EVP_CIPHER_get_flags(EVP_CIPHER_CTX_get0_cipher(ctx)) & EVP_CIPH_FLAG_CUSTOM_CIPHER) {
+        /* DES3-WRAP uses a random IV, compare only the length */
+        if (!TEST_int_eq(ret, (int)outl))
+            goto err;
+    } else if (!TEST_int_eq(ret, 1) || !TEST_mem_eq(out2, outl, out, outl)) {
+        goto err;
+    }
+
+    ok = 1;
+err:
+    if (!ok)
+        TEST_info("cipher = %s, inl = %zu", name, inl);
+    OPENSSL_free(out2);
+    OPENSSL_free(out);
+    OPENSSL_free(pt);
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
 static const char *aad_rejected[] = {
     "AES-128-CBC",
     "AES-128-CTR",
@@ -504,6 +750,9 @@ int setup_tests(void)
     ADD_TEST(test_short_buffer_ocb_final);
 #endif
 
+    ADD_ALL_TESTS(test_evp_cipher_ctx_max_output, OSSL_NELEM(ciphers));
+    ADD_TEST(test_evp_cipher_ctx_max_output_limits);
+    ADD_ALL_TESTS(test_wrap_output_size, OSSL_NELEM(wrap_tests));
     ADD_ALL_TESTS(test_aad_rejected, OSSL_NELEM(aad_rejected));
 
     return 1;
