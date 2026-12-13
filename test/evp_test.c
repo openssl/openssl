@@ -1184,13 +1184,66 @@ static int cipher_test_parse(EVP_TEST *t, const char *keyword,
     return 0;
 }
 
-static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
-    size_t inp_misalign, int frag, int in_place,
-    const OSSL_PARAM initparams[], int *fips_approved)
+/*
+ * Wrappers running the cipher tests either with the size_t based API or
+ * with the int based API.
+ */
+static int cipher_update(EVP_CIPHER_CTX *ctx, int int_api, unsigned char *out,
+    int *outl, size_t max_outl, const unsigned char *in, size_t inl)
+{
+    size_t soutl = 0;
+
+    if (int_api)
+        return EVP_CipherUpdate(ctx, out, outl, in, (int)inl);
+    if (!EVP_CipherUpdate_ex(ctx, out, &soutl, max_outl, in, inl) || soutl > INT_MAX)
+        return 0;
+    *outl = (int)soutl;
+    return 1;
+}
+
+static int cipher_update_aad(EVP_CIPHER_CTX *ctx, int int_api, const unsigned char *in, size_t inl)
+{
+    if (int_api) {
+        int outl;
+
+        return EVP_CipherUpdate(ctx, NULL, &outl, in, (int)inl);
+    }
+    return EVP_CipherUpdateAAD(ctx, in, inl);
+}
+
+static int cipher_set_ccm_msglen(EVP_CIPHER_CTX *ctx, int int_api, size_t len)
+{
+    OSSL_PARAM params[2];
+
+    if (int_api) {
+        int outl;
+
+        return EVP_CipherUpdate(ctx, NULL, &outl, NULL, (int)len);
+    }
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &len);
+    params[1] = OSSL_PARAM_construct_end();
+    return EVP_CIPHER_CTX_set_params(ctx, params);
+}
+
+static int cipher_final(EVP_CIPHER_CTX *ctx, int int_api, unsigned char *out,
+    int *outl, size_t max_outl)
+{
+    size_t soutl = 0;
+
+    if (int_api)
+        return EVP_CipherFinal_ex(ctx, out, outl);
+    if (!EVP_CipherFinal_ex2(ctx, out, &soutl, max_outl) || soutl > INT_MAX)
+        return 0;
+    *outl = (int)soutl;
+    return 1;
+}
+
+static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign, size_t inp_misalign, int frag,
+    int in_place, int int_api, const OSSL_PARAM initparams[], int *fips_approved)
 {
     CIPHER_DATA *expected = t->data;
     unsigned char *in, *expected_out, *tmp = NULL;
-    size_t in_len, out_len, donelen = 0;
+    size_t in_len, out_len, donelen = 0, out_size;
     int ok = 0, tmplen, chunklen, tmpflen, i;
     EVP_CIPHER_CTX *ctx_base = NULL;
     EVP_CIPHER_CTX *ctx = NULL, *duped;
@@ -1215,6 +1268,8 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
         expected_out = expected->plaintext;
         out_len = expected->plaintext_len;
     }
+    /* Size of the output area starting at tmp + out_misalign */
+    out_size = in_len + 2 * EVP_MAX_BLOCK_LENGTH;
     if (in_place == 1) {
         /* Exercise in-place encryption */
         tmp = OPENSSL_malloc(out_misalign + in_len + 2 * EVP_MAX_BLOCK_LENGTH);
@@ -1392,7 +1447,7 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
     }
 
     if (expected->aead == EVP_CIPH_CCM_MODE) {
-        if (!EVP_CipherUpdate(ctx, NULL, &tmplen, NULL, (int)out_len)) {
+        if (!cipher_set_ccm_msglen(ctx, int_api, out_len)) {
             t->err = "CCM_PLAINTEXT_LENGTH_SET_ERROR";
             goto err;
         }
@@ -1410,9 +1465,8 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
 
                     if (data_chunk_size == 0 || current_aad_len > aad_len)
                         current_aad_len = aad_len;
-                    if (!EVP_CipherUpdate(ctx, NULL, &chunklen,
-                            expected->aad[i] + donelen,
-                            (int)current_aad_len))
+                    if (!cipher_update_aad(ctx, int_api,
+                            expected->aad[i] + donelen, current_aad_len))
                         goto err;
                     donelen += current_aad_len;
                     aad_len -= current_aad_len;
@@ -1422,20 +1476,20 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
             /* Supply the AAD in chunks less than the block size where possible */
             for (i = 0; expected->aad[i] != NULL; i++) {
                 if (expected->aad_len[i] > 0) {
-                    if (!EVP_CipherUpdate(ctx, NULL, &chunklen, expected->aad[i], 1))
+                    if (!cipher_update_aad(ctx, int_api, expected->aad[i], 1))
                         goto err;
                     donelen++;
                 }
                 if (expected->aad_len[i] > 2) {
-                    if (!EVP_CipherUpdate(ctx, NULL, &chunklen,
+                    if (!cipher_update_aad(ctx, int_api,
                             expected->aad[i] + donelen,
-                            (int)(expected->aad_len[i] - 2)))
+                            expected->aad_len[i] - 2))
                         goto err;
                     donelen += expected->aad_len[i] - 2;
                 }
                 if (expected->aad_len[i] > 1
-                    && !EVP_CipherUpdate(ctx, NULL, &chunklen,
-                        expected->aad[i] + donelen, 1))
+                    && !cipher_update_aad(
+                        ctx, int_api, expected->aad[i] + donelen, 1))
                     goto err;
             }
         }
@@ -1496,8 +1550,8 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
 
             if (data_chunk_size == 0 || current_in_len > in_len)
                 current_in_len = in_len;
-            if (!EVP_CipherUpdate(ctx, tmp + out_misalign + tmplen, &chunklen,
-                    in, (int)current_in_len))
+            if (!cipher_update(ctx, int_api, tmp + out_misalign + tmplen,
+                    &chunklen, out_size - tmplen, in, current_in_len))
                 goto err;
             tmplen += chunklen;
             in += current_in_len;
@@ -1506,28 +1560,30 @@ static int cipher_test_enc(EVP_TEST *t, int enc, size_t out_misalign,
     } else {
         /* Supply the data in chunks less than the block size where possible */
         if (in_len > 0) {
-            if (!EVP_CipherUpdate(ctx, tmp + out_misalign, &chunklen, in, 1))
+            if (!cipher_update(ctx, int_api, tmp + out_misalign, &chunklen,
+                    out_size, in, 1))
                 goto err;
             tmplen += chunklen;
             in++;
             in_len--;
         }
         if (in_len > 1) {
-            if (!EVP_CipherUpdate(ctx, tmp + out_misalign + tmplen, &chunklen,
-                    in, (int)(in_len - 1)))
+            if (!cipher_update(ctx, int_api, tmp + out_misalign + tmplen,
+                    &chunklen, out_size - tmplen, in, in_len - 1))
                 goto err;
             tmplen += chunklen;
             in += in_len - 1;
             in_len = 1;
         }
         if (in_len > 0) {
-            if (!EVP_CipherUpdate(ctx, tmp + out_misalign + tmplen, &chunklen,
-                    in, 1))
+            if (!cipher_update(ctx, int_api, tmp + out_misalign + tmplen,
+                    &chunklen, out_size - tmplen, in, 1))
                 goto err;
             tmplen += chunklen;
         }
     }
-    if (!EVP_CipherFinal_ex(ctx, tmp + out_misalign + tmplen, &tmpflen)) {
+    if (!cipher_final(ctx, int_api, tmp + out_misalign + tmplen, &tmpflen,
+            out_size - tmplen)) {
         t->err = "CIPHERFINAL_ERROR";
         goto err;
     }
@@ -1650,7 +1706,7 @@ err:
 static int cipher_test_run(EVP_TEST *t)
 {
     CIPHER_DATA *cdat = t->data;
-    int rv = 0, frag, fragmax, in_place;
+    int rv = 0, frag, fragmax, in_place, int_api;
     int enc_approved = 0, dec_approved = 0, approved;
     size_t out_misalign, inp_misalign;
     OSSL_PARAM initparams[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
@@ -1680,60 +1736,63 @@ static int cipher_test_run(EVP_TEST *t)
     }
 
     fragmax = (cipher_test_valid_fragmentation(cdat) == 0) ? 0 : 1;
-    for (in_place = 1; in_place >= 0; in_place--) {
-        static char aux_err[64];
+    /* Run all variants with both the size_t based and the int based API */
+    for (int_api = 0; int_api <= 1; int_api++) {
+        for (in_place = 1; in_place >= 0; in_place--) {
+            static char aux_err[64];
 
-        t->aux_err = aux_err;
-        /* Test only in-place data processing */
-        if (process_mode_in_place == 1 && in_place == 0)
-            break;
-
-        for (frag = 0; frag <= fragmax; frag++) {
-            if (frag == 1 && data_chunk_size != 0)
+            t->aux_err = aux_err;
+            /* Test only in-place data processing */
+            if (process_mode_in_place == 1 && in_place == 0)
                 break;
-            for (out_misalign = 0; out_misalign <= 1; out_misalign++) {
-                for (inp_misalign = 0; inp_misalign <= 1; inp_misalign++) {
-                    /* Skip input misalign tests for in-place processing */
-                    if (inp_misalign == 1 && in_place == 1)
-                        break;
-                    if (in_place == 1) {
-                        snprintf(aux_err, sizeof(aux_err),
-                            "%s in-place, %sfragmented",
-                            out_misalign ? "misaligned" : "aligned",
-                            frag ? "" : "not ");
-                    } else {
-                        snprintf(aux_err, sizeof(aux_err),
-                            "%s output and %s input, %sfragmented",
-                            out_misalign ? "misaligned" : "aligned",
-                            inp_misalign ? "misaligned" : "aligned",
-                            frag ? "" : "not ");
-                    }
-                    if (cdat->enc) {
-                        rv = cipher_test_enc(t, 1, out_misalign, inp_misalign,
-                            frag, in_place, initparams, &enc_approved);
-                        if (rv != 1)
+
+            for (frag = 0; frag <= fragmax; frag++) {
+                if (frag == 1 && data_chunk_size != 0)
+                    break;
+                for (out_misalign = 0; out_misalign <= 1; out_misalign++) {
+                    for (inp_misalign = 0; inp_misalign <= 1; inp_misalign++) {
+                        /* Skip input misalign tests for in-place processing */
+                        if (inp_misalign == 1 && in_place == 1)
+                            break;
+                        if (in_place == 1) {
+                            snprintf(aux_err, sizeof(aux_err), "%s in-place, %sfragmented%s",
+                                out_misalign ? "misaligned" : "aligned", frag ? "" : "not ",
+                                int_api ? ", int API" : "");
+                        } else {
+                            snprintf(aux_err, sizeof(aux_err),
+                                "%s output and %s input, %sfragmented%s",
+                                out_misalign ? "misaligned" : "aligned",
+                                inp_misalign ? "misaligned" : "aligned", frag ? "" : "not ",
+                                int_api ? ", int API" : "");
+                        }
+                        if (cdat->enc) {
+                            rv = cipher_test_enc(t, 1, out_misalign, inp_misalign, frag, in_place,
+                                int_api, initparams, &enc_approved);
+                            if (rv != 1)
+                                goto end;
+                        }
+                        if (cdat->enc != 1) {
+                            rv = cipher_test_enc(t, 0, out_misalign, inp_misalign, frag, in_place,
+                                int_api, initparams, &dec_approved);
+                            if (rv != 1)
+                                goto end;
+                        }
+                        if (cdat->enc < 0) {
+                            /*
+                             * A legacy stanza tests both directions. Treat it
+                             * as unapproved if either direction is unapproved;
+                             * the explicit single-operation tests check exact
+                             * results.
+                             */
+                            approved = enc_approved && dec_approved;
+                            t->expect_unapproved = !approved;
+                        } else {
+                            approved = cdat->enc ? enc_approved : dec_approved;
+                        }
+                        if (!check_fips_approved(t, approved)) {
+                            t->err = "FIPSAPPROVED_ERROR";
                             goto end;
-                    }
-                    if (cdat->enc != 1) {
-                        rv = cipher_test_enc(t, 0, out_misalign, inp_misalign,
-                            frag, in_place, initparams, &dec_approved);
-                        if (rv != 1)
-                            goto end;
-                    }
-                    if (cdat->enc < 0) {
-                        /*
-                         * A legacy stanza tests both directions. Treat it as
-                         * unapproved if either direction is unapproved; the
-                         * explicit single-operation tests check exact results.
-                         */
-                        approved = enc_approved && dec_approved;
-                        t->expect_unapproved = !approved;
-                    } else {
-                        approved = cdat->enc ? enc_approved : dec_approved;
-                    }
-                    if (!check_fips_approved(t, approved)) {
-                        t->err = "FIPSAPPROVED_ERROR";
-                        goto end;
+                        }
                     }
                 }
             }
