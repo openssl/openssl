@@ -5854,6 +5854,7 @@ OSSL_CIPHER_PARAM_tls_version           ?	4_2_0	EXIST::VARIABLE:
 OSSL_CIPHER_PARAM_updated_iv            ?	4_2_0	EXIST::VARIABLE:
 OSSL_CIPHER_PARAM_use_bits              ?	4_2_0	EXIST::VARIABLE:
 OSSL_CIPHER_PARAM_xts_standard          ?	4_2_0	EXIST::VARIABLE:
+OSSL_CIPHER_PARAM_tlstree               ?	4_2_0	EXIST::VARIABLE:
 OSSL_DECODER_PARAM_properties           ?	4_2_0	EXIST::VARIABLE:
 OSSL_DIGEST_PARAM_algid_absent          ?	4_2_0	EXIST::VARIABLE:
 OSSL_DIGEST_PARAM_block_size            ?	4_2_0	EXIST::VARIABLE:
@@ -5872,6 +5873,7 @@ OSSL_DIGEST_PARAM_size                  ?	4_2_0	EXIST::VARIABLE:
 OSSL_DIGEST_PARAM_ssl3_ms               ?	4_2_0	EXIST::VARIABLE:
 OSSL_DIGEST_PARAM_xof                   ?	4_2_0	EXIST::VARIABLE:
 OSSL_DIGEST_PARAM_xoflen                ?	4_2_0	EXIST::VARIABLE:
+OSSL_DIGEST_PARAM_tlstree               ?	4_2_0	EXIST::VARIABLE:
 OSSL_DRBG_PARAM_cipher                  ?	4_2_0	EXIST::VARIABLE:
 OSSL_DRBG_PARAM_digest                  ?	4_2_0	EXIST::VARIABLE:
 OSSL_DRBG_PARAM_entropy_required        ?	4_2_0	EXIST::VARIABLE:
