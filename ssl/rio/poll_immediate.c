@@ -209,6 +209,22 @@ static int poll_register_dtls_listener(POLL_WAIT_CTX *wctx, SSL *listener)
     return 1;
 }
 
+/* A terminal shared transport cannot produce ordinary readiness or timer work. */
+static int poll_dtls_has_failed(SSL *ssl)
+{
+    SSL_CONNECTION *sc;
+
+    if (IS_DTLS_LISTENER(ssl))
+        return ossl_dtls_listener_has_failed((DTLS_LISTENER *)ssl);
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+    if (sc != NULL && SSL_CONNECTION_IS_DTLS(sc)
+        && sc->d1 != NULL && sc->d1->listener != NULL)
+        return ossl_dtls_listener_has_failed((DTLS_LISTENER *)sc->d1->listener);
+
+    return 0;
+}
+
 static int poll_translate_ssl_dtls_listener(SSL *ssl,
     POLL_WAIT_CTX *wctx,
     RIO_POLL_BUILDER *rpb,
@@ -277,7 +293,8 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
                     &revents))
                 return 0;
 
-            if (revents != 0 || ossl_dtls_listener_has_pending_input(ssl)) {
+            if (revents != 0 || ossl_dtls_listener_has_failed(dl)
+                || ossl_dtls_listener_has_pending_input(ssl)) {
                 *abort_blocking = 1;
                 return 1;
             }
@@ -298,7 +315,7 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
     int rfd = -1, wfd = -1, nfd = -1;
     SSL_CONNECTION *sc;
     DTLS_LISTENER *dl = NULL;
-    int has_pending;
+    uint64_t revents = 0;
 
     sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
 
@@ -310,31 +327,26 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
 
         if (rbio == NULL && dl != NULL) {
             /*
-             * Listener-based DTLS connection. First, pump the listener's
-             * demux to ensure any pending datagrams on the socket are
-             * routed to their respective connection URXE queues.
+             * Listener-based DTLS connection. The listener's demux was pumped
+             * by poll_dtls_tick_listeners() before any registration was made,
+             * so any pending datagrams on the socket have already been routed
+             * to their respective connection URXE queues.
+             *
+             * The tick may have queued data or discovered a shared transport
+             * failure. Re-check requested events without ticking again so a
+             * ready connection is reported before waiting on the socket.
+             * A masked failure also restarts translation so this item can be
+             * skipped without retaining any descriptors from this attempt.
+             * Input left undriven on a pending connection also requires another
+             * tick, since the socket cannot signal data already taken from it.
              */
-            ossl_dtls_tick(dl);
+            if (!ossl_dtls_conn_poll_events(ssl, events, 0, &revents))
+                return 0;
 
-            /*
-             * Now check the URXE buffer. If data has been demuxed into
-             * this connection's receive queue, abort blocking immediately -
-             * there is no need to wait on the socket FD. Likewise if the
-             * tick left input undriven on a pending connection: the socket
-             * will not signal it, so tick again instead of sleeping.
-             */
-            if (ossl_dtls_listener_has_pending_input(sc->d1->listener)) {
+            if (revents != 0 || ossl_dtls_listener_has_failed(dl)
+                || ossl_dtls_listener_has_pending_input(sc->d1->listener)) {
                 *abort_blocking = 1;
                 return 1;
-            }
-            if (sc->d1->rx != NULL) {
-                ossl_crypto_mutex_lock(sc->d1->rx->mutex);
-                has_pending = !ossl_list_urxe_is_empty(&sc->d1->rx->urxe_pending);
-                ossl_crypto_mutex_unlock(sc->d1->rx->mutex);
-                if (has_pending) {
-                    *abort_blocking = 1;
-                    return 1;
-                }
             }
 
             /*
@@ -355,20 +367,18 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
                         return 0;
 
                     /*
-                     * Only after the above call returns is it guaranteed that
-                     * any readiness events will cause the notifier to become
-                     * readable. Therefore, it is possible data was demuxed to
-                     * our URXE queue, or input left on a pending connection,
-                     * after our initial check above but before we entered
-                     * the blocking section. Re-check now.
+                     * Registration ensures subsequent data notifications can
+                     * wake this waiter. The connection may have become ready after
+                     * our initial check but before entering the blocking
+                     * section. Re-check data, requested error events and input
+                     * left undriven on pending connections.
                      */
-                    has_pending = ossl_dtls_listener_has_pending_input(sc->d1->listener);
-                    if (!has_pending && sc->d1->rx != NULL) {
-                        ossl_crypto_mutex_lock(sc->d1->rx->mutex);
-                        has_pending = !ossl_list_urxe_is_empty(&sc->d1->rx->urxe_pending);
-                        ossl_crypto_mutex_unlock(sc->d1->rx->mutex);
-                    }
-                    if (has_pending) {
+                    if (!ossl_dtls_conn_poll_events(ssl, events, 0,
+                            &revents))
+                        return 0;
+
+                    if (revents != 0 || ossl_dtls_listener_has_failed(dl)
+                        || ossl_dtls_listener_has_pending_input(sc->d1->listener)) {
                         *abort_blocking = 1;
                         return 1;
                     }
@@ -376,7 +386,7 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
             }
 
             /*
-             * URXE buffer is empty. Fall back to the listener's rbio so the
+             * No requested event is ready. Fall back to the listener's rbio so the
              * OS-level poll() wakes us up when the shared socket becomes
              * readable and new datagrams may arrive.
              */
@@ -387,6 +397,30 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
             if (BIO_get_rpoll_descriptor(rbio, &rdesc)
                 && rdesc.type == BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD)
                 rfd = rdesc.value.fd;
+        }
+    }
+
+    /* Shared failure must wake write and exception waits without read interest. */
+    if ((events & (SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC)) != 0) {
+        if (dl != NULL && dl->have_notifier && nfd == -1) {
+            nfd = ossl_rio_notifier_as_fd(&dl->notifier);
+            if (nfd != -1) {
+                if (!ossl_rio_poll_builder_add_fd(rpb, nfd, 1, 0))
+                    return 0;
+
+                if (!poll_register_dtls_listener(wctx, sc->d1->listener))
+                    return 0;
+
+                /*
+                 * Failure may precede registration. Recheck it now, but not
+                 * logical W readiness: a retryable send still needs to wait
+                 * for the underlying socket to become writable.
+                 */
+                if (ossl_dtls_listener_has_failed(dl)) {
+                    *abort_blocking = 1;
+                    return 1;
+                }
+            }
         }
     }
 
@@ -413,6 +447,42 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
     }
 
     return 1;
+}
+
+/*
+ * Pump the demux of every listener whose connections are polled for reads.
+ *
+ * This must complete before translation registers with any listener. A tick can
+ * run application callbacks, such as the pending connection callback, which may
+ * themselves call SSL_poll(). A nested poll cannot finish waiting for a
+ * notifier cycle while this poll still holds a registration it is unable to
+ * release.
+ */
+static void poll_dtls_tick_listeners(SSL_POLL_ITEM *items, size_t num_items,
+    size_t stride)
+{
+    SSL_POLL_ITEM *item;
+    SSL_CONNECTION *sc;
+    SSL *ssl;
+    size_t i;
+
+    for (i = 0; i < num_items; ++i) {
+        item = &ITEM_N(items, stride, i);
+
+        if (item->desc.type != BIO_POLL_DESCRIPTOR_TYPE_SSL
+            || (item->events & SSL_POLL_EVENT_R) == 0)
+            continue;
+
+        ssl = item->desc.value.ssl;
+        if (ssl == NULL || ssl->type != SSL_TYPE_SSL_CONNECTION
+            || !SSL_is_dtls(ssl) || SSL_get_rbio(ssl) != NULL
+            || poll_dtls_has_failed(ssl))
+            continue;
+
+        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+        if (sc != NULL && sc->d1 != NULL && sc->d1->listener != NULL)
+            ossl_dtls_tick((DTLS_LISTENER *)sc->d1->listener);
+    }
 }
 
 #endif /* OPENSSL_NO_DTLS */
@@ -512,6 +582,11 @@ static int poll_translate(SSL_POLL_ITEM *items,
 #endif
     size_t i;
 
+#ifndef OPENSSL_NO_DTLS
+    /* No registration may be held while a tick runs application callbacks. */
+    poll_dtls_tick_listeners(items, num_items, stride);
+#endif
+
     for (i = 0; i < num_items; ++i) {
         item = &ITEM_N(items, stride, i);
 
@@ -527,6 +602,24 @@ static int poll_translate(SSL_POLL_ITEM *items,
             if (ssl == NULL)
                 /* NULL items are no-ops and have revents reported as 0 */
                 break;
+
+#ifndef OPENSSL_NO_DTLS
+            /*
+             * Failed shared transports contribute neither descriptors nor
+             * retransmission deadlines.
+             */
+            if (poll_dtls_has_failed(ssl)) {
+                uint64_t error_event = IS_DTLS_LISTENER(ssl)
+                    ? SSL_POLL_EVENT_EL
+                    : SSL_POLL_EVENT_EC;
+
+                if ((item->events & error_event) != 0) {
+                    *abort_blocking = 1;
+                    goto out;
+                }
+                break;
+            }
+#endif
 
             switch (ssl->type) {
 #ifndef OPENSSL_NO_QUIC
@@ -701,6 +794,19 @@ static int poll_block(SSL_POLL_ITEM *items,
     earliest_wakeup_deadline = ossl_time_min(earliest_wakeup_deadline,
         user_deadline);
 
+    /*
+     * An infinite wait with nothing to wait on has no possible wakeup. This
+     * covers items which contribute no descriptors, such as NULL items and
+     * failed objects with their error events masked.
+     */
+    if (ossl_time_is_infinite(earliest_wakeup_deadline)
+        && ossl_rio_poll_builder_is_empty(&rpb)) {
+        ERR_raise_data(ERR_LIB_SSL, SSL_R_POLL_REQUEST_NOT_SUPPORTED,
+            "Infinite poll has no eligible items to wait on");
+        postpoll_translation_cleanup(items, num_items, stride, &wctx);
+        goto out;
+    }
+
     ok = ossl_rio_poll_builder_poll(&rpb, earliest_wakeup_deadline);
 
     postpoll_translation_cleanup(items, num_items, stride, &wctx);
@@ -741,14 +847,30 @@ int ossl_dtls_block_until_ready(SSL *ssl, uint64_t events, OSSL_TIME deadline,
 {
     SSL_POLL_ITEM item;
     size_t result_count = 0;
+    int ret;
 
     item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
     item.desc.value.ssl = ssl;
     item.events = events;
     item.revents = 0;
 
-    return poll_block(&item, 1, sizeof(item), deadline, bound_by_event_timeout,
+    ERR_set_mark();
+    ret = poll_block(&item, 1, sizeof(item), deadline, bound_by_event_timeout,
         &result_count);
+
+    /*
+     * Translating the poll can discover that the shared transport has failed.
+     * The object then contributes nothing to wait on, which the poll reports as
+     * an error. That is not a failure of the wait: the caller finds the
+     * failure when it tests its own condition again.
+     */
+    if (ret == 0 && poll_dtls_has_failed(ssl)) {
+        ERR_pop_to_mark();
+        return 1;
+    }
+
+    ERR_clear_last_mark();
+    return ret;
 }
 #endif /* OPENSSL_NO_DTLS */
 #endif
