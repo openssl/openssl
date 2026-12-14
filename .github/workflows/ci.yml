@@ -653,6 +653,40 @@ jobs:
         name: "ci@legacy"
         path: artifacts.tar.gz
 
+  upki:
+    runs-on: ubuntu-latest
+    env:
+      # Taken from the UPKI project's own releases rather than from the
+      # distribution, which packages a 1.0.0 beta.  The betas differ from
+      # the stable 1.0 series in both their result codes and the settings
+      # their configuration file accepts.
+      UPKI_VERSION: "1.0.5"
+      UPKI_TARBALL: "libupki-x86_64-unknown-linux-gnu.tar.xz"
+      UPKI_SHA256: "27e1a7e9017729cbd7b31a9ac792479b8ed14d791b9b500db1c7cde7a930e7a9"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: install the UPKI library
+        run: |
+          curl -sSfLO \
+            "https://github.com/rustls/upki/releases/download/v$UPKI_VERSION/$UPKI_TARBALL"
+          echo "$UPKI_SHA256  $UPKI_TARBALL" | sha256sum -c -
+          tar xJf "$UPKI_TARBALL"
+          cd "${UPKI_TARBALL%.tar.xz}"
+          # OpenSSL includes the header as <upki/upki.h>, and the shared
+          # object has to be found by its soname at run time, which the
+          # ldconfig run arranges.
+          sudo install -D -m 644 upki.h /usr/local/include/upki/upki.h
+          sudo install -D -m 755 libupki.so /usr/local/lib/libupki.so
+          sudo ldconfig
+      - name: config
+        run: ./config --strict-warnings --banner=Configured enable-upki && perl configdata.pm --dump
+      - name: make
+        run: make -s -j4
+      - name: test
+        run: .github/workflows/make-test
+
   external-tests-misc:
     runs-on: ubuntu-latest
     steps:
