@@ -10,6 +10,7 @@
 #include "internal/namemap.h"
 #include "internal/tsan_assist.h"
 #include "internal/hashtable.h"
+#include "internal/rcu/hashtable.h"
 #include "internal/sizes.h"
 #include "crypto/context.h"
 #include "crypto/evp.h"
@@ -280,7 +281,8 @@ static ossl_inline int namemap_find(const OSSL_NAMEMAP *namemap,
         name_len = NAMEMAP_NAME_LEN;
 
     hash = namemap_hash(name, name_len);
-    OSSL_HTABLE_FIND_RCU(e, namenum, &namemap->namenum_ht, hash,
+    /* The entry is all that is looked at, so no ordering is asked for */
+    OSSL_HTABLE_FIND_RCU_FAST(e, namenum, &namemap->namenum_ht, hash,
         namemap_key_eq(e, hash, name, name_len));
 
     return e != NULL ? e->number : 0;

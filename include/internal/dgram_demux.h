@@ -35,6 +35,8 @@
 /* Forward declarations */
 typedef struct dgram_demux_st DGRAM_DEMUX;
 typedef struct dgram_urxe_st DGRAM_URXE;
+/* The datagrams one thread is routing: ossl_dgram_demux_yield_batch(). */
+typedef struct dgram_demux_batch_st DGRAM_DEMUX_BATCH;
 
 /*
  * URXE (Unprocessed RX Entry) structure.
@@ -100,7 +102,7 @@ struct dgram_urxe_st {
 };
 
 /* Values for demux_state field */
-#define URXE_DEMUX_STATE_FREE 0 /* on urx_free list */
+#define URXE_DEMUX_STATE_FREE 0 /* held by the demux, to receive into */
 #define URXE_DEMUX_STATE_PENDING 1 /* on urx_pending list */
 #define URXE_DEMUX_STATE_ISSUED 2 /* on neither list */
 
@@ -109,9 +111,11 @@ struct dgram_urxe_st {
 
 /*
  * Free-list limit used by the DTLS listener: two receive batches, so one
- * full batch can always be cached. Enforced by
- * ossl_dgram_demux_release_urxe() once set with
- * ossl_dgram_demux_set_max_free_urxe(); the default 0 is unbounded.
+ * full batch can always be cached. Enforced whenever a URXE comes back to
+ * the free list, released by its holder or declined by a route handler,
+ * once set with ossl_dgram_demux_set_max_free_urxe(); the default 0 is
+ * unbounded. The demuxer holds up to one more batch besides, which is not on
+ * the free list: the URXEs its next network read receives into.
  */
 #define DEMUX_MAX_FREE_URXE (2 * DEMUX_MAX_MSGS_PER_CALL)
 
@@ -144,13 +148,32 @@ void ossl_dgram_urxe_insert_tail(DGRAM_URXE_LIST *l, DGRAM_URXE *e);
 typedef void(ossl_dgram_demux_cb_fn)(DGRAM_URXE *e, void *arg);
 
 /*
+ * As ossl_dgram_demux_cb_fn, but the callee may decline the URXE: a return of
+ * 0 means it kept no reference and the demuxer takes the URXE back itself, so
+ * the callee need not call ossl_dgram_demux_release_urxe(). On a thread-safe
+ * demuxer the declined URXEs of a batch are returned to the free list
+ * together, without a lock. A return of 1 transfers ownership as with
+ * ossl_dgram_demux_cb_fn.
+ *
+ * A thread-safe demuxer hands a thread the datagrams of one network read to
+ * route by itself, so the ones behind |e| wait for the callee to return.
+ * |batch| is what the callee yields them with if it is about to take its
+ * time, see ossl_dgram_demux_yield_batch(). It is good until the callee
+ * returns, and NULL if nothing waits for it that another thread cannot take.
+ */
+typedef int(ossl_dgram_demux_route_fn)(DGRAM_URXE *e, DGRAM_DEMUX_BATCH *batch,
+    void *arg);
+
+/*
  * Creates a new demuxer. The given BIO is used to receive datagrams from the
  * network using BIO_recvmmsg.
  *
  * threadsafe: If non-zero, enables internal locking for thread safety. Use this
  *             when the demux may be accessed from multiple threads (DTLS
  *             where connections share a demux). Pass 0 if thread safety is
- *             handled at a higher level (QUIC).
+ *             handled at a higher level (QUIC). A lock serialises the network
+ *             read only: ossl_dgram_demux_release_urxe() takes none, and so
+ *             never waits for a read made by another thread.
  *
  * now is an optional function used to determine the time a datagram was
  * received. now_arg is an opaque argument passed to the function. If now is
@@ -181,12 +204,14 @@ int ossl_dgram_demux_set_mtu(DGRAM_DEMUX *demux, unsigned int mtu);
 
 /*
  * Sets the maximum number of URXEs cached on the free list; 0 (the
- * default) leaves it unbounded.
+ * default) leaves it unbounded. Not thread-safe, like the two handler
+ * setters: call it before the demux is shared between threads.
  */
 void ossl_dgram_demux_set_max_free_urxe(DGRAM_DEMUX *demux, size_t max_free);
 
 /*
- * Returns the number of URXEs currently cached on the free list.
+ * Returns the number of URXEs currently cached on the free list. Those the
+ * demuxer holds for its next network read are not counted.
  */
 size_t ossl_dgram_demux_get_free_list_len(DGRAM_DEMUX *demux);
 
@@ -201,6 +226,19 @@ size_t ossl_dgram_demux_get_free_list_len(DGRAM_DEMUX *demux);
  */
 void ossl_dgram_demux_set_default_handler(DGRAM_DEMUX *demux,
     ossl_dgram_demux_cb_fn *cb,
+    void *cb_arg);
+
+/**
+ * Set a default packet handler which may decline datagrams (see
+ * ossl_dgram_demux_route_fn). Replaces any handler set with
+ * ossl_dgram_demux_set_default_handler().
+ *
+ * @param demux  the demuxer
+ * @param cb     the handler, or NULL to unset it
+ * @param cb_arg the argument passed to |cb|
+ */
+void ossl_dgram_demux_set_route_handler(DGRAM_DEMUX *demux,
+    ossl_dgram_demux_route_fn *cb,
     void *cb_arg);
 
 /*
@@ -220,6 +258,24 @@ void ossl_dgram_demux_release_urxe(DGRAM_DEMUX *demux, DGRAM_URXE *e);
  */
 void ossl_dgram_demux_reinject_urxe(DGRAM_DEMUX *demux, DGRAM_URXE *e);
 
+/**
+ * Give the datagrams of a route handler's batch that are still to be routed
+ * back to the demuxer. They go to the front of the pending queue in the order
+ * received, where the next pump takes them in place of a network read,
+ * whichever thread makes it. A route handler calls this before it does
+ * anything slow, such as calling into the application, so that the datagrams
+ * received together with the one it was handed do not wait for that. Nothing
+ * here wakes a thread to pump: that is up to the caller. The pump that
+ * called the handler routes whatever is still pending when the handler
+ * returns, so yielding leaves no datagram behind.
+ *
+ * @param demux the demuxer
+ * @param batch the batch the route handler was called with; may be NULL
+ * @returns the number of datagrams given back
+ */
+size_t ossl_dgram_demux_yield_batch(DGRAM_DEMUX *demux,
+    DGRAM_DEMUX_BATCH *batch);
+
 /*
  * Process any unprocessed RX'd datagrams, by calling registered callbacks,
  * reading more datagrams from the BIO if necessary.
@@ -231,7 +287,9 @@ void ossl_dgram_demux_reinject_urxe(DGRAM_DEMUX *demux, DGRAM_URXE *e);
  *
  *     DGRAM_DEMUX_PUMP_RES_TRANSIENT_FAIL
  *         No more incoming datagrams are currently available.
- *         Call again later.
+ *         Call again later. A thread-safe demuxer also returns this,
+ *         without waiting, while another thread is receiving: that thread
+ *         routes what it receives.
  *
  *     DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL
  *         Either the network read BIO has failed in a non-transient fashion, or
@@ -259,10 +317,19 @@ int ossl_dgram_demux_inject(DGRAM_DEMUX *demux,
     const BIO_ADDR *peer,
     const BIO_ADDR *local);
 
-/*
- * Returns 1 if there are any pending URXEs.
+/**
+ * @brief Test whether any URXE is pending.
+ *
+ * On a thread-safe demuxer this reads the count of pending URXEs atomically,
+ * without the lock the pending list is protected by, so it may be called
+ * while other threads pump, and from a route handler. The answer is that of
+ * the moment: a thread pumping the demux can change it before the caller
+ * acts on it. Where the count could not be read, the answer is 1.
+ *
+ * @param demux the demuxer
+ * @returns 1 if there are any pending URXEs, 0 otherwise
  */
-int ossl_dgram_demux_has_pending(const DGRAM_DEMUX *demux);
+int ossl_dgram_demux_has_pending(DGRAM_DEMUX *demux);
 
 /*
  * Accessor for URXE data buffer. This returns a pointer to the data buffer

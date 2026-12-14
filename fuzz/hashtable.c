@@ -13,8 +13,9 @@
  *
  * The same elements go into four tables, one of each kind: a static table
  * (DEFINE_HTABLE_OF), a keyed one (DEFINE_HTABLE_KEYED_OF), a growable one
- * (DEFINE_HTABLE_DYN_OF), and a static one that is added to and read through
- * the lock-free interface (DEFINE_HTABLE_RCU_OF). An element has a link for
+ * (DEFINE_HTABLE_DYN_OF), and a static one that is added to, removed from
+ * and read through the lock-free interface (DEFINE_HTABLE_RCU_OF,
+ * DEFINE_HTABLE_RCU_DEL_OF). An element has a link for
  * each table, so it can be in any number of them at a time. A model records
  * which tables an element is in and under which hash, and the tables are
  * checked against it as the operations go.
@@ -47,6 +48,7 @@
 #include <openssl/err.h>
 #include "crypto/siphash.h"
 #include "internal/hashtable.h"
+#include "internal/rcu/hashtable.h"
 #include "fuzzer.h"
 
 /*
@@ -121,6 +123,7 @@ DEFINE_HTABLE_DYN_OF(fzd, FZ_ELEM, 1, FZD_MAX_BITS);
 DEFINE_QUEUE_OF(fzr, FZ_ELEM);
 DEFINE_HTABLE_OF(fzr, FZ_ELEM, 4);
 DEFINE_HTABLE_RCU_OF(fzr, FZ_ELEM);
+DEFINE_HTABLE_RCU_DEL_OF(fzr, FZ_ELEM);
 
 /*
  * The model: what is known of an element without asking a table. The
@@ -172,8 +175,8 @@ static void fz_filter_elem(int t, FZ_ELEM *p, uint64_t drop);
 
 /*
  * The table |name| and its operations, which every kind of table spells the
- * same way. |t| is the table's index in the model. _add() is unused for a
- * table that is added to in another way.
+ * same way. |t| is the table's index in the model. _add() and _del() are
+ * unused for a table that is added to or removed from in another way.
  */
 #define FZ_DEFINE_TABLE(name, t)                                             \
     static OSSL_HTABLE(name) name##_table;                                   \
@@ -185,7 +188,7 @@ static void fz_filter_elem(int t, FZ_ELEM *p, uint64_t drop);
     {                                                                        \
         ossl_htable_##name##_add(&name##_table, e, hash);                    \
     }                                                                        \
-    static void name##_del(FZ_ELEM *e)                                       \
+    static ossl_unused void name##_del(FZ_ELEM *e)                           \
     {                                                                        \
         ossl_htable_##name##_del(&name##_table, e);                          \
     }                                                                        \
@@ -355,10 +358,11 @@ static void fzd_reserve(uint64_t value)
 }
 
 /*
- * The last table is added to with _add_rcu() and read with the lock-free
- * macros, which must see what the locked ones see. Nothing here runs
- * concurrently, so no reader exists while an element is removed or moved,
- * and the table is otherwise treated as the static one is.
+ * The last table is added to with _add_rcu(), removed from with _del_rcu()
+ * and read with the lock-free macros, which must see what the locked ones
+ * see. Nothing here runs concurrently, so no reader exists while an element
+ * is moved, or added again after its removal, and the table is otherwise
+ * treated as the static one is.
  */
 static void fzr_init(void)
 {
@@ -370,13 +374,25 @@ static void fzr_add_rcu(FZ_ELEM *e, uint64_t hash)
     ossl_htable_fzr_add_rcu(&fzr_table, e, hash);
 }
 
+static void fzr_del_rcu(FZ_ELEM *e)
+{
+    FZ_ELEM *next = ossl_queue_fzr_next(e);
+
+    ossl_htable_fzr_del_rcu(&fzr_table, e);
+    /* A reader that stands on the element still gets to the ones after it */
+    OPENSSL_assert(ossl_htable_fzr_next_rcu(e) == next);
+}
+
 static FZ_ELEM *fzr_find_rcu(const FZ_ELEM *e, uint64_t hash)
 {
-    FZ_ELEM *p;
+    FZ_ELEM *p, *q;
 
     OSSL_HTABLE_FIND_RCU(p, fzr, &fzr_table, hash,
         fz_cond(T_RCU, p, hash, e));
     OPENSSL_assert(p == fzr_find(e, hash));
+    OSSL_HTABLE_FIND_RCU_FAST(q, fzr, &fzr_table, hash,
+        fz_cond(T_RCU, q, hash, e));
+    OPENSSL_assert(q == p);
     return p;
 }
 
@@ -385,6 +401,7 @@ static FZ_ELEM *fzr_head_rcu(uint64_t hash)
     FZ_ELEM *p = ossl_htable_fzr_head_rcu(&fzr_table, hash);
 
     OPENSSL_assert(p == fzr_head(hash));
+    OPENSSL_assert(p == ossl_htable_fzr_head_rcu_fast(&fzr_table, hash));
     return p;
 }
 
@@ -406,19 +423,20 @@ static size_t fzr_walk_rcu(void)
     return total;
 }
 
-#define FZ_TABLE_OPS(name, add, find, head, walk)             \
-    name##_init, name##_cleanup, add, name##_del, name##_ruc, \
-        find, head, walk, name##_doall, name##_filter,        \
+#define FZ_TABLE_OPS(name, add, del, find, head, walk) \
+    name##_init, name##_cleanup, add, del, name##_ruc, \
+        find, head, walk, name##_doall, name##_filter, \
         name##_hashed, name##_init_elem, name##_num, name##_num_buckets
 
 static const FZ_TABLE fz_tables[T_COUNT] = {
-    { FZ_TABLE_OPS(fzs, fzs_add, fzs_find, fzs_head, fzs_walk),
+    { FZ_TABLE_OPS(fzs, fzs_add, fzs_del, fzs_find, fzs_head, fzs_walk),
         fz_given_hash, 0, NULL, NULL },
-    { FZ_TABLE_OPS(fzk, fzk_add, fzk_find, fzk_head, fzk_walk),
+    { FZ_TABLE_OPS(fzk, fzk_add, fzk_del, fzk_find, fzk_head, fzk_walk),
         fzk_hash, 0, NULL, NULL },
-    { FZ_TABLE_OPS(fzd, fzd_add, fzd_find, fzd_head, fzd_walk),
+    { FZ_TABLE_OPS(fzd, fzd_add, fzd_del, fzd_find, fzd_head, fzd_walk),
         fz_given_hash, 1, fzd_check, fzd_reserve },
-    { FZ_TABLE_OPS(fzr, fzr_add_rcu, fzr_find_rcu, fzr_head_rcu, fzr_walk_rcu),
+    { FZ_TABLE_OPS(fzr, fzr_add_rcu, fzr_del_rcu, fzr_find_rcu, fzr_head_rcu,
+          fzr_walk_rcu),
         fz_given_hash, 0, NULL, NULL },
 };
 
