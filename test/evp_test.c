@@ -3113,8 +3113,10 @@ static int pkey_test_run(EVP_TEST *t)
             got, got_len))
         goto err;
 
-    if (pkey_check_fips_approved(expected->ctx, t) <= 0)
+    if (pkey_check_fips_approved(expected->ctx, t) <= 0) {
+        t->err = "FIPS_INDICATOR_ERROR";
         goto err;
+    }
 
 err:
     OPENSSL_free(got);
