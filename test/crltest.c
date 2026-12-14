@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <stdio.h>
 #include <time.h>
 #include <openssl/bio.h>
 #include <openssl/crypto.h>
@@ -2000,6 +2001,227 @@ static int test_crl_delta_valid(void)
     return test;
 }
 
+/**
+ * Write a PEM object, or only its first lines, to a file of a hashed
+ * directory in the current directory.
+ *
+ * @param[in]   hash    the hash of the subject or issuer name.
+ * @param[in]   kind    "" for a certificate file, "r" for a CRL file.
+ * @param[in]   n       the number of the file among those with |hash|.
+ * @param[in]   pem     the lines of the PEM object, NULL terminated.
+ * @param[in]   nlines  the number of lines to write, or -1 for all.
+ * @returns             1 on success, 0 on failure.
+ */
+static int write_hash_file(unsigned long hash, const char *kind, int n,
+    const char **pem, int nlines)
+{
+    char name[32];
+    BIO *bio;
+    int i, ok = 1;
+
+    snprintf(name, sizeof(name), "%08lx.%s%d", hash, kind, n);
+    if (!TEST_ptr(bio = BIO_new_file(name, "w")))
+        return 0;
+    for (i = 0; ok && pem[i] != NULL && (nlines < 0 || i < nlines); i++)
+        ok = TEST_int_ge(BIO_puts(bio, pem[i]), 0);
+    BIO_free(bio);
+    return ok;
+}
+
+/**
+ * Remove the certificate and CRL files that write_hash_file() may have
+ * written for a hash.
+ *
+ * @param[in]   hash    the hash of the subject or issuer name.
+ */
+static void remove_hash_files(unsigned long hash)
+{
+    char name[32];
+    int n;
+
+    for (n = 0; n < 4; n++) {
+        snprintf(name, sizeof(name), "%08lx.%d", hash, n);
+        remove(name);
+        snprintf(name, sizeof(name), "%08lx.r%d", hash, n);
+        remove(name);
+    }
+}
+
+/**
+ * Create a store that checks CRLs at the time of the test data, and looks up
+ * certificates and CRLs in the current directory as a hashed directory.
+ *
+ * @param[in]   root    a certificate to trust, or NULL for none.
+ * @returns             the store, or NULL on failure.
+ */
+static X509_STORE *hash_dir_store(X509 *root)
+{
+    X509_STORE *store = X509_STORE_new();
+    X509_LOOKUP *lookup;
+
+    if (!TEST_ptr(store)
+        || (root != NULL && !TEST_true(X509_STORE_add_cert(store, root)))
+        || !TEST_ptr(lookup = X509_STORE_add_lookup(store,
+                         X509_LOOKUP_hash_dir()))
+        || !TEST_true(X509_LOOKUP_add_dir(lookup, ".", X509_FILETYPE_PEM))
+        || !TEST_true(X509_STORE_set_flags(store, X509_V_FLAG_CRL_CHECK))) {
+        X509_STORE_free(store);
+        return NULL;
+    }
+    X509_VERIFY_PARAM_set_time(X509_STORE_get0_param(store), PARAM_TIME);
+    return store;
+}
+
+/**
+ * Verify a certificate, and check which errors it leaves on the queue.
+ *
+ * @param[in]   store     the store to verify with.
+ * @param[in]   leaf      the certificate to verify.
+ * @param[out]  load_err  whether the error queue reports a file that failed
+ *                        to load.
+ * @returns               X509_V_OK if the verification succeeds, the
+ *                        verification error if it fails, and
+ *                        X509_V_ERR_UNSPECIFIED if anything else is on the
+ *                        error queue.
+ */
+static int verify_hash_dir(X509_STORE *store, X509 *leaf, int *load_err)
+{
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    int status = X509_V_ERR_UNSPECIFIED;
+    unsigned long e;
+
+    *load_err = 0;
+    if (!TEST_ptr(ctx)
+        || !TEST_true(X509_STORE_CTX_init(ctx, store, leaf, NULL)))
+        goto err;
+    ERR_clear_error();
+    status = X509_verify_cert(ctx) == 1 ? X509_V_OK
+                                        : X509_STORE_CTX_get_error(ctx);
+    while ((e = ERR_get_error()) != 0) {
+        if (ERR_GET_LIB(e) == ERR_LIB_X509
+            && (ERR_GET_REASON(e) == X509_R_NO_CRL_FOUND
+                || ERR_GET_REASON(e) == X509_R_NO_CERTIFICATE_FOUND))
+            *load_err = 1;
+        else if (ERR_GET_LIB(e) != ERR_LIB_PEM)
+            status = X509_V_ERR_UNSPECIFIED;
+    }
+err:
+    X509_STORE_CTX_free(ctx);
+    return status;
+}
+
+/**
+ * Test that the hashed directory lookup goes on past a file that fails to
+ * load, and tries a CRL file that failed to load again on the next lookups
+ * until it loads.  The load errors stay on the queue if the verification
+ * fails, and are dropped if it succeeds.
+ *
+ * @returns             1 if the test passes, 0 otherwise.
+ */
+static int test_crl_hash_dir(void)
+{
+    X509 *root = X509_from_strings(kCRLTestRoot);
+    X509 *leaf = X509_from_strings(kCRLTestLeaf);
+    X509_STORE *store = NULL;
+    unsigned long hash = 0;
+    int load_err, ok, test = 0;
+
+    if (!TEST_ptr(root) || !TEST_ptr(leaf))
+        goto err;
+    hash = X509_NAME_hash_ex(X509_get_subject_name(root), NULL, NULL, &ok);
+    if (!TEST_true(ok))
+        goto err;
+    remove_hash_files(hash);
+
+    /* r0 is incomplete when first looked up, and complete later */
+    if (!TEST_ptr(store = hash_dir_store(root))
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, 3))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_UNABLE_TO_GET_CRL)
+        || !TEST_true(load_err)
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_false(load_err))
+        goto err;
+    X509_STORE_free(store);
+    remove_hash_files(hash);
+
+    /*
+     * r1 is incomplete when first looked up, and complete later.  Until then
+     * r0 is used, as for a lookup before r1 was there.
+     */
+    if (!TEST_ptr(store = hash_dir_store(root))
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_true(write_hash_file(hash, "r", 1, kRevokedCRL, 3))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_false(load_err)
+        || !TEST_true(write_hash_file(hash, "r", 1, kRevokedCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_CERT_REVOKED)
+        || !TEST_false(load_err))
+        goto err;
+    X509_STORE_free(store);
+    remove_hash_files(hash);
+
+    /* An incomplete r1 does not hold back r2, but its errors are reported */
+    if (!TEST_ptr(store = hash_dir_store(root))
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_true(write_hash_file(hash, "r", 1, kBasicCRL, 3))
+        || !TEST_true(write_hash_file(hash, "r", 2, kRevokedCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_CERT_REVOKED)
+        || !TEST_true(load_err))
+        goto err;
+    X509_STORE_free(store);
+    remove_hash_files(hash);
+
+    /* An incomplete r1 is tried again after r2 has loaded */
+    if (!TEST_ptr(store = hash_dir_store(root))
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_true(write_hash_file(hash, "r", 1, kRevokedCRL, 3))
+        || !TEST_true(write_hash_file(hash, "r", 2, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_true(write_hash_file(hash, "r", 1, kRevokedCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_CERT_REVOKED)
+        || !TEST_false(load_err)
+        || !TEST_true(write_hash_file(hash, "r", 3, kBasicCRL, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_CERT_REVOKED)
+        || !TEST_false(load_err))
+        goto err;
+    X509_STORE_free(store);
+    remove_hash_files(hash);
+
+    /*
+     * The root is looked up in the directory too.  An incomplete certificate
+     * file is reported if the root is not found, and skipped if it is.
+     */
+    if (!TEST_ptr(store = hash_dir_store(NULL))
+        || !TEST_true(write_hash_file(hash, "r", 0, kBasicCRL, -1))
+        || !TEST_true(write_hash_file(hash, "", 0, kCRLTestRoot, 3))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err),
+            X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY)
+        || !TEST_true(load_err)
+        || !TEST_true(write_hash_file(hash, "", 1, kCRLTestRoot, -1))
+        || !TEST_int_eq(verify_hash_dir(store, leaf, &load_err), X509_V_OK)
+        || !TEST_false(load_err))
+        goto err;
+
+    test = 1;
+err:
+    X509_STORE_free(store);
+    if (root != NULL)
+        remove_hash_files(hash);
+    X509_free(leaf);
+    X509_free(root);
+    return test;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_private_keys);
@@ -2034,5 +2256,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_reuse_crl, 6);
     ADD_MFAIL_TEST(test_crl_diff_mfail);
     ADD_TEST(test_crl_sigalg_mismatch);
+    ADD_TEST(test_crl_hash_dir);
     return 1;
 }

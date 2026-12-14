@@ -133,7 +133,7 @@ int X509_load_cert_file_ex(X509_LOOKUP *ctx, const char *file, int type,
                     goto err;
                 }
             }
-            ERR_HANDLE_clear_last_mark(&hdl);
+            ERR_HANDLE_pop_to_mark(&hdl);
             if (!X509_STORE_add_cert(ctx->store_ctx, x)) {
                 count = 0;
                 goto err;
@@ -177,6 +177,7 @@ int X509_load_crl_file(X509_LOOKUP *ctx, const char *file, int type)
     BIO *in = NULL;
     int count = 0;
     X509_CRL *x = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (file == NULL) {
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
@@ -192,12 +193,14 @@ int X509_load_crl_file(X509_LOOKUP *ctx, const char *file, int type)
 
     if (type == X509_FILETYPE_PEM) {
         for (;;) {
+            ERR_HANDLE_set_mark(&hdl);
             x = PEM_read_bio_X509_CRL(in, NULL, NULL, "");
             if (x == NULL) {
                 if ((ERR_GET_REASON(ERR_peek_last_error()) == PEM_R_NO_START_LINE) && (count > 0)) {
-                    ERR_clear_error();
+                    ERR_HANDLE_pop_to_mark(&hdl);
                     break;
                 } else {
+                    ERR_HANDLE_clear_last_mark(&hdl);
                     if (count == 0) {
                         ERR_raise(ERR_LIB_X509, X509_R_NO_CRL_FOUND);
                     } else {
@@ -207,6 +210,7 @@ int X509_load_crl_file(X509_LOOKUP *ctx, const char *file, int type)
                     goto err;
                 }
             }
+            ERR_HANDLE_pop_to_mark(&hdl);
             if (!X509_STORE_add_crl(ctx->store_ctx, x)) {
                 count = 0;
                 goto err;

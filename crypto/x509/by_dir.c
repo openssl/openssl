@@ -33,7 +33,9 @@
 
 struct lookup_dir_hashes_st {
     unsigned long hash;
-    int suffix;
+    int suffix; /* number of the first CRL file not looked at yet */
+    int *retry; /* numbers of the CRL files that failed to load */
+    int nretry;
 };
 
 struct lookup_dir_entry_st {
@@ -131,8 +133,15 @@ err:
     return 0;
 }
 
+/**
+ * Free a hash entry of a lookup directory, with its list of CRL files to
+ * try again.
+ *
+ * @param[in]   hash    the entry to free.
+ */
 static void by_dir_hash_free(BY_DIR_HASH *hash)
 {
+    OPENSSL_free(hash->retry);
     OPENSSL_free(hash);
 }
 
@@ -219,6 +228,172 @@ static int add_cert_dir(BY_DIR *ctx, const char *dir, int type)
     return 1;
 }
 
+/**
+ * Look for a number in a list of numbers.
+ *
+ * @param[in]   list    the list, |n| numbers; may be NULL if |n| is 0.
+ * @param[in]   n       the length of |list|.
+ * @param[in]   v       the number to look for.
+ * @returns             1 if |v| is in |list|, 0 otherwise.
+ */
+static int int_list_find(const int *list, int n, int v)
+{
+    int i;
+
+    for (i = 0; i < n; i++)
+        if (list[i] == v)
+            return 1;
+    return 0;
+}
+
+/**
+ * Add a number to a list of numbers, unless it is there already.
+ *
+ * @param[in,out]  list  the list, reallocated to make room for |v|; may
+ *                       point to NULL if |*n| is 0.
+ * @param[in,out]  n     the length of |*list|, incremented if |v| is added.
+ * @param[in]      v     the number to add.
+ * @returns              1 on success, 0 on allocation failure, in which
+ *                       case |*list| and |*n| are unchanged.
+ */
+static int int_list_add(int **list, int *n, int v)
+{
+    int *tmp;
+
+    if (int_list_find(*list, *n, v))
+        return 1;
+    if ((tmp = OPENSSL_realloc(*list, (*n + 1) * sizeof(**list))) == NULL)
+        return 0;
+    tmp[(*n)++] = v;
+    *list = tmp;
+    return 1;
+}
+
+/**
+ * Build the name of a certificate or CRL file in a lookup directory.
+ *
+ * @param[out]  b        the buffer for the name, at least long enough for
+ *                       the directory name, a separator, the hash, the
+ *                       postfix, the number and the terminating NUL.
+ * @param[in]   ent      the lookup directory.
+ * @param[in]   h        the hash of the subject or issuer name.
+ * @param[in]   postfix  "" for a certificate file, "r" for a CRL file.
+ * @param[in]   k        the number of the file among those with hash |h|.
+ */
+static void dir_file_name(BUF_MEM *b, const BY_DIR_ENTRY *ent,
+    unsigned long h, const char *postfix, int k)
+{
+    char c = '/';
+
+#ifdef OPENSSL_SYS_VMS
+    c = ent->dir[strlen(ent->dir) - 1];
+    if (c != ':' && c != '>' && c != ']') {
+        /*
+         * If no separator is present, we assume the directory
+         * specifier is a logical name, and add a colon.  We really
+         * should use better VMS routines for merging things like
+         * this, but this will do for now... -- Richard Levitte
+         */
+        c = ':';
+    } else {
+        c = '\0';
+    }
+
+    if (c == '\0') {
+        /*
+         * This is special.  When c == '\0', no directory separator
+         * should be added.
+         */
+        snprintf(b->data, b->max,
+            "%s%08lx.%s%d", ent->dir, h, postfix, k);
+        return;
+    }
+#endif
+    snprintf(b->data, b->max,
+        "%s%c%08lx.%s%d", ent->dir, c, h, postfix, k);
+}
+
+/**
+ * Load the certificates or CRLs in a file of a lookup directory into the
+ * store of the lookup.  If the file is there but fails to load, the errors
+ * are left on the queue.
+ *
+ * @param[in]   xl      the lookup.
+ * @param[in]   type    X509_LU_X509 to load certificates, X509_LU_CRL to
+ *                      load CRLs.
+ * @param[in]   ent     the lookup directory, which gives the file type.
+ * @param[in]   file    the name of the file.
+ * @param[in]   libctx  the library context to load certificates with.
+ * @param[in]   propq   the property query to load certificates with.
+ * @returns             1 if the file loaded, 0 if it is there but failed to
+ *                      load, and -1 if there is no such file.
+ */
+static int load_dir_file(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
+    const BY_DIR_ENTRY *ent, const char *file,
+    OSSL_LIB_CTX *libctx, const char *propq)
+{
+    int res;
+#ifdef OPENSSL_NO_POSIX_IO
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+#endif
+
+#ifndef OPENSSL_NO_POSIX_IO
+#ifdef _WIN32
+#define lstat _stat
+#define stat _stat
+#endif
+    {
+        struct stat st;
+
+        if (lstat(file, &st) < 0)
+            return -1; /* file does not exist, not even a symlink */
+#ifndef _WIN32
+        if (stat(file, &st) < 0) {
+            /* symlink is broken: following it went wrong */
+            ERR_raise_data(ERR_LIB_SYS, errno, "calling stat(%s)", file);
+            return 0;
+        }
+#endif
+    }
+#else
+    ERR_HANDLE_set_mark(&hdl);
+#endif
+    /*
+     * The errors of a file that fails to load are kept on the queue, so they
+     * explain a verification that fails.  X509_verify_cert() drops them if it
+     * succeeds.
+     */
+    if (type == X509_LU_X509)
+        res = X509_load_cert_file_ex(xl, file, ent->dir_type, libctx, propq);
+    else
+        res = X509_load_crl_file(xl, file, ent->dir_type);
+#ifdef OPENSSL_NO_POSIX_IO
+    /* Without stat() a missing file cannot be told from a broken one */
+    if (res == 0) {
+        ERR_HANDLE_pop_to_mark(&hdl);
+        return -1;
+    }
+    ERR_HANDLE_clear_last_mark(&hdl);
+#endif
+    return res > 0;
+}
+
+/**
+ * Look up a certificate by its subject name, or a CRL by its issuer name, in
+ * the lookup directories.  Load the files with the hash of the name that
+ * have not been looked at yet into the store, and for CRLs those that failed
+ * to load before.  A file that fails to load does not stop the scan, and its
+ * errors are left on the queue.
+ *
+ * @param[in]   xl      the lookup.
+ * @param[in]   type    X509_LU_X509 or X509_LU_CRL.
+ * @param[in]   name    the subject or issuer name.
+ * @param[out]  ret     the object found, which the store owns.
+ * @param[in]   libctx  the library context to load certificates with.
+ * @param[in]   propq   the property query to load certificates with.
+ * @returns             1 if an object with |name| is in the store, 0 if not
+ *                      or on error.
+ */
 static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
     const X509_NAME *name, X509_OBJECT *ret,
     OSSL_LIB_CTX *libctx, const char *propq)
@@ -230,11 +405,12 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
     } data;
     int res, ok = 0;
     int i, j, k;
+    int *retry = NULL, *done = NULL, *failed = NULL;
+    int nretry, ndone, nfailed;
     unsigned long h;
     BUF_MEM *b = NULL;
     X509_OBJECT stmp, *tmp = NULL;
     const char *postfix = "";
-    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (name == NULL)
         return 0;
@@ -266,12 +442,20 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
         int idx;
         BY_DIR_HASH htmp, *hent;
 
+        OPENSSL_free(retry);
+        OPENSSL_free(done);
+        OPENSSL_free(failed);
+        retry = done = failed = NULL;
+        nretry = ndone = nfailed = 0;
+
         ent = sk_BY_DIR_ENTRY_value(ctx->dirs, i);
         j = (int)strlen(ent->dir) + 1 + 8 + 6 + 1 + 1;
         if (!BUF_MEM_grow(b, j)) {
             ERR_raise(ERR_LIB_X509, ERR_R_BUF_LIB);
             goto finish;
         }
+        k = 0;
+        hent = NULL;
         if (type == X509_LU_CRL && ent->hashes) {
             htmp.hash = h;
             if (!CRYPTO_THREAD_read_lock(ctx->lock))
@@ -280,76 +464,45 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
             if (idx >= 0) {
                 hent = sk_BY_DIR_HASH_value(ent->hashes, idx);
                 k = hent->suffix;
-            } else {
-                hent = NULL;
-                k = 0;
+                if (hent->nretry > 0) {
+                    retry = OPENSSL_memdup(hent->retry,
+                        hent->nretry * sizeof(*retry));
+                    if (retry == NULL) {
+                        CRYPTO_THREAD_unlock(ctx->lock);
+                        goto finish;
+                    }
+                    nretry = hent->nretry;
+                }
             }
             CRYPTO_THREAD_unlock(ctx->lock);
-        } else {
-            k = 0;
-            hent = NULL;
         }
+
+        /*
+         * Load the CRL files that failed to load on an earlier lookup again.
+         * The numbers of those that loaded, or are gone, go to |done|: they
+         * need no more retries.
+         */
+        for (j = 0; j < nretry; j++) {
+            dir_file_name(b, ent, h, postfix, retry[j]);
+            if (load_dir_file(xl, type, ent, b->data, libctx, propq) != 0
+                && !int_list_add(&done, &ndone, retry[j]))
+                goto finish;
+        }
+
+        /*
+         * Load the files not looked at yet.  A file that fails to load does
+         * not stop the scan.  The numbers of the CRL files among them go to
+         * |failed|, so the next lookups try them again.  Certificate files
+         * need no such list: every lookup looks at all of them.
+         */
         for (;;) {
-            char c = '/';
-
-#ifdef OPENSSL_SYS_VMS
-            c = ent->dir[strlen(ent->dir) - 1];
-            if (c != ':' && c != '>' && c != ']') {
-                /*
-                 * If no separator is present, we assume the directory
-                 * specifier is a logical name, and add a colon.  We really
-                 * should use better VMS routines for merging things like
-                 * this, but this will do for now... -- Richard Levitte
-                 */
-                c = ':';
-            } else {
-                c = '\0';
-            }
-
-            if (c == '\0') {
-                /*
-                 * This is special.  When c == '\0', no directory separator
-                 * should be added.
-                 */
-                snprintf(b->data, b->max,
-                    "%s%08lx.%s%d", ent->dir, h, postfix, k);
-            } else
-#endif
-            {
-                snprintf(b->data, b->max,
-                    "%s%c%08lx.%s%d", ent->dir, c, h, postfix, k);
-            }
-#ifndef OPENSSL_NO_POSIX_IO
-#ifdef _WIN32
-#define lstat _stat
-#define stat _stat
-#endif
-            {
-                struct stat st;
-                if (lstat(b->data, &st) < 0)
-                    break; /* file does not exist, not even a symlink */
-#ifndef _WIN32
-                if (stat(b->data, &st) < 0) {
-                    k++;
-                    continue; /* symlink is broken: following it went wrong */
-                }
-#endif
-            }
-#endif
-            res = 0;
-            ERR_HANDLE_set_mark(&hdl);
-            if (type == X509_LU_X509)
-                res = X509_load_cert_file_ex(xl, b->data, ent->dir_type, libctx, propq);
-            else if (type == X509_LU_CRL)
-                res = X509_load_crl_file(xl, b->data, ent->dir_type);
-            /* else case will caught higher up */
-            ERR_HANDLE_pop_to_mark(&hdl);
-            /* unless OPENSSL_NO_POSIX_IO, gracefully skip found file if cert/CRL fails to load. */
-#ifndef OPENSSL_NO_POSIX_IO
-            res = 1;
-#endif
-            if (res == 0)
+            dir_file_name(b, ent, h, postfix, k);
+            res = load_dir_file(xl, type, ent, b->data, libctx, propq);
+            if (res < 0)
                 break;
+            if (res == 0 && type == X509_LU_CRL
+                && !int_list_add(&failed, &nfailed, k))
+                goto finish;
             k++;
         }
 
@@ -376,7 +529,8 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
             tmp = NULL;
         }
         /*
-         * If a CRL, update the last file suffix added for this.
+         * If a CRL, update the last file suffix added for this, and the CRL
+         * files to try again.
          * We don't need to add an entry if k is 0 as this is the initial value.
          * This avoids the need for a write lock and sort operation in the
          * simple case where no CRL is present for a hash.
@@ -394,7 +548,7 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
                 hent = sk_BY_DIR_HASH_value(ent->hashes, idx);
             }
             if (hent == NULL) {
-                hent = OPENSSL_malloc(sizeof(*hent));
+                hent = OPENSSL_zalloc(sizeof(*hent));
                 if (hent == NULL) {
                     CRYPTO_THREAD_unlock(ctx->lock);
                     ok = 0;
@@ -419,6 +573,24 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
                 hent->suffix = k;
             }
 
+            /*
+             * Another thread may have changed the list since we copied it.
+             * Remove only what is done here, and add what failed here.  At
+             * worst a file that loaded elsewhere gets one needless retry.
+             */
+            for (j = 0; j < hent->nretry;) {
+                if (int_list_find(done, ndone, hent->retry[j]))
+                    hent->retry[j] = hent->retry[--hent->nretry];
+                else
+                    j++;
+            }
+            for (j = 0; j < nfailed; j++) {
+                if (!int_list_add(&hent->retry, &hent->nretry, failed[j])) {
+                    CRYPTO_THREAD_unlock(ctx->lock);
+                    goto finish;
+                }
+            }
+
             CRYPTO_THREAD_unlock(ctx->lock);
         }
 
@@ -426,17 +598,13 @@ static int get_cert_by_subject_ex(X509_LOOKUP *xl, X509_LOOKUP_TYPE type,
             ok = 1;
             ret->type = tmp->type;
             memcpy(&ret->data, &tmp->data, sizeof(ret->data));
-
-            /*
-             * Clear any errors that might have been raised processing empty
-             * or malformed files.
-             */
-            ERR_clear_error();
-
             goto finish;
         }
     }
 finish:
+    OPENSSL_free(retry);
+    OPENSSL_free(done);
+    OPENSSL_free(failed);
     BUF_MEM_free(b);
     return ok;
 }
