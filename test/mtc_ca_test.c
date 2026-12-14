@@ -881,6 +881,24 @@ static const uint8_t ca_ext_trailing_der[] = {
     0x03, 0x02, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
     0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64, 0x00
 };
+/* ca_ext_der with sigAlg sha256WithRSAEncryption, parameters NULL. */
+static const uint8_t ca_ext_rsa_alg_der[] = {
+    0x30, 0x21, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d,
+    0x01, 0x01, 0x0b, 0x05, 0x00, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64
+};
+/* ca_ext_der with sigAlg id-ecPublicKey, which names no digest. */
+static const uint8_t ca_ext_key_alg_der[] = {
+    0x30, 0x1d, 0x30, 0x09, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0x07,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64
+};
+/* ca_ext_der with NULL parameters on its ecdsa-with-SHA256 sigAlg. */
+static const uint8_t ca_ext_alg_params_der[] = {
+    0x30, 0x20, 0x30, 0x0c, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04,
+    0x03, 0x02, 0x05, 0x00, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x02, 0x07, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64
+};
 /* 32473.1 as TrustAnchorID relative-OID bytes. */
 static const uint8_t expect_ca_id[] = { 0x81, 0xfd, 0x59, 0x01 };
 /* A component with a leading zero continuation byte: not minimal. */
@@ -896,10 +914,11 @@ static const uint8_t truncated_ca_id[] = { 0x81, 0xfd, 0x59, 0x81 };
  * trustAnchorID attribute (id, id_len) of the given type.  With ext non-NULL
  * it carries that id-pe-mtcCertificationAuthority-SHA256 extension value,
  * marked critical when critical is set, and represents an MTC CA; with ext
- * NULL it represents a cosigner.
+ * NULL it represents a cosigner.  Its key is ML-DSA-44 when ml_dsa is set and
+ * EC P-256 otherwise.
  */
 static BIO *ca_cert_bio(int type, const uint8_t *id, size_t id_len,
-    const uint8_t *ext, size_t ext_len, int critical)
+    const uint8_t *ext, size_t ext_len, int critical, int ml_dsa)
 {
     EVP_PKEY *key = NULL;
     X509 *cert = NULL;
@@ -909,7 +928,9 @@ static BIO *ca_cert_bio(int type, const uint8_t *id, size_t id_len,
     X509_EXTENSION *x509_ext = NULL;
     BIO *bio = NULL, *ret = NULL;
 
-    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+    key = ml_dsa ? gen_cosigner_key()
+                 : EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256");
+    if (!TEST_ptr(key)
         || !TEST_ptr(cert = X509_new())
         || !TEST_true(X509_set_version(cert, X509_VERSION_3))
         || !TEST_true(ASN1_INTEGER_set(X509_get_serialNumber(cert), 1))
@@ -931,7 +952,7 @@ static BIO *ca_cert_bio(int type, const uint8_t *id, size_t id_len,
                              critical, ext_data))
             || !TEST_true(X509_add_ext(cert, x509_ext, -1))))
         goto err;
-    if (!TEST_int_gt(X509_sign(cert, key, EVP_sha256()), 0))
+    if (!TEST_int_gt(X509_sign(cert, key, ml_dsa ? NULL : EVP_sha256()), 0))
         goto err;
 
     if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
@@ -952,10 +973,11 @@ err:
 
 /*
  * Build a certificate representing an MTC CA and parse it back; then check
- * that certificates with serial bounds below mtcMinSerial or inverted, a CA
- * extension that is not critical or has trailing bytes, a CA ID attribute
- * that is not a RELATIVE-OID, a malformed CA ID, or no CA extension (a
- * cosigner certificate) are rejected.
+ * that certificates with serial bounds below mtcMinSerial or inverted, a
+ * cosigner signature algorithm for another key type, naming no digest or
+ * carrying parameters, a CA extension that is not critical or has trailing
+ * bytes, a CA ID attribute that is not a RELATIVE-OID, a malformed CA ID, or
+ * no CA extension (a cosigner certificate) are rejected.
  */
 static int test_ca_parse_certificate(void)
 {
@@ -979,6 +1001,15 @@ static int test_ca_parse_certificate(void)
         { "trailing byte in CA extension", TEST_ASN1_RELATIVE_OID,
             expect_ca_id, sizeof(expect_ca_id), ca_ext_trailing_der,
             sizeof(ca_ext_trailing_der), 1 },
+        { "RSA signature algorithm, EC key", TEST_ASN1_RELATIVE_OID,
+            expect_ca_id, sizeof(expect_ca_id), ca_ext_rsa_alg_der,
+            sizeof(ca_ext_rsa_alg_der), 1 },
+        { "signature algorithm naming no digest", TEST_ASN1_RELATIVE_OID,
+            expect_ca_id, sizeof(expect_ca_id), ca_ext_key_alg_der,
+            sizeof(ca_ext_key_alg_der), 1 },
+        { "ECDSA signature algorithm with parameters", TEST_ASN1_RELATIVE_OID,
+            expect_ca_id, sizeof(expect_ca_id), ca_ext_alg_params_der,
+            sizeof(ca_ext_alg_params_der), 1 },
         { "UTF8String CA ID", V_ASN1_UTF8STRING,
             (const uint8_t *)"32473.1", 7, ca_ext_der, sizeof(ca_ext_der), 1 },
         { "non-minimal CA ID", TEST_ASN1_RELATIVE_OID, nonminimal_ca_id,
@@ -1000,7 +1031,8 @@ static int test_ca_parse_certificate(void)
 #endif /* defined(OPENSSL_NO_EC) */
 
     if (!TEST_ptr(bio = ca_cert_bio(TEST_ASN1_RELATIVE_OID, expect_ca_id,
-                      sizeof(expect_ca_id), ca_ext_der, sizeof(ca_ext_der), 1))
+                      sizeof(expect_ca_id), ca_ext_der, sizeof(ca_ext_der), 1,
+                      0))
         || !TEST_ptr(cas = sk_OSSL_MTC_CA_new_null()))
         goto err;
 
@@ -1009,14 +1041,15 @@ static int test_ca_parse_certificate(void)
         goto err;
     ca = sk_OSSL_MTC_CA_value(cas, 0);
     if (!TEST_true(OSSL_MTC_CA_get0_id(ca, &id, &id_len))
-        || !TEST_mem_eq(id, id_len, expect_ca_id, sizeof(expect_ca_id)))
+        || !TEST_mem_eq(id, id_len, expect_ca_id, sizeof(expect_ca_id))
+        || !TEST_str_eq(ca->cosigner_md, SN_sha256))
         goto err;
 
     for (i = 0; i < OSSL_NELEM(bad); i++) {
         BIO_free(bio);
         if (!TEST_ptr(bio = ca_cert_bio(bad[i].type, bad[i].id,
                           bad[i].id_len, bad[i].ext, bad[i].ext_len,
-                          bad[i].critical)))
+                          bad[i].critical, 0)))
             goto err;
         if (!TEST_false(OSSL_MTC_CA_parse_certificates(NULL, NULL, bio, cas))
             || !TEST_int_eq(sk_OSSL_MTC_CA_num(cas), 1)) {
@@ -1034,7 +1067,8 @@ err:
 /*
  * Build a certificate representing a cosigner and parse it back; then check
  * that a CA certificate, a cosigner ID attribute that is not a RELATIVE-OID,
- * and a malformed cosigner ID are rejected, leaving the stack as it was.
+ * a malformed cosigner ID, and a key that signs with a digest are rejected,
+ * leaving the stack as it was.
  */
 static int test_cosigner_parse_certificate(void)
 {
@@ -1065,12 +1099,12 @@ static int test_cosigner_parse_certificate(void)
     size_t id_len, i;
     int ret = 0;
 
-#if defined(OPENSSL_NO_EC)
-    return TEST_skip("EC is disabled");
-#endif /* defined(OPENSSL_NO_EC) */
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_ML_DSA)
+    return TEST_skip("EC or ML-DSA is disabled");
+#endif /* defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_ML_DSA) */
 
     if (!TEST_ptr(bio = ca_cert_bio(TEST_ASN1_RELATIVE_OID, cosigner0_id,
-                      sizeof(cosigner0_id), NULL, 0, 0))
+                      sizeof(cosigner0_id), NULL, 0, 0, 1))
         || !TEST_ptr(cosigners = sk_OSSL_MTC_COSIGNER_new_null()))
         goto err;
 
@@ -1081,14 +1115,15 @@ static int test_cosigner_parse_certificate(void)
     cosigner = sk_OSSL_MTC_COSIGNER_value(cosigners, 0);
     if (!TEST_true(OSSL_MTC_COSIGNER_get0_id(cosigner, &id, &id_len))
         || !TEST_mem_eq(id, id_len, cosigner0_id, sizeof(cosigner0_id))
-        || !TEST_true(EVP_PKEY_is_a(ossl_mtc_cosigner_pkey(cosigner), "EC")))
+        || !TEST_true(EVP_PKEY_is_a(ossl_mtc_cosigner_pkey(cosigner),
+            "ML-DSA-44")))
         goto err;
 
     for (i = 0; i < OSSL_NELEM(bad); i++) {
         BIO_free(bio);
         if (!TEST_ptr(bio = ca_cert_bio(bad[i].type, bad[i].id,
                           bad[i].id_len, bad[i].ext, bad[i].ext_len,
-                          bad[i].critical)))
+                          bad[i].critical, 1)))
             goto err;
         if (!TEST_false(OSSL_MTC_COSIGNER_parse_certificates(NULL, NULL, bio,
                 cosigners))
@@ -1097,6 +1132,14 @@ static int test_cosigner_parse_certificate(void)
             goto err;
         }
     }
+    /* An EC key signs with a digest, which the key does not specify. */
+    BIO_free(bio);
+    if (!TEST_ptr(bio = ca_cert_bio(TEST_ASN1_RELATIVE_OID, cosigner0_id,
+                      sizeof(cosigner0_id), NULL, 0, 0, 0))
+        || !TEST_false(OSSL_MTC_COSIGNER_parse_certificates(NULL, NULL, bio,
+            cosigners))
+        || !TEST_int_eq(sk_OSSL_MTC_COSIGNER_num(cosigners), 1))
+        goto err;
     ret = 1;
 err:
     sk_OSSL_MTC_COSIGNER_pop_free(cosigners, OSSL_MTC_COSIGNER_free);
