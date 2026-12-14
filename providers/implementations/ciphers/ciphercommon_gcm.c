@@ -65,6 +65,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         return 0;
 
     ctx->enc = enc;
+    ctx->unapproved = 0;
 
     if (iv != NULL) {
         if (ivlen == 0 || ivlen > sizeof(ctx->iv)) {
@@ -238,6 +239,10 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
                 ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_SET_PARAMETER);
                 return 0;
             }
+#ifdef FIPS_MODULE
+            if (!gcm_fips_taglen_approved(sz))
+                ctx->unapproved = 1;
+#endif
             break;
 
         case PIDX_CIPHER_PARAM_AEAD_TLS1_GET_IV_GEN:
@@ -255,7 +260,8 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
     /* Externally supplied IVs are permitted but not approved for encryption. */
     return ossl_FIPS_IND_get_ctx_param_conditional(NULL, params,
         (!ctx->enc || ctx->iv_gen_rand)
-            && gcm_fips_taglen_approved(ctx->taglen));
+            && gcm_fips_taglen_approved(ctx->taglen)
+            && !ctx->unapproved);
 #else
     return 1;
 #endif
