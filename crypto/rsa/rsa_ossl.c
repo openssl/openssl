@@ -840,19 +840,123 @@ static int rsa_ossl_fxn_mod_exp(OSSL_FXN *r, const OSSL_FXN *a,
     return OSSL_FXN_mod_exp_mont(r, a, p, m, ctx, m_ctx);
 }
 
-/*
+/**
+ * Calculate the arena payload size that rsa_ossl_fxn_mod_exp_vartime() needs.
+ *
+ * @param[in]   n_dsize  The width of the modulus, which is also that of the
+ *                       base and the result, in limbs
+ * @returns              The arena payload size, in bytes.
+ * @retval      0        on arithmetic overflow or invalid input.
+ */
+static size_t rsa_ossl_fxn_mod_exp_vartime_ctx_size(size_t n_dsize)
+{
+    /* The Montgomery form of the base */
+    size_t own_size = OSSL_FXN_CTX_size(1, 1, n_dsize);
+    /* The Montgomery operations run one after another */
+    size_t nested_size = ossl_fxn_ctx_max_size(
+        ossl_fxn_ctx_max_size(
+            OSSL_FXN_to_mont_quick_ctx_size_from_sizes(n_dsize, n_dsize,
+                n_dsize),
+            OSSL_FXN_mul_mont_quick_ctx_size_from_sizes(n_dsize, n_dsize,
+                n_dsize, n_dsize)),
+        OSSL_FXN_from_mont_ctx_size_from_sizes(n_dsize, n_dsize, n_dsize));
+
+    return ossl_fxn_ctx_add_size(own_size, nested_size);
+}
+
+/**
+ * Modular exponentiation, variable time in the exponent: r = a^p mod m.
+ *
+ * This is plain left-to-right square-and-multiply in the Montgomery domain,
+ * with no window: an RSA public exponent is normally short and sparse
+ * (typically 65537), and for such exponents no window is needed.
+ *
+ * @param[out]  r       The result, at m's width.  It may be the same as @p a.
+ * @param[in]   a       The base, at m's width and less than m.
+ * @param[in]   p       The exponent, of any width.  It must be public; see
+ *                      the note below.
+ * @param[in]   m       The modulus, odd and greater than 1.
+ * @param[in]   ctx     A context to get temporary OSSL_FXN instances from,
+ *                      sized with rsa_ossl_fxn_mod_exp_vartime_ctx_size().
+ * @param[in]   mont    The Montgomery context of @p m, or NULL to have one
+ *                      created and freed here.
+ * @returns             1 on success, 0 on error.
+ *
+ * @note This is not constant time in @p p: the sequence of squarings and
+ * multiplications follows the bits of @p p, so its length and bit pattern
+ * leak.  Never pass a secret exponent.  Nothing depends on the value of
+ * @p a, neither the operation sequence nor the memory access pattern, so a
+ * secret base, such as the CRT result checked against the public exponent,
+ * is safe.
+ */
+static int rsa_ossl_fxn_mod_exp_vartime(OSSL_FXN *r, const OSSL_FXN *a,
+    const OSSL_FXN *p, const OSSL_FXN *m,
+    OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *mont)
+{
+    OSSL_FXN_MONT_CTX *own_mont = NULL;
+    OSSL_FXN *am;
+    const void *token;
+    size_t i = OSSL_FXN_num_bits(p);
+    int ret = 0;
+
+    /* a^0 = 1, and m > 1 */
+    if (i == 0)
+        return OSSL_FXN_set_word(r, 1);
+
+    if ((token = OSSL_FXN_CTX_start(ctx)) == NULL)
+        return 0;
+    if (mont == NULL && (mont = own_mont = OSSL_FXN_MONT_CTX_new(m)) == NULL)
+        goto err;
+
+    /* r = am = a in Montgomery form, which covers the top bit of p */
+    am = OSSL_FXN_CTX_get_limbs(ctx, token, ossl_fxn_get_dsize(m));
+    if (am == NULL
+        || !OSSL_FXN_to_mont_quick(am, a, mont, ctx)
+        || OSSL_FXN_copy(r, am) == NULL)
+        goto err;
+
+    /* The remaining bits, from the top down */
+    while (--i > 0) {
+        if (!OSSL_FXN_mul_mont_quick(r, r, r, mont, ctx))
+            goto err;
+        if (OSSL_FXN_is_bit_set(p, i - 1)
+            && !OSSL_FXN_mul_mont_quick(r, r, am, mont, ctx))
+            goto err;
+    }
+
+    ret = OSSL_FXN_from_mont(r, r, mont, ctx);
+
+err:
+    OSSL_FXN_MONT_CTX_free(own_mont);
+    if (!OSSL_FXN_CTX_end(ctx, token))
+        ret = 0;
+    return ret;
+}
+
+/**
  * The default RSA_METHOD::ossl_fxn_rsa_mod_exp implementation: the full CRT
  * private-key exponentiation, operating on OSSL_FXN throughout.  This is a
  * faithful OSSL_FXN rendering of the legacy BIGNUM body
  * (rsa_ossl_mod_exp_bn), including its smooth (same-width primes,
  * prime-width Montgomery) fast path and the generic path.  The
- * exponentiations dispatch through rsa->meth->ossl_fxn_mod_exp so surgical
- * method overrides are honored; the CRT recombination uses OSSL_FXN
- * arithmetic directly.
+ * exponentiations by secret exponents dispatch through
+ * rsa->meth->ossl_fxn_mod_exp so surgical method overrides are honored; the
+ * CRT recombination uses OSSL_FXN arithmetic directly.  The result is
+ * checked against the public exponent with rsa_ossl_fxn_mod_exp_vartime().
  *
  * OSSL_FXN is unsigned, so the BIGNUM body's negative-intermediate
  * corrections are replaced by their unsigned modular equivalents
  * (OSSL_FXN_mod_sub et al).
+ *
+ * @param[out]  r0      The result, I^d mod n, at n's significant width.
+ * @param[in]   I       The input, of any width.  One below n, as this
+ *                      method's own callers pass, keeps the operation
+ *                      constant time; a larger one is reduced first, by a
+ *                      division that is not.
+ * @param[in]   rsa     The private key.
+ * @param[in]   ctx     A context to get temporary OSSL_FXN instances from,
+ *                      sized as rsa_ossl_mod_exp() does.
+ * @returns             1 on success, 0 on error.
  */
 static int rsa_ossl_fxn_rsa_mod_exp(OSSL_FXN *r0, const OSSL_FXN *I, RSA *rsa,
     OSSL_FXN_CTX *ctx)
@@ -1111,9 +1215,16 @@ tail:
      * be congruent mod n; if not, don't leak the miscalculated CRT output,
      * do a raw (slower) mod_exp and return that instead.  Both are below
      * n, so the quick subtraction applies; OSSL_FXN_mod_sub() would divide.
+     *
+     * The exponent being public, the verify uses the variable-time
+     * exponentiation, which is several times cheaper than the
+     * constant-time one.  It belongs to this CRT body, not to the
+     * exponentiation slot, which serves the secret exponents and could not
+     * know that this one is public; the recomputation with d goes through
+     * the slot.
      */
     if (fxn_e != NULL) {
-        if (!rsa->meth->ossl_fxn_mod_exp(vrfy, r0, fxn_e, f_n, ctx, mont_n))
+        if (!rsa_ossl_fxn_mod_exp_vartime(vrfy, r0, fxn_e, f_n, ctx, mont_n))
             goto err;
         if (!OSSL_FXN_mod_sub_quick(vrfy, vrfy, f_I, f_n))
             goto err;
@@ -1132,7 +1243,7 @@ err:
     return ret;
 }
 
-/*
+/**
  * The default RSA_METHOD::rsa_mod_exp implementation.  When the method
  * provides an OSSL_FXN CRT slot, this is a thin BIGNUM boundary: acquire
  * OSSL_FXN views, arrange an explicitly sized OSSL_FXN_CTX, dispatch to the
@@ -1200,8 +1311,10 @@ static int rsa_ossl_mod_exp(BIGNUM *r0, const BIGNUM *I, RSA *rsa, BN_CTX *ctx)
      * frame plus the nested per-operation frames.  Sequential nested
      * frames reuse arena space, so the budget pairs a flat scratch
      * allowance with the two prime-width mod_exp sizings (which
-     * together dominate the verify's modulus-wide one), trading slack
-     * for not having to track every operand width exactly.  The
+     * together dominate the modulus-wide one of the recomputation after
+     * a failed verify), trading slack for not having to track every
+     * operand width exactly.  The verify itself, by
+     * rsa_ossl_fxn_mod_exp_vartime(), runs after them.  The
      * multi-prime loop reuses the same scratch, adding at most one
      * smaller-prime exponentiation per extra prime.
      *
@@ -1223,11 +1336,13 @@ static int rsa_ossl_mod_exp(BIGNUM *r0, const BIGNUM *I, RSA *rsa, BN_CTX *ctx)
     /* The prime Montgomery contexts are only used when they are cached */
     cache_priv = (rsa->flags & RSA_FLAG_CACHE_PRIVATE) != 0;
     fxn_size = ossl_fxn_ctx_add_size(
-        ossl_fxn_ctx_add_size(
-            OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
-                ossl_fxn_get_dsize(fxn_dmp1), pl, cache_priv ? pl : 0),
-            OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
-                ossl_fxn_get_dsize(fxn_dmq1), ql, cache_priv ? ql : 0)),
+        ossl_fxn_ctx_max_size(
+            ossl_fxn_ctx_add_size(
+                OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
+                    ossl_fxn_get_dsize(fxn_dmp1), pl, cache_priv ? pl : 0),
+                OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(nl, Il,
+                    ossl_fxn_get_dsize(fxn_dmq1), ql, cache_priv ? ql : 0)),
+            rsa_ossl_fxn_mod_exp_vartime_ctx_size(nl)),
         OSSL_FXN_CTX_size(8, 48, 24 * nl + 16));
     /* Bringing I below n: f_I, and a reduction into it modulo f_n */
     fxn_size = ossl_fxn_ctx_add_size(fxn_size,
