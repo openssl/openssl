@@ -29,6 +29,8 @@ SSL_CTX_set_cert_verify_callback(), the supplied callback function is called
 instead with the arguments callback(X509_STORE_CTX *x509_store_ctx, void *arg).
 The argument I<arg> is specified by the application when setting I<callback>.
 By setting I<callback> to NULL, the default behaviour is restored.
+A Merkle Tree Certificate presented by the peer is verified with
+L<OSSL_PROOF_verify(3)>, and I<callback> is not called for it.
 
 I<callback> should return 1 to indicate verification success
 and 0 to indicate verification failure.
