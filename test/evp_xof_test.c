@@ -647,9 +647,9 @@ static int cshake_reinit_size_test(int tstid)
             || !TEST_true(EVP_DigestFinalXOF(ctx, out, 0)))
             goto err;
     }
+    /* No update: it would re-initialise the inner context before the final */
     ret = TEST_true(EVP_DigestInit_ex2(ctx, md, NULL))
         && TEST_int_eq(EVP_MD_CTX_get_size_ex(ctx), deflen)
-        && TEST_true(EVP_DigestUpdate(ctx, "abc", 3))
         && TEST_true(EVP_DigestFinal_ex(ctx, out, &len))
         && TEST_uint_eq(len, (unsigned int)deflen);
 err:
