@@ -422,8 +422,10 @@ static int cshake_final(void *vctx, uint8_t *out, size_t *outl, size_t outsz)
         return 0;
 
     if (outsz > 0) {
-        if (outsz < ctx->xoflen)
+        if (outsz < ctx->xoflen) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
             return 0;
+        }
         ret = check_init(ctx) && EVP_DigestFinal_ex(ctx->mdctx, out, &der);
     }
     *outl = der;
