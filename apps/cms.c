@@ -131,6 +131,7 @@ typedef enum OPTION_choice {
     OPT_SECRETKEYID,
     OPT_PWRI_PASSWORD,
     OPT_ECONTENT_TYPE,
+    OPT_EXPECTED_ECONTENT_TYPE,
     OPT_PASSIN,
     OPT_TO,
     OPT_FROM,
@@ -274,6 +275,8 @@ const OPTIONS cms_options[] = {
     { "signer", OPT_DUP, 's', "Signer certificate(s) output file" },
     { "content", OPT_CONTENT, '<',
         "Supply or override content for detached signature" },
+    { "expected_econtent_type", OPT_EXPECTED_ECONTENT_TYPE, 's',
+        "Require this encapsulated content type OID when verifying" },
     { "no_content_verify", OPT_NO_CONTENT_VERIFY, '-',
         "Do not verify signed content signatures" },
     { "no_attr_verify", OPT_NO_ATTR_VERIFY, '-',
@@ -366,10 +369,43 @@ static cms_recip_opt *alloc_recip_opt(int recipidx)
     return opt;
 }
 
+/*
+ * Verify both copies of the content type. CMS_verify() subsequently verifies
+ * the signature over the signed attributes and the digest of the content.
+ */
+static int cms_matches_expected_content_type(CMS_ContentInfo *cms,
+    const ASN1_OBJECT *expected)
+{
+    const ASN1_OBJECT *actual;
+    const ASN1_OBJECT *content_type = OBJ_nid2obj(NID_pkcs9_contentType);
+    STACK_OF(CMS_SignerInfo) *signers;
+    int i, count;
+
+    if (OBJ_obj2nid(CMS_get0_type(cms)) != NID_pkcs7_signed)
+        return 0;
+    actual = CMS_get0_eContentType(cms);
+    if (actual == NULL || OBJ_cmp(actual, expected) != 0)
+        return 0;
+
+    signers = CMS_get0_SignerInfos(cms);
+    count = sk_CMS_SignerInfo_num(signers);
+    if (count <= 0)
+        return 0;
+
+    for (i = 0; i < count; i++) {
+        CMS_SignerInfo *si = sk_CMS_SignerInfo_value(signers, i);
+
+        actual = CMS_signed_get0_data_by_OBJ(si, content_type, -3, V_ASN1_OBJECT);
+        if (actual == NULL || OBJ_cmp(actual, expected) != 0)
+            return 0;
+    }
+    return 1;
+}
+
 int cms_main(int argc, char **argv)
 {
     CONF *conf = NULL;
-    ASN1_OBJECT *econtent_type = NULL;
+    ASN1_OBJECT *econtent_type = NULL, *expected_econtent_type = NULL;
     BIO *in = NULL, *out = NULL, *indata = NULL, *rctin = NULL;
     CMS_ContentInfo *cms = NULL, *rcms = NULL;
     CMS_ReceiptRequest *rr = NULL;
@@ -668,6 +704,18 @@ int cms_main(int argc, char **argv)
                 goto opthelp;
             }
             break;
+        case OPT_EXPECTED_ECONTENT_TYPE:
+            if (expected_econtent_type != NULL) {
+                BIO_puts(bio_err, "Specify -expected_econtent_type only once\n");
+                goto opthelp;
+            }
+            expected_econtent_type = OBJ_txt2obj(opt_arg(), 0);
+            if (expected_econtent_type == NULL) {
+                BIO_printf(bio_err, "Invalid expected content type OID %s\n",
+                    opt_arg());
+                goto opthelp;
+            }
+            break;
         case OPT_PASSIN:
             passinarg = opt_arg();
             break;
@@ -880,6 +928,17 @@ int cms_main(int argc, char **argv)
             goto end;
     }
 
+    if (expected_econtent_type != NULL) {
+        if (operation != SMIME_VERIFY) {
+            BIO_puts(bio_err, "Can only use -expected_econtent_type with -verify\n");
+            goto opthelp;
+        }
+        if ((flags & CMS_NOSIGS) != 0) {
+            BIO_puts(bio_err, "-expected_econtent_type requires signed attributes and content verification\n");
+            goto opthelp;
+        }
+    }
+
     /* Remaining args are files to process. */
     argv = opt_rest();
 
@@ -1076,6 +1135,13 @@ int cms_main(int argc, char **argv)
         cms = load_content_info(informat, in, flags, &indata, "SMIME");
         if (cms == NULL)
             goto end;
+        if (expected_econtent_type != NULL
+            && !cms_matches_expected_content_type(cms, expected_econtent_type)) {
+            BIO_puts(bio_err, "CMS Verification failure: unexpected encapsulated content type "
+                              "or missing matching signed content type\n");
+            ret = 4;
+            goto end;
+        }
         if (contfile != NULL) {
             BIO_free(indata);
             if ((indata = BIO_new_file(contfile, "rb")) == NULL) {
@@ -1519,6 +1585,7 @@ end:
     OPENSSL_free(secret_keyid);
     OPENSSL_free(pwri_tmp);
     ASN1_OBJECT_free(econtent_type);
+    ASN1_OBJECT_free(expected_econtent_type);
     CMS_ReceiptRequest_free(rr);
     sk_OPENSSL_STRING_free(rr_to);
     sk_OPENSSL_STRING_free(rr_from);
