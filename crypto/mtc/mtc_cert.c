@@ -26,8 +26,9 @@
 int ossl_mtc_proof_parse(const uint8_t *in, size_t in_len,
     OSSL_MTC_PROOF *proof)
 {
-    PACKET pkt, extensions, inclusion_proof, signatures;
+    PACKET pkt, extensions, extension_data, inclusion_proof, signatures;
     OSSL_MTC_PROOF parsed;
+    unsigned int extension_type;
     size_t count;
 
     /*
@@ -57,6 +58,17 @@ int ossl_mtc_proof_parse(const uint8_t *in, size_t in_len,
     parsed.inclusion_proof_len = PACKET_remaining(&inclusion_proof);
     parsed.signatures = PACKET_data(&signatures);
     parsed.signatures_len = PACKET_remaining(&signatures);
+
+    /*
+     * MTCLogEntryExtension (section 5.2.1):
+     *   MTCLogEntryExtensionType extension_type;   (uint16)
+     *   opaque extension_data<0..2^16-1>;
+     */
+    while (PACKET_remaining(&extensions) > 0) {
+        if (!PACKET_get_net_2(&extensions, &extension_type)
+            || !PACKET_get_length_prefixed_2(&extensions, &extension_data))
+            return 0;
+    }
 
     /*
      * Section 6.2 requires a parser to reject duplicate or mis-ordered
