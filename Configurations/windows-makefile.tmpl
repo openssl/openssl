@@ -295,6 +295,8 @@ CNF_LDFLAGS={- join(' ', $target{lflags} || (),
                          @{$config{lflags}}) -}
 CNF_EX_LIBS={- join(' ', $target{ex_libs} || (),
                          @{$config{ex_libs}}) -}
+# Not linked into the loadable modules, which do not call it
+CNF_UPKI_EX_LIBS={- $target{upki_ex_libs} || '' -}
 
 # Variables starting with LIB_ are used to build library object files
 # and shared libraries.
@@ -333,7 +335,7 @@ LIB_CFLAGS={- join(' ', $target{lib_cflags} || (),
 LIB_LDFLAGS={- join(' ', $target{shared_ldflag} || (),
                          $config{shared_ldflag} || (),
                          '$(CNF_LDFLAGS)', '$(LDFLAGS)') -}
-LIB_EX_LIBS=$(CNF_EX_LIBS) $(EX_LIBS)
+LIB_EX_LIBS=$(CNF_EX_LIBS) $(CNF_UPKI_EX_LIBS) $(EX_LIBS)
 DSO_ASFLAGS={- join(' ', $target{dso_asflags} || (),
                          $target{module_asflags} || (),
                          @{$config{dso_asflags}},
@@ -378,7 +380,7 @@ BIN_CFLAGS={- join(' ', $target{bin_cflags} || (),
 BIN_LDFLAGS={- join(' ', $target{bin_lflags} || (),
                          @{$config{bin_lflags}},
                          '$(CNF_LDFLAGS)', '$(LDFLAGS)') -}
-BIN_EX_LIBS=$(CNF_EX_LIBS) $(EX_LIBS)
+BIN_EX_LIBS=$(CNF_EX_LIBS) $(CNF_UPKI_EX_LIBS) $(EX_LIBS)
 
 CMOCKA_LIBS={- $config{cmocka_libs} // '' -}
 DETOURS_LIBS={- $config{detours_libs} // '' -}
@@ -977,6 +979,12 @@ EOF
                 grep { platform->isdef($_) }
                 @{$args{objs}};
      my @deps = compute_lib_depends(@{$args{deps}});
+     # A module that links libcrypto as an archive takes on the libraries
+     # libcrypto itself needs; one that links the import library is given
+     # them by it.  providers/fips links neither.
+     my $upki_ex_libs =
+         ($disabled{shared} && grep { $_ eq 'libcrypto' } @{$args{deps}})
+         ? '$(CNF_UPKI_EX_LIBS) ' : '';
      die "More than one exported symbols list" if scalar @defs > 1;
      my $objs = join($target{ld_resp_delim}, @objs);
      my $ress = join($target{ld_resp_delim}, @ress);
@@ -987,7 +995,7 @@ EOF
 $dso: $deps
 	IF EXIST $dso.manifest DEL /F /Q $dso.manifest
 	cmd /C "\$(LD) \$(LDFLAGS) \$(DSO_LDFLAGS) @<< || (DEL /Q \$(\@B).* $dso_n.* & EXIT 1)"
-$objs$target{ld_resp_delim}\$(LDOUTFLAG)$dso$target{ldpostoutflag}$target{ld_resp_delim}$linklibs \$(DSO_EX_LIBS)$target{ld_resp_delim}$shared_def$target{ldresflag}$ress
+$objs$target{ld_resp_delim}\$(LDOUTFLAG)$dso$target{ldpostoutflag}$target{ld_resp_delim}$linklibs$upki_ex_libs\$(DSO_EX_LIBS)$target{ld_resp_delim}$shared_def$target{ldresflag}$ress
 <<
 	IF EXIST $dso.manifest \\
 	   \$(MT) \$(MTFLAGS) \$(MTINFLAG)$dso.manifest \$(MTOUTFLAG)$dso

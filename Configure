@@ -586,6 +586,7 @@ my @disablables_features = (
     "ui-console",
     "unit-test",
     "unit-tests",
+    "upki",
     "uplink",
     "weak-ssl-ciphers",
     "zlib-dynamic",
@@ -664,6 +665,7 @@ our %disabled = ( # "what"         => "comment"
                   "ubsan"               => "default",
                   "unit-test"           => "default",
                   "unit-tests"          => "default",
+                  "upki"                => "default",
                   "weak-ssl-ciphers"    => "default",
                   "zlib"                => "default",
                   "zlib-dynamic"        => "default",
@@ -1121,6 +1123,14 @@ while (@argvcopy)
                 elsif (/^--with-zstd-include=(.*)$/)
                         {
                         $withargs{zstd_include}=$1;
+                        }
+                elsif (/^--with-upki-lib=(.*)$/)
+                        {
+                        $withargs{upki_lib}=$1;
+                        }
+                elsif (/^--with-upki-include=(.*)$/)
+                        {
+                        $withargs{upki_include}=$1;
                         }
                 elsif (/^--with-fuzzer-lib=(.*)$/)
                         {

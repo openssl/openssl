@@ -131,6 +131,7 @@
      my $cnf_cxxflags = join(' ', $target{cxxflags} || (), @{$config{cxxflags}});
      my $cnf_lflags = join(' ', $target{lflags} || (), @{$config{lflags}});
      my $cnf_ex_libs = join(' ', $target{ex_libs} || (), @{$config{ex_libs}});
+     my $cnf_upki_ex_libs = $target{upki_ex_libs} || '';
 
      our $lib_cppflags =
          join(' ', $target{lib_cppflags} || (),
@@ -167,7 +168,7 @@
          join(' ', $target{shared_ldflag} || (),
                    $config{shared_ldflag} || (),
                    $cnf_lflags, @{$config{LDFLAGS}});
-     our $lib_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $lib_ex_libs = join(' ', $cnf_ex_libs, $cnf_upki_ex_libs, @{$config{LDLIBS}});
 
      our $dso_cppflags =
          join(' ', $target{dso_cppflags} || (),
@@ -204,6 +205,7 @@
                    @{$config{module_ldflags}},
                    $cnf_lflags, @{$config{LDFLAGS}});
      our $dso_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $dso_upki_ex_libs = $cnf_upki_ex_libs;
 
      our $bin_cppflags =
          join(' ', $target{bin_cppflags} || (),
@@ -222,7 +224,7 @@
          join(' ', $target{bin_lflags} || (),
                    @{$config{bin_lflags}},
                    $cnf_lflags, @{$config{LDFLAGS}});
-     our $bin_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $bin_ex_libs = join(' ', $cnf_ex_libs, $cnf_upki_ex_libs, @{$config{LDLIBS}});
 
      our $cppflags_q = do {
          my $x = join(' ', $lib_cppflags || (), $cppflags2 || (),
@@ -1060,10 +1062,16 @@ build reconfigure reconf: run_console
           if (defined $target{shared_fipsflag}
               && $shared_def =~ m/providers\/fips/);
       my ($linkflags, $linklibs) = link_flags(@{$args{deps}});
+      # A module that links libcrypto as an archive takes on the
+      # libraries libcrypto itself needs; one that links the shared
+      # library is given them by it.  providers/fips links neither.
+      my $upki_ex_libs =
+          ($disabled{shared} && grep { $_ eq 'libcrypto' } @{$args{deps}})
+          ? $dso_upki_ex_libs.' ' : '';
       my $cmd = $cc.' '.$dso_cflags.' '.$linkflags.' '.$dso_lflags
                 .' -o '.cmd_quote($dso).$shared_def.' '
                 .join(' ', map { cmd_quote($_) } @objs).' '
-                .$linklibs.' '.$dso_ex_libs;
+                .$linklibs.' '.$upki_ex_libs.$dso_ex_libs;
       return ninja_build(out => $dso, rule => 'link',
                          in => [ @objs, @defs, @deps ],
                          vars => { command => $cmd });

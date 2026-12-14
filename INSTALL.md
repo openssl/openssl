@@ -494,6 +494,29 @@ without a path).  This flag must be provided if the
 If `zstd-dynamic` is used then this flag is optional and defaults
 to `LIBZSTD` if not provided.
 
+UPKI Flags
+----------
+
+These flags are only relevant if [enable-upki](#enable-upki) is used.
+
+### with-upki-include
+
+    --with-upki-include=DIR
+
+The directory for the location of the UPKI include files (i.e. the directory
+containing the `upki` subdirectory with *upki.h* in it).  This option is only
+necessary if the include files are not already on the system include path.
+
+### with-upki-lib
+
+    --with-upki-lib=DIR
+
+**On Unix**: this is the directory containing the UPKI library (libupki.a or
+libupki.so).  If not provided, the system library path will be used.
+
+**On Windows:** this is the directory containing *upki.lib*.  If not provided,
+the system library path will be used.
+
 Seeding the Random Generator
 ----------------------------
 
@@ -1136,6 +1159,35 @@ Enable exposing SSL_test_functions for overwriting ssl_init_wbio_buffer.
 This should not typically be used in production deployments.
 
 This option is deprecated and will be removed in OpenSSL 5.0.
+
+### enable-upki
+
+Build support for checking certificate revocation status with the UPKI
+library (`libupki`), which answers revocation queries from a locally cached
+revocation data set rather than from the network.  This requires the UPKI
+headers and library to be available at build time; see
+[with-upki-include](#with-upki-include) and [with-upki-lib](#with-upki-lib)
+if they are not on the default search paths.
+
+A release from the 1.0 series or later is required, and the 1.0.0
+pre-releases are not suitable: the result codes of the UPKI library and
+the settings its configuration file accepts both changed before 1.0.0
+final, so OpenSSL built against a pre-release may misread what the library
+tells it about a certificate.  Some distributions still package a
+pre-release.  The header carries no version macro, so this cannot be
+checked while building; releases are published at
+<https://github.com/rustls/upki/releases>.
+
+Enabling this is not by itself enough to have certificates checked.  The
+revocation data has to be in the cache directory the UPKI configuration
+file names, and putting it there and keeping it current is the job of the
+UPKI tools rather than of OpenSSL.  Until that is arranged, every
+certificate looks to the UPKI library like one it holds no data for, which
+is not an error: verification succeeds and nothing has been checked.  See
+the config(5) manual page and the UPKI documentation.
+
+This is disabled by default; when it is not enabled, the macro
+`OPENSSL_NO_UPKI` is defined and no UPKI specific code is built.
 
 ### no-uplink
 
