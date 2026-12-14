@@ -34,18 +34,16 @@ static void advertised_ids_repack(OSSL_MTC_CA *ca);
 
 /*
  * The room one issuance log needs in the CA's advertisement buffer: its
- * u8-length-prefixed landmark group ID, the CA ID with three relative-OID
- * components of at most ten bytes each appended (section 8.2.1).  Also fits the
- * bare CA ID.
+ * u8-length-prefixed landmark group ID (section 8.2.1).  Also fits the bare CA
+ * ID.
  */
-#define MTC_ADVERTISED_ID_SLOT (1 + OSSL_MTC_CA_ID_MAX + 3 * 10)
+#define MTC_ADVERTISED_ID_SLOT (1 + OSSL_MTC_CA_ID_MAX)
 
 OSSL_MTC_CA *ossl_mtc_ca_new(const uint8_t *ca_id, size_t ca_id_len,
     const EVP_MD *hash, uint64_t min_serial, EVP_PKEY *cosigner_pkey)
 {
     OSSL_MTC_CA *ca;
 
-    /* Advertised IDs derived from the CA ID must fit their u8 length prefix. */
     if (ca_id_len == 0 || ca_id_len > OSSL_MTC_CA_ID_MAX)
         return NULL;
 
@@ -417,6 +415,8 @@ int ossl_mtc_ca_load_landmarks(OSSL_MTC_CA *ca, uint64_t log_number, BIO *in,
     OSSL_MTC_LOG *log;
     int locked = 0, ret = 0;
 
+    if (log_number == 0 || log_number > UINT16_MAX)
+        goto err;
     if (!read_landmarks(in, cutoff, &last_landmark, &sizes, &size_count))
         goto err;
 
@@ -572,8 +572,9 @@ static int wpacket_put_reloid_component(WPACKET *pkt, uint64_t v)
  */
 static void advertised_ids_repack(OSSL_MTC_CA *ca)
 {
-    WPACKET pkt;
-    size_t capacity, written = 0;
+    WPACKET pkt, id_pkt;
+    uint8_t id[OSSL_MTC_CA_ID_MAX];
+    size_t capacity, written = 0, id_len;
     int i, j, nlogs, groups = 0;
 
     nlogs = sk_OSSL_MTC_LOG_num(ca->logs); /* -1 when the stack is NULL */
@@ -602,12 +603,19 @@ static void advertised_ids_repack(OSSL_MTC_CA *ca)
         if (!vetted) /* nothing usable in this log yet */
             continue;
 
-        if (!WPACKET_start_sub_packet_u8(&pkt)
-            || !WPACKET_memcpy(&pkt, ca->ca_id, ca->ca_id_len)
-            || !wpacket_put_reloid_component(&pkt, 2)
-            || !wpacket_put_reloid_component(&pkt, log->log_number)
-            || !wpacket_put_reloid_component(&pkt, newest)
-            || !WPACKET_close(&pkt))
+        /* A group ID longer than a trust anchor ID may be is left out. */
+        if (!WPACKET_init_static_len(&id_pkt, id, sizeof(id), 0))
+            goto err;
+        if (!WPACKET_memcpy(&id_pkt, ca->ca_id, ca->ca_id_len)
+            || !wpacket_put_reloid_component(&id_pkt, 2)
+            || !wpacket_put_reloid_component(&id_pkt, log->log_number)
+            || !wpacket_put_reloid_component(&id_pkt, newest)
+            || !WPACKET_get_total_written(&id_pkt, &id_len)
+            || !WPACKET_finish(&id_pkt)) {
+            WPACKET_cleanup(&id_pkt);
+            continue;
+        }
+        if (!WPACKET_sub_memcpy_u8(&pkt, id, id_len))
             goto err;
         groups++;
     }

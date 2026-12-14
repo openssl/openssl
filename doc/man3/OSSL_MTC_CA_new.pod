@@ -75,7 +75,8 @@ algorithm the CA uses for its Merkle trees; a caller that needs a particular
 implementation fetches it with L<EVP_MD_fetch(3)> and passes the result.
 I<ca_id> and I<ca_id_len> give the CA identifier, which is a trust anchor
 identifier: the contents octets of a
-relative object identifier. I<cosigner_pkey> is the CA cosigner's public key,
+relative object identifier, from 1 to 32 bytes. I<cosigner_pkey> is the CA
+cosigner's public key,
 which also determines the cosigner's signature algorithm. I<min_serial> is the
 lowest serial number the CA will accept; the range [0, I<min_serial>) is revoked
 by implication. The I<ca_id> bytes are copied and additional references are
