@@ -805,6 +805,63 @@ err:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_RFC3779)
+/* Add an RFC 3779 extension that inherits its resources. */
+static int add_rfc3779_ext(X509 *cert, int nid, int critical)
+{
+    ASIdentifiers *asid = NULL;
+    IPAddrBlocks *addr = NULL;
+    int ret;
+
+    if (nid == NID_sbgp_autonomousSysNum)
+        ret = TEST_ptr(asid = ASIdentifiers_new())
+            && TEST_int_eq(X509v3_asid_add_inherit(asid, V3_ASID_ASNUM), 1)
+            && TEST_int_eq(X509_add1_ext_i2d(cert, nid, asid, critical,
+                               X509V3_ADD_DEFAULT),
+                1);
+    else
+        ret = TEST_ptr(addr = sk_IPAddressFamily_new_null())
+            && TEST_int_eq(X509v3_addr_add_inherit(addr, IANA_AFI_IPV4, NULL), 1)
+            && TEST_int_eq(X509_add1_ext_i2d(cert, nid, addr, critical,
+                               X509V3_ADD_DEFAULT),
+                1);
+    ASIdentifiers_free(asid);
+    sk_IPAddressFamily_pop_free(addr, IPAddressFamily_free);
+    return ret;
+}
+
+/* An RFC 3779 extension is unhandled when critical. */
+static int test_leaf_checks_rfc3779(int idx)
+{
+    int nid = idx == 0 ? NID_sbgp_ipAddrBlock : NID_sbgp_autonomousSysNum;
+    X509 *cert = leaf_cert(), *plain = leaf_cert();
+    X509 *critical = NULL, *noncritical = NULL;
+    int error, testresult = 0;
+
+    if (!TEST_ptr(cert) || !TEST_ptr(plain)
+        || !TEST_true(add_rfc3779_ext(cert, nid, 1))
+        || !TEST_true(add_rfc3779_ext(plain, nid, 0))
+        || !TEST_ptr(critical = reencode_cert(cert))
+        || !TEST_ptr(noncritical = reencode_cert(plain)))
+        goto err;
+
+    testresult = TEST_int_eq(leaf_checks(critical, 0, &error), 0)
+        && TEST_int_eq(error, X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION)
+        && TEST_int_eq(leaf_checks(critical, X509_V_FLAG_IGNORE_CRITICAL,
+                           &error),
+            1)
+        && TEST_int_eq(error, X509_V_OK)
+        && TEST_int_eq(leaf_checks(noncritical, 0, &error), 1)
+        && TEST_int_eq(error, X509_V_OK);
+err:
+    X509_free(noncritical);
+    X509_free(critical);
+    X509_free(plain);
+    X509_free(cert);
+    return testresult;
+}
+#endif /* !defined(OPENSSL_NO_RFC3779) */
+
 /*
  * A proxy certificate, which the caller has to ask for explicitly.  Such a
  * certificate may not have a subject alternative name.
@@ -1045,6 +1102,9 @@ int setup_tests(void)
     ADD_TEST(test_leaf_checks_pass);
     ADD_TEST(test_leaf_checks_duplicate_extension);
     ADD_TEST(test_leaf_checks_empty_san);
+#if !defined(OPENSSL_NO_RFC3779)
+    ADD_ALL_TESTS(test_leaf_checks_rfc3779, 2);
+#endif /* !defined(OPENSSL_NO_RFC3779) */
     ADD_TEST(test_leaf_checks_proxy);
     ADD_TEST(test_leaf_checks_sigalg_mismatch);
     ADD_TEST(test_is_mtc);
