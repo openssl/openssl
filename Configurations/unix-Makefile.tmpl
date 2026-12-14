@@ -1560,18 +1560,6 @@ providers/fips.checksum.new: providers/fips.module.sources.new
 
 fips-checksums: providers/fips.checksum.new
 
-$(SRCDIR)/providers/fips.checksum: providers/fips.checksum.new
-	cp -p providers/fips.module.sources.new $(SRCDIR)/providers/fips.module.sources
-	cp -p providers/fips-sources.checksums.new $(SRCDIR)/providers/fips-sources.checksums
-	cp -p providers/fips.checksum.new $(SRCDIR)/providers/fips.checksum
-
-update-fips-checksums: $(SRCDIR)/providers/fips.checksum
-
-diff-fips-checksums: fips-checksums
-	diff -u $(SRCDIR)/providers/fips.module.sources providers/fips.module.sources.new
-	diff -u $(SRCDIR)/providers/fips-sources.checksums providers/fips-sources.checksums.new
-	diff -u $(SRCDIR)/providers/fips.checksum providers/fips.checksum.new
-
 # Release targets (note: only available on Unix) #####################
 
 tar:
