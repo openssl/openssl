@@ -2020,6 +2020,13 @@ int dtls1_retransmit_message(SSL_CONNECTION *s, dtls_sent_msg *sent_msg)
      * range coverage, not by this list ever being reset per round.
      */
 
+    /* init_buf is freed at the end of the handshake when DTLS runs over SCTP */
+    if (s->init_buf == NULL
+        || s->init_buf->max < sent_msg->msg_info.msg_body_len + header_length) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return -1;
+    }
+
     memcpy(s->init_buf->data, sent_msg->msg_buf,
         sent_msg->msg_info.msg_body_len + header_length);
     s->init_num = sent_msg->msg_info.msg_body_len + header_length;
