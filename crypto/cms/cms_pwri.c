@@ -350,6 +350,11 @@ int ossl_cms_RecipientInfo_pwri_crypt(const CMS_ContentInfo *cms,
         ERR_raise(ERR_LIB_CMS, CMS_R_UNKNOWN_CIPHER);
         goto err;
     }
+    /* The RFC 3211 key wrap needs a cipher that does not expand its input */
+    if (EVP_CIPHER_get_mode(kekcipher) == EVP_CIPH_WRAP_MODE) {
+        ERR_raise(ERR_LIB_CMS, CMS_R_UNSUPPORTED_KEK_ALGORITHM);
+        goto err;
+    }
 
     kekctx = EVP_CIPHER_CTX_new();
     if (kekctx == NULL) {
