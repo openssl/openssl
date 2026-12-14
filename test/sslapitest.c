@@ -16811,6 +16811,111 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+/*
+ * SSL_copy_session_id() replaces the connection's CERT, and with it the custom
+ * extensions, but the connection keeps its own SSL_CTX.  When the ClientHello
+ * callback calls it, the ClientHello extensions must be collected again for
+ * the new CERT, as they are after SSL_set_SSL_CTX(), and the copied CERT must
+ * get the custom extension the client sent.
+ */
+struct copy_session_id_cust_ext_st {
+    SSL *src; /* Its CERT has the custom extension the client sends */
+    int retry;
+    int copied;
+};
+
+static int copy_session_id_ch_cb(SSL *s, int *al, void *arg)
+{
+    struct copy_session_id_cust_ext_st *data = arg;
+
+    if (data->copied)
+        return SSL_CLIENT_HELLO_SUCCESS;
+    data->copied = 1;
+    if (!SSL_copy_session_id(s, data->src)) {
+        *al = SSL_AD_INTERNAL_ERROR;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    return data->retry ? SSL_CLIENT_HELLO_RETRY : SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * Test 0: The copied CERT has 64 custom extensions and the original none, and
+ *         the callback returns success
+ * Test 1: As test 0, but the callback returns retry, so the handshake goes on
+ *         in a later call of the callback
+ * Test 2: Both CERTs have one custom extension, but not the same one
+ */
+static int test_copy_session_id_custom_exts(int idx)
+{
+    SSL_CTX *sctx = NULL, *newsctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL, *src = NULL;
+    struct copy_session_id_cust_ext_st cbdata;
+    int parsed = 0; /* Times the copied CERT parsed the client's extension */
+    unsigned int i, first = idx == 2 ? 0x3f : 0;
+    int testresult = 0;
+
+    memset(&cbdata, 0, sizeof(cbdata));
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(), NULL,
+            0, 0, &newsctx, NULL, cert, privkey)))
+        goto end;
+
+    /* newsctx has 0xff10 to 0xff4f, or just 0xff4f in test 2 */
+    for (i = first; i < 0x40; i++)
+        if (!TEST_true(SSL_CTX_add_custom_ext(newsctx, 0xff10 + i,
+                SSL_EXT_CLIENT_HELLO, NULL, NULL, NULL,
+                cust_ext_switch_parse_cb, &parsed)))
+            goto end;
+
+    /* In test 2 sctx has 0xff10, which the client does not send */
+    if (idx == 2
+        && !TEST_true(SSL_CTX_add_custom_ext(sctx, 0xff10,
+            SSL_EXT_CLIENT_HELLO, NULL, NULL, NULL, NULL, NULL)))
+        goto end;
+
+    /* The client sends 0xff4f empty */
+    if (!TEST_true(SSL_CTX_add_custom_ext(cctx, 0xff4f, SSL_EXT_CLIENT_HELLO,
+            NULL, NULL, NULL, NULL, NULL)))
+        goto end;
+
+    if (!TEST_ptr(src = SSL_new(newsctx)))
+        goto end;
+    cbdata.src = src;
+    cbdata.retry = idx == 1;
+    SSL_CTX_set_client_hello_cb(sctx, copy_session_id_ch_cb, &cbdata);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (cbdata.retry
+        && (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_WANT_CLIENT_HELLO_CB))
+            || !TEST_int_eq(SSL_get_error(serverssl, -1),
+                SSL_ERROR_WANT_CLIENT_HELLO_CB)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(serverssl), sctx)
+        || !TEST_int_eq(parsed, 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(src);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(newsctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
+
 /*
  * A callback run during the handshake may switch the connection to another
  * SSL_CTX with SSL_set_SSL_CTX(). Subsequent accesses to the current context
@@ -21445,6 +21550,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_sigalg_ctx_switch_cert_cb, 2);
 #ifndef OPENSSL_NO_DEPRECATED_4_2
     ADD_TEST(test_copy_session_id_ctx_mismatch);
+    ADD_ALL_TESTS(test_copy_session_id_custom_exts, 3);
 #endif
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(test_sigalg_ctx_switch_reneg);
