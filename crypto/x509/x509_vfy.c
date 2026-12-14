@@ -1018,8 +1018,16 @@ int ossl_x509_mtc_leaf_checks(X509_STORE_CTX *ctx)
         ctx->error = X509_V_ERR_INVALID_PURPOSE;
         goto err;
     }
+    /*
+     * RFC 3779 resources are not validated for an MTC, and their extensions
+     * count as unhandled when critical.
+     */
     if ((ctx->param->flags & X509_V_FLAG_IGNORE_CRITICAL) == 0
-        && (cert->ex_flags & EXFLAG_CRITICAL) != 0) {
+        && ((cert->ex_flags & EXFLAG_CRITICAL) != 0
+            || X509_EXTENSION_get_critical(X509_get_ext(cert,
+                X509_get_ext_by_NID(cert, NID_sbgp_ipAddrBlock, -1)))
+            || X509_EXTENSION_get_critical(X509_get_ext(cert,
+                X509_get_ext_by_NID(cert, NID_sbgp_autonomousSysNum, -1))))) {
         ctx->error = X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION;
         goto err;
     }
