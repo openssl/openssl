@@ -92,7 +92,10 @@ id-pe-mtcCertificationAuthority-SHA256 extension (1.3.6.1.4.1.44363.47.4),
 which must be marked critical and whose identifier also fixes the hash
 algorithm to SHA-256. Both serial-number bounds must be at least 2^48 and the
 lower no greater than the upper. The cosigner public key is the certificate's
-subject public key. Only these static parameters come from the certificate;
+subject public key. The cosigner signature algorithm must be one for that key
+and must name its digest, unless the key signs without one; the CA's
+cosignatures are verified with that digest. Only these static parameters come
+from the certificate;
 trusted subtrees and additional cosigners are configured separately. I<libctx>
 and I<propq> are used to decode the certificates and to fetch the SHA-256
 implementation, and either may be NULL to select the defaults. The call is
@@ -138,9 +141,10 @@ of OSSL_MTC_CA_add_revoked_range().
 OSSL_MTC_COSIGNER_new() creates a new cosigner. I<id> and I<id_len> give the
 cosigner identifier, which is a trust anchor identifier: the contents octets of
 a relative object identifier, from 1 to 255 bytes. I<pkey> is the cosigner's
-public key, which also determines the cosigner's signature algorithm. The I<id>
-bytes are copied and an additional reference is held on I<pkey>; the caller
-retains ownership of its inputs.
+public key, which also determines the cosigner's signature algorithm. A key
+that signs with a separately chosen digest, such as an RSA or EC key, does not
+determine it and is rejected. The I<id> bytes are copied and an additional
+reference is held on I<pkey>; the caller retains ownership of its inputs.
 
 OSSL_MTC_COSIGNER_parse_certificates() reads PEM certificates from the B<BIO>
 I<in>, each representing a cosigner, and appends a configured
