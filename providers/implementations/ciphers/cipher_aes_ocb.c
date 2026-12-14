@@ -288,6 +288,10 @@ static int aes_ocb_block_final(void *vctx, unsigned char *out, size_t *outl,
      */
     *outl = 0;
     if (ctx->data_buf_len > 0) {
+        if (outsize < ctx->data_buf_len) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+            return 0;
+        }
         if (!aes_generic_ocb_cipher(ctx, ctx->data_buf, out, ctx->data_buf_len))
             return 0;
         *outl = ctx->data_buf_len;
