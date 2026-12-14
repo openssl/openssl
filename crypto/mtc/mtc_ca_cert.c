@@ -26,6 +26,7 @@
 #include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include "crypto/mtc_ca.h"
 #include "crypto/mtc_verify.h"
@@ -115,6 +116,14 @@ static OSSL_MTC_CA *ca_from_cert(OSSL_LIB_CTX *libctx, const char *propq,
     EVP_MD *hash = NULL;
     uint64_t min_serial, max_serial;
 
+    /* A CA certificate asserts keyCertSign and is marked a CA (section 5.5). */
+    if ((X509_get_extension_flags(cert)
+            & (EXFLAG_INVALID | EXFLAG_KUSAGE | EXFLAG_CA))
+            != (EXFLAG_KUSAGE | EXFLAG_CA)
+        || (X509_get_key_usage(cert) & KU_KEY_CERT_SIGN) == 0) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
+        goto err;
+    }
     if (!ossl_mtc_ca_id_from_name(X509_get_subject_name(cert), &ca_id,
             &ca_id_len)
         || (params = ca_params_from_cert(cert)) == NULL
