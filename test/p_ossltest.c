@@ -551,6 +551,8 @@ static int ossl_test_aes128cbc_final(void *vprovctx, unsigned char *out, size_t 
     int ret;
 
     ret = EVP_CipherFinal_ex(ctx->sub_ctx, out, &soutl);
+    if (ret == 1)
+        *outl = (size_t)soutl;
 
     return ret;
 }
@@ -888,11 +890,8 @@ static int ossl_test_aes128ecb_final(void *vprovctx, unsigned char *out, size_t 
     int ret;
 
     ret = EVP_CipherFinal_ex(ctx->sub_ctx, out, &soutl);
-
-    if (ret == 0 || soutl < 0)
-        return 0;
-
-    *outl = (size_t)soutl;
+    if (ret == 1)
+        *outl = (size_t)soutl;
 
     return ret;
 }
