@@ -134,8 +134,7 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
     const uint8_t *ids = NULL;
     size_t ids_len = 0;
     X509_STORE *store;
-    STACK_OF(OSSL_MTC_CA) *cas;
-    int i, num, explicit_list = 0;
+    int explicit_list = 0;
 
     /*
      * Send the trust_anchors extension (section 5 of
@@ -196,9 +195,7 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
     store = s->cert->verify_store != NULL
         ? s->cert->verify_store
         : sctx->cert_store;
-    cas = ossl_x509_store_get0_mtc_cas(store);
-    num = sk_OSSL_MTC_CA_num(cas);
-    if (num <= 0 && !ossl_x509_store_has_trust_anchor_ids(store)
+    if (!ossl_x509_store_has_trust_anchor_ids(store)
         && !sctx->ext.added_trust_anchors_set
         && !s->ext.added_trust_anchors_set)
         return EXT_RETURN_NOT_SENT;
@@ -208,14 +205,6 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
         || !WPACKET_start_sub_packet_u16(pkt)) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return EXT_RETURN_FAIL;
-    }
-
-    for (i = 0; i < num; i++) {
-        if (!ossl_mtc_ca_put_advertised_ids(sk_OSSL_MTC_CA_value(cas, i),
-                pkt)) {
-            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-            return EXT_RETURN_FAIL;
-        }
     }
 
     if (!ossl_x509_store_put_trust_anchor_ids(store, pkt)

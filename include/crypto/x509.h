@@ -600,7 +600,7 @@ int ossl_x509_verify_mtc(X509_STORE_CTX *ctx, size_t quorum);
  */
 int ossl_x509_mtc_leaf_checks(X509_STORE_CTX *ctx);
 /**
- * @brief Return the trusted Merkle Tree Certificate CAs configured on a store.
+ * @brief Report whether a store has any trust anchor ID to advertise.
  *
  * These are the CAs added with X509_STORE_trust_mtc_ca().  The returned stack
  * is borrowed from the store (not reference-counted) and may be NULL if none
@@ -622,21 +622,24 @@ STACK_OF(OSSL_MTC_CA) *ossl_x509_store_get0_mtc_cas(const X509_STORE *store);
  * @brief Report whether the subjects of a store's certificates name any trust
  *        anchor ID.
  *
- * Each certificate added to the store whose subject is the single attribute
- * id-rdna-trustAnchorID contributes its ID, once.  The store is read under
- * its read lock.
+ * Each Merkle Tree Certificate CA added with X509_STORE_trust_mtc_ca()
+ * contributes its advertised IDs.  Each certificate added to the store whose
+ * subject is the single attribute id-rdna-trustAnchorID contributes its ID,
+ * once.  The store is read under its read lock.
  *
  * @param store the certificate store, which may be NULL
- * @returns 1 if the store holds at least one such ID, 0 otherwise.
+ * @returns 1 if the store holds at least one such CA or ID, 0 otherwise.
  */
 int ossl_x509_store_has_trust_anchor_ids(X509_STORE *store);
 struct wpacket_st;
 /**
- * @brief Append the trust anchor IDs named by the subjects of a store's
- *        certificates to a packet.
+ * @brief Append the trust anchor IDs a store advertises to a packet.
  *
- * The IDs are written in the wire format of the TLS trust_anchors extension,
- * each with a one-byte length prefix, copied under the store's read lock.
+ * The advertised IDs of the store's Merkle Tree Certificate CAs come first
+ * (see ossl_mtc_ca_put_advertised_ids()), then the IDs named by the subjects
+ * of its certificates.  The IDs are written in the wire format of the TLS
+ * trust_anchors extension, each with a one-byte length prefix, copied under
+ * the store's read lock.
  *
  * @param store the certificate store, which may be NULL
  * @param pkt the packet to append to

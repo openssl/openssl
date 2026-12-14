@@ -19,32 +19,34 @@
 #include "internal/packet.h"
 #include "x509_local.h"
 
-STACK_OF(OSSL_MTC_CA) *ossl_x509_store_get0_mtc_cas(const X509_STORE *store)
-{
-    return store == NULL ? NULL : store->mtc_cas;
-}
-
 int ossl_x509_store_has_trust_anchor_ids(X509_STORE *store)
 {
     int ret;
 
     if (store == NULL || !CRYPTO_THREAD_read_lock(store->lock))
         return 0;
-    ret = store->trust_anchor_ids_len > 0;
+    ret = sk_OSSL_MTC_CA_num(store->mtc_cas) > 0
+        || store->trust_anchor_ids_len > 0;
     CRYPTO_THREAD_unlock(store->lock);
     return ret;
 }
 
 int ossl_x509_store_put_trust_anchor_ids(X509_STORE *store, WPACKET *pkt)
 {
-    int ret;
+    int i, ret = 0;
 
     if (store == NULL)
         return 1;
     if (!CRYPTO_THREAD_read_lock(store->lock))
         return 0;
+    for (i = 0; i < sk_OSSL_MTC_CA_num(store->mtc_cas); i++) {
+        if (!ossl_mtc_ca_put_advertised_ids(
+                sk_OSSL_MTC_CA_value(store->mtc_cas, i), pkt))
+            goto err;
+    }
     ret = WPACKET_memcpy(pkt, store->trust_anchor_ids,
         store->trust_anchor_ids_len);
+err:
     CRYPTO_THREAD_unlock(store->lock);
     return ret;
 }
