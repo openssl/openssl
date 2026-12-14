@@ -68,15 +68,17 @@ jobs:
       - name: make fips-checksums
         run: make fips-checksums
         working-directory: ./build
-      - name: update checksums
-        run: |
-          cp -a build-pristine/providers/fips.module.sources.new source/providers/fips.module.sources
-          cp -a build-pristine/providers/fips-sources.checksums.new source/providers/fips-sources.checksums
-          cp -a build-pristine/providers/fips.checksum.new source/providers/fips.checksum
-      - name: make diff-fips-checksums
+      - name: diff fips checksums
         id: diff
-        run: make diff-fips-checksums && echo result=unchanged >> "$GITHUB_OUTPUT" || ( echo result=changed >> "$GITHUB_OUTPUT" ; echo FIPS CHANGED )
-        working-directory: ./build
+        run: |
+          if diff -u build-pristine/providers/fips.module.sources.new build/providers/fips.module.sources.new \
+             && diff -u build-pristine/providers/fips-sources.checksums.new build/providers/fips-sources.checksums.new \
+             && diff -u build-pristine/providers/fips.checksum.new build/providers/fips.checksum.new; then
+            echo result=unchanged >> "$GITHUB_OUTPUT"
+          else
+            echo result=changed >> "$GITHUB_OUTPUT"
+            echo FIPS CHANGED
+          fi
       - name: 'marker: fips changed'
         if: steps.diff.outputs.result == 'changed'
         run: 'true'
