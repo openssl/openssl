@@ -469,6 +469,7 @@ err:
  * @param libctx the library context to verify in
  * @param propq the property query to verify with
  * @param pkey the cosigner's public key
+ * @param mdname the digest to verify with, or NULL for the key's default
  * @param sig the cosignature, giving the cosigner ID and signature value
  * @param log_id_text the log ID as a dotted-decimal string
  * @param start the subtree start
@@ -478,9 +479,9 @@ err:
  * @returns 1 if the signature verifies, 0 otherwise.
  */
 static int mtc_verify_cosignature(OSSL_LIB_CTX *libctx, const char *propq,
-    EVP_PKEY *pkey, const OSSL_MTC_COSIGNATURE *sig, const char *log_id_text,
-    uint64_t start, uint64_t end, const uint8_t *subtree_hash,
-    size_t subtree_hash_len)
+    EVP_PKEY *pkey, const char *mdname, const OSSL_MTC_COSIGNATURE *sig,
+    const char *log_id_text, uint64_t start, uint64_t end,
+    const uint8_t *subtree_hash, size_t subtree_hash_len)
 {
     EVP_MD_CTX *mdctx = NULL;
     uint8_t *msg = NULL;
@@ -493,8 +494,8 @@ static int mtc_verify_cosignature(OSSL_LIB_CTX *libctx, const char *propq,
         goto err;
     if ((mdctx = EVP_MD_CTX_new()) == NULL)
         goto err;
-    /* ML-DSA and friends verify directly (no pre-hash): md == NULL. */
-    ok = EVP_DigestVerifyInit_ex(mdctx, NULL, NULL, libctx, propq, pkey, NULL)
+    /* ML-DSA and friends verify directly (no pre-hash): mdname == NULL. */
+    ok = EVP_DigestVerifyInit_ex(mdctx, NULL, mdname, libctx, propq, pkey, NULL)
         && EVP_DigestVerify(mdctx, sig->signature, sig->signature_len, msg,
                msg_len)
             == 1;
@@ -603,8 +604,9 @@ static int mtc_verify_cosignatures(OSSL_LIB_CTX *libctx, const char *propq,
             *error = X509_V_ERR_CA_KEY_TOO_SMALL;
             goto err;
         }
-        if (!mtc_verify_cosignature(libctx, propq, pkey, &sigs[i], log_id_text,
-                start, end, subtree_hash, subtree_hash_len))
+        if (!mtc_verify_cosignature(libctx, propq, pkey,
+                is_ca ? ca->cosigner_md : NULL, &sigs[i], log_id_text, start,
+                end, subtree_hash, subtree_hash_len))
             continue;
         if (is_ca)
             ca_ok = 1;

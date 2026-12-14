@@ -28,6 +28,7 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include "internal/sizes.h"
 #include "crypto/mtc_ca.h"
 #include "crypto/mtc_verify.h"
 
@@ -104,6 +105,39 @@ static MTC_CERTIFICATION_AUTHORITY *ca_params_from_cert(X509 *cert)
     return params;
 }
 
+/*
+ * Find the digest of the signature algorithm alg for the key pkey (section
+ * 5.3.3), as a name for EVP_DigestVerifyInit_ex().  Fails if alg is not a
+ * signature algorithm for keys of pkey's type, or has parameters other than
+ * the NULL an RSA algorithm may carry.  An algorithm without a digest, such as
+ * ML-DSA-44, gives NULL, and is accepted only for a key that signs without
+ * one.
+ */
+static int sig_alg_md(const X509_ALGOR *alg, EVP_PKEY *pkey,
+    const char **out_md)
+{
+    const ASN1_OBJECT *obj;
+    char default_md[OSSL_MAX_NAME_SIZE];
+    int md_nid, pkey_nid, param_type;
+
+    *out_md = NULL;
+    X509_ALGOR_get0(&obj, &param_type, NULL, alg);
+    if (!OBJ_find_sigid_algs(OBJ_obj2nid(obj), &md_nid, &pkey_nid)
+        || !EVP_PKEY_is_a(pkey, OBJ_nid2sn(pkey_nid)))
+        return 0;
+    if (param_type != V_ASN1_UNDEF
+        && (param_type != V_ASN1_NULL || !EVP_PKEY_is_a(pkey, "RSA")))
+        return 0;
+    if (md_nid != NID_undef) {
+        *out_md = OBJ_nid2sn(md_nid);
+        return 1;
+    }
+    return EVP_PKEY_get_default_digest_name(pkey, default_md,
+               sizeof(default_md))
+        > 0
+        && strcmp(default_md, SN_undef) == 0;
+}
+
 /* Build one trusted CA from a certificate that represents it. */
 static OSSL_MTC_CA *ca_from_cert(OSSL_LIB_CTX *libctx, const char *propq,
     X509 *cert)
@@ -113,6 +147,7 @@ static OSSL_MTC_CA *ca_from_cert(OSSL_LIB_CTX *libctx, const char *propq,
     size_t ca_id_len = 0;
     OSSL_MTC_CA *ca = NULL;
     EVP_PKEY *cosigner;
+    const char *cosigner_md;
     EVP_MD *hash = NULL;
     uint64_t min_serial, max_serial;
 
@@ -124,11 +159,7 @@ static OSSL_MTC_CA *ca_from_cert(OSSL_LIB_CTX *libctx, const char *propq,
         goto err;
     }
 
-    /*
-     * sigAlg is checked for recognition but not otherwise used: the cosigner's
-     * public key specifies its own signature algorithm (section 5.3.3).
-     */
-    if (OBJ_obj2nid(params->sigAlg->algorithm) == NID_undef
+    if (!sig_alg_md(params->sigAlg, cosigner, &cosigner_md)
         || !ASN1_INTEGER_get_uint64(&min_serial, params->minSerial)
         || !ASN1_INTEGER_get_uint64(&max_serial, params->maxSerial)
         || min_serial < MTC_MIN_SERIAL || max_serial < min_serial) {
@@ -140,6 +171,8 @@ static OSSL_MTC_CA *ca_from_cert(OSSL_LIB_CTX *libctx, const char *propq,
     if ((hash = EVP_MD_fetch(libctx, "SHA2-256", propq)) == NULL)
         goto err;
     ca = OSSL_MTC_CA_new(ca_id, ca_id_len, hash, min_serial, cosigner);
+    if (ca != NULL)
+        ca->cosigner_md = cosigner_md;
     if (ca != NULL && !OSSL_MTC_CA_set_max_serial(ca, max_serial)) {
         OSSL_MTC_CA_free(ca);
         ca = NULL;

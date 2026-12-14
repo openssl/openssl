@@ -28,6 +28,7 @@
 #include <openssl/mtc.h>
 #include <openssl/x509.h>
 
+#include "internal/sizes.h"
 #include "crypto/mtc_ca.h"
 #include "crypto/mtc_cosigner.h"
 #include "crypto/mtc_verify.h"
@@ -36,9 +37,14 @@ OSSL_MTC_COSIGNER *ossl_mtc_cosigner_new(const uint8_t *id, size_t id_len,
     EVP_PKEY *pkey)
 {
     OSSL_MTC_COSIGNER *cosigner;
+    char md[OSSL_MAX_NAME_SIZE];
 
     /* A TrustAnchorID is 1 to 255 bytes. */
     if (id_len == 0 || id_len > 255)
+        return NULL;
+    /* A key that signs with a digest does not specify which (5.3.3). */
+    if (EVP_PKEY_get_default_digest_name(pkey, md, sizeof(md)) <= 0
+        || strcmp(md, SN_undef) != 0)
         return NULL;
 
     if ((cosigner = OPENSSL_zalloc(sizeof(*cosigner))) == NULL)

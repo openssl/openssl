@@ -57,7 +57,8 @@ struct ossl_mtc_cosigner_st {
  *
  * The id bytes are copied and a reference is taken on pkey, released when the
  * cosigner is freed.  The caller retains ownership of its inputs.  id must be
- * non-empty and at most 255 bytes, the bounds of a TrustAnchorID.
+ * non-empty and at most 255 bytes, the bounds of a TrustAnchorID.  pkey must
+ * be of a type that signs without a separately chosen digest (section 5.3.3).
  *
  * @param id the cosigner ID (TrustAnchorID relative-OID bytes)
  * @param id_len the length of id

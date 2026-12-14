@@ -129,6 +129,9 @@ struct ossl_mtc_ca_st {
     uint64_t min_serial; /**< the CA's minimum allowed serial number (5.5) */
     uint64_t max_serial; /**< highest accepted serial; implies revoked (max, 2^64) (7.5) */
     EVP_PKEY *cosigner_pkey; /**< CA cosigner public key (5.4) */
+    const char *cosigner_md; /**< digest name of the CA cosigner's signature
+                                  algorithm (5.3.3); NULL selects the key's
+                                  default */
     CRYPTO_RWLOCK *lock; /**< guards concurrent access to the CA's mutable state */
     OSSL_MTC_SERIAL_RANGE *revoked; /**< revoked serial ranges (7.5) */
     size_t revoked_count;
