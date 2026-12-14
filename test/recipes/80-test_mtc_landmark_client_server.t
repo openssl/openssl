@@ -274,11 +274,13 @@ my $iana_alg_body = cert_body(slurp($iana_alg_cred));
 
 # Landmark 1's state, but with another landmark's hash recorded for [0, 4).
 # It is a real hash of the right length, just not this subtree's, so the case
-# fails only if the hash is compared and not merely present.
+# fails only if the hash is compared and not merely present.  [4, 5) keeps its
+# own hash: the client advertises a landmark once all its subtrees have one.
 my $wrong_hash = (split(" ", slurp(srctop_file("test", "mtc",
     "mtc-landmark-5-w2-subtrees.txt"))))[4];
 my $wrong_subtrees = spew("wrong-subtrees.txt",
-    "$mtc_oid $mtc_log 0 4 $wrong_hash\n");
+    "$mtc_oid $mtc_log 0 4 $wrong_hash\n"
+    . (split(/^/, slurp($mtc_subtrees)))[1]);
 
 # Each case is the server's chain file, the client's arguments, the certificate
 # body the server is expected to send (undefined where that is the RSA

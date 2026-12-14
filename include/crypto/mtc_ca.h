@@ -289,13 +289,13 @@ int ossl_mtc_ca_trusted_subtree_matches(const OSSL_MTC_CA *ca,
  * The IDs are precomputed: whenever an update changes the CA's landmark
  * state, its advertisement is repacked under the write lock, so a handshake
  * only copies the stored bytes here under the read lock.  The run holds one
- * u8-length-prefixed landmark group ID per issuance log with at least one
- * vetted landmark subtree: the CA ID with the components 2, the log number,
- * and the newest vetted landmark appended.  A group signals support for
- * standalone certificates too (it contains the CA ID itself), so only a CA
- * with no such log falls back to its bare CA ID.  Subtrees added directly
- * (outside the landmark window) carry no landmark number and never
- * contribute a group.
+ * u8-length-prefixed landmark group ID per issuance log with a landmark to
+ * advertise: the CA ID with the components 2, the log number, and the log's
+ * newest landmark with every subtree of it and of each older active landmark
+ * vetted appended.  A group signals support for standalone certificates too
+ * (it contains the CA ID itself), so only a CA with no such log falls back to
+ * its bare CA ID.  Subtrees added directly (outside the landmark window) carry
+ * no landmark number and never contribute a group.
  *
  * @param ca the CA
  * @param pkt the packet the run of u8-length-prefixed IDs is appended to

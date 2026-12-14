@@ -563,8 +563,10 @@ static int wpacket_put_reloid_component(WPACKET *pkt, uint64_t v)
 /*
  * Repack the CA's precomputed advertisement (section 8.2.1) in place: one
  * u8-length-prefixed landmark group ID (the CA ID with 2, the log number, and
- * the newest vetted landmark appended) per log with a vetted landmark
- * subtree, or the bare CA ID when there is none.  The buffer is
+ * a landmark appended) per log with a landmark to advertise, or the bare CA ID
+ * when there is none.  A group covers every active landmark up to its own, so
+ * a log advertises its newest landmark older than every landmark with an
+ * unhashed subtree.  The buffer is
  * grown when a log is added and the constructor bounds the CA ID, so the
  * packet operations cannot run out of room; their checks guard the
  * impossible, emptying the advertisement rather than leaving it stale.  The
@@ -587,13 +589,19 @@ static void advertised_ids_repack(OSSL_MTC_CA *ca)
 
     for (i = 0; i < sk_OSSL_MTC_LOG_num(ca->logs); i++) {
         OSSL_MTC_LOG *log = sk_OSSL_MTC_LOG_value(ca->logs, i);
-        uint64_t newest = 0;
+        uint64_t newest = 0, unhashed = UINT64_MAX;
         int vetted = 0;
 
         for (j = 0; j < sk_OSSL_MTC_TRUSTED_SUBTREE_num(log->subtrees); j++) {
             OSSL_MTC_TRUSTED_SUBTREE *ts = sk_OSSL_MTC_TRUSTED_SUBTREE_value(log->subtrees, j);
 
-            if (ts->hash == NULL)
+            if (ts->hash == NULL && ts->landmark < unhashed)
+                unhashed = ts->landmark;
+        }
+        for (j = 0; j < sk_OSSL_MTC_TRUSTED_SUBTREE_num(log->subtrees); j++) {
+            OSSL_MTC_TRUSTED_SUBTREE *ts = sk_OSSL_MTC_TRUSTED_SUBTREE_value(log->subtrees, j);
+
+            if (ts->landmark >= unhashed)
                 continue;
             if (!vetted || ts->landmark > newest)
                 newest = ts->landmark;
