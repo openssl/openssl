@@ -6710,8 +6710,10 @@ static int udp_peer_errors_enable(int fd, int enable)
  * that error, but the socket itself still works: the second connection must
  * go on to receive its peer's application data.
  *
- * idx 0 stops the kernel reporting the error as a control, so it reports
- * nothing at all. idx 1 has it report the error.
+ * idx 0: DTLS 1.2, the kernel is stopped from reporting the error at all
+ * idx 1: DTLS 1.2, the kernel reports the error
+ * idx 2: DTLS 1.3, the kernel is stopped from reporting the error at all
+ * idx 3: DTLS 1.3, the kernel reports the error
  */
 static int test_dtls_listener_peer_udp_error_scope(int idx)
 {
@@ -6722,9 +6724,19 @@ static int test_dtls_listener_peer_udp_error_scope(int idx)
     int sfd = -1, cfd[2] = { -1, -1 }, ok = 0, ret;
     size_t i, n = 0;
     char buf[256];
+    const int version = (idx & 2) != 0 ? DTLS1_3_VERSION : DTLS1_2_VERSION;
+
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
 
     if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
-            DTLS_client_method(), DTLS1_VERSION, 0, &sctx, &cctx, cert,
+            DTLS_client_method(), version, version, &sctx, &cctx, cert,
             privkey))
         || !TEST_true(create_udp_listener(sctx,
             SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
@@ -6738,10 +6750,12 @@ static int test_dtls_listener_peer_udp_error_scope(int idx)
             || !TEST_ptr(server[i] = SSL_accept_connection(listener,
                              SSL_ACCEPT_CONNECTION_NO_BLOCK))
             || !TEST_true(create_ssl_connection(server[i], client[i],
-                SSL_ERROR_NONE)))
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(SSL_version(server[i]), version)
+            || !TEST_int_eq(SSL_version(client[i]), version))
             goto end;
 
-    if (!TEST_true(udp_peer_errors_enable(sfd, idx == 1)))
+    if (!TEST_true(udp_peer_errors_enable(sfd, (idx & 1) != 0)))
         goto end;
 
     /* Close the first peer and write to it, provoking an ICMP port unreachable. */
@@ -12384,9 +12398,10 @@ int setup_tests(void)
     ADD_TEST(test_dtls_listener_fatal_alert_retry_after_failure);
     ADD_ALL_TESTS(test_dtls_listener_transient_recv_error, 2);
     ADD_ALL_TESTS(test_dtls_listener_failure_stops_timer, 2);
-#if (defined(__linux__) && defined(IP_RECVERR)) || defined(OPENSSL_SYS_WINDOWS)
-    ADD_ALL_TESTS(test_dtls_listener_peer_udp_error_scope, 2);
 #endif
+
+#if (defined(__linux__) && defined(IP_RECVERR)) || defined(OPENSSL_SYS_WINDOWS)
+    ADD_ALL_TESTS(test_dtls_listener_peer_udp_error_scope, 4);
 #endif
 
 #ifndef OPENSSL_NO_DTLS1_3
