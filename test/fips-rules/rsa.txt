@@ -1,0 +1,93 @@
+# Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+#
+# Licensed under the Apache License 2.0 (the "License").  You may not use
+# this file except in compliance with the License.  You can obtain a copy
+# in the file LICENSE in the source distribution or at
+# https://www.openssl.org/source/license.html
+
+# FIPS approval rules for RSA in the FIPS provider.
+#
+# test/recipes/30-test_fips_rules.t turns this file into evp_test cases
+# every time the test suite runs, using the keys in test/fips-rules/keys.
+# After adding a probe, run util/mk-fips-rules-keys.pl on this file to
+# create the keys it needs, and commit them.
+#
+# IG = Implementation Guidance for FIPS 140-3 and the Cryptographic Module
+#      Validation Program, last update 3 December 2026.
+#
+# Each rule says, for one parameter of one or more operations, which
+# values are approved.  A test case is approved only if every rule that
+# applies to it approves it.  Fields:
+#
+#   Rule       name, quoted in the generated tests
+#   Source     where the rule comes from
+#   Operation  verify, sign, decrypt (one or more)
+#   Padding    optional: limit the rule to these paddings
+#   Parameter  modulus (bits) or exponent (value)
+#   Approved   approved values: N, >=N, N..M, N+Mk (k = 0, 1, ...);
+#              a value may be written as 2^P, 2^P+N or 2^P-N
+#   Probe      values to test; include both sides of every boundary.
+#              X9.31 cannot sign with a modulus that is not a whole
+#              number of bytes, so X9.31 probes must be multiples of 8.
+#   RefusedAt  where the provider refuses an unapproved case with its
+#              security checks on: init, padding (when the padding mode
+#              is set) or operation.  This is an implementation detail,
+#              needed only because evp_test matches the exact failure.
+#   CheckOff   optional: what happens with the key check turned off.
+#              unapproved (the default): the operation runs and the
+#              approved indicator reports it as unapproved.
+#              refused: the provider refuses it anyway.
+#
+# With the security checks on, an unapproved case must fail.  With the
+# check turned off (key-check:0) it must do what CheckOff says.
+
+Rule = rsa-sign-decrypt-modulus
+Source = IG C.F (signature generation: modulus >= 2048); IG D.G and SP 800-56Br2 (key transport); IG C.M lists no legacy use of RSA decryption
+Operation = sign decrypt
+Parameter = modulus
+Approved = >=2048
+Probe = 1024 2047 2048 3072
+RefusedAt = init
+
+Rule = rsa-decrypt-even-modulus
+Source = SP 800-56Br2 section 6.2.1 (len(n) is required to be even)
+Operation = decrypt
+Parameter = modulus
+Approved = 0+2k
+Probe = 2048 2049 3072
+RefusedAt = init
+
+Rule = rsa-verify-min-modulus
+Source = IG C.M (RSA signature verification with 1024 <= len(n) < 2048 is legacy, approved); IG C.F
+Operation = verify
+Parameter = modulus
+Approved = >=1024
+Probe = 1016 1024
+RefusedAt = init
+
+Rule = rsa-verify-modulus
+Source = IG C.F (FIPS 186-4 verification: 1024 or >= 2048; FIPS 186-5 verification: >= 2048)
+Operation = verify
+Padding = pkcs1 pss
+Parameter = modulus
+Approved = 1024 >=2048
+Probe = 1024 1280 1536 2047 2048 3072
+RefusedAt = operation
+
+Rule = rsa-verify-x931-modulus
+Source = IG C.F (FIPS 186-2 verification, legacy: 1024+256*s; FIPS 186-4 verification: 1024 or >= 2048); IG C.M
+Operation = verify
+Padding = x931
+Parameter = modulus
+Approved = 1024+256k >=2048
+Probe = 1024 1152 1280 1792 2040 2048 3072
+RefusedAt = padding
+CheckOff = refused
+
+Rule = rsa-public-exponent
+Source = FIPS 186-5 appendix A.1.1 and SP 800-56Br2 section 6.2.1: e odd, 2^16 < e < 2^256
+Operation = sign verify decrypt
+Parameter = exponent
+Approved = 2^16+1..2^256-1
+Probe = 3 65535 65537 2^256-1 2^256+1
+RefusedAt = init
