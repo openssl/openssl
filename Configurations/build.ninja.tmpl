@@ -659,14 +659,6 @@ build reconfigure reconf: run_console
                                [], [], 'GENERATE FIPS checksums');
      $out .= $target->('fips-checksums',
                        'providers/fips.checksum.new');
-     $out .= run_console_build('update-fips-checksums',
-                               $action->('update_fips_checksums'),
-                               [ 'providers/fips.checksum.new' ], [], [],
-                               'UPDATE FIPS checksums');
-     $out .= run_console_build('diff-fips-checksums',
-                               $action->('diff_fips_checksums'),
-                               [ 'fips-checksums' ], [], [],
-                               'DIFF FIPS checksums');
      $out .= run_console_build('tar', $action->('tar'),
                                [], [], [], 'TAR');
 

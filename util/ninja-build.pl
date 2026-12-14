@@ -77,8 +77,6 @@ my %actions = (
     tar                    => \&tar,
     test_ordinals          => \&test_ordinals,
     update                 => \&update,
-    update_fips_checksums  => \&update_fips_checksums,
-    diff_fips_checksums    => \&diff_fips_checksums,
 );
 
 usage() unless exists $actions{$action};
@@ -561,22 +559,6 @@ cd "$NINJA_BLDDIR"
 sha256sum providers/fips-sources.checksums.new \
     | sed -e 's|\.new||' > providers/fips.checksum.new
 SH
-}
-
-sub update_fips_checksums {
-    unix_developer_action();
-    for my $file (qw(fips.module.sources fips-sources.checksums fips.checksum)) {
-        run('cp', '-p', bldpath(catfile('providers', "$file.new")),
-            srcpath(catfile('providers', $file)));
-    }
-}
-
-sub diff_fips_checksums {
-    unix_developer_action();
-    for my $file (qw(fips.module.sources fips-sources.checksums fips.checksum)) {
-        run('diff', '-u', srcpath(catfile('providers', $file)),
-            bldpath(catfile('providers', "$file.new")));
-    }
 }
 
 sub tar {
