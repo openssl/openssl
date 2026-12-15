@@ -2546,6 +2546,91 @@ static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
 }
 #endif
 
+/*
+ * A tag cannot be set on an encrypting context. The refused set must leave
+ * the operation and the generated tag untouched, before data and after Final.
+ */
+static int test_evp_aead_enc_tag_set(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_enc = NULL;
+    EVP_CIPHER_CTX *ctx_dec = NULL;
+    OSSL_PARAM tagparams[2], tag2params[2], junkparams[2];
+
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char tag2[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char junk[EVPTEST_TAG_LEN_MAX];
+
+    static const unsigned char msg[] = "enc tag set";
+    static const unsigned char aad[] = "enc tag set aad";
+    unsigned char ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    size_t i = 0;
+    int len = 0, testresult = 0;
+
+    for (i = 0; i < (size_t)info->keylen; i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < (size_t)info->ivlen; i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+    memset(junk, 0xD0, sizeof(junk));
+
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, info->taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    tag2params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag2, info->taglen);
+    tag2params[1] = OSSL_PARAM_construct_end();
+    junkparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        junk, info->taglen);
+    junkparams[1] = OSSL_PARAM_construct_end();
+
+    /* encrypt: Init, refused tag set, (CCM len), AAD, Update, Final, get tag */
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, junkparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct + len, &len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))) {
+        TEST_info("%s: tag set before data", info->name);
+        goto err;
+    }
+
+    /* refused tag set after Final: the generated tag must survive */
+    if (!TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, junkparams))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tag2params))
+        || !TEST_mem_eq(tag2, info->taglen, tag, info->taglen)) {
+        TEST_info("%s: tag set after Final", info->name);
+        goto err;
+    }
+
+    /* the ciphertext and tag must verify on a fresh context */
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, sizeof(msg))))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &len))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: decrypt", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2577,6 +2662,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_stale_key_reinit, OSSL_NELEM(aead_list));
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_enc_tag_set, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
 #if !defined(OPENSSL_NO_MULTIBLOCK)
     ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
