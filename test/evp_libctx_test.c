@@ -650,13 +650,19 @@ static int test_cipher_tdes_randkey(void)
     params[0] = OSSL_PARAM_construct_int("encrypt-check", &check);
     params[1] = OSSL_PARAM_construct_end();
     ret = TEST_ptr(aes_cipher = EVP_CIPHER_fetch(libctx, "AES-256-CBC", NULL))
-        && TEST_int_eq(EVP_CIPHER_get_flags(aes_cipher) & EVP_CIPH_RAND_KEY, 0)
-        && TEST_ptr(tdes_cipher = EVP_CIPHER_fetch(libctx, "DES-EDE3-CBC", NULL))
-        && TEST_int_ne(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY, 0)
-        && TEST_ptr(ctx = EVP_CIPHER_CTX_new())
-        && TEST_true(EVP_CipherInit_ex2(ctx, tdes_cipher, NULL, NULL, 1,
-            params))
-        && TEST_int_gt(EVP_CIPHER_CTX_rand_key(ctx, key), 0);
+        && TEST_int_eq(EVP_CIPHER_get_flags(aes_cipher) & EVP_CIPH_RAND_KEY, 0);
+
+    if (is_fips == 0) {
+        ret = ret
+            && TEST_ptr(tdes_cipher = EVP_CIPHER_fetch(libctx, "DES-EDE3-CBC", NULL))
+            && TEST_int_ne(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY, 0)
+            && TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            && TEST_true(EVP_CipherInit_ex2(ctx, tdes_cipher, NULL, NULL, 1,
+                params))
+            && TEST_int_gt(EVP_CIPHER_CTX_rand_key(ctx, key), 0);
+    } else {
+        TEST_info("Skipping TDES RAND_KEY check as its unsupported in FIPS");
+    }
 
     EVP_CIPHER_CTX_free(ctx);
     EVP_CIPHER_free(tdes_cipher);
