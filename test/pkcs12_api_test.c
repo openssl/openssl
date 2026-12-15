@@ -626,7 +626,11 @@ const OPTIONS *test_get_options(void)
     return options;
 }
 
-static int test_PKCS12_set_pbmac1_pbkdf2_saltlen_zero(void)
+/*
+ * Set a PBMAC1 MAC with a generated salt of the default length and the
+ * given iteration count, and check that it verifies.
+ */
+static int set_pbmac1_pbkdf2_and_verify(int iter)
 {
     int ret = 0;
     EVP_PKEY *key = NULL;
@@ -653,13 +657,27 @@ static int test_PKCS12_set_pbmac1_pbkdf2_saltlen_zero(void)
                       NID_undef, NID_undef, 0, -1, 0,
                       testctx, NULL, NULL, NULL)))
         goto err;
-    ret = TEST_true(PKCS12_set_pbmac1_pbkdf2(p12, "pass", -1, NULL, 0, 0, NULL, NULL));
+    ret = TEST_true(PKCS12_set_pbmac1_pbkdf2(p12, "pass", -1, NULL, 0, iter,
+              NULL, NULL))
+        && TEST_true(PKCS12_verify_mac(p12, "pass", -1));
 err:
     PKCS12_free(p12);
     EVP_PKEY_free(key);
     X509_free(cert);
     OSSL_STACK_OF_X509_free(ca);
     return ret;
+}
+
+static int test_PKCS12_set_pbmac1_pbkdf2_saltlen_zero(void)
+{
+    /* The generated salt must be the one used to verify the MAC */
+    return set_pbmac1_pbkdf2_and_verify(0);
+}
+
+static int test_PKCS12_set_pbmac1_pbkdf2_negative_iter(void)
+{
+    /* The iteration count used for the MAC must be the one in the params */
+    return set_pbmac1_pbkdf2_and_verify(-1);
 }
 
 static int test_PKCS12_set_pbmac1_pbkdf2_invalid_saltlen(void)
@@ -1001,6 +1019,7 @@ int setup_tests(void)
         ADD_MFAIL_NO_CHECK_TEST(pkcs12_parse_existing_ca_mfail_test);
         ADD_ALL_TESTS(pkcs12_create_ex2_test, 3);
         ADD_TEST(test_PKCS12_set_pbmac1_pbkdf2_saltlen_zero);
+        ADD_TEST(test_PKCS12_set_pbmac1_pbkdf2_negative_iter);
         ADD_TEST(test_PKCS12_set_pbmac1_pbkdf2_invalid_saltlen);
         ADD_TEST(test_parse_ex_skey);
         ADD_ALL_TESTS(test_parse_ex_libctx, 2);
