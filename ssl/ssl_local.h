@@ -3301,9 +3301,54 @@ void ossl_dtls_listener_set0_net_rbio(SSL *s, BIO *bio);
 void ossl_dtls_listener_set0_net_wbio(SSL *s, BIO *bio);
 BIO *ossl_dtls_listener_get_net_rbio(const SSL *s);
 BIO *ossl_dtls_listener_get_net_wbio(const SSL *s);
+/**
+ * @brief Latch a listener to one way of handing out connections.
+ *
+ * A listener hands out connections either with SSL_accept_connection()
+ * (DTLS_PEELOFF_ACCEPT) or with SSL_listen_ex() (DTLS_PEELOFF_LISTEN), never
+ * both. Setting the mode the listener already has is not an error.
+ *
+ * @param[in] ssl           the listener
+ * @param[in] using_peeloff DTLS_PEELOFF_LISTEN or DTLS_PEELOFF_ACCEPT
+ * @returns 1 on success, 0 if @p ssl is not a listener, the mode is invalid
+ *          or the listener is already latched to the other mode
+ */
 int ossl_dtls_listener_test_and_set_peeloff(SSL *ssl, int using_peeloff);
+/**
+ * @brief Check whether an SSL is a valid target for SSL_listen_ex().
+ *
+ * An eligible SSL is an undriven SSL_new() result on a DTLS SSL_CTX: no
+ * handshake role, listener association or BIOs.
+ *
+ * @param[in] ssl the SSL to check
+ * @returns 1 if @p ssl is eligible, 0 otherwise
+ */
 int ossl_dtls_conn_is_peel_eligible(SSL *ssl);
+/**
+ * @brief Transplant a listener-owned connection's state onto another SSL.
+ *
+ * @p dst keeps its identity (SSL_CTX, reference count, lock, ex_data) and takes
+ * over @p src's peer address, handshake state and live record layers. @p src
+ * ends up with a fresh connection body. Both must share an SSL_CTX, and @p src
+ * must be unqueued but still registered with its listener. A source using
+ * SSL_MODE_ASYNC is rejected. On failure neither SSL is modified.
+ *
+ * @param[in,out] src the connection taken from the listener
+ * @param[in,out] dst the peel-eligible SSL which receives the state
+ * @returns 1 on success, 0 on failure
+ */
 int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst);
+/**
+ * @brief DTLS backend for SSL_listen_ex().
+ *
+ * Takes the next connection off the listener's accept queue and transplants
+ * it onto @p new_conn. Latches the listener to SSL_listen_ex() mode.
+ *
+ * @param[in]     listener the DTLS listener
+ * @param[in,out] new_conn a peel-eligible SSL created from the listener's
+ *                         SSL_CTX
+ * @returns 1 on success, 0 if no connection is ready yet, -1 on error
+ */
 int ossl_dtls_listen_ex(SSL *listener, SSL *new_conn);
 
 /* Established connections API - these handle their own locking */
