@@ -471,9 +471,8 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
         clear_sys_error();
 
         /*
-         * DTLS listener connections reading from a URXE queue never reach
-         * here -- tls_default_read_n() returns via
-         * tls_default_read_n_urxe() before this loop exists.
+         * With rl->prev == NULL, DTLS listener connections return through
+         * tls_default_read_n_urxe() before reaching this loop.
          */
         if (bio != NULL) {
             ret = BIO_read(bio, pkt + len + left, (int)(max - left));
