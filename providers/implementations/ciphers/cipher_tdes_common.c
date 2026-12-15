@@ -181,11 +181,14 @@ int ossl_tdes_dinit(void *vctx, const unsigned char *key, size_t keylen,
     return tdes_init(vctx, key, keylen, iv, ivlen, params, 0);
 }
 
-#ifndef FIPS_MODULE
 static int tdes_generatekey(PROV_CIPHER_CTX *ctx, void *ptr)
 {
     DES_cblock *deskey = ptr;
     size_t kl = ctx->keylen;
+
+#if defined(FIPS_MODULE)
+    return 0;
+#endif
 
     if (kl == 0 || RAND_priv_bytes_ex(ctx->libctx, ptr, kl, 0) <= 0)
         return 0;
@@ -197,7 +200,6 @@ static int tdes_generatekey(PROV_CIPHER_CTX *ctx, void *ptr)
     }
     return 1;
 }
-#endif
 
 const OSSL_PARAM *ossl_tdes_gettable_ctx_params(ossl_unused void *cctx,
     ossl_unused void *provctx)
@@ -216,11 +218,7 @@ int ossl_tdes_get_ctx_params(void *vctx, OSSL_PARAM params[])
     if (!ossl_cipher_common_get_ctx_params(ctx, &p.common))
         return 0;
 
-#ifdef FIPS_MODULE
-    if (p.rand != NULL) {
-#else
     if (p.rand != NULL && !tdes_generatekey(ctx, p.rand->data)) {
-#endif
         ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GENERATE_KEY);
         return 0;
     }
@@ -271,18 +269,6 @@ int ossl_tdes_get_params(OSSL_PARAM params[], unsigned int md, uint64_t flags,
         return 0;
     }
 
-    if (!ossl_cipher_common_get_params(&p.common, md, flags, kbits, blkbits,
-            ivbits))
-        return 0;
-
-#ifdef FIPS_MODULE
-    /*
-     * In FIPS, we're not allowed to generate random keys for tdes, turn that off
-     */
-    if (p.common.rand != NULL && !OSSL_PARAM_set_int(p.common.rand, 0)) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_SET_PARAMETER);
-        return 0;
-    }
-#endif
-    return 1;
+    return ossl_cipher_common_get_params(&p.common, md, flags, kbits, blkbits,
+        ivbits);
 }
