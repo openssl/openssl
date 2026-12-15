@@ -608,7 +608,10 @@ static int nc_match_single(int effective_type, GENERAL_NAME *gen,
 
 static int nc_dn(const X509_NAME *nm, const X509_NAME *base)
 {
-    /* Ensure canonical encodings are up to date.  */
+    /*
+     * Check the canonical encodings are current. A modified name fails in
+     * i2d_X509_NAME().
+     */
     if (nm->modified && i2d_X509_NAME(nm, NULL) < 0)
         return X509_V_ERR_OUT_OF_MEM;
     if (base->modified && i2d_X509_NAME(base, NULL) < 0)

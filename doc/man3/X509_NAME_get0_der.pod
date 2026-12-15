@@ -19,6 +19,12 @@ encoding of an B<X509_NAME> structure in B<*pder> and consisting of
 B<*pderlen> bytes. It is useful for applications that wish to examine
 the encoding of an B<X509_NAME> structure without copying it.
 
+The pointer must not be used after the name is freed, after a successful
+X509_NAME_add_entry() or X509_NAME_delete_entry() call (including the
+X509_NAME_add_entry_by_*() variants), or after the name is replaced by a
+decode or by X509_NAME_set(). Each of these releases or replaces the
+encoding.
+
 =head1 RETURN VALUES
 
 The function X509_NAME_get0_der() returns 1 for success and 0 if an error
