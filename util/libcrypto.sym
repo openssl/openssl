@@ -5446,6 +5446,8 @@ X509_PURPOSE_set
 X509_get1_email
 X509_REQ_get1_email
 X509_email_free
+X509_get1_uris
+X509_uris_free
 X509_get1_ocsp
 X509_check_host                                         DEPRECATED_4_1
 X509_check_email                                        DEPRECATED_4_1
