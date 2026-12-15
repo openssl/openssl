@@ -80,6 +80,103 @@ static int test_duplicate_field(int idx)
         && test_field_config(duplicate_field_configs[idx].duplicate, 0);
 }
 
+struct explicit_text_case_st {
+    const char *text;
+    int expected_type;
+};
+
+static const struct explicit_text_case_st explicit_text_cases[] = {
+    { "Explicit Text Here", V_ASN1_VISIBLESTRING },
+    { "This is a policy qualifier with explicit text. And an \xE2\x97\x8C\xCC\x88",
+      V_ASN1_UTF8STRING },
+    { "UTF8:Explicit Text Here", V_ASN1_UTF8STRING },
+    { "Explicit\x7fText", V_ASN1_UTF8STRING },
+    { "Explicit\x1fText", V_ASN1_UTF8STRING },
+};
+
+static int test_certificate_policies_explicit_text(int idx)
+{
+    /*
+     * The configuration parser strips the surrounding quotes, configures
+     * certificatePolicies, and decodes the resulting extension.  Without an
+     * explicit encoding prefix, plain VisibleString-compatible text must
+     * retain the historical VisibleString encoding, while text containing
+     * characters outside that repertoire must be upgraded to UTF8String
+     * instead of emitting invalid DER (see GitHub issue #20772).
+     */
+    static const char config_fmt[] =
+        "[default]\n"
+        "certificatePolicies=@polsect\n"
+        "[polsect]\n"
+        "policyIdentifier=1.3.6.1.4.1.6449.1.2.2.25\n"
+        "CPS.1=\"http://example.com/cps\"\n"
+        "userNotice.1=@notice\n"
+        "[notice]\n"
+        "explicitText=\"%s\"\n";
+    char config[1024];
+    const struct explicit_text_case_st *testcase =
+        &explicit_text_cases[idx];
+    BIO *in = NULL;
+    CONF *conf = NULL;
+    X509 *cert = NULL;
+    X509V3_CTX ctx;
+    STACK_OF(POLICYINFO) *policies = NULL;
+    POLICYINFO *policy = NULL;
+    POLICYQUALINFO *qualifier = NULL;
+    int ret = 0;
+    int i;
+
+    if (!TEST_int_gt(snprintf(config, sizeof(config), config_fmt,
+                              testcase->text), 0)
+        || !TEST_size_t_lt(strlen(config), sizeof(config)))
+        goto end;
+
+    if (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_write(in, config, (int)strlen(config)), 0)
+        || !TEST_ptr(conf = NCONF_new(NULL))
+        || !TEST_int_gt(NCONF_load_bio(conf, in, NULL), 0)
+        || !TEST_ptr(cert = X509_new()))
+        goto end;
+
+    X509V3_set_ctx(&ctx, cert, cert, NULL, NULL, 0);
+    X509V3_set_nconf(&ctx, conf);
+
+    if (!TEST_int_gt(X509V3_EXT_add_nconf(conf, &ctx, "default", cert), 0)
+        || !TEST_ptr(policies = X509_get_ext_d2i(cert,
+                                                  NID_certificate_policies,
+                                                  NULL, NULL))
+        || !TEST_int_eq(sk_POLICYINFO_num(policies), 1))
+        goto end;
+
+    policy = sk_POLICYINFO_value(policies, 0);
+    if (!TEST_ptr(policy)
+        || !TEST_ptr(policy->qualifiers)
+        || !TEST_int_eq(sk_POLICYQUALINFO_num(policy->qualifiers), 2))
+        goto end;
+
+    for (i = 0; i < sk_POLICYQUALINFO_num(policy->qualifiers); i++) {
+        qualifier = sk_POLICYQUALINFO_value(policy->qualifiers, i);
+        if (OBJ_obj2nid(qualifier->pqualid) == NID_id_qt_unotice)
+            break;
+        qualifier = NULL;
+    }
+
+    if (!TEST_ptr(qualifier)
+        || !TEST_ptr(qualifier->d.usernotice)
+        || !TEST_ptr(qualifier->d.usernotice->exptext)
+        || !TEST_int_eq(qualifier->d.usernotice->exptext->type,
+                        testcase->expected_type))
+        goto end;
+
+    ret = 1;
+end:
+    sk_POLICYINFO_pop_free(policies, POLICYINFO_free);
+    X509_free(cert);
+    NCONF_free(conf);
+    BIO_free(in);
+    return ret;
+}
+
 static int test_asn1_multi_mfail(void)
 {
     static const char config[] = "[default]\n"
@@ -1446,6 +1543,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_proxy_pathlen_range_value, OSSL_NELEM(pathlen_range_values));
     ADD_ALL_TESTS(test_set_proxy_pathlen_value, OSSL_NELEM(pathlen_range_values));
     ADD_ALL_TESTS(test_duplicate_field, OSSL_NELEM(duplicate_field_configs));
+    ADD_ALL_TESTS(test_certificate_policies_explicit_text,
+                  OSSL_NELEM(explicit_text_cases));
     ADD_MFAIL_TEST(test_asn1_multi_mfail);
 #ifndef OPENSSL_NO_RFC3779
     ADD_TEST(test_asid);

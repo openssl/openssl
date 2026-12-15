@@ -269,6 +269,33 @@ static int displaytext_get_tag_len(const char *tagstr)
     return (colon == NULL) ? -1 : (int)(colon - tagstr);
 }
 
+/*
+ * VisibleString is restricted to the graphic repertoire close to ASCII,
+ * i.e. characters in the range 0x20..0x7e (X.680 section 42).  Without an
+ * explicit encoding prefix, text containing anything outside that range
+ * must therefore be encoded as UTF8String rather than producing
+ * invalid DER.
+ */
+static int displaytext_is_visible_string(const unsigned char *str)
+{
+    const unsigned char *p;
+
+    for (p = str; *p != '\0'; p++) {
+        if (*p < 0x20 || *p > 0x7e)
+            return 0;
+    }
+
+    return 1;
+}
+
+static int displaytext_default_tag(const char *tagstr)
+{
+    if (displaytext_is_visible_string((const unsigned char *)tagstr))
+        return V_ASN1_VISIBLESTRING;
+
+    return V_ASN1_UTF8STRING;
+}
+
 static int displaytext_str2tag(const char *tagstr, unsigned int *tag_len)
 {
     int len;
@@ -277,7 +304,7 @@ static int displaytext_str2tag(const char *tagstr, unsigned int *tag_len)
     len = displaytext_get_tag_len(tagstr);
 
     if (len == -1)
-        return V_ASN1_VISIBLESTRING;
+        return displaytext_default_tag(tagstr);
     *tag_len = len;
     if (len == sizeof("UTF8") - 1 && HAS_PREFIX(tagstr, "UTF8"))
         return V_ASN1_UTF8STRING;
@@ -292,7 +319,7 @@ static int displaytext_str2tag(const char *tagstr, unsigned int *tag_len)
     if (len == sizeof("VISIBLESTRING") - 1 && HAS_PREFIX(tagstr, "VISIBLESTRING"))
         return V_ASN1_VISIBLESTRING;
     *tag_len = 0;
-    return V_ASN1_VISIBLESTRING;
+    return displaytext_default_tag(tagstr);
 }
 
 static POLICYQUALINFO *notice_section(X509V3_CTX *ctx,
