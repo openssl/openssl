@@ -2134,8 +2134,6 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
         dl->have_notifier = 1;
     }
 
-    dl->peeloff_mode = DTLS_PEELOFF_UNSET;
-
     return &dl->ssl;
 
 err:
@@ -2339,11 +2337,15 @@ static void dtls_rebind_record_layers(SSL_CONNECTION *s)
  * and b, other than each side's own identity (SSL_CTX, reference count,
  * lock, ex_data), which stay put.
  *
- * Neither side has a job or wait context: SSL_MODE_ASYNC is rejected while
- * the listener owns a connection, and an undriven receiving SSL has not run
- * one. a and b are always created from the same SSL_CTX, so every callback,
+ * Neither side has a job or wait context: the caller has rejected a source
+ * which uses SSL_MODE_ASYNC or has a job, and an undriven receiving SSL has not
+ * run one. a and b are always created from the same SSL_CTX, so every callback,
  * argument and policy setting that was copied from it at SSL_new() time is
  * already equivalent on both sides and moves with the body.
+ *
+ * The SSL header's type, defltmeth and method are not exchanged either. They
+ * are the same on both sides because a and b share an SSL_CTX; the method the
+ * handshake negotiates is held in the SSL_CONNECTION and does move.
  *
  * Self-inverse: calling this a second time with the same two arguments
  * restores both a and b to exactly what they held before the first call.
@@ -2433,6 +2435,16 @@ int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst)
         || src_sc->d1->listener == NULL
         || src->ctx != dst->ctx) {
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    /*
+     * An asynchronous job is bound to the SSL it was started on and to the
+     * thread which started it, so a connection which uses SSL_MODE_ASYNC
+     * cannot move to another SSL.
+     */
+    if ((src_sc->mode & SSL_MODE_ASYNC) != 0 || src_sc->job != NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
         return 0;
     }
 
@@ -2534,7 +2546,6 @@ int ossl_dtls_listen_ex(SSL *listener, SSL *new_conn)
         if (src_sc != NULL && src_sc->d1 != NULL)
             ossl_dtls_listener_unregister_established_conn(listener, &src_sc->d1->peer_addr);
         dtls_listener_connection_free(src);
-        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return -1;
     }
 
