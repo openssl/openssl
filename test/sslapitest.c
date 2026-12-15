@@ -16811,7 +16811,7 @@ end:
     return testresult;
 }
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_DEPRECATED_4_2)
 /*
  * SSL_copy_session_id() replaces the connection's CERT, and with it the custom
  * extensions, but the connection keeps its own SSL_CTX.  When the ClientHello
@@ -16914,7 +16914,7 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
-#endif
+#endif /* !defined(OPENSSL_NO_DEPRECATED_4_2) */
 
 /*
  * A callback run during the handshake may switch the connection to another
