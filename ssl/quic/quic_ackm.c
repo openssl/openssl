@@ -821,7 +821,8 @@ static OSSL_TIME ackm_get_loss_time_and_space(OSSL_ACKM *ackm, int *pspace)
 
     for (i = space + 1; i < QUIC_PN_SPACE_NUM; ++i)
         if (ossl_time_is_zero(time)
-            || ossl_time_compare(ackm->loss_time[i], time) == -1) {
+            || (!ossl_time_is_zero(ackm->loss_time[i])
+                && ossl_time_compare(ackm->loss_time[i], time) == -1)) {
             time = ackm->loss_time[i];
             space = i;
         }
