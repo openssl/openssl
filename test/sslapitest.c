@@ -2809,6 +2809,250 @@ static int test_ktls_sendfile(int test)
     return execute_test_ktls_sendfile(cipher->tls_version, cipher->cipher,
         test & 1);
 }
+
+/*
+ * An application-defined BIO that supports KTLS using only the public API,
+ * the way an application that inserts its own BIO between libssl and the
+ * socket would.
+ */
+struct ktls_app_bio_st {
+    int fd;
+    int ktls_tx;
+    int ktls_rx;
+    int ctrl_msg;
+    unsigned char record_type;
+    int ctrl_msgs_sent;
+};
+
+static BIO_METHOD *ktls_app_bio_meth = NULL;
+
+static int ktls_app_bio_write(BIO *b, const char *in, int inl)
+{
+    struct ktls_app_bio_st *d = BIO_get_data(b);
+    int ret;
+
+    BIO_clear_retry_flags(b);
+    if (d->ctrl_msg) {
+        ret = BIO_ktls_send_ctrl_message(d->fd, d->record_type, in,
+            (size_t)inl, 0);
+        if (ret >= 0) {
+            d->ctrl_msg = 0;
+            d->ctrl_msgs_sent++;
+            return inl;
+        }
+    } else {
+        ret = (int)send(d->fd, in, (size_t)inl, 0);
+    }
+    if (ret <= 0 && BIO_sock_should_retry(ret))
+        BIO_set_retry_write(b);
+    return ret;
+}
+
+static int ktls_app_bio_read(BIO *b, char *out, int outl)
+{
+    struct ktls_app_bio_st *d = BIO_get_data(b);
+    int ret;
+
+    BIO_clear_retry_flags(b);
+    if (d->ktls_rx)
+        ret = BIO_ktls_read_record(d->fd, out, (size_t)outl);
+    else
+        ret = (int)recv(d->fd, out, (size_t)outl, 0);
+    if (ret <= 0 && BIO_sock_should_retry(ret))
+        BIO_set_retry_read(b);
+    return ret;
+}
+
+static long ktls_app_bio_ctrl(BIO *b, int cmd, long num, void *ptr)
+{
+    struct ktls_app_bio_st *d = BIO_get_data(b);
+
+    switch (cmd) {
+    case BIO_CTRL_SET_KTLS:
+        if (!BIO_ktls_start(d->fd, ptr, (int)num))
+            return 0;
+        if (num)
+            d->ktls_tx = 1;
+        else
+            d->ktls_rx = 1;
+        return 1;
+    case BIO_CTRL_GET_KTLS_SEND:
+        return d->ktls_tx;
+    case BIO_CTRL_GET_KTLS_RECV:
+        return d->ktls_rx;
+    case BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG:
+        d->ctrl_msg = 1;
+        d->record_type = (unsigned char)num;
+        return 1;
+    case BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG:
+        d->ctrl_msg = 0;
+        return 1;
+    case BIO_CTRL_FLUSH:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int ktls_app_bio_create(BIO *b)
+{
+    struct ktls_app_bio_st *d = OPENSSL_zalloc(sizeof(*d));
+
+    if (d == NULL)
+        return 0;
+    d->fd = -1;
+    BIO_set_data(b, d);
+    BIO_set_init(b, 1);
+    return 1;
+}
+
+static int ktls_app_bio_destroy(BIO *b)
+{
+    OPENSSL_free(BIO_get_data(b));
+    BIO_set_data(b, NULL);
+    return 1;
+}
+
+static BIO *ktls_app_bio_new(int fd)
+{
+    BIO *b;
+
+    if (ktls_app_bio_meth == NULL) {
+        ktls_app_bio_meth = BIO_meth_new(BIO_get_new_index() | BIO_TYPE_SOURCE_SINK,
+            "KTLS test application BIO");
+        if (ktls_app_bio_meth == NULL
+            || !BIO_meth_set_write(ktls_app_bio_meth, ktls_app_bio_write)
+            || !BIO_meth_set_read(ktls_app_bio_meth, ktls_app_bio_read)
+            || !BIO_meth_set_ctrl(ktls_app_bio_meth, ktls_app_bio_ctrl)
+            || !BIO_meth_set_create(ktls_app_bio_meth, ktls_app_bio_create)
+            || !BIO_meth_set_destroy(ktls_app_bio_meth, ktls_app_bio_destroy))
+            return NULL;
+    }
+    b = BIO_new(ktls_app_bio_meth);
+    if (b != NULL)
+        ((struct ktls_app_bio_st *)BIO_get_data(b))->fd = fd;
+    return b;
+}
+
+/*
+ * Server side uses the application BIO above, client side the socket BIO.
+ * For TLS 1.3 the server also sends a KeyUpdate: either the kernel accepts
+ * the new key and data still flows, or the connection fails as documented.
+ */
+static int test_ktls_app_bio(int test)
+{
+    struct ktls_test_cipher *cipher;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    BIO *sbio = NULL;
+    struct ktls_app_bio_st *d;
+    int cfd = -1, sfd = -1, testresult = 0, ret;
+    unsigned char buf[64];
+    static const char msg[] = "after key update";
+    size_t readbytes;
+
+    OPENSSL_assert(test < (int)NUM_KTLS_TEST_CIPHERS);
+    cipher = &ktls_test_ciphers[test];
+
+    if (!TEST_true(create_test_sockets(&cfd, &sfd, SOCK_STREAM, NULL)))
+        goto end;
+    if (!ktls_chk_platform(cfd)) {
+        testresult = TEST_skip("Kernel does not support KTLS");
+        goto end;
+    }
+    if (is_fips && strstr(cipher->cipher, "CHACHA") != NULL) {
+        testresult = TEST_skip("CHACHA is not supported in FIPS");
+        goto end;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            cipher->tls_version, cipher->tls_version,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    if (cipher->tls_version == TLS1_3_VERSION) {
+        if (!TEST_true(SSL_CTX_set_ciphersuites(cctx, cipher->cipher))
+            || !TEST_true(SSL_CTX_set_ciphersuites(sctx, cipher->cipher)))
+            goto end;
+    } else {
+        if (!TEST_true(SSL_CTX_set_cipher_list(cctx, cipher->cipher))
+            || !TEST_true(SSL_CTX_set_cipher_list(sctx, cipher->cipher)))
+            goto end;
+    }
+
+    if (!TEST_true(create_ssl_objects2(sctx, cctx, &serverssl,
+            &clientssl, sfd, cfd)))
+        goto end;
+    /* Replace the server's socket BIO; the socket is closed below */
+    if (!TEST_ptr(sbio = ktls_app_bio_new(sfd)))
+        goto end;
+    SSL_set_bio(serverssl, sbio, sbio);
+    if (!TEST_true(SSL_set_options(clientssl, SSL_OP_ENABLE_KTLS))
+        || !TEST_true(SSL_set_options(serverssl, SSL_OP_ENABLE_KTLS)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    d = BIO_get_data(sbio);
+    if (!d->ktls_tx) {
+        testresult = TEST_skip("KTLS not supported for %s cipher %s",
+            cipher->tls_version == TLS1_3_VERSION ? "TLS 1.3" : "TLS 1.2",
+            cipher->cipher);
+        goto end;
+    }
+    if (!TEST_true(BIO_get_ktls_send(SSL_get_wbio(serverssl))))
+        goto end;
+
+    if (!TEST_true(ping_pong_query(clientssl, serverssl)))
+        goto end;
+
+    if (cipher->tls_version == TLS1_3_VERSION) {
+        /* NewSessionTickets went out as control records */
+        if (!TEST_int_gt(d->ctrl_msgs_sent, 0))
+            goto end;
+
+        if (!TEST_true(SSL_key_update(serverssl, SSL_KEY_UPDATE_NOT_REQUESTED)))
+            goto end;
+        ret = SSL_write(serverssl, msg, sizeof(msg));
+        if (ret <= 0) {
+            /* The kernel could not take the new key */
+            if (!TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL)
+                || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                    SSL_R_NO_SUITABLE_RECORD_LAYER))
+                goto end;
+            ERR_clear_error();
+            testresult = 1;
+            goto end;
+        }
+        if (!TEST_int_eq(ret, (int)sizeof(msg)))
+            goto end;
+        do {
+            ret = SSL_read_ex(clientssl, buf, sizeof(buf), &readbytes);
+        } while (!ret && SSL_get_error(clientssl, 0) == SSL_ERROR_WANT_READ);
+        if (!TEST_true(ret)
+            || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    if (clientssl != NULL) {
+        SSL_shutdown(clientssl);
+        SSL_free(clientssl);
+    }
+    if (serverssl != NULL) {
+        SSL_shutdown(serverssl);
+        SSL_free(serverssl);
+    }
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    if (cfd != -1)
+        close(cfd);
+    if (sfd != -1)
+        close(sfd);
+    return testresult;
+}
 #endif
 
 static int test_large_message_tls(void)
@@ -21215,6 +21459,7 @@ int setup_tests(void)
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_ktls, NUM_KTLS_TEST_CIPHERS * 4);
     ADD_ALL_TESTS(test_ktls_sendfile, NUM_KTLS_TEST_CIPHERS * 2);
+    ADD_ALL_TESTS(test_ktls_app_bio, NUM_KTLS_TEST_CIPHERS);
 #endif
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_ktls_moving_write_buffer);
@@ -21529,6 +21774,9 @@ err:
 
 void cleanup_tests(void)
 {
+#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_NO_KTLS) && !(defined(OSSL_NO_USABLE_TLS1_3) && defined(OPENSSL_NO_TLS1_2))
+    BIO_meth_free(ktls_app_bio_meth);
+#endif
 #if !defined(OPENSSL_NO_TLS1_2) && !defined(OPENSSL_NO_DH)
     EVP_PKEY_free(tmp_dh_params);
 #endif

@@ -1,0 +1,142 @@
+=pod
+
+=head1 NAME
+
+BIO_ktls_start, BIO_ktls_send_ctrl_message, BIO_ktls_read_record,
+BIO_set_ktls, BIO_set_ktls_ctrl_msg, BIO_clear_ktls_ctrl_msg
+- kernel TLS support for application-defined BIOs
+
+=head1 SYNOPSIS
+
+ #include <openssl/bio.h>
+
+ int BIO_ktls_start(int fd, void *crypto_info, int is_tx);
+ int BIO_ktls_send_ctrl_message(int fd, unsigned char record_type,
+                                const void *data, size_t length, int flags);
+ int BIO_ktls_read_record(int fd, void *data, size_t length);
+
+ long BIO_set_ktls(BIO *b, void *crypto_info, int is_tx);
+ long BIO_set_ktls_ctrl_msg(BIO *b, int record_type);
+ long BIO_clear_ktls_ctrl_msg(BIO *b);
+
+=head1 DESCRIPTION
+
+When kernel TLS (KTLS) is enabled with B<SSL_OP_ENABLE_KTLS> (see
+L<SSL_CTX_set_options(3)>), the TLS record layer asks the write BIO, and
+separately the read BIO, to move the connection's keys into the kernel.
+The socket and connect BIOs (L<BIO_s_socket(3)>, L<BIO_s_connect(3)>)
+support this. The functions and controls described here allow an
+application-defined BIO (see L<BIO_meth_new(3)>) that owns a connected TCP
+socket to support it in the same way, without knowing the platform's kernel
+TLS structures.
+
+The record layer uses the following controls. An application BIO that
+does not support KTLS must not report success for any of them; its control
+callback should return 0 for controls it does not recognise.
+
+=over 4
+
+=item B<BIO_CTRL_SET_KTLS>
+
+BIO_set_ktls() passes the keys and the record sequence number for one
+direction: transmit if I<is_tx> is nonzero, receive otherwise.
+I<crypto_info> is an opaque pointer that is only valid during the call.
+The BIO should pass it to BIO_ktls_start() together with its socket and
+I<is_tx>, and must return 1 only if that call succeeded. From then on,
+everything the BIO writes to the socket in that direction is protected by
+the kernel, and BIO_get_ktls_send() or BIO_get_ktls_recv() (see
+L<BIO_ctrl(3)>) on the BIO must return 1.
+
+Before it uses this control for transmit, the record layer flushes the BIO
+with L<BIO_flush(3)>. After the control has succeeded, it writes plaintext
+application data with L<BIO_write(3)>. The BIO writes that data to the
+socket unchanged.
+
+If the control fails when KTLS is first enabled for a direction, the
+connection continues with TLS records protected in user space. If it fails
+when new keys are installed after a TLS 1.3 KeyUpdate, the connection fails
+with B<SSL_R_NO_SUITABLE_RECORD_LAYER>. A BIO that cannot replace the keys
+of an active direction, which some kernels do not support, must therefore
+fail the control.
+
+=item B<BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG>
+
+BIO_set_ktls_ctrl_msg() announces that the next L<BIO_write(3)> is a whole
+TLS record of type I<record_type> other than application data, for example
+a handshake message or an alert. The record layer flushes the BIO first.
+The BIO sends that data as one record with BIO_ktls_send_ctrl_message(),
+and then returns to sending application data. If the record cannot be sent
+yet, the BIO returns a retry from the write call; the record layer then
+writes the same data again and the BIO sends it as a control record.
+
+=item B<BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG>
+
+BIO_clear_ktls_ctrl_msg() cancels a pending
+B<BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG>.
+
+=back
+
+BIO_ktls_start() installs the keys described by I<crypto_info> on the
+connected TCP socket I<fd> for transmit if I<is_tx> is nonzero, or receive
+otherwise. On Linux it also enables the "tls" upper layer protocol on the
+socket first.
+
+BIO_ktls_send_ctrl_message() sends I<length> bytes from I<data> on the
+socket I<fd> as a single TLS record of type I<record_type>. I<flags> are
+passed to sendmsg(2), for example B<MSG_NOSIGNAL>. The record is sent
+completely or not at all; on a nonblocking socket the call can fail with
+B<EAGAIN>.
+
+BIO_ktls_read_record() receives the next TLS record from the socket I<fd>
+with a receive key installed, and stores a TLS record header followed by
+the decrypted record contents in I<data>, which has room for I<length>
+bytes. This is the format the record layer expects from
+L<BIO_read(3)> when BIO_get_ktls_recv() returns 1. I<length> should be at
+least the TLS record header length plus the maximum record plaintext length.
+
+=head1 NOTES
+
+These functions are available only on platforms where OpenSSL was built
+with KTLS support (the B<enable-ktls> configuration option); elsewhere they
+fail.
+
+L<SSL_sendfile(3)> needs the file descriptor of the socket. It finds it with
+L<SSL_get_wfd(3)>, so it works with an application BIO only if that BIO, or
+a BIO after it in the chain, is of a descriptor type and supports
+L<BIO_get_fd(3)>.
+
+=head1 RETURN VALUES
+
+BIO_ktls_start() returns 1 on success and 0 on failure; on failure
+I<errno> describes the error if a system call failed.
+
+BIO_ktls_send_ctrl_message() returns the number of bytes sent, or -1 on
+failure with I<errno> set.
+
+BIO_ktls_read_record() returns the number of bytes stored in I<data>,
+including the record header. It returns 0 or -1 at end of file, depending
+on the platform, and -1 with I<errno> set on failure.
+
+BIO_set_ktls() returns 1 if the BIO accepted the keys and 0 otherwise.
+BIO_set_ktls_ctrl_msg() and BIO_clear_ktls_ctrl_msg() return the value
+returned by the BIO's control callback; the socket BIO returns 0.
+
+=head1 SEE ALSO
+
+L<BIO_ctrl(3)>, L<BIO_meth_new(3)>, L<BIO_s_socket(3)>,
+L<SSL_CTX_set_options(3)>, L<SSL_sendfile(3)>
+
+=head1 HISTORY
+
+These functions and macros were added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
