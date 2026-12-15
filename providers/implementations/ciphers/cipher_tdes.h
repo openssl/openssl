@@ -14,7 +14,15 @@
 
 #define DES_BLOCK_SIZE 8
 #define TDES_IVLEN 8
+/*
+ * Don't announce support for RAND_KEY generation
+ * when in FIPS mode
+ */
+#if defined(FIPS_MODULE)
+#define TDES_FLAGS 0
+#else
 #define TDES_FLAGS PROV_CIPHER_FLAG_RAND_KEY
+#endif
 
 typedef struct prov_tdes_ctx_st {
     PROV_CIPHER_CTX base; /* Must be first */
