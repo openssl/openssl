@@ -1167,7 +1167,7 @@ static int kdf_argon2_derive(void *vctx, unsigned char *out, size_t outlen,
          * not reserve anything.  fill_mem_blocks_mt() copes with a
          * momentarily exhausted pool by degrading to fewer workers.
          */
-        uint64_t max_threads = ossl_get_max_threads(ctx->libctx);
+        uint64_t max_threads = OSSL_get_max_threads(ctx->libctx);
 
         if (ctx->threads > max_threads) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE,

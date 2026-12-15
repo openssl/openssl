@@ -12,6 +12,10 @@
 #include <internal/thread_arch.h>
 #include <internal/thread.h>
 #include <openssl/thread.h>
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/kdf.h>
+#include <openssl/core_names.h>
 #include "testutil.h"
 
 static int test_thread_reported_flags(void)
@@ -438,6 +442,187 @@ cleanup:
     }
     return status;
 }
+#if !defined(OPENSSL_NO_ARGON2)
+/*
+ * Regression test for the concurrent Argon2 deadlock (#34133): two
+ * derivations with lanes = threads = pool size running at the same time
+ * must both complete (degrading to fewer workers if needed) and produce
+ * the same output as a sequential derivation.  Before the fix this
+ * deadlocked in most runs and was spuriously rejected in the rest.
+ * A timeout guards the wait so a regression fails the test instead of
+ * hanging the whole suite.
+ */
+#define ARGON2_CONC_OUTLEN 32
+#define ARGON2_CONC_TIMEOUT_MS 30000
+
+struct argon2_conc_arg {
+    OSSL_LIB_CTX *libctx;
+    EVP_KDF *kdf;
+    unsigned char out[ARGON2_CONC_OUTLEN];
+    int result;
+};
+
+static int argon2_conc_derive(struct argon2_conc_arg *arg)
+{
+    uint32_t iter = 3, threads = 4, lanes = 4, memcost = 1024;
+    EVP_KDF_CTX *kctx = EVP_KDF_CTX_new(arg->kdf);
+    OSSL_PARAM params[8], *p = params;
+    int ret = 0;
+
+    if (kctx == NULL)
+        return 0;
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD,
+        "password", 8);
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT,
+        "saltsaltsaltsalt", 16);
+    *p++ = OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &iter);
+    *p++ = OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &threads);
+    *p++ = OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_LANES, &lanes);
+    *p++ = OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST,
+        &memcost);
+    *p = OSSL_PARAM_construct_end();
+    ret = EVP_KDF_derive(kctx, arg->out, sizeof(arg->out), params);
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
+
+static int argon2_conc_ready;
+static int argon2_conc_go;
+static int argon2_conc_done;
+static CRYPTO_RWLOCK *argon2_conc_lock;
+
+static int argon2_conc_atomic_add(int *counter, int delta)
+{
+    int value;
+
+    if (!CRYPTO_atomic_add(counter, delta, &value, argon2_conc_lock))
+        return -1;
+    return value;
+}
+
+static uint32_t argon2_conc_fn(void *data)
+{
+    struct argon2_conc_arg *arg = data;
+    int go = 0;
+
+    if (argon2_conc_atomic_add(&argon2_conc_ready, 1) < 0)
+        return 1;
+    while (!go) {
+        if (!CRYPTO_atomic_load_int(&argon2_conc_go, &go, argon2_conc_lock))
+            return 1;
+        if (!go)
+            OSSL_sleep(1);
+    }
+    arg->result = argon2_conc_derive(arg);
+    if (argon2_conc_atomic_add(&argon2_conc_done, 1) < 0)
+        return 1;
+    return 0;
+}
+
+static int test_kdf_argon2_concurrent(void)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    OSSL_PROVIDER *deflt = NULL;
+    EVP_KDF *kdf = NULL;
+    struct argon2_conc_arg ref = { NULL, NULL, { 0 }, 0 };
+    struct argon2_conc_arg args[2] = {
+        { NULL, NULL, { 0 }, 0 },
+        { NULL, NULL, { 0 }, 0 }
+    };
+    CRYPTO_THREAD *t[2] = { NULL, NULL };
+    uint32_t retval;
+    int i, value = 0, waited;
+    int ret = 0;
+
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(deflt = OSSL_PROVIDER_load(libctx, "default"))
+        || !TEST_int_eq(OSSL_set_max_threads(libctx, 4), 1)
+        || !TEST_ptr(kdf = EVP_KDF_fetch(libctx, "ARGON2ID", NULL))
+        || !TEST_ptr(argon2_conc_lock = CRYPTO_THREAD_lock_new()))
+        goto err;
+    if (!TEST_true(CRYPTO_atomic_store_int(&argon2_conc_ready, 0,
+            argon2_conc_lock))
+        || !TEST_true(CRYPTO_atomic_store_int(&argon2_conc_go, 0,
+            argon2_conc_lock))
+        || !TEST_true(CRYPTO_atomic_store_int(&argon2_conc_done, 0,
+            argon2_conc_lock)))
+        goto err;
+
+    /* Sequential reference output. */
+    ref.libctx = libctx;
+    ref.kdf = kdf;
+    if (!TEST_int_eq(argon2_conc_derive(&ref), 1))
+        goto err;
+
+    for (i = 0; i < 2; i++) {
+        args[i].libctx = libctx;
+        args[i].kdf = kdf;
+        t[i] = ossl_crypto_thread_native_start(argon2_conc_fn, &args[i], 1);
+        if (!TEST_ptr(t[i]))
+            goto err;
+    }
+
+    /* Release both derivations at the same time. */
+    for (waited = 0; value < 2 && waited < ARGON2_CONC_TIMEOUT_MS;
+        waited += 10) {
+        if (!TEST_true(CRYPTO_atomic_load_int(&argon2_conc_ready, &value,
+                argon2_conc_lock)))
+            goto err;
+        if (value < 2)
+            OSSL_sleep(10);
+    }
+    if (!TEST_int_eq(value, 2))
+        goto err;
+    if (!TEST_true(CRYPTO_atomic_store_int(&argon2_conc_go, 1,
+            argon2_conc_lock)))
+        goto err;
+
+    value = 0;
+    for (waited = 0; value < 2 && waited < ARGON2_CONC_TIMEOUT_MS;
+        waited += 10) {
+        if (!TEST_true(CRYPTO_atomic_load_int(&argon2_conc_done, &value,
+                argon2_conc_lock)))
+            goto err;
+        if (value < 2)
+            OSSL_sleep(10);
+    }
+    if (!TEST_int_eq(value, 2)) {
+        /*
+         * The derivations are deadlocked.  Do not join the threads or
+         * free the context they are using; just fail the test and let
+         * the process exit.
+         */
+        TEST_error("concurrent Argon2 derivations did not complete");
+        return 0;
+    }
+
+    for (i = 0; i < 2; i++) {
+        if (!TEST_int_eq(ossl_crypto_thread_native_join(t[i], &retval), 1)
+            || !TEST_int_eq(ossl_crypto_thread_native_clean(t[i]), 1))
+            goto err;
+        t[i] = NULL;
+        if (!TEST_int_eq(args[i].result, 1)
+            || !TEST_mem_eq(args[i].out, sizeof(args[i].out),
+                ref.out, sizeof(ref.out)))
+            goto err;
+    }
+    ret = 1;
+err:
+    (void)CRYPTO_atomic_store_int(&argon2_conc_go, 1, argon2_conc_lock);
+    for (i = 0; i < 2; i++) {
+        if (t[i] != NULL) {
+            ossl_crypto_thread_native_join(t[i], NULL);
+            ossl_crypto_thread_native_clean(t[i]);
+        }
+    }
+    CRYPTO_THREAD_lock_free(argon2_conc_lock);
+    argon2_conc_lock = NULL;
+    EVP_KDF_free(kdf);
+    OSSL_PROVIDER_unload(deflt);
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
+}
+#endif /* !defined(OPENSSL_NO_ARGON2) */
 #endif
 
 static uint32_t test_thread_native_multiple_joins_fn1(void *data)
@@ -497,6 +682,9 @@ int setup_tests(void)
     ADD_TEST(test_thread_internal);
     ADD_TEST(test_thread_internal_try_start);
     ADD_TEST(test_thread_internal_try_start_shrunk_pool);
+#if !defined(OPENSSL_NO_ARGON2)
+    ADD_TEST(test_kdf_argon2_concurrent);
+#endif
 #endif
 #endif
 

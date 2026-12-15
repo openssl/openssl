@@ -37,21 +37,6 @@ uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx)
     return retval;
 }
 
-uint64_t ossl_get_max_threads(OSSL_LIB_CTX *ctx)
-{
-    uint64_t retval = 0;
-    OSSL_LIB_CTX_THREADS *tdata = OSSL_LIB_CTX_GET_THREADS(ctx);
-
-    if (tdata == NULL)
-        return retval;
-
-    ossl_crypto_mutex_lock(tdata->lock);
-    retval = tdata->max_threads;
-    ossl_crypto_mutex_unlock(tdata->lock);
-
-    return retval;
-}
-
 static void *crypto_thread_start(OSSL_LIB_CTX *ctx,
     CRYPTO_THREAD_ROUTINE start, void *data, int wait)
 {
@@ -140,11 +125,6 @@ int ossl_crypto_thread_clean(void *vhandle)
 #else
 
 ossl_inline uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx)
-{
-    return 0;
-}
-
-ossl_inline uint64_t ossl_get_max_threads(OSSL_LIB_CTX *ctx)
 {
     return 0;
 }

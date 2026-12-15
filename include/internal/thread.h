@@ -38,14 +38,6 @@ void *ossl_crypto_thread_try_start(OSSL_LIB_CTX *ctx,
 int ossl_crypto_thread_join(void *task, CRYPTO_THREAD_RETVAL *retval);
 int ossl_crypto_thread_clean(void *vhandle);
 uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx);
-/**
- * @brief Get the configured maximum number of threads in the pool.
- *
- * @param[in] ctx the library context
- * @returns the maximum number of threads, or 0 if the thread pool is not
- *          available
- */
-uint64_t ossl_get_max_threads(OSSL_LIB_CTX *ctx);
 
 #if defined(OPENSSL_THREADS)
 
