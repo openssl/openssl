@@ -473,7 +473,10 @@ int X509_NAME_cmp(const X509_NAME *a, const X509_NAME *b)
     if (a == NULL)
         return -1;
 
-    /* Ensure canonical encoding is present and up to date */
+    /*
+     * Check the canonical encoding is present. A modified name fails in
+     * i2d_X509_NAME().
+     */
     if (a->canon_enc == NULL || a->modified) {
         ret = i2d_X509_NAME((X509_NAME *)a, NULL);
         if (ret < 0)

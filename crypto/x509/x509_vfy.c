@@ -883,6 +883,11 @@ static int check_name_constraints(X509_STORE_CTX *ctx)
             }
 
             tmpentry = X509_NAME_delete_entry(tmpsubject2, last_loc);
+            if (tmpentry == NULL) {
+                X509_NAME_free(tmpsubject2);
+                ctx->error = X509_V_ERR_OUT_OF_MEM;
+                return -1;
+            }
             last_nid = OBJ_obj2nid(X509_NAME_ENTRY_get_object(tmpentry));
 
             if (last_nid != NID_commonName

@@ -479,6 +479,34 @@ int ossl_asn1_item_digest_ex(const ASN1_ITEM *it, const EVP_MD *type,
     void *data, unsigned char *md, unsigned int *len,
     OSSL_LIB_CTX *libctx, const char *propq);
 int ossl_x509_add_cert_new(STACK_OF(X509) **sk, const X509 *cert, int flags);
+/**
+ * Rebuild the cached encoding and the canonical form of a name from its
+ * entries.
+ *
+ * Call this after every change to the entries of a name, before the name is
+ * used again. Both are built before either replaces the old one, so a failure
+ * leaves the name as it was.
+ *
+ * @param a the name whose cached encoding is to be rebuilt
+ * @return 1 on success, 0 on failure
+ */
+int ossl_x509_name_refresh(X509_NAME *a);
+/**
+ * Add an entry to a name, as X509_NAME_add_entry() does, without rebuilding
+ * its cached encoding.
+ *
+ * The name is marked as modified until ossl_x509_name_refresh() succeeds on
+ * it, so use this only on a name that is not shared, to add several entries
+ * before one refresh.
+ *
+ * @param name the name to add the entry to
+ * @param ne the entry to add
+ * @param loc the position to insert the entry at, as for X509_NAME_add_entry()
+ * @param set the set of the entry, as for X509_NAME_add_entry()
+ * @return 1 on success, 0 on failure
+ */
+int ossl_x509_name_add_entry_nofresh(X509_NAME *name, const X509_NAME_ENTRY *ne,
+    int loc, int set);
 int ossl_x509_add_certs_new(STACK_OF(X509) **p_sk, const STACK_OF(X509) *certs, int flags);
 
 STACK_OF(X509_ATTRIBUTE) *ossl_x509at_dup(const STACK_OF(X509_ATTRIBUTE) *x);

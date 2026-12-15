@@ -920,10 +920,14 @@ static int test_nc_empty_dirname_permitted(void)
         sizeof(nc_permitted_empty_dirname), X509_V_OK);
 }
 
+/*
+ * An entry that cannot be converted to canonical form is refused, and the name
+ * is left as it was, so the name keeps a current encoding.
+ */
 static int test_x509_name_canon_failure_cache(void)
 {
     static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
-    int ret = 0, hash_ok = 1;
+    int ret = 0;
     X509 *cert = NULL;
     X509_NAME *empty = NULL;
     X509_STORE *store = NULL;
@@ -931,21 +935,13 @@ static int test_x509_name_canon_failure_cache(void)
     if (!TEST_ptr(cert = X509_new())
         || !TEST_ptr(empty = X509_NAME_new())
         || !TEST_ptr(store = X509_STORE_new())
-        || !TEST_true(X509_NAME_add_entry_by_txt(cert->cert_info.subject,
+        || !TEST_false(X509_NAME_add_entry_by_txt(cert->cert_info.subject,
             "CN", V_ASN1_UTF8STRING, invalid_utf8, sizeof(invalid_utf8), -1,
             0))
-        /*
-         * The first attempt populates DER before canonicalization fails. A
-         * retry must not reuse that partial cache.
-         */
-        || !TEST_int_lt(i2d_X509_NAME(cert->cert_info.subject, NULL), 0)
-        || !TEST_int_lt(i2d_X509_NAME(cert->cert_info.subject, NULL), 0)
-        || !TEST_int_eq(X509_NAME_cmp(cert->cert_info.subject, empty), -2)
-        || !TEST_ulong_eq(X509_NAME_hash_ex(cert->cert_info.subject, NULL,
-                              NULL, &hash_ok),
-            0)
-        || !TEST_false(hash_ok)
-        || !TEST_false(X509_STORE_add_cert(store, cert)))
+        || !TEST_int_eq(X509_NAME_entry_count(cert->cert_info.subject), 0)
+        || !TEST_int_gt(i2d_X509_NAME(cert->cert_info.subject, NULL), 0)
+        || !TEST_int_eq(X509_NAME_cmp(cert->cert_info.subject, empty), 0)
+        || !TEST_true(X509_STORE_add_cert(store, cert)))
         goto end;
 
     ret = 1;
@@ -986,6 +982,246 @@ static int canon_hash_lookup(X509_STORE *store, const X509_NAME *nm)
     X509_OBJECT_free(obj);
     X509_STORE_CTX_free(ctx);
     return found;
+}
+
+/*
+ * A refused entry leaves the name as it was, and a valid entry added in the
+ * middle of a set and then deleted again also leaves it as it was.
+ */
+static int test_x509_name_change_keeps_name(void)
+{
+    static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
+    static const unsigned char unit[] = "Unit";
+    int ret = 0, len;
+    unsigned char *der_before = NULL, *der_after = NULL, *p = NULL;
+    uint64_t hash_before;
+    X509_NAME *nm = NULL, *copy = NULL;
+    X509_NAME_ENTRY *bad = NULL, *good = NULL, *removed = NULL;
+
+    if (!TEST_ptr(nm = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(copy = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(bad = X509_NAME_ENTRY_create_by_txt(NULL, "OU",
+                         V_ASN1_UTF8STRING, invalid_utf8, sizeof(invalid_utf8)))
+        || !TEST_ptr(good = X509_NAME_ENTRY_create_by_txt(NULL, "OU",
+                         V_ASN1_UTF8STRING, unit, sizeof(unit) - 1))
+        || !TEST_int_gt(len = i2d_X509_NAME(nm, NULL), 0)
+        || !TEST_ptr(der_before = OPENSSL_malloc(len))
+        || !TEST_ptr(der_after = OPENSSL_malloc(len)))
+        goto end;
+    hash_before = nm->canon_hash;
+    p = der_before;
+    if (!TEST_int_eq(i2d_X509_NAME(nm, &p), len))
+        goto end;
+
+    /* Refused: the entries, their sets, the encoding and the hash are kept. */
+    if (!TEST_int_eq(X509_NAME_add_entry(nm, bad, 1, 0), 0)
+        || !TEST_int_eq(X509_NAME_entry_count(nm), 2)
+        || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 0)), 0)
+        || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 1)), 1)
+        || !TEST_uint64_t_eq(nm->canon_hash, hash_before))
+        goto end;
+    p = der_after;
+    if (!TEST_int_eq(i2d_X509_NAME(nm, &p), len)
+        || !TEST_mem_eq(der_after, len, der_before, len)
+        || !TEST_int_eq(X509_NAME_cmp(nm, copy), 0))
+        goto end;
+
+    /* Accepted in the middle of the set, so the later entry is renumbered. */
+    if (!TEST_int_eq(X509_NAME_add_entry(nm, good, 1, 0), 1)
+        || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 2)), 2)
+        || !TEST_int_ne(X509_NAME_cmp(nm, copy), 0))
+        goto end;
+    /* Deleted again: the renumbering is undone and the name is as it was. */
+    if (!TEST_ptr(removed = X509_NAME_delete_entry(nm, 1))
+        || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 1)), 1)
+        || !TEST_uint64_t_eq(nm->canon_hash, hash_before)
+        || !TEST_int_eq(X509_NAME_cmp(nm, copy), 0))
+        goto end;
+    p = der_after;
+    if (!TEST_int_eq(i2d_X509_NAME(nm, &p), len)
+        || !TEST_mem_eq(der_after, len, der_before, len))
+        goto end;
+
+    ret = 1;
+
+end:
+    X509_NAME_ENTRY_free(removed);
+    X509_NAME_ENTRY_free(good);
+    X509_NAME_ENTRY_free(bad);
+    X509_NAME_free(copy);
+    X509_NAME_free(nm);
+    OPENSSL_free(der_after);
+    OPENSSL_free(der_before);
+    return ret;
+}
+
+/* A new name encodes as the empty SEQUENCE, as does its decoded copy. */
+static int test_x509_name_empty_encoding(void)
+{
+    static const unsigned char empty_der[] = { 0x30, 0x00 };
+    const unsigned char *in = empty_der;
+    unsigned char out[sizeof(empty_der)];
+    unsigned char *q = out;
+    X509_NAME *nm = NULL, *decoded = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(nm = X509_NAME_new())
+        || !TEST_int_eq(i2d_X509_NAME(nm, &q), (int)sizeof(empty_der))
+        || !TEST_mem_eq(out, sizeof(out), empty_der, sizeof(empty_der))
+        || !TEST_ptr(decoded = d2i_X509_NAME(NULL, &in, sizeof(empty_der)))
+        || !TEST_int_eq(X509_NAME_cmp(nm, decoded), 0)
+        || !TEST_uint64_t_eq(nm->canon_hash, decoded->canon_hash))
+        goto end;
+
+    ret = 1;
+
+end:
+    X509_NAME_free(decoded);
+    X509_NAME_free(nm);
+    return ret;
+}
+
+/*
+ * With each allocation failing in turn, X509_NAME_add_entry() either adds the
+ * entry, or returns 0 and leaves the name as it was. Either way the name is
+ * current: its encoding and hash match its entries.
+ */
+static int test_x509_name_add_mfail(void)
+{
+    X509_NAME *nm = NULL, *expected = NULL, *copy = NULL;
+    unsigned char *der = NULL, *der_now = NULL, *p = NULL;
+    int len, nmlen, added, ret = -1;
+
+    if (!TEST_ptr(nm = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(copy = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(expected = canon_hash_name("Org", "Name"))
+        || !TEST_true(X509_NAME_add_entry_by_txt(expected, "OU", MBSTRING_ASC,
+            (const unsigned char *)"Unit", -1, -1, -1))
+        || !TEST_int_gt(len = i2d_X509_NAME(copy, NULL), 0)
+        || !TEST_ptr(der = OPENSSL_malloc(len)))
+        goto end;
+    p = der;
+    if (!TEST_int_eq(i2d_X509_NAME(copy, &p), len))
+        goto end;
+
+    MFAIL_start();
+    added = X509_NAME_add_entry_by_txt(nm, "OU", MBSTRING_ASC,
+        (const unsigned char *)"Unit", -1, -1, -1);
+    MFAIL_end();
+
+    if (added) {
+        if (!TEST_int_eq(X509_NAME_entry_count(nm), 3)
+            || !TEST_int_eq(X509_NAME_cmp(nm, expected), 0)
+            || !TEST_uint64_t_eq(nm->canon_hash, expected->canon_hash))
+            goto end;
+    } else {
+        if (!TEST_int_eq(X509_NAME_entry_count(nm), 2)
+            || !TEST_int_eq(X509_NAME_cmp(nm, copy), 0)
+            || !TEST_uint64_t_eq(nm->canon_hash, copy->canon_hash))
+            goto end;
+    }
+
+    /* Either way the encoding is current and matches the entries. */
+    if (!TEST_int_gt(nmlen = i2d_X509_NAME(nm, NULL), 0)
+        || !TEST_ptr(der_now = OPENSSL_malloc(nmlen)))
+        goto end;
+    p = der_now;
+    if (!TEST_int_eq(i2d_X509_NAME(nm, &p), nmlen))
+        goto end;
+    if (added) {
+        if (!TEST_int_eq(nmlen, i2d_X509_NAME(expected, NULL)))
+            goto end;
+    } else if (!TEST_mem_eq(der_now, nmlen, der, len)) {
+        goto end;
+    }
+
+    /*
+     * The return value follows the malloc failure contract: 0 when an
+     * allocation failure made the call fail, and -1 for any other failure.
+     */
+    ret = added ? 1 : (mfail_was_triggered() ? 0 : -1);
+
+end:
+    X509_NAME_free(expected);
+    X509_NAME_free(copy);
+    X509_NAME_free(nm);
+    OPENSSL_free(der_now);
+    OPENSSL_free(der);
+    return ret;
+}
+
+/*
+ * With each allocation failing in turn, X509_NAME_delete_entry() either removes
+ * the entry, renumbering the sets, or returns NULL and leaves the name as it
+ * was. Either way the name is current: its encoding and hash match its entries.
+ */
+static int test_x509_name_delete_mfail(void)
+{
+    X509_NAME *nm = NULL, *expected = NULL, *copy = NULL;
+    X509_NAME_ENTRY *removed = NULL;
+    unsigned char *der = NULL, *der_now = NULL, *p = NULL;
+    int len, nmlen, ret = -1;
+
+    if (!TEST_ptr(nm = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(copy = canon_hash_name("Org", "Name"))
+        || !TEST_ptr(expected = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(expected, "CN",
+            MBSTRING_ASC, (const unsigned char *)"Name", -1, -1, 0))
+        || !TEST_int_gt(len = i2d_X509_NAME(copy, NULL), 0)
+        || !TEST_ptr(der = OPENSSL_malloc(len)))
+        goto end;
+    p = der;
+    if (!TEST_int_eq(i2d_X509_NAME(copy, &p), len))
+        goto end;
+
+    /* Deleting entry 0 renumbers the set of the entry after it. */
+    MFAIL_start();
+    removed = X509_NAME_delete_entry(nm, 0);
+    MFAIL_end();
+
+    if (removed != NULL) {
+        if (!TEST_int_eq(X509_NAME_entry_count(nm), 1)
+            || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 0)), 0)
+            || !TEST_int_eq(X509_NAME_cmp(nm, expected), 0)
+            || !TEST_uint64_t_eq(nm->canon_hash, expected->canon_hash))
+            goto end;
+    } else {
+        if (!TEST_int_eq(X509_NAME_entry_count(nm), 2)
+            || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 0)), 0)
+            || !TEST_int_eq(X509_NAME_ENTRY_set(X509_NAME_get_entry(nm, 1)), 1)
+            || !TEST_int_eq(X509_NAME_cmp(nm, copy), 0)
+            || !TEST_uint64_t_eq(nm->canon_hash, copy->canon_hash))
+            goto end;
+    }
+
+    /* Either way the encoding is current and matches the entries. */
+    if (!TEST_int_gt(nmlen = i2d_X509_NAME(nm, NULL), 0)
+        || !TEST_ptr(der_now = OPENSSL_malloc(nmlen)))
+        goto end;
+    p = der_now;
+    if (!TEST_int_eq(i2d_X509_NAME(nm, &p), nmlen))
+        goto end;
+    if (removed != NULL) {
+        if (!TEST_int_eq(nmlen, i2d_X509_NAME(expected, NULL)))
+            goto end;
+    } else if (!TEST_mem_eq(der_now, nmlen, der, len)) {
+        goto end;
+    }
+
+    /*
+     * The return value follows the malloc failure contract: 0 when an
+     * allocation failure made the call fail, and -1 for any other failure.
+     */
+    ret = removed != NULL ? 1 : (mfail_was_triggered() ? 0 : -1);
+
+end:
+    X509_NAME_ENTRY_free(removed);
+    X509_NAME_free(expected);
+    X509_NAME_free(copy);
+    X509_NAME_free(nm);
+    OPENSSL_free(der_now);
+    OPENSSL_free(der);
+    return ret;
 }
 
 /*
@@ -1064,15 +1300,15 @@ static int test_x509_name_canon_hash(void)
         goto end;
 
     /*
-     * A name changed since it was last encoded carries a stale hash until
-     * the store re-encodes it for the lookup.
+     * A changed name carries its new hash at once, so the store never sees a
+     * stale one, and the old hash returns when the change is undone.
      */
     if (!TEST_true(X509_NAME_add_entry_by_txt(b, "OU", MBSTRING_ASC,
             (const unsigned char *)"Unit", -1, -1, 0))
-        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
-        || !TEST_int_eq(canon_hash_lookup(store, b), 0)
         || !TEST_uint64_t_ne(b->canon_hash, hash_a)
+        || !TEST_int_eq(canon_hash_lookup(store, b), 0)
         || !TEST_ptr(ne = X509_NAME_delete_entry(b, 2))
+        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
         || !TEST_int_eq(canon_hash_lookup(store, b), 1))
         goto end;
 
@@ -1093,27 +1329,6 @@ end:
     X509_NAME_free(dup);
     X509_NAME_free(empty1);
     X509_NAME_free(empty2);
-    return ret;
-}
-
-static int test_x509_name_multivalued_rdn_mfail(void)
-{
-    X509_NAME *name = NULL;
-    int ret = 0;
-
-    if (!TEST_ptr(name = X509_NAME_new())
-        || !TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-            (unsigned char *)"Alice", -1, -1, 0))
-        || !TEST_true(X509_NAME_add_entry_by_txt(name, "OU", MBSTRING_ASC,
-            (unsigned char *)"Engineering", -1, -1, -1)))
-        goto end;
-
-    MFAIL_start();
-    ret = i2d_X509_NAME(name, NULL) > 0;
-    MFAIL_end();
-
-end:
-    X509_NAME_free(name);
     return ret;
 }
 
@@ -1302,8 +1517,11 @@ int setup_tests(void)
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);
     ADD_TEST(test_x509_name_canon_failure_cache);
+    ADD_TEST(test_x509_name_change_keeps_name);
+    ADD_TEST(test_x509_name_empty_encoding);
     ADD_TEST(test_x509_name_canon_hash);
-    ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
+    ADD_MFAIL_TEST(test_x509_name_add_mfail);
+    ADD_MFAIL_TEST(test_x509_name_delete_mfail);
     ADD_MFAIL_TEST(test_x509_attribute_i2d_mfail);
     ADD_MFAIL_TEST(test_pkcs7_digest_set_i2d_mfail);
     ADD_MFAIL_NO_CHECK_TEST(test_pkcs7_digest_set_stream_mfail);

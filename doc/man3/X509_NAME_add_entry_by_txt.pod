@@ -78,10 +78,14 @@ Since multi-valued RDNs are very rarely used B<set> typically will be zero.
 
 X509_NAME_add_entry_by_txt(), X509_NAME_add_entry_by_OBJ(),
 X509_NAME_add_entry_by_NID() and X509_NAME_add_entry() return 1 for
-success or 0 if an error occurred.
+success or 0 if an error occurred. An error includes the case where the
+name cannot be encoded or canonicalized with the new entry, for example
+because the entry holds a string that is not valid for its type. The name
+is then left unchanged.
 
 X509_NAME_delete_entry() returns either the deleted B<X509_NAME_ENTRY>
-structure or B<NULL> if an error occurred.
+structure or B<NULL> if an error occurred. If the name cannot be encoded
+without the entry, the entry is left in the name and B<NULL> is returned.
 
 =head1 EXAMPLES
 
