@@ -159,6 +159,10 @@ OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_RANDOM_KEY, NULL, 0),
 
         static int tdes_generatekey(PROV_CIPHER_CTX *ctx, void *ptr)
 {
+#if defined(FIPS_MODULE)
+    return 0;
+#else
+
     DES_cblock *deskey = ptr;
     size_t kl = ctx->keylen;
 
@@ -171,6 +175,7 @@ OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_RANDOM_KEY, NULL, 0),
             DES_set_odd_parity(deskey + 2);
     }
     return 1;
+#endif
 }
 
 int ossl_tdes_get_ctx_params(void *vctx, OSSL_PARAM params[])
