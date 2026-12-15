@@ -1202,8 +1202,35 @@ static int rsa_ossl_s390x_mod_exp(BIGNUM *r0, const BIGNUM *i, RSA *rsa,
 
     if (rsa->version != RSA_ASN1_VERSION_MULTI) {
         rc = s390x_crt(r0, i, rsa->p, rsa->q, rsa->dmp1, rsa->dmq1, rsa->iqmp, rsa->n);
-        if (rc >= 0)
+        if (rc == 1 && rsa->e != NULL && rsa->n != NULL) {
+            /*
+             * The hardware CRT result is not trusted: verify it with the
+             * public exponent, like rsa_ossl_mod_exp() does, to avoid leaking
+             * a faulty CRT output (Bellcore attack). On mismatch, fall back
+             * to the software path.
+             */
+            BIGNUM *vrfy, *im;
+            int ok = 0, match = 0;
+
+            BN_CTX_start(ctx);
+            vrfy = BN_CTX_get(ctx);
+            im = BN_CTX_get(ctx);
+            if (im != NULL
+                && rsa->meth->bn_mod_exp(vrfy, r0, rsa->e, rsa->n, ctx,
+                    rsa->_method_mod_n)
+                && BN_nnmod(im, i, rsa->n, ctx)) {
+                ok = 1;
+                match = (BN_ucmp(vrfy, im) == 0);
+            }
+            BN_CTX_end(ctx);
+            if (!ok)
+                return 0;
+            if (match)
+                return 1;
+            /* Verification failed, discard r0 and recompute in software */
+        } else if (rc >= 0) {
             return rc;
+        }
     }
     return rsa_ossl_mod_exp(r0, i, rsa, ctx);
 }
