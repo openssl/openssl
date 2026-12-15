@@ -363,6 +363,16 @@ size_t tls13_final_finish_mac(SSL_CONNECTION *s, const char *str, size_t slen,
     }
 
 err:
+    /*
+     * Each stored Finished secret is used exactly once, to compute the
+     * Finished MAC above, so erase it as soon as that has been done.
+     */
+    if (key == s->server_finished_secret)
+        OPENSSL_cleanse(s->server_finished_secret,
+            sizeof(s->server_finished_secret));
+    else if (key == s->client_finished_secret)
+        OPENSSL_cleanse(s->client_finished_secret,
+            sizeof(s->client_finished_secret));
     OPENSSL_cleanse(finsecret, sizeof(finsecret));
     return len;
 }
