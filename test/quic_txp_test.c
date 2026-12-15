@@ -2254,6 +2254,80 @@ static int test_pto_script(int idx)
     return run_script(idx, pto_scripts[idx]);
 }
 
+/* Initial ACK with a full congestion window */
+static uint64_t cc_allowance;
+
+static uint64_t get_cc_allowance(OSSL_CC_DATA *cc)
+{
+    return cc_allowance;
+}
+
+static int replace_cc(struct helper *h)
+{
+    static OSSL_CC_METHOD cc_method;
+
+    cc_method = ossl_cc_dummy_method;
+    cc_method.get_tx_allowance = get_cc_allowance;
+    h->args.cc_method = &cc_method;
+    cc_allowance = UINT64_MAX;
+
+    /* Recreate the packetiser because it copies its arguments. */
+    ossl_quic_tx_packetiser_free(h->txp);
+    if (!TEST_ptr(h->txp = ossl_quic_tx_packetiser_new(&h->args)))
+        return 0;
+
+    ossl_quic_tx_packetiser_set_validated(h->txp);
+    return 1;
+}
+
+static int exhaust_cc(struct helper *h)
+{
+    cc_allowance = 0;
+    return 1;
+}
+
+static int rx_initial(struct helper *h)
+{
+    OSSL_ACKM_RX_PKT pkt = { 0 };
+
+    pkt.time = fake_now(NULL);
+    pkt.pkt_space = QUIC_PN_SPACE_INITIAL;
+    pkt.is_ack_eliciting = 1;
+    return TEST_true(ossl_ackm_on_rx_packet(h->args.ackm, &pkt));
+}
+
+static int check_ack_only(struct helper *h)
+{
+    return TEST_uint_eq(h->qrx_pkt->hdr->data[0],
+               OSSL_QUIC_FRAME_TYPE_ACK_WITHOUT_ECN)
+        && TEST_size_t_eq(PACKET_remaining(&h->pkt), 0);
+}
+
+static const struct script_op initial_ack_script[] = {
+    { OPK_CHECK, 0, 0, NULL, 0, replace_cc },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_INITIAL, 0, crypto_1, sizeof(crypto_1) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, exhaust_cc },
+    { OPK_CHECK, 0, 0, NULL, 0, rx_initial },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_EXPECT_DGRAM_LEN, 1200, 1200 },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_ACK_WITHOUT_ECN },
+    { OPK_CHECK, 0, 0, NULL, 0, check_ack_only },
+    { OPK_RX_PKT_NONE },
+    { OPK_TXP_GENERATE_NONE },
+    { OPK_END }
+};
+
+static int test_initial_ack(void)
+{
+    return run_script(0, initial_ack_script);
+}
+
 /*
  * Dynamic Script 1.
  *
@@ -2342,6 +2416,7 @@ int setup_tests(void)
     fill_pto_crypto(pto_crypto_3, sizeof(pto_crypto_3));
     fill_pto_crypto(pto_crypto_4, sizeof(pto_crypto_4));
     ADD_ALL_TESTS(test_pto_script, OSSL_NELEM(pto_scripts));
+    ADD_TEST(test_initial_ack);
     ADD_ALL_TESTS(test_script, OSSL_NELEM(scripts));
     ADD_ALL_TESTS(test_dyn_script_1,
         (int)(OSSL_NELEM(dyn_script_1_crypto_1a)
