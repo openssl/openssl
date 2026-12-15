@@ -531,7 +531,8 @@ enum {
     TX_ACK_TIME_OP_END,
     TX_ACK_TIME_OP_PKT, /* TX packets */
     TX_ACK_TIME_OP_ACK, /* Synthesise incoming ACK of single PN range */
-    TX_ACK_TIME_OP_EXPECT /* Ack/loss assertion */
+    TX_ACK_TIME_OP_EXPECT, /* Ack/loss assertion */
+    TX_ACK_TIME_OP_TIMEOUT /* Loss detection timer expiry */
 };
 
 struct tx_ack_time_op {
@@ -562,8 +563,26 @@ static const struct tx_ack_time_op tx_ack_time_script_1[] = {
     TX_OP_END
 };
 
+/*
+ * With an RTT of 100 ms, the loss threshold for packet 0 is 112.5 ms.
+ * The other packet number spaces have no loss time, so the timer must
+ * not fall back to the PTO.
+ */
+static const char tx_ack_time_script_2_expect[] = {
+    2, 1
+};
+
+static const struct tx_ack_time_op tx_ack_time_script_2[] = {
+    { TX_ACK_TIME_OP_PKT, 0, 0, 2, NULL },
+    { TX_ACK_TIME_OP_ACK, 100 * OSSL_TIME_MS, 1, 1, NULL },
+    { TX_ACK_TIME_OP_TIMEOUT, 13 * OSSL_TIME_MS, 0, 0, NULL },
+    { TX_ACK_TIME_OP_EXPECT, 0, 0, 0, tx_ack_time_script_2_expect },
+    { TX_ACK_TIME_OP_END }
+};
+
 static const struct tx_ack_time_op *const tx_ack_time_scripts[] = {
     tx_ack_time_script_1,
+    tx_ack_time_script_2,
 };
 
 static int test_tx_ack_time_script(int tidx)
@@ -650,6 +669,15 @@ static int test_tx_ack_time_script(int tidx)
                         (s->expect[i] & 4) != 0 ? 1 : 0))
                     goto err;
             }
+
+            break;
+
+        case TX_ACK_TIME_OP_TIMEOUT:
+            fake_time = ossl_time_add(fake_time,
+                ossl_ticks2time(s->time_advance));
+
+            if (!TEST_int_eq(ossl_ackm_on_timeout(h.ackm), 1))
+                goto err;
 
             break;
         }
