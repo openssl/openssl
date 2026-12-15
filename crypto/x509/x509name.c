@@ -120,9 +120,10 @@ X509_NAME_ENTRY *X509_NAME_delete_entry(X509_NAME *name, int loc)
     sk = name->entries;
     ret = sk_X509_NAME_ENTRY_delete(sk, loc);
     n = sk_X509_NAME_ENTRY_num(sk);
-    name->modified = 1;
-    if (loc == n)
+    if (loc == n) {
+        ossl_x509_name_refresh(name);
         return ret;
+    }
 
     /* else we need to fixup the set field */
     if (loc != 0)
@@ -144,6 +145,7 @@ X509_NAME_ENTRY *X509_NAME_delete_entry(X509_NAME *name, int loc)
     if (set_prev + 1 < set_next)
         for (i = loc; i < n; i++)
             sk_X509_NAME_ENTRY_value(sk, i)->set--;
+    ossl_x509_name_refresh(name);
     return ret;
 }
 
@@ -210,7 +212,6 @@ int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
     else if (loc < 0)
         loc = n;
     inc = (set == 0);
-    name->modified = 1;
 
     if (set == -1) {
         if (loc == 0) {
@@ -242,6 +243,7 @@ int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
         for (i = loc + 1; i < n; i++)
             sk_X509_NAME_ENTRY_value(sk, i)->set += 1;
     }
+    ossl_x509_name_refresh(name);
     return 1;
 err:
     X509_NAME_ENTRY_free(new_name);

@@ -22,7 +22,8 @@ the encoding of an B<X509_NAME> structure without copying it.
 =head1 RETURN VALUES
 
 The function X509_NAME_get0_der() returns 1 for success and 0 if an error
-occurred.
+occurred.  An error also occurs if the name's encoding could not be built
+when it was last changed; see L<X509_cmp(3)>.
 
 =head1 SEE ALSO
 

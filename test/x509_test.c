@@ -926,6 +926,7 @@ static int test_x509_name_canon_failure_cache(void)
     int ret = 0, hash_ok = 1;
     X509 *cert = NULL;
     X509_NAME *empty = NULL;
+    X509_NAME_ENTRY *ne = NULL;
     X509_STORE *store = NULL;
 
     if (!TEST_ptr(cert = X509_new())
@@ -948,10 +949,25 @@ static int test_x509_name_canon_failure_cache(void)
         || !TEST_false(X509_STORE_add_cert(store, cert)))
         goto end;
 
+    /*
+     * Removing the entry that cannot be converted makes the name current
+     * again, so the functions that need its encoding work once more.
+     */
+    hash_ok = 0;
+    if (!TEST_ptr(ne = X509_NAME_delete_entry(cert->cert_info.subject, 0))
+        || !TEST_int_gt(i2d_X509_NAME(cert->cert_info.subject, NULL), 0)
+        || !TEST_int_eq(X509_NAME_cmp(cert->cert_info.subject, empty), 0)
+        || !TEST_ulong_ne(X509_NAME_hash_ex(cert->cert_info.subject, NULL,
+                              NULL, &hash_ok),
+            0)
+        || !TEST_true(hash_ok))
+        goto end;
+
     ret = 1;
 
 end:
     ERR_clear_error();
+    X509_NAME_ENTRY_free(ne);
     X509_STORE_free(store);
     X509_NAME_free(empty);
     X509_free(cert);
@@ -1064,15 +1080,15 @@ static int test_x509_name_canon_hash(void)
         goto end;
 
     /*
-     * A name changed since it was last encoded carries a stale hash until
-     * the store re-encodes it for the lookup.
+     * A changed name carries its new hash at once, so the store never sees a
+     * stale one, and the old hash returns when the change is undone.
      */
     if (!TEST_true(X509_NAME_add_entry_by_txt(b, "OU", MBSTRING_ASC,
             (const unsigned char *)"Unit", -1, -1, 0))
-        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
-        || !TEST_int_eq(canon_hash_lookup(store, b), 0)
         || !TEST_uint64_t_ne(b->canon_hash, hash_a)
+        || !TEST_int_eq(canon_hash_lookup(store, b), 0)
         || !TEST_ptr(ne = X509_NAME_delete_entry(b, 2))
+        || !TEST_uint64_t_eq(b->canon_hash, hash_a)
         || !TEST_int_eq(canon_hash_lookup(store, b), 1))
         goto end;
 
