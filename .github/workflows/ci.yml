@@ -674,9 +674,6 @@ jobs:
       run: |
         cat /proc/cpuinfo
         ./util/opensslwrap.sh version -c
-    - name: test failure when selecting non-existing test case
-      run: |
-        ! make test TESTS="test_external_gost_engine"
     - name: test external krb5
       run: make test TESTS="test_external_krb5"
     - name: test external tlsfuzzer
@@ -739,6 +736,30 @@ jobs:
       run: |
         cat /proc/cpuinfo
         ./util/opensslwrap.sh version -c
+
+  external-tests-gost-engine:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        persist-credentials: false
+    - name: package installs
+      run: |
+        sudo apt-get update
+        sudo apt-get -yq install libtest2-suite-perl
+    - name: checkout gost-engine submodule
+      run: |
+        git submodule update --init --depth 1 gost-engine
+    - name: config
+      run: ./config --strict-warnings --banner=Configured --debug enable-external-tests enable-gost no-fips shared && perl configdata.pm --dump
+    - name: make
+      run: make -s -j4
+    - name: get cpu info
+      run: |
+        cat /proc/cpuinfo
+        ./util/opensslwrap.sh version -c
+    - name: test external gost-engine
+      run: make test TESTS="test_external_gost_engine" VERBOSE=1
 
   external-tests-pyca:
     runs-on: ubuntu-latest
