@@ -2614,7 +2614,11 @@ void SSL_trace(int write_p, int version, int content_type,
 int DTLSv1_listen(SSL *s, BIO_ADDR *client);
 #endif
 
-__owur int SSL_listen_ex(SSL *listener, SSL *new_conn);
+/**
+ * @brief Hand an accepted connection from a listener to a caller-supplied SSL.
+ * @see SSL_listen_ex(3)
+ */
+int SSL_listen_ex(SSL *listener, SSL *new_conn);
 
 #ifndef OPENSSL_NO_CT
 

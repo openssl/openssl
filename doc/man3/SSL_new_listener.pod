@@ -156,8 +156,8 @@ object from L<SSL_new(3)> on a DTLS B<SSL_CTX>: no handshake role set, no
 BIOs attached, and no existing listener association. It must be created from
 the listener's own B<SSL_CTX>; otherwise SSL_listen_ex() fails and leaves the
 accept queue unchanged. Application ex-data may be set before handoff; see
-L</DTLS LISTENER USAGE> below for details. The application must not access I<new_conn>
-concurrently while SSL_listen_ex() is executing.
+L</DTLS LISTENER USAGE> below for details. The application must not access
+I<new_conn> concurrently while SSL_listen_ex() is executing.
 
 On success, I<new_conn> is adopted into the listener's object hierarchy and
 uses its shared network port. Application ex-data set on I<new_conn> is
@@ -405,9 +405,10 @@ described above: it must be undriven (no handshake role set via
 L<SSL_set_connect_state(3)> or L<SSL_set_accept_state(3)>, and no BIOs attached
 via L<SSL_set_bio(3)> or similar), have no existing listener association, and
 have been created from the listener's B<SSL_CTX>.
-As with SSL_accept_connection(), the handshake is B<not> complete when SSL_listen_ex()
-returns 1; the application must still call L<SSL_do_handshake(3)> or
-L<SSL_accept(3)> to complete it before sending or receiving application data.
+As with SSL_accept_connection(), the handshake is B<not> complete when
+SSL_listen_ex() returns 1; the application must still call
+L<SSL_do_handshake(3)> or L<SSL_accept(3)> to complete it before sending or
+receiving application data.
 
 A DTLS listener enforces mutual exclusion between SSL_accept_connection() and
 SSL_listen_ex(): whichever of the two is called first on a given listener
