@@ -168,32 +168,124 @@ jobs:
             capslabel: armv9-sve2-poly1305
           }
         ]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04-arm
     steps:
     - name: install packages
       run: |
         sudo apt-get update
         sudo apt-get -yq --allow-unauthenticated --allow-downgrades --allow-remove-essential --allow-change-held-packages install \
+            binutils-${{ matrix.platform.arch }} \
             gcc-${{ matrix.platform.arch }} \
-            ${{ matrix.platform.libs }}
-    - &checkout
-      uses: actions/checkout@v6
+            ${{ matrix.platform.libs }} \
+            qemu-user
+    - uses: actions/checkout@v6
       with:
         persist-credentials: false
         ref: ${{ github.event.inputs.head_sha || github.sha }}
     - name: checkout fuzz/corpora submodule
       run: git submodule update --init --depth 1 fuzz/corpora
 
+    - name: Set GCS build environment
+      run: |
+        {
+          echo "CFLAGS=-mbranch-protection=standard"
+          echo "LDFLAGS=-Wl,-z,gcs=always -Wl,-z,gcs-report=error"
+        } >> "$GITHUB_ENV"
+
+    - name: Print GCS tool and flag versions
+      run: |
+        set -eux
+        ${{ matrix.platform.arch }}-gcc --version
+        ${{ matrix.platform.arch }}-ld --version
+        echo "CFLAGS=${CFLAGS}"
+        echo "LDFLAGS=${LDFLAGS}"
+        qemu-aarch64 --version
+        cat > "$RUNNER_TEMP/gcs-flags.c" <<'EOF'
+        int main(void) { return 0; }
+        EOF
+        ${{ matrix.platform.arch }}-gcc $CFLAGS $LDFLAGS \
+            -o "$RUNNER_TEMP/gcs-flags" "$RUNNER_TEMP/gcs-flags.c"
+        readelf -n "$RUNNER_TEMP/gcs-flags"
+
+    - name: Set QEMU environment
+      run: |
+        {
+          echo "QEMU_LD_PREFIX=/usr/${{ matrix.platform.arch }}"
+          if [ -n "${{ matrix.platform.qemucpu }}" ]; then
+            echo "QEMU_CPU=${{ matrix.platform.qemucpu }}"
+          fi
+        } >> "$GITHUB_ENV"
+
+    - name: verify GCS violation detection
+      run: |
+        set -eux
+        cat > "$RUNNER_TEMP/gcs-smoke.S" <<'EOF'
+        .pushsection .note.gnu.property, "a"
+        .balign 8
+        .long 4
+        .long 0x10
+        .long 0x5
+        .asciz "GNU"
+        .long 0xc0000000
+        .long 4
+        .long 4
+        .long 0
+        .popsection
+
+        .text
+        .global main
+        .type main, %function
+        main:
+            stp x29, x30, [sp, #-16]!
+            mov x29, sp
+            bl leaf
+            mov w0, #2
+            ldp x29, x30, [sp], #16
+            ret
+        .size main, . - main
+
+        .type leaf, %function
+        leaf:
+            adr x30, wrong_return
+            ret
+        .size leaf, . - leaf
+
+        .type wrong_return, %function
+        wrong_return:
+            mov w0, #0
+            ldp x29, x30, [sp], #16
+            ret
+        .size wrong_return, . - wrong_return
+        EOF
+        ${{ matrix.platform.arch }}-gcc $CFLAGS $LDFLAGS \
+            -o "$RUNNER_TEMP/gcs-smoke" "$RUNNER_TEMP/gcs-smoke.S"
+        readelf -n "$RUNNER_TEMP/gcs-smoke"
+        GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=0 \
+            qemu-aarch64 -L "$QEMU_LD_PREFIX" "$RUNNER_TEMP/gcs-smoke"
+        set +e
+        GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3 \
+            qemu-aarch64 -L "$QEMU_LD_PREFIX" "$RUNNER_TEMP/gcs-smoke"
+        status=$?
+        set -e
+        if [ "$status" -ne 139 ]; then
+            echo "expected GCS-enabled smoke test to fail with SIGSEGV exit 139, got $status" >&2
+            exit 1
+        fi
+
     - name: config with FIPS
       if: matrix.platform.fips != 'no'
       run: |
-        ./config --banner=Configured --strict-warnings enable-fips enable-lms \
+        ./config --banner=Configured --strict-warnings \
+                 enable-demos enable-fips enable-lms \
+                 enable-ec_nistp_64_gcc_128 enable-md2 enable-rc5 enable-trace \
                  --cross-compile-prefix=${{ matrix.platform.arch }}- \
                  ${{ matrix.platform.target }}
     - name: config without FIPS
       if: matrix.platform.fips == 'no'
       run: |
-        ./config --banner=Configured --strict-warnings enable-lms \
+        ./config --banner=Configured --strict-warnings \
+                 enable-demos enable-lms \
+                 enable-ec_nistp_64_gcc_128 enable-md2 enable-rc5 enable-trace \
                  --cross-compile-prefix=${{ matrix.platform.arch }}- \
                  ${{ matrix.platform.target }}
     - name: config dump
@@ -202,13 +294,13 @@ jobs:
     - name: make
       run: make -s -j4
 
-    - name: install qemu
+    - name: Set GCS QEMU test environment
       if: matrix.platform.tests != 'none'
-      run: sudo apt-get -yq --allow-unauthenticated --allow-downgrades --allow-remove-essential --allow-change-held-packages install qemu-user
-
-    - name: Set QEMU environment
-      if: matrix.platform.qemucpu != ''
-      run: echo "QEMU_CPU=${{ matrix.platform.qemucpu }}" >> $GITHUB_ENV
+      run: |
+        {
+          echo "GLIBC_TUNABLES=glibc.cpu.aarch64_gcs=3"
+          echo "EXE_SHELL=${GITHUB_WORKSPACE}/util/wrap.pl qemu-aarch64 -L ${QEMU_LD_PREFIX}"
+        } >> "$GITHUB_ENV"
 
     - name: Set OpenSSL caps environment
       if: matrix.platform.opensslcapsname != ''
@@ -220,7 +312,8 @@ jobs:
 
     - name: get openssl cpu info
       if: matrix.platform.tests != 'none'
-      run: QEMU_LD_PREFIX=/usr/${{ matrix.platform.arch }} ./util/opensslwrap.sh info -cpusettings
+      run: |
+        ./util/wrap.pl qemu-aarch64 -L "$QEMU_LD_PREFIX" ./apps/openssl info -cpusettings
 
     # A dispatched run, and a pull request that opts in with `[aarch64 ci]` in its body, take the
     # push tier: both exist to run pre-merge what otherwise only runs post-merge, and evp-only
@@ -230,20 +323,17 @@ jobs:
       if: (github.event_name == 'push' || inputs.pr != '' || contains(github.event.pull_request.body, '[aarch64 ci]')) && matrix.platform.tests == ''
       run: |
         .github/workflows/make-test \
-                  TESTS="-test_afalg" \
-                  QEMU_LD_PREFIX=/usr/${{ matrix.platform.arch }}
+                  TESTS="-test_afalg"
     - name: make some tests
       if: (github.event_name == 'push' || inputs.pr != '' || contains(github.event.pull_request.body, '[aarch64 ci]')) && matrix.platform.tests != 'none' && matrix.platform.tests != ''
       run: |
         .github/workflows/make-test \
-                  TESTS="${{ matrix.platform.tests }} -test_afalg" \
-                  QEMU_LD_PREFIX=/usr/${{ matrix.platform.arch }}
+                  TESTS="${{ matrix.platform.tests }} -test_afalg"
     - name: make evp tests
       if: github.event_name == 'pull_request' && !contains(github.event.pull_request.body, '[aarch64 ci]') && matrix.platform.tests != 'none'
       run: |
         .github/workflows/make-test \
-                  TESTS="test_evp*" \
-                  QEMU_LD_PREFIX=/usr/${{ matrix.platform.arch }}
+                  TESTS="test_evp*"
     - name: save artifacts
       if: success() || failure()
       uses: actions/upload-artifact@v6
@@ -251,30 +341,3 @@ jobs:
         name: "cross-compiles-aarch64@${{ matrix.platform.capslabel }}"
         path: artifacts.tar.gz
         if-no-files-found: ignore
-
-  gcs-validation-aarch64:
-    # pull request title contains 'aarch64'
-    # pull request title contains 'arm64'
-    # pull request body contains '[aarch64 ci]'
-    # push event commit message contains '[aarch64 ci]'
-    # cron job
-    # manual dispatch
-    # merge queue call
-    needs: [validate-dispatch-inputs]
-    if: *aarch64_requested
-    runs-on: ubuntu-26.04-arm
-    steps:
-    - *checkout
-    - name: print tool versions
-      run: |
-        gcc --version
-        ld --version
-    - name: config
-      run: |
-        CFLAGS='-mbranch-protection=standard' \
-        LDFLAGS='-Wl,-z,gcs=always -Wl,-z,gcs-report=error' \
-        ./config --strict-warnings enable-demos enable-fips enable-lms enable-ec_nistp_64_gcc_128 enable-md2 enable-rc5 enable-trace --banner=Configured
-    - name: config dump
-      run: ./configdata.pm --dump
-    - name: make
-      run: make -j4
