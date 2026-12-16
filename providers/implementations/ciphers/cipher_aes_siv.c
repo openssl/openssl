@@ -228,9 +228,7 @@ static int aes_siv_set_ctx_params(void *vctx, const OSSL_PARAM params[])
                 ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH);
                 return 0;
             }
-            return 1;
-        }
-        if (p.tag->data_type != OSSL_PARAM_OCTET_STRING
+        } else if (p.tag->data_type != OSSL_PARAM_OCTET_STRING
             || !ctx->hw->settag(ctx, p.tag->data, p.tag->data_size)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
             return 0;
