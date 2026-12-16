@@ -620,6 +620,7 @@ err:
     return success;
 }
 
+#if !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)
 #ifndef OPENSSL_NO_DTLS1_2
 static unsigned char *create_cookie_clienthello(int *outlen,
     unsigned char *out_seq)
@@ -799,7 +800,7 @@ err:
     OPENSSL_free(peer);
     return success;
 }
-#endif
+#endif /* OPENSSL_NO_DTLS1_2) */
 
 #ifndef OPENSSL_NO_DTLS1_3
 /*
@@ -923,6 +924,7 @@ end:
 }
 
 #endif /* OPENSSL_NO_DTLS1_3 */
+#endif /* !defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH) */
 #endif /* OPENSSL_NO_SOCK */
 
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
@@ -941,10 +943,12 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_SOCK
     ADD_ALL_TESTS(dtls_listen_test,
         (int)OSSL_NELEM(testpackets) + (int)OSSL_NELEM(testpackets13));
-#ifndef OPENSSL_NO_DTLS1_2
+#if !defined(OPENSSL_NO_DTLS1_2) \
+    && (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH))
     ADD_ALL_TESTS(dtls_listen_write_seq_test, 2);
 #endif
-#ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_DTLS1_3) \
+    && (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH))
     ADD_TEST(test_dtls_listen_dtls13_negotiated_to_dtls12);
     ADD_TEST(test_dtls13_listen_client_dtls13_only);
 #endif

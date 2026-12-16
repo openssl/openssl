@@ -28,6 +28,7 @@ static unsigned int timer_cb_count;
 
 #define DUMMY_CERT_STATUS_LEN 12
 
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static unsigned char certstatus[] = {
     SSL3_RT_HANDSHAKE, /* Content type */
     0xfe, 0xfd, /* Record version */
@@ -42,6 +43,7 @@ static unsigned char certstatus[] = {
     0x80, 0x80, 0x80, 0x80, 0x80,
     0x80, 0x80, 0x80, 0x80, 0x80 /* Dummy data */
 };
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 #define RECORD_SEQUENCE 10
 
@@ -71,6 +73,7 @@ static unsigned int timer_cb(SSL *s, unsigned int timer_us)
         return 2 * timer_us;
 }
 
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static int test_dtls_unprocessed(int testidx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
@@ -147,6 +150,7 @@ end:
 
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 /* One record for the cookieless initial ClientHello */
 #define CLI_TO_SRV_COOKIE_EXCH 1
@@ -444,7 +448,6 @@ end:
     return testresult;
 }
 #endif /* OPENSSL_NO_DTLS */
-#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 static int test_cookie(void)
 {
@@ -653,6 +656,7 @@ end:
 
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 #ifndef OPENSSL_NO_DTLS1_2
 static int old_cookie_verify_count, new_cookie_verify_count;
@@ -1111,10 +1115,12 @@ static int test_duplicate_app_data_dtls1(void)
 #endif /* OPENSSL_NO_DTLS1_2 */
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static int test_duplicate_app_data_dtls13(void)
 {
     return test_duplicate_app_data(DTLS1_3_VERSION, DTLS1_3_VERSION);
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 #ifndef OPENSSL_NO_DTLS
@@ -1219,6 +1225,7 @@ end:
 #endif /* OPENSSL_NO_DTLS */
 
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 /* Place record state near boundaries instead of sending 65536 records. */
 typedef struct seqnum_test_st {
     uint64_t start;
@@ -1327,6 +1334,7 @@ end:
 
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 /*
  * Keyed DTLS 1.3 epochs must silently discard DTLSPlaintext records
@@ -1355,6 +1363,7 @@ end:
 #define DTLS13_MAX_PLAINTEXT_SEQUENCE ((((uint64_t)1) << 48) - 1)
 #define DTLS13_FIRST_PROTECTED_SEQUENCE 0
 
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static size_t make_forged_plaintext_record(unsigned char *out,
     unsigned int epoch, uint64_t seq,
     unsigned int type,
@@ -1820,6 +1829,7 @@ end:
 
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 /*
  * RFC 9147 (DTLS 1.3): TLS_AES_128_CCM_8_SHA256 MUST NOT be used in DTLS
@@ -2622,6 +2632,7 @@ end:
 }
 #endif /* !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX) && ... */
 
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static void frag_retry_msg_cb(int write_p, int version, int content_type,
     const void *buf, size_t len, SSL *ssl, void *arg)
 {
@@ -2766,9 +2777,11 @@ end:
 
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 #endif /* !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3) */
 
 /* Confirm that we can create a connections using DTLSv1_listen() */
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 #ifndef OPENSSL_NO_DTLS1_2
 static int test_listen(void)
 {
@@ -3187,6 +3200,7 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+#endif /* !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC) */
 
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
@@ -3201,20 +3215,20 @@ int setup_tests(void)
         || !TEST_ptr(privkey = test_get_argument(1)))
         return 0;
 
-    ADD_ALL_TESTS(test_dtls_unprocessed, NUM_TESTS);
 #if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
+    ADD_ALL_TESTS(test_dtls_unprocessed, NUM_TESTS);
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_ALL_TESTS(test_dtls_drop_records_dtls1, TOTAL_RECORDS);
 #endif
 #if !defined(OPENSSL_NO_INTEGRITY_ONLY_CIPHERS) && !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_drop_records_dtls13, DTLS13_TOTAL_RECORDS);
 #endif
-#endif
     ADD_TEST(test_cookie);
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_ALL_TESTS(test_cookie_exchange, 5);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
+#endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_ALL_TESTS(test_cookie_ctx_switch, 2);
 #endif
@@ -3227,19 +3241,25 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_swap_records_dtls13, 4);
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
     ADD_TEST(test_listen);
+#endif
     ADD_TEST(test_duplicate_app_data_dtls1);
 #endif
 #ifndef OPENSSL_NO_DTLS1_3
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
     ADD_TEST(test_duplicate_app_data_dtls13);
     ADD_ALL_TESTS(test_seq_num_wrap, OSSL_NELEM(seqnum_tests));
     ADD_ALL_TESTS(test_dtls13_forged_plaintext_alert, 8);
     ADD_ALL_TESTS(test_dtls13_forged_plaintext_alert_plant, 3);
     ADD_TEST(test_dtls13_epoch0_plaintext_alert);
     ADD_ALL_TESTS(test_dtls13_plaintext_after_hellos, 3);
+#endif
     ADD_TEST(test_dtls13_ccm8_not_offered);
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
     ADD_TEST(test_dtls13_ack_read_timeout);
     ADD_ALL_TESTS(test_dtls13_early_data_retransmit, 2);
+#endif
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_client_retransmit);
@@ -3250,9 +3270,11 @@ int setup_tests(void)
     ADD_TEST(test_dtls_client_retransmit_dtls13);
     ADD_TEST(test_dtls_server_retransmit_dtls13);
 #endif
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
     ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
+#endif
 #endif
 
     return 1;
