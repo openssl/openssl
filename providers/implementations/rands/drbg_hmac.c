@@ -452,6 +452,8 @@ static int drbg_fetch_algs_from_prov(const OSSL_PARAM params[],
         ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DIGEST);
         goto done;
     }
+
+#ifndef FIPS_MODULE
     p = OSSL_PARAM_locate_const(params, OSSL_ALG_PARAM_MAC);
     if (p == NULL) {
         hmac_name = "HMAC";
@@ -461,6 +463,9 @@ static int drbg_fetch_algs_from_prov(const OSSL_PARAM params[],
             goto done;
         }
     }
+#else /* FIPS_MODULE */
+    hmac_name = "HMAC";
+#endif /* ifndef FIPS_MODULE */
 
     EVP_MAC_CTX_free(*macctx);
     *macctx = NULL;
@@ -569,7 +574,9 @@ static const OSSL_PARAM *drbg_hmac_settable_ctx_params(ossl_unused void *vctx,
     static const OSSL_PARAM known_settable_ctx_params[] = {
         OSSL_PARAM_utf8_string(OSSL_DRBG_PARAM_PROPERTIES, NULL, 0),
         OSSL_PARAM_utf8_string(OSSL_DRBG_PARAM_DIGEST, NULL, 0),
+#ifndef FIPS_MODULE
         OSSL_PARAM_utf8_string(OSSL_DRBG_PARAM_MAC, NULL, 0),
+#endif
         OSSL_PARAM_DRBG_SETTABLE_CTX_COMMON,
         OSSL_FIPS_IND_SETTABLE_CTX_PARAM(OSSL_DRBG_PARAM_FIPS_DIGEST_CHECK)
             OSSL_PARAM_END
