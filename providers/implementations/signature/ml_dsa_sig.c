@@ -68,6 +68,16 @@ typedef struct {
     int mu; /* Flag indicating we should begin from \mu, not the message */
 
     int operation;
+    /*
+     * Set in init and cleared once a streaming final has consumed the mu
+     * (SHAKE256) state.  Because mu is produced with EVP_DigestSqueeze(),
+     * which is designed to be called repeatedly, a second final (or a final
+     * after a failed one) would otherwise squeeze a *different* mu and sign
+     * or verify against it.  Mirrors flag_allow_final in rsa_sig.c; ECDSA
+     * gets the same protection for free because EVP_DigestFinal_ex() refuses
+     * a second call.
+     */
+    int flag_allow_final;
     EVP_MD_CTX *md_ctx; /* Ctx for msg_init/update/final interface */
     unsigned char *sig; /* Signature, for verification */
     size_t siglen;
@@ -196,6 +206,7 @@ static int ml_dsa_signverify_msg_init(void *vctx, void *vkey,
     set_alg_id_buffer(ctx);
     ctx->mu = 0;
     ctx->operation = operation;
+    ctx->flag_allow_final = 1;
 
     return ml_dsa_set_ctx_params(ctx, params);
 }
@@ -269,6 +280,18 @@ static int ml_dsa_sign_msg_final(void *vctx, unsigned char *sig,
     if (ctx->md_ctx == NULL)
         return 0;
 
+    /*
+     * A NULL sig is only a size query and must not touch the SHAKE256 state,
+     * so the flag is left set and the query can be repeated.  Once we squeeze
+     * mu below we clear the flag, so a second final, or a final after one that
+     * failed with a too-small buffer, is refused rather than squeezing (and
+     * signing over) a different mu.  Matches rsa_sign_message_final().
+     */
+    if (!ctx->flag_allow_final) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_FINAL_CALL_OUT_OF_ORDER);
+        return 0;
+    }
+
     if (sig != NULL) {
         if (ctx->test_entropy_len != 0) {
             rnd = ctx->test_entropy;
@@ -285,6 +308,7 @@ static int ml_dsa_sign_msg_final(void *vctx, unsigned char *sig,
             OPENSSL_cleanse(mu, sizeof(mu));
             return 0;
         }
+        ctx->flag_allow_final = 0;
     }
 
     ret = ossl_ml_dsa_sign(ctx->key, 1, mu, sizeof(mu), NULL, 0, rnd,
@@ -349,6 +373,13 @@ static int ml_dsa_verify_msg_final(void *vctx)
 
     if (ctx->md_ctx == NULL)
         return 0;
+
+    /* Refuse a second final (or one after a failed final): see sign case. */
+    if (!ctx->flag_allow_final) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_FINAL_CALL_OUT_OF_ORDER);
+        return 0;
+    }
+    ctx->flag_allow_final = 0;
 
     if (ossl_ml_dsa_mu_finalize(ctx->md_ctx, mu, sizeof(mu)))
         ret = ossl_ml_dsa_verify(ctx->key, 1, mu, sizeof(mu), NULL, 0, 0,
