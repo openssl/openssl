@@ -1,0 +1,628 @@
+=pod
+
+=head1 NAME
+
+DEFINE_HTABLE_OF, DEFINE_HTABLE_KEYED_OF,
+DEFINE_HTABLE_DYN_OF, DEFINE_HTABLE_DYN_KEYED_OF,
+OSSL_HTABLE, OSSL_HTABLE_MEMBER, OSSL_HTABLE_INIT,
+OSSL_HTABLE_MAX_BITS, OSSL_HTABLE_KEY_SIZE, OSSL_HTABLE_KEY,
+ossl_htable_NAME_init, ossl_htable_NAME_cleanup, ossl_htable_NAME_reserve,
+ossl_htable_NAME_add, ossl_htable_NAME_del, ossl_htable_NAME_ruc,
+ossl_htable_NAME_head, ossl_htable_NAME_doall_arg,
+ossl_htable_NAME_num_buckets, ossl_htable_NAME_bucket,
+ossl_htable_NAME_hash_of,
+ossl_htable_NAME_hash, ossl_htable_NAME_hash_u64, ossl_htable_NAME_key,
+ossl_htable_num, ossl_htable_is_empty,
+ossl_htable_num_buckets, ossl_htable_mask, ossl_htable_bucket,
+OSSL_HTABLE_FIND, OSSL_HTABLE_FOREACH, OSSL_HTABLE_FOREACH_DELSAFE,
+DEFINE_HTABLE_RCU_OF, DEFINE_HTABLE_RCU_DEL_OF,
+ossl_htable_NAME_add_rcu, ossl_htable_NAME_del_rcu,
+ossl_htable_NAME_head_rcu, ossl_htable_NAME_next_rcu,
+OSSL_HTABLE_FIND_RCU, OSSL_HTABLE_FOREACH_RCU,
+ossl_htable - intrusive hash table
+
+=head1 SYNOPSIS
+
+ #include "internal/hashtable.h"
+
+ OSSL_HTABLE(NAME);
+
+ DEFINE_HTABLE_OF(NAME, TYPE, bits);
+ DEFINE_HTABLE_KEYED_OF(NAME, TYPE, bits);
+ DEFINE_HTABLE_DYN_OF(NAME, TYPE, min_bits, max_bits);
+ DEFINE_HTABLE_DYN_KEYED_OF(NAME, TYPE, min_bits, max_bits);
+
+ OSSL_HTABLE_MEMBER(NAME);
+
+ #define OSSL_HTABLE_INIT { { OSSL_QUEUE_INIT }, 0 }
+ #define OSSL_HTABLE_MAX_BITS 30
+ #define OSSL_HTABLE_KEY_SIZE 16
+
+ typedef unsigned char OSSL_HTABLE_KEY[OSSL_HTABLE_KEY_SIZE];
+
+ void ossl_htable_NAME_init(OSSL_HTABLE(NAME) *t);
+ void ossl_htable_NAME_init(OSSL_HTABLE(NAME) *t, const OSSL_HTABLE_KEY key);
+ void ossl_htable_NAME_cleanup(OSSL_HTABLE(NAME) *t);
+ int ossl_htable_NAME_reserve(OSSL_HTABLE(NAME) *t, size_t n);
+
+ void ossl_htable_NAME_add(OSSL_HTABLE(NAME) *t, TYPE *elem, uint64_t hash);
+ void ossl_htable_NAME_del(OSSL_HTABLE(NAME) *t, TYPE *elem);
+ void ossl_htable_NAME_ruc(OSSL_HTABLE(NAME) *t, TYPE *elem, uint64_t hash);
+ TYPE *ossl_htable_NAME_head(const OSSL_HTABLE(NAME) *t, uint64_t hash);
+ void ossl_htable_NAME_doall_arg(OSSL_HTABLE(NAME) *t,
+                                 void (*fn)(TYPE *elem, void *arg),
+                                 void *arg);
+
+ size_t ossl_htable_NAME_num_buckets(const OSSL_HTABLE(NAME) *t);
+ OSSL_QUEUE *ossl_htable_NAME_bucket(const OSSL_HTABLE(NAME) *t,
+                                     uint64_t hash);
+ uint64_t ossl_htable_NAME_hash_of(const TYPE *elem);
+
+ uint64_t ossl_htable_NAME_hash(const OSSL_HTABLE(NAME) *t, const void *data,
+                                size_t len);
+ uint64_t ossl_htable_NAME_hash_u64(const OSSL_HTABLE(NAME) *t, uint64_t x);
+ const unsigned char *ossl_htable_NAME_key(const OSSL_HTABLE(NAME) *t);
+
+ size_t ossl_htable_num(t);
+ int ossl_htable_is_empty(t);
+ size_t ossl_htable_num_buckets(t);
+ uint64_t ossl_htable_mask(t);
+ OSSL_QUEUE *ossl_htable_bucket(t, uint64_t hash);
+
+ OSSL_HTABLE_FIND(p, NAME, t, hash, cond);
+ OSSL_HTABLE_FOREACH(p, NAME, t, hash)
+ OSSL_HTABLE_FOREACH_DELSAFE(p, pn, NAME, t, hash)
+
+ #include "internal/rcu/hashtable.h"
+
+ DEFINE_HTABLE_RCU_OF(NAME, TYPE);
+ DEFINE_HTABLE_RCU_DEL_OF(NAME, TYPE);
+
+ void ossl_htable_NAME_add_rcu(OSSL_HTABLE(NAME) *t, TYPE *elem,
+                               uint64_t hash);
+ void ossl_htable_NAME_del_rcu(OSSL_HTABLE(NAME) *t, TYPE *elem);
+
+ TYPE *ossl_htable_NAME_head_rcu(const OSSL_HTABLE(NAME) *t, uint64_t hash);
+ TYPE *ossl_htable_NAME_next_rcu(const TYPE *elem);
+
+ OSSL_HTABLE_FIND_RCU(p, NAME, t, hash, cond);
+ OSSL_HTABLE_FOREACH_RCU(p, NAME, t, hash)
+
+=head1 DESCRIPTION
+
+These macros define type safe, intrusive hash tables.  A table is an array of
+buckets and a count of its elements.  Each bucket is an B<OSSL_QUEUE>, and an
+element is linked into its bucket through a node that it embeds; see
+L<ossl_queue(7)>.  A table does not allocate its elements, does not own
+them and never looks at their keys: the caller computes the hash of a key and
+passes it to every operation, and compares the keys itself.
+
+In the description here, I<NAME> is the name of a table and I<TYPE> is the
+type of its elements.  B<OSSL_HTABLE>(I<NAME>) is the type of the table, and
+the name of each function begins with B<ossl_htable_I<NAME>_>.  The matching
+B<DEFINE_QUEUE_OF>(I<NAME>, I<TYPE>) must come before the definition of the
+table.
+
+There are four kinds of table:
+
+=over 4
+
+=item B<DEFINE_HTABLE_OF>(I<NAME>, I<TYPE>, I<bits>)
+
+A static table.  It has 1 << I<bits> buckets, a number fixed at compile time.
+The table lives wherever it is declared (a structure member, a local, a
+static) and has no separate storage, so it never allocates, never rehashes
+and has nothing to free.  The chains grow when the table holds more elements
+than it has buckets.  A table of 1024 buckets takes 8 kilobytes with 64-bit
+pointers.  The elements embed B<OSSL_QUEUE_MEMBER>(I<NAME>).
+
+=item B<DEFINE_HTABLE_KEYED_OF>(I<NAME>, I<TYPE>, I<bits>)
+
+A static table with a hash key, for keys that the peer chooses; see
+L</Keyed tables>.
+
+=item B<DEFINE_HTABLE_DYN_OF>(I<NAME>, I<TYPE>, I<min_bits>, I<max_bits>)
+
+A growable table, for elements that have no small bound in number; see
+L</Growable tables>.  The elements embed B<OSSL_HTABLE_MEMBER>(I<NAME>).
+
+=item B<DEFINE_HTABLE_DYN_KEYED_OF>(I<NAME>, I<TYPE>, I<min_bits>, I<max_bits>)
+
+A growable table with a hash key.
+
+=back
+
+I<bits> and I<max_bits> are at most B<OSSL_HTABLE_MAX_BITS>, and I<min_bits>
+is at most I<max_bits>.  A definition that breaks this does not compile.
+
+Nothing here synchronises: the caller's lock covers every operation.  For a
+table that is read without a lock, see L</Lock-free readers>.
+
+=head2 Operations
+
+Unless stated otherwise, the functions and macros below are there for every
+kind of table.
+
+B<ossl_htable_I<NAME>_init>() makes I<t> an empty table.  For a keyed table
+it takes the hash key as well and copies it into the table.
+B<OSSL_HTABLE_INIT> is the static initialiser of a table defined with
+B<DEFINE_HTABLE_OF>, and a zeroed table of that kind is empty too.  The other
+kinds are always initialised at run time.
+
+B<ossl_htable_I<NAME>_cleanup>() ends the use of a table.  It frees what the
+table allocated, which is nothing but the grown buckets of a growable table.
+See L</Cleanup>.
+
+B<ossl_htable_I<NAME>_add>() adds I<elem>, which must be in no table of this
+name, at the head of the bucket for I<hash>.  It cannot fail.
+
+B<ossl_htable_I<NAME>_del>() takes I<elem> out of I<t>, which it must be in.
+Neither the key nor the hash is needed.
+
+B<ossl_htable_I<NAME>_ruc>() moves I<elem>, which must be in I<t>, to the
+head of the bucket for I<hash>.  With the hash that the element was added
+under, it promotes a recently used element to the front of its chain.  With
+another hash, it moves an element whose key has changed.  The count is
+unchanged.
+
+B<ossl_htable_I<NAME>_head>() returns the first element of the bucket for
+I<hash>.
+
+B<ossl_htable_I<NAME>_doall_arg>() calls I<fn> with every element of I<t> and
+with I<arg>, in no particular order.  I<fn> may remove the element it is
+handed, and free it, but must not remove any other element and must not add
+one.
+
+B<ossl_htable_I<NAME>_num_buckets>() returns the number of buckets that I<t>
+has now.
+
+B<ossl_htable_I<NAME>_bucket>() returns the bucket for I<hash>.
+
+ossl_htable_num() returns the number of elements in the table that I<t>
+points to, and ossl_htable_is_empty() tells whether it has none.
+
+ossl_htable_num_buckets(), ossl_htable_mask() and ossl_htable_bucket() return
+the number of buckets of a static table, that number less one, and the bucket
+for I<hash>.  They read the number of buckets off the type of the table, as a
+constant, and do not compile for a growable table.
+
+B<OSSL_HTABLE_FIND>() searches the bucket of I<t> for I<hash> and leaves in
+I<p>, a pointer to the element type, the first element for which I<cond>
+holds, or NULL.  I<cond> is an expression over I<p>, which compares the key
+of the element that I<p> points to with the key sought.  I<hash> is evaluated
+once.  In a growable table I<cond> is only evaluated for the elements that
+were added under the same I<hash>.
+
+B<OSSL_HTABLE_FOREACH>() is a loop header that sets I<p> to each element of
+the bucket for I<hash> in turn, and leaves it NULL after a walk that reached
+the end.  The bucket also holds the elements of other hashes that share it.
+The body must not take I<p> out of the table.
+
+B<OSSL_HTABLE_FOREACH_DELSAFE>() does the same, and the body may take I<p>
+out of the table or free it: the next element is kept in I<pn> beforehand.
+
+=head2 The hash
+
+The table masks the hash with the number of buckets less one, so the low bits
+of the hash must be well mixed.  Sequence-like keys, such as stream IDs and
+packet numbers, distribute perfectly by themselves and may be passed through
+unchanged.  Arbitrary integers and pointers should go through
+ossl_hash_mix64() and ossl_hash_ptr() of F<include/internal/hashfunc.h>.
+Keys that an attacker controls need a keyed hash instead, to resist hash
+flooding.
+
+=head2 Keyed tables
+
+An unkeyed hash over wire data (the OIDs of the extensions of a certificate,
+a peer address, a connection ID) lets the sender compute keys that share a
+bucket beforehand and turn every lookup into the walk of a long chain.
+B<DEFINE_HTABLE_KEYED_OF> and B<DEFINE_HTABLE_DYN_KEYED_OF> define a table
+that holds a hash key, and the functions that hash under it.  The key is an
+B<OSSL_HTABLE_KEY>, an array of B<OSSL_HTABLE_KEY_SIZE> bytes.
+
+B<ossl_htable_I<NAME>_init>() copies the hash key from I<key>.  The caller
+draws the key, a new one for each table.  A table never calls a RAND function
+itself, so that the key comes from the library context of the caller.
+
+The key has to be unpredictable to the peer; it does not have to be secret.
+Where it comes from depends on the library the table is in.  libcrypto uses
+ossl_rand_hash_salt() of F<include/crypto/rand.h>, which has other sources to
+fall back on in a library context without a usable RAND, such as one with
+only the null provider: a certificate must not become invalid there because
+a table could not be keyed.  That function is not available to libssl and to
+the FIPS module, which use L<RAND_bytes_ex(3)>.
+
+B<ossl_htable_I<NAME>_hash>() returns the SipHash-2-4, under the key of the
+table, of the I<len> bytes at I<data>.
+
+B<ossl_htable_I<NAME>_hash_u64>() returns the SipHash-2-4, under the key of
+the table, of the eight bytes of I<x>, least significant first.
+
+B<ossl_htable_I<NAME>_key>() returns the key that
+B<ossl_htable_I<NAME>_init>() was given.  The bytes belong to the table.
+
+The hash is bound to the table by name where the table is defined: no
+function pointer is stored, and every other operation still takes the
+computed hash, exactly as for an unkeyed table.
+
+=head2 Growable tables
+
+A table defined with B<DEFINE_HTABLE_DYN_OF> or B<DEFINE_HTABLE_DYN_KEYED_OF>
+starts with 1 << I<min_bits> buckets held in the table itself.  It doubles
+its buckets, up to 1 << I<max_bits>, as soon as it holds more elements than
+it has buckets, so the chains stay short whatever the number of elements.
+Growing allocates the new array of buckets.  When that fails, the table keeps
+its buckets and its longer chains and tries again at the next add, so
+B<ossl_htable_I<NAME>_add>() still cannot fail.  The table never shrinks.
+
+The element embeds B<OSSL_HTABLE_MEMBER>(I<NAME>) instead of
+B<OSSL_QUEUE_MEMBER>(I<NAME>): the node, and the hash that the element was
+added under.  Growing links the elements again by that stored hash without
+hashing them again, and B<OSSL_HTABLE_FIND>() compares it before it evaluates
+I<cond>, so a lookup only compares the keys of the elements whose full hash
+matches.  The member is best kept next to the key in the element, so that
+both share a cache line.
+
+B<ossl_htable_I<NAME>_hash_of>() returns the hash that I<elem> was added
+under.  Only a growable table has it.
+
+B<ossl_htable_I<NAME>_reserve>() grows the buckets up front for I<n>
+elements, within 1 << I<max_bits>.  Only a growable table has it.
+
+Since the buckets may be held in the table itself, a growable table must not
+be copied or moved once it is initialised.  The same goes for a static table
+that holds elements, since the first node of a bucket points back into the
+table.  A growable table has no static initialiser and must be cleaned up
+with B<ossl_htable_I<NAME>_cleanup>().
+
+=head2 Cleanup
+
+B<ossl_htable_I<NAME>_cleanup>() never looks at the elements, so they may
+have been freed already.  It does not unlink them either: an element that was
+still in the table is left with a link into buckets that are gone.  Such an
+element must not be given to B<ossl_htable_I<NAME>_del>(),
+B<ossl_htable_I<NAME>_ruc>() or B<ossl_queue_I<NAME>_del_init>(), which write
+through that link.  It is freed, or it is cleared with
+B<ossl_queue_I<NAME>_init_elem>() before it is added to a table again.
+
+After the cleanup a growable table is empty, on the buckets held in the table
+itself, and can be used again.  A keyed one keeps its key, so that it hashes
+as before.  A second cleanup is harmless.  For a static table the cleanup
+does nothing, and B<ossl_htable_I<NAME>_init>() makes the table usable
+again.
+
+=head2 Lock-free readers
+
+The macros of F<include/internal/rcu/hashtable.h> let readers search a table
+while a writer changes it.  The readers never block and never retry.  The
+writers serialise among themselves, with a lock that the caller provides.
+The bucket of a table is an B<OSSL_QUEUE>, and the publishing and the loads
+are those of L<ossl_queue(7)/Lock-free readers>.
+
+B<DEFINE_HTABLE_RCU_OF>(I<NAME>, I<TYPE>) is placed after the
+B<DEFINE_HTABLE_OF> or B<DEFINE_HTABLE_KEYED_OF> of the same name.  It
+defines B<ossl_htable_I<NAME>_add_rcu>() and what the readers use.  The
+table is of the static kind: a growable table links its elements again when
+it grows, which would lead a concurrent reader into the wrong chain, so the
+macro does not compile for a table defined with B<DEFINE_HTABLE_DYN_OF> or
+B<DEFINE_HTABLE_DYN_KEYED_OF>.
+
+B<DEFINE_HTABLE_RCU_DEL_OF>(I<NAME>, I<TYPE>) is placed after the
+B<DEFINE_HTABLE_RCU_OF> of the same name.  It defines
+B<ossl_htable_I<NAME>_del_rcu>(); see L</Removal>.
+
+=head3 The writer side
+
+B<ossl_htable_I<NAME>_add_rcu>() publishes I<elem>, which must be in no
+table of this name, at the head of the bucket of I<t> for I<hash>.  It links
+the element and then stores the head of the bucket, so that a reader which
+finds I<elem> sees everything that the writer wrote beforehand.  The element
+is therefore fully set up before the call.
+
+B<ossl_htable_I<NAME>_del_rcu>() takes I<elem> out of I<t>, which it must be
+in.  New readers no longer find the element, but the ones that already stand
+on it still use it, and walk on from it to the rest of its chain.
+
+The count of elements, ossl_htable_num(), and every function and macro of
+L</Operations> belong to the writer side and need the lock of the writers.
+While a reader may be running, an element must not be taken out or moved with
+B<ossl_htable_I<NAME>_del>() or B<ossl_htable_I<NAME>_ruc>(), and the fields
+that the I<cond> of the readers looks at must not change once the element is
+added.
+
+=head3 The reader side
+
+B<OSSL_HTABLE_FIND_RCU>() searches the bucket of I<t> for I<hash> and leaves
+in I<p>, a pointer to the element type, the first element for which I<cond>
+holds, or NULL.  I<cond> is an expression over I<p>, as for
+B<OSSL_HTABLE_FIND>().  I<hash> is evaluated once.
+
+B<OSSL_HTABLE_FOREACH_RCU>() is a loop header that sets I<p> to each element
+of the bucket for I<hash> in turn, and leaves it NULL after a walk that
+reached the end.  The bucket also holds the elements of other hashes that
+share it.
+
+B<ossl_htable_I<NAME>_head_rcu>() returns the first element of the bucket for
+I<hash>, and B<ossl_htable_I<NAME>_next_rcu>() the element after I<elem> in
+its bucket.  The two macros are made of them.
+
+The readers load the head of the bucket and each link with
+ossl_rcu_load_fast() of F<include/internal/rcu/ptr.h> and
+B<OSSL_RCU_ACQUIRE>.  A reader sees everything that the writer wrote before
+it added an element, to the element and anywhere else.  Finding an element can
+then mean more than the element: that a count includes it, or that it is in
+another table too, because the writer added it there first.
+
+=head3 Tables that elements are only added to
+
+With B<DEFINE_HTABLE_RCU_OF> alone, elements are only ever added.  The
+readers take no lock at all, not the read side of an RCU lock either, and
+there is no grace period to wait for.  The elements are freed when the owner
+of the table is, once no reader can exist.
+
+=head3 Removal
+
+The readers see a removal ordered as they see an addition: no longer finding
+an element can mean that something else, which the writer did beforehand, is
+in place.  An element that moves from one table to another, with a link of
+its own for each, is added to the second before it is taken out of the
+first, so that a reader which misses it in the first finds it in the second.
+That holds for a reader that looks in the table the element leaves first,
+with both lookups on the same read side of the RCU lock, and while the
+element stays where it moved to: the writer lets a grace period pass before
+it moves the element again.
+
+If the element moves both ways, a reader cannot tell which table it is
+leaving.  It looks in the first table, in the second, and in the first
+again before it leaves the read side: a reader that misses the element in
+the second has seen it taken out of there, and so added to the first.
+
+A table that elements are removed from gives up what the other kind saves:
+
+=over 4
+
+=item *
+
+A reader uses the reader macros, and the element they gave it, on the read
+side of an RCU lock that the owner of the table provides.  In libcrypto that
+is between ossl_rcu_read_lock() and ossl_rcu_read_unlock() of a
+B<CRYPTO_RCU_LOCK>; see L<ossl_rcu_lock_new(3)>.  ossl_rcu_read_lock() can
+fail.  Elsewhere it is between ossl_rcu_read_lock_fast() and
+ossl_rcu_read_unlock_fast() of an B<OSSL_RCU_LOCK_FAST> of
+F<include/internal/rcu/lock.h>.
+
+=item *
+
+A removed element is neither freed, nor changed in the fields that the
+readers look at, nor added to the table again before a grace period has
+passed: after an ossl_synchronize_rcu() or ossl_synchronize_rcu_fast() that
+began after the removal, or in a callback given to ossl_rcu_call().  To move
+an element or to change its key is to remove it, wait, and add it again, or
+to replace it with a new element.
+
+=item *
+
+B<ossl_htable_I<NAME>_del>() and B<ossl_htable_I<NAME>_ruc>() stay out of
+bounds while a reader may be running.
+
+=back
+
+=head1 RETURN VALUES
+
+B<ossl_htable_I<NAME>_reserve>() returns 1 on success, and 0 if the buckets
+could not be allocated, in which case the table is unchanged.
+
+B<ossl_htable_I<NAME>_head>() returns the first element of the bucket, or
+NULL if the bucket is empty.
+
+B<ossl_htable_I<NAME>_num_buckets>() and ossl_htable_num_buckets() return the
+number of buckets.
+
+B<ossl_htable_I<NAME>_bucket>() and ossl_htable_bucket() return a pointer to
+the bucket, which is never NULL.
+
+B<ossl_htable_I<NAME>_hash_of>(), B<ossl_htable_I<NAME>_hash>() and
+B<ossl_htable_I<NAME>_hash_u64>() return a hash.
+
+B<ossl_htable_I<NAME>_key>() returns a pointer to the
+B<OSSL_HTABLE_KEY_SIZE> bytes of the key.
+
+ossl_htable_num() returns the number of elements, and ossl_htable_is_empty()
+returns 1 if the table has no elements and 0 otherwise.
+
+B<ossl_htable_I<NAME>_head_rcu>() returns the first element of the bucket, or
+NULL if the bucket is empty.
+
+B<ossl_htable_I<NAME>_next_rcu>() returns the next element of the bucket, or
+NULL if there is none.
+
+The other functions return no value.
+
+=head1 EXAMPLES
+
+A static table of 1024 buckets, keyed by an integer:
+
+ typedef struct foo_st {
+     uint64_t key;
+     OSSL_QUEUE_MEMBER(idx);
+ } FOO;
+
+ DEFINE_QUEUE_OF(idx, FOO);
+ DEFINE_HTABLE_OF(idx, FOO, 10);
+
+ OSSL_HTABLE(idx) table;                 /* or static, = OSSL_HTABLE_INIT */
+ FOO *p;
+
+ ossl_htable_idx_init(&table);
+
+ ossl_queue_idx_init_elem(foo);          /* unless foo was zeroed */
+ ossl_htable_idx_add(&table, foo, ossl_hash_mix64(foo->key));
+
+ OSSL_HTABLE_FIND(p, idx, &table, ossl_hash_mix64(key), p->key == key);
+ if (p != NULL)
+     /* found */
+
+ ossl_htable_idx_del(&table, foo);
+
+A keyed table in libcrypto, for keys that come off the wire:
+
+ typedef struct oid_entry_st {
+     const ASN1_OBJECT *obj;
+     OSSL_QUEUE_MEMBER(oid);
+ } OID_ENTRY;
+
+ DEFINE_QUEUE_OF(oid, OID_ENTRY);
+ DEFINE_HTABLE_KEYED_OF(oid, OID_ENTRY, 6);
+
+ OSSL_HTABLE(oid) table;
+ OSSL_HTABLE_KEY key;
+ OID_ENTRY *p;
+ uint64_t h;
+
+ if (!ossl_rand_hash_salt(libctx, key, sizeof(key)))
+     return 0;
+ ossl_htable_oid_init(&table, key);
+
+ h = ossl_htable_oid_hash(&table, OBJ_get0_data(obj), OBJ_length(obj));
+ OSSL_HTABLE_FIND(p, oid, &table, h, OBJ_cmp(p->obj, obj) == 0);
+ if (p == NULL) {
+     /* entry is a new OID_ENTRY for obj */
+     ossl_htable_oid_add(&table, entry, h);
+ }
+
+A growable table that starts with 16 buckets and grows to a million:
+
+ typedef struct foo_st {
+     OSSL_HTABLE_MEMBER(idx);
+     uint64_t key;
+ } FOO;
+
+ DEFINE_QUEUE_OF(idx, FOO);
+ DEFINE_HTABLE_DYN_OF(idx, FOO, 4, 20);
+
+ OSSL_HTABLE(idx) table;
+
+ ossl_htable_idx_init(&table);
+
+ ossl_queue_idx_init_elem(foo);          /* unless foo was zeroed */
+ ossl_htable_idx_add(&table, foo, ossl_hash_mix64(foo->key));
+
+ OSSL_HTABLE_FIND(p, idx, &table, ossl_hash_mix64(key), p->key == key);
+
+ ossl_htable_idx_del(&table, foo);
+ ossl_htable_idx_cleanup(&table);        /* frees the grown buckets */
+
+A growable, keyed table:
+
+ DEFINE_QUEUE_OF(addr, CONN);
+ DEFINE_HTABLE_DYN_KEYED_OF(addr, CONN, 6, 20);
+
+ ossl_htable_addr_init(&table, key);     /* the key that the caller drew */
+
+ h = ossl_htable_addr_hash(&table, bytes, len);
+ ossl_htable_addr_add(&table, conn, h);
+ OSSL_HTABLE_FIND(p, addr, &table, h, conn_eq(p, bytes, len));
+
+Freeing every element of a table and then the table:
+
+ static void free_foo(FOO *foo, void *arg)
+ {
+     OPENSSL_free(foo);
+ }
+
+ ossl_htable_idx_doall_arg(&table, free_foo, NULL);
+ ossl_htable_idx_cleanup(&table);
+
+A table that elements are only added to.  The readers take no lock:
+
+ typedef struct foo_st {
+     uint64_t key;
+     OSSL_QUEUE_MEMBER(idx);
+ } FOO;
+
+ DEFINE_QUEUE_OF(idx, FOO);
+ DEFINE_HTABLE_OF(idx, FOO, 10);
+ DEFINE_HTABLE_RCU_OF(idx, FOO);
+
+ OSSL_HTABLE(idx) table;
+ FOO *p;
+
+ /* writer, under its lock */
+ ossl_queue_idx_init_elem(foo);          /* unless foo was zeroed */
+ foo->key = key;
+ ossl_htable_idx_add_rcu(&table, foo, ossl_hash_mix64(key));
+
+ /* reader, no lock */
+ OSSL_HTABLE_FIND_RCU(p, idx, &table, ossl_hash_mix64(key), p->key == key);
+
+A table that elements are removed from, in libcrypto.  The write side of the
+B<CRYPTO_RCU_LOCK> is the lock of the writers here, and the element is freed
+by a callback once the readers are gone:
+
+ DEFINE_HTABLE_RCU_OF(idx, FOO);
+ DEFINE_HTABLE_RCU_DEL_OF(idx, FOO);
+
+ static void free_foo(void *foo)
+ {
+     OPENSSL_free(foo);
+ }
+
+ CRYPTO_RCU_LOCK *lock;
+ CRYPTO_RCU_CB_ITEM *item;
+
+ /* reader */
+ if (!ossl_rcu_read_lock(lock))
+     return 0;
+ OSSL_HTABLE_FIND_RCU(p, idx, &table, ossl_hash_mix64(key), p->key == key);
+ /* use p */
+ ossl_rcu_read_unlock(lock);
+
+ /* writer */
+ item = ossl_rcu_cb_item_new();          /* can fail: before the removal */
+ if (item == NULL)
+     return 0;
+ ossl_rcu_write_lock(lock);
+ ossl_htable_idx_del_rcu(&table, foo);
+ ossl_rcu_call(lock, item, free_foo, foo);
+ ossl_rcu_write_unlock(lock);
+ ossl_synchronize_rcu(lock);             /* calls free_foo(foo) */
+
+The same outside libcrypto, with an B<OSSL_RCU_LOCK_FAST> for the readers and
+a lock of their own for the writers:
+
+ OSSL_RCU_LOCK_FAST lock;
+ unsigned int token;
+
+ if (!ossl_rcu_lock_init_fast(&lock))
+     return 0;                           /* this build has no such lock */
+
+ /* reader */
+ ossl_rcu_read_lock_fast(&lock, &token);
+ OSSL_HTABLE_FIND_RCU(p, idx, &table, ossl_hash_mix64(key), p->key == key);
+ /* use p */
+ ossl_rcu_read_unlock_fast(&lock, token);
+
+ /* writer, under its lock */
+ ossl_htable_idx_del_rcu(&table, foo);
+ ossl_synchronize_rcu_fast(&lock);
+ OPENSSL_free(foo);
+
+=head1 SEE ALSO
+
+L<ossl_queue(7)>, L<ossl_rbtree(7)>, L<DEFINE_LIST_OF(3)>,
+L<ossl_rcu_lock_new(3)>
+
+=head1 HISTORY
+
+The functions and macros described here were added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
