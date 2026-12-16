@@ -949,6 +949,7 @@ MSG_PROCESS_RETURN tls_process_finished(SSL_CONNECTION *s, PACKET *pkt)
                 /* SSLfatal() already called */
                 return MSG_PROCESS_ERROR;
             }
+            tls13_master_secret_derived(s);
             if (!tls13_store_server_finished_hash(s)) {
                 /* SSLfatal() already called */
                 return MSG_PROCESS_ERROR;
