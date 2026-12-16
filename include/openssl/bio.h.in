@@ -814,9 +814,21 @@ int BIO_sock_non_fatal_error(int error);
 int BIO_err_is_non_fatal(unsigned int errcode);
 int BIO_socket_wait(int fd, int for_read, time_t max_time);
 int BIO_socket_ready(int fd, int for_read);
+/**
+ * @brief Install kernel TLS keys passed with BIO_CTRL_SET_KTLS on a socket.
+ * @see BIO_ktls_start(3)
+ */
 int BIO_ktls_start(int fd, void *crypto_info, int is_tx);
+/**
+ * @brief Send one non-application-data TLS record on a kernel TLS socket.
+ * @see BIO_ktls_send_ctrl_message(3)
+ */
 int BIO_ktls_send_ctrl_message(int fd, unsigned char record_type,
     const void *data, size_t length, int flags);
+/**
+ * @brief Receive one TLS record from a kernel TLS socket.
+ * @see BIO_ktls_read_record(3)
+ */
 int BIO_ktls_read_record(int fd, void *data, size_t length);
 #endif
 long BIO_set_send_flags(BIO *b, int flags);
