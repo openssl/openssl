@@ -16,8 +16,8 @@ X509_CRL_set1_nextUpdate - get or set certificate or CRL dates
  const ASN1_TIME *X509_get0_notBefore(const X509 *x);
  const ASN1_TIME *X509_get0_notAfter(const X509 *x);
 
- ASN1_TIME *X509_getm_notBefore(const X509 *x);
- ASN1_TIME *X509_getm_notAfter(const X509 *x);
+ ASN1_TIME *X509_getm_notBefore(X509 *x);
+ ASN1_TIME *X509_getm_notAfter(X509 *x);
 
  int X509_set1_notBefore(X509 *x, const ASN1_TIME *tm);
  int X509_set1_notAfter(X509 *x, const ASN1_TIME *tm);
