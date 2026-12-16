@@ -123,9 +123,11 @@ end:
 static int slh_dsa_import_must_fail(EVP_KEYMGMT *keymgmt, void *keydata,
     int selection, const OSSL_PARAM params[])
 {
+    const int error = fips_provider_version_ge(lib_ctx, 4, 0, 5)
+        ? PROV_R_KEY_IMMUTABLE_ONCE_SET
+        : PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE;
     int ret = TEST_false(evp_keymgmt_import(keymgmt, keydata, selection, params))
-        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            PROV_R_KEY_IMMUTABLE_ONCE_SET);
+        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), error);
 
     ERR_clear_error();
     return ret;
