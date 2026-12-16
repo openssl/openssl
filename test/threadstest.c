@@ -1229,7 +1229,7 @@ static int test_rcu_fast(void)
     while (ready < started)
         if (!TEST_true(CRYPTO_atomic_load_int(&fast_ready, &ready,
                 fast_count_lock)))
-            break;
+            goto end;
 #endif /* defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG) */
 
     /* The only writer, so there is no writers' lock to take */

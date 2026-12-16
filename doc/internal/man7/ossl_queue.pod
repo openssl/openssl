@@ -1,0 +1,507 @@
+=pod
+
+=head1 NAME
+
+DEFINE_QUEUE_OF, OSSL_QUEUE_MEMBER, OSSL_QUEUE, OSSL_QNODE, OSSL_QUEUE_INIT,
+ossl_queue_init, ossl_qnode_init,
+ossl_queue_empty, ossl_queue_head,
+ossl_qnode_hashed, ossl_qnode_unhashed, ossl_qnode_next, ossl_qnode_prev,
+ossl_queue_add_head, ossl_queue_add,
+ossl_qnode_add_before, ossl_qnode_add_behind,
+ossl_qnode_unlink, ossl_qnode_del, ossl_qnode_del_init, ossl_queue_move,
+ossl_queue_NAME_entry, ossl_queue_NAME_init_elem, ossl_queue_NAME_hashed,
+ossl_queue_NAME_head, ossl_queue_NAME_next, ossl_queue_NAME_prev,
+ossl_queue_NAME_add, ossl_queue_NAME_add_before, ossl_queue_NAME_add_behind,
+ossl_queue_NAME_del, ossl_queue_NAME_del_init,
+ossl_queue_NAME_add_tail, ossl_queue_NAME_del_keep_tail,
+OSSL_QUEUE_WALK, OSSL_QUEUE_WALK_DELSAFE,
+OSSL_QUEUE_FOREACH, OSSL_QUEUE_FOREACH_DELSAFE,
+ossl_queue_add_head_rcu, ossl_qnode_del_rcu,
+ossl_queue_head_rcu, ossl_qnode_next_rcu,
+OSSL_QUEUE_WALK_RCU, OSSL_QUEUE_FOREACH_RCU,
+ossl_queue - intrusive queue with a single pointer as its head
+
+=head1 SYNOPSIS
+
+ #include "internal/queue.h"
+
+ typedef struct ossl_qnode_st OSSL_QNODE;
+ typedef struct ossl_queue_st OSSL_QUEUE;
+
+ #define OSSL_QUEUE_INIT { NULL }
+
+ void ossl_queue_init(OSSL_QUEUE *q);
+ void ossl_qnode_init(OSSL_QNODE *n);
+
+ int ossl_queue_empty(const OSSL_QUEUE *q);
+ OSSL_QNODE *ossl_queue_head(const OSSL_QUEUE *q);
+ int ossl_qnode_hashed(const OSSL_QNODE *n);
+ int ossl_qnode_unhashed(const OSSL_QNODE *n);
+ OSSL_QNODE *ossl_qnode_next(const OSSL_QNODE *n);
+ OSSL_QNODE *ossl_qnode_prev(const OSSL_QUEUE *q, const OSSL_QNODE *n);
+
+ void ossl_queue_add_head(OSSL_QUEUE *q, OSSL_QNODE *n);
+ void ossl_queue_add(OSSL_QUEUE *q, OSSL_QNODE *n);
+ void ossl_qnode_add_before(OSSL_QNODE *n, OSSL_QNODE *next);
+ void ossl_qnode_add_behind(OSSL_QNODE *n, OSSL_QNODE *prev);
+ void ossl_qnode_unlink(OSSL_QNODE *n);
+ void ossl_qnode_del(OSSL_QNODE *n);
+ void ossl_qnode_del_init(OSSL_QNODE *n);
+ void ossl_queue_move(OSSL_QUEUE *to, OSSL_QUEUE *from);
+
+ OSSL_QUEUE_MEMBER(NAME);
+ DEFINE_QUEUE_OF(NAME, TYPE);
+
+ TYPE *ossl_queue_NAME_entry(OSSL_QNODE *n);
+ void ossl_queue_NAME_init_elem(TYPE *elem);
+ int ossl_queue_NAME_hashed(const TYPE *elem);
+ TYPE *ossl_queue_NAME_head(const OSSL_QUEUE *q);
+ TYPE *ossl_queue_NAME_next(const TYPE *elem);
+ TYPE *ossl_queue_NAME_prev(const OSSL_QUEUE *q, const TYPE *elem);
+
+ void ossl_queue_NAME_add(OSSL_QUEUE *q, TYPE *elem);
+ void ossl_queue_NAME_add_before(TYPE *elem, TYPE *next);
+ void ossl_queue_NAME_add_behind(TYPE *elem, TYPE *prev);
+ void ossl_queue_NAME_del(TYPE *elem);
+ void ossl_queue_NAME_del_init(TYPE *elem);
+ void ossl_queue_NAME_add_tail(OSSL_QUEUE *q, TYPE **tai, TYPE *el);
+ void ossl_queue_NAME_del_keep_tail(const OSSL_QUEUE *q, TYPE **tai, TYPE *el);
+
+ OSSL_QUEUE_WALK(it, q)
+ OSSL_QUEUE_WALK_DELSAFE(it, tmp, q)
+ OSSL_QUEUE_FOREACH(p, NAME, q)
+ OSSL_QUEUE_FOREACH_DELSAFE(p, pn, NAME, q)
+
+ #include "internal/rcu/queue.h"
+
+ void ossl_queue_add_head_rcu(OSSL_QUEUE *q, OSSL_QNODE *n);
+ void ossl_qnode_del_rcu(OSSL_QNODE *n);
+
+ OSSL_QNODE *ossl_queue_head_rcu(const OSSL_QUEUE *q);
+ OSSL_QNODE *ossl_qnode_next_rcu(const OSSL_QNODE *n);
+
+ OSSL_QUEUE_WALK_RCU(it, q)
+ OSSL_QUEUE_FOREACH_RCU(p, NAME, q)
+
+=head1 DESCRIPTION
+
+An B<OSSL_QUEUE> is an intrusive, doubly linked queue whose head is a single
+pointer.  The elements are not allocated by the queue: an element embeds an
+B<OSSL_QNODE>, and the queue links those nodes.  Nothing here allocates,
+fails or takes a lock.  The caller's lock covers every operation, except for
+the readers of L</Lock-free readers>.
+
+A node has two links.  I<next> points at the node after it and is NULL in the
+last node.  I<prev> does not point at the node before it but at the pointer
+that points at the node: the I<next> of the node before it or, for the first
+node, the head of its queue.  I<prev> is NULL exactly while the node is in no
+queue.  See L</NOTES> for what this layout gives and what it gives up.
+
+A node that is in a queue is called I<hashed>, and one that is in no queue
+I<unhashed>, after the main use of these queues as the buckets of a hash
+table; see L<ossl_htable(7)>.
+
+Since I<prev> is the membership flag, a node must be clear before it is first
+used: zeroed along with the object that embeds it, or set up with
+ossl_qnode_init() or B<ossl_queue_I<NAME>_init_elem>().  Every add asserts
+that the node is in no queue, and ossl_qnode_hashed() and
+ossl_qnode_del_init() test the same thing.  Over uninitialised memory the
+answer is arbitrary.
+
+=head2 Queues and nodes
+
+B<OSSL_QUEUE_INIT> is the static initialiser of an empty queue.  A zeroed
+queue is empty too.
+
+ossl_queue_init() makes I<q> an empty queue.  It does not look at the nodes
+that I<q> may have held.
+
+ossl_qnode_init() clears I<n>, which makes it a node that is in no queue.
+
+ossl_queue_empty() tells whether I<q> has no nodes.
+
+ossl_queue_head() returns the first node of I<q>.
+
+ossl_qnode_hashed() tells whether I<n> is in a queue, and
+ossl_qnode_unhashed() whether it is in none.
+
+ossl_qnode_next() returns the node after I<n>.
+
+ossl_qnode_prev() returns the node before I<n> in I<q>.  I<n> must be in
+I<q>: the queue is needed to tell the first node, whose I<prev> points at the
+head, from the others.
+
+ossl_queue_add_head() adds I<n>, which must be in no queue, as the first node
+of I<q>.  ossl_queue_add() is another name for it.
+
+ossl_qnode_add_before() adds I<n>, which must be in no queue, before I<next>,
+which must be in one.
+
+ossl_qnode_add_behind() adds I<n>, which must be in no queue, after I<prev>,
+which must be in one.
+
+ossl_qnode_del() takes I<n>, which must be in a queue, out of it and clears
+it, so that it can be tested and added again.  The queue is not needed: the
+node's own links are enough.
+
+ossl_qnode_del_init() does the same but does nothing for a node that is in no
+queue.
+
+ossl_qnode_unlink() takes I<n> out of its queue and leaves the links of I<n>
+itself as they were.  It is the first half of ossl_qnode_del(), for a node
+that is freed or cleared right after.  Until it is cleared, such a node still
+reads as hashed.
+
+ossl_queue_move() moves all the nodes of I<from> to I<to>, which must be
+empty, and leaves I<from> empty.
+
+=head2 Typed queues
+
+B<OSSL_QUEUE_MEMBER>(I<NAME>) declares the node that links an element into
+the queues called I<NAME>.  It is used as a member of the element's
+structure.  An element can be in several queues at once, with one member of
+a different I<NAME> for each.
+
+B<DEFINE_QUEUE_OF>(I<NAME>, I<TYPE>) defines the inline functions below for
+the elements of type I<TYPE> that are linked through
+B<OSSL_QUEUE_MEMBER>(I<NAME>).  The name of each begins with
+B<ossl_queue_I<NAME>_>.  The queue itself stays an B<OSSL_QUEUE>, whatever
+the type of its elements.
+
+B<ossl_queue_I<NAME>_entry>() returns the element that embeds the node I<n>,
+or NULL if I<n> is NULL.
+
+B<ossl_queue_I<NAME>_init_elem>() clears the node of I<elem>, as
+ossl_qnode_init() does.
+
+B<ossl_queue_I<NAME>_hashed>() tells whether I<elem> is in a queue.
+
+B<ossl_queue_I<NAME>_head>() returns the first element of I<q>.
+
+B<ossl_queue_I<NAME>_next>() returns the element after I<elem>.
+
+B<ossl_queue_I<NAME>_prev>() returns the element before I<elem> in I<q>,
+which I<elem> must be in.
+
+B<ossl_queue_I<NAME>_add>() adds I<elem>, which must be in no queue, as the
+first element of I<q>.
+
+B<ossl_queue_I<NAME>_add_before>() adds I<elem>, which must be in no queue,
+before I<next>, which must be in one.
+
+B<ossl_queue_I<NAME>_add_behind>() adds I<elem>, which must be in no queue,
+after I<prev>, which must be in one.
+
+B<ossl_queue_I<NAME>_del>() takes I<elem>, which must be in a queue, out of
+it and clears its node.
+
+B<ossl_queue_I<NAME>_del_init>() does the same but does nothing for an
+element that is in no queue.
+
+A queue has no tail of its own.  The next two functions keep a tail that the
+caller holds, in I<*tai>, right.  I<*tai> is NULL exactly while I<q> is
+empty.
+
+B<ossl_queue_I<NAME>_add_tail>() adds I<el>, which must be in no queue, as
+the last element of I<q> and sets I<*tai> to it.
+
+B<ossl_queue_I<NAME>_del_keep_tail>() takes I<el> out of I<q>, and moves
+I<*tai> back to the element before it if I<el> was the tail.
+
+=head2 Walking a queue
+
+The macros below are loop headers.  Each is followed by the statement to run
+for every node or element, from the first to the last, and each leaves its
+loop variable NULL after a walk that reached the end.
+
+B<OSSL_QUEUE_WALK>() sets the B<OSSL_QNODE> pointer I<it> to each node of
+I<q> in turn.  The body must not take I<it> out of the queue.
+
+B<OSSL_QUEUE_WALK_DELSAFE>() does the same, and the body may take I<it> out
+of the queue or free it: the next node is kept in the B<OSSL_QNODE> pointer
+I<tmp> beforehand.  The body must not remove any other node.
+
+B<OSSL_QUEUE_FOREACH>() sets I<p>, a pointer to the element type, to each
+element of I<q> in turn.  I<NAME> is the name that B<DEFINE_QUEUE_OF> was
+given.  The body must not take I<p> out of the queue.
+
+B<OSSL_QUEUE_FOREACH_DELSAFE>() does the same, and the body may take I<p> out
+of the queue or free it: the next element is kept in I<pn> beforehand.  The
+body must not remove any other element.
+
+=head2 Lock-free readers
+
+The functions and macros of F<include/internal/rcu/queue.h> let readers walk
+a queue while a writer changes it.  The readers never block and never retry.
+The writers serialise among themselves, with a lock that the caller provides.
+
+=head3 The writer side
+
+ossl_queue_add_head_rcu() publishes I<n>, which must be in no queue, as the
+first node of I<q>.  It links the node and then stores the head, so that a
+reader which finds I<n> sees everything that the writer wrote beforehand.
+The object that embeds I<n> is therefore fully set up before the call.
+
+ossl_qnode_del_rcu() takes I<n>, which must be in a queue, out of it.  New
+readers no longer find the node.  The I<next> of I<n> is left as it was, so
+that a reader which stands on the node walks on to the rest of the queue.
+I<n> then reads as a node that is in no queue.  See L</Removal> for what may
+be done with it and when.
+
+Neither function is typed.  The node of an element is the member that
+B<OSSL_QUEUE_MEMBER>(I<NAME>) declares, B<ossl_queue_I<NAME>>.
+
+While a reader may be running, the queue is changed with these two functions
+only: nodes are added at the head and nowhere else.  The other functions
+described above belong to the writer side and need the lock of the writers,
+and the ones that change the queue need the readers gone as well.
+
+A writer walks the queue under the lock of the writers with the macros of
+L</Walking a queue>.  Since ossl_qnode_del_rcu() leaves the I<next> of the
+node as it was, even B<OSSL_QUEUE_FOREACH>() goes on past a node that its
+body has just taken out.
+
+=head3 The reader side
+
+ossl_queue_head_rcu() returns the first node of I<q>.
+
+ossl_qnode_next_rcu() returns the node after I<n>.
+
+B<OSSL_QUEUE_WALK_RCU>() is a loop header that sets the B<OSSL_QNODE> pointer
+I<it> to each node of I<q> in turn, from the first to the last.
+
+B<OSSL_QUEUE_FOREACH_RCU>() is a loop header that sets I<p>, a pointer to the
+element type, to each element of I<q> in turn, from the first to the last.
+I<NAME> is the name that B<DEFINE_QUEUE_OF> was given.
+
+Both macros are made of the two functions.  Each evaluates I<q> once, and
+leaves I<it> or I<p> NULL when the walk reaches the end.  A break leaves it
+on the node or element where the walk stopped.  There are no forms of them
+that are safe against deletion: a reader does not take nodes out.
+
+Each load of a link is ossl_rcu_load_fast() of
+F<include/internal/rcu/ptr.h> with B<OSSL_RCU_ACQUIRE>.  The reader sees
+everything that the writer wrote before it stored the link, to the object
+that embeds the node and anywhere else.  That a node is there, or is no longer there, can then
+mean that something else is in place: a counter, a flag, another queue that
+the object was added to first.
+
+=head3 Queues that nodes are only added to
+
+As long as no node is ever taken out, the readers take no lock at all, not
+the read side of an RCU lock either, and there is no grace period to wait
+for.  The nodes are freed when the owner of the queue is, once no reader can
+exist.
+
+=head3 Removal
+
+The readers that reached a node before it was taken out keep using it.  A
+queue that nodes are removed from has two more rules:
+
+=over 4
+
+=item *
+
+Every reader runs on the read side of an RCU lock that the owner of the queue
+provides, and uses the nodes it found only there.  In libcrypto that is
+between ossl_rcu_read_lock() and ossl_rcu_read_unlock() of a
+B<CRYPTO_RCU_LOCK>; see L<ossl_rcu_lock_new(3)>.  Elsewhere it is between
+ossl_rcu_read_lock_fast() and ossl_rcu_read_unlock_fast() of an
+B<OSSL_RCU_LOCK_FAST> of F<include/internal/rcu/lock.h>.
+
+=item *
+
+A removed node is neither freed, nor changed, nor added to a queue again
+before a grace period has passed: after an ossl_synchronize_rcu() or
+ossl_synchronize_rcu_fast() that began after the removal, or in a callback
+given to ossl_rcu_call().  Added back earlier, it would lead a reader that
+stands on it into the queue it was added to.
+
+=back
+
+=head1 NOTES
+
+What this layout gives over a list whose nodes point at each other, such as
+the one of L<DEFINE_LIST_OF(3)>:
+
+=over 4
+
+=item *
+
+A head is one pointer, where an B<OSSL_LIST> has a head, a tail and a count.
+A hash table is an array of heads, most of them with no node or one, so it
+takes a third of the memory and, with 64-bit pointers, eight heads share a
+cache line.
+
+=item *
+
+A node is unlinked without its head: C<*n-E<gt>prev = n-E<gt>next> is the
+same for the first node as for any other.  Taking an element out of a table
+needs neither its key, nor its hash, nor the table; only the element.
+
+=item *
+
+I<prev> is NULL exactly while the node is in no queue, so membership needs no
+flag of its own.
+
+=item *
+
+An empty head is a NULL pointer, not a sentinel that points at itself as the
+head of a circular list is, so a zeroed or statically initialised table is
+empty and ready for use.
+
+=item *
+
+Walking forward follows the head and I<next> only, to a NULL.  A node can
+therefore be published to readers that hold no lock with a single store; see
+L</Lock-free readers>.
+
+=back
+
+What it gives up: a queue has no tail and no count, and cannot be walked
+backwards from its end.  A caller that needs the tail keeps it itself, with
+B<ossl_queue_I<NAME>_add_tail>() and B<ossl_queue_I<NAME>_del_keep_tail>().
+Where both ends, the order or the count matter and the heads are few, an
+B<OSSL_LIST> is the better fit.
+
+The conditions that the descriptions above put on a node, that it is or is
+not in a queue, are checked with assert() and so only in a build without
+B<NDEBUG>.
+
+=head1 RETURN VALUES
+
+ossl_queue_empty(), ossl_qnode_hashed(), ossl_qnode_unhashed() and
+B<ossl_queue_I<NAME>_hashed>() return 1 if what they test for holds and 0
+otherwise.
+
+ossl_queue_head() and B<ossl_queue_I<NAME>_head>() return the first node or
+element of the queue, or NULL if the queue is empty.
+
+ossl_qnode_next() and B<ossl_queue_I<NAME>_next>() return the next node or
+element, or NULL if there is none.
+
+ossl_qnode_prev() and B<ossl_queue_I<NAME>_prev>() return the previous node
+or element, or NULL if there is none.
+
+B<ossl_queue_I<NAME>_entry>() returns the element that embeds the node, or
+NULL if the node is NULL.
+
+ossl_queue_head_rcu() returns the first node of the queue, or NULL if the
+queue is empty.
+
+ossl_qnode_next_rcu() returns the next node, or NULL if there is none.
+
+The other functions return no value.
+
+=head1 EXAMPLES
+
+A queue of elements that are added at the head, and its walk:
+
+ typedef struct item_st {
+     int n;
+     OSSL_QUEUE_MEMBER(pending);
+ } ITEM;
+
+ DEFINE_QUEUE_OF(pending, ITEM);
+
+ OSSL_QUEUE queue = OSSL_QUEUE_INIT;
+ ITEM *p, *pn;
+
+ ossl_queue_pending_init_elem(item);     /* unless item was zeroed */
+ ossl_queue_pending_add(&queue, item);
+
+ OSSL_QUEUE_FOREACH (p, pending, &queue)
+     /* do something with p */
+
+An element takes itself out without the queue, and tells whether it is in
+one:
+
+ if (ossl_queue_pending_hashed(item))
+     ossl_queue_pending_del(item);
+
+ ossl_queue_pending_del_init(item);      /* the same in one call */
+
+Emptying a queue and freeing its elements:
+
+ OSSL_QUEUE_FOREACH_DELSAFE (p, pn, pending, &queue) {
+     ossl_queue_pending_del(p);
+     OPENSSL_free(p);
+ }
+
+A queue that is served in the order of arrival keeps its tail next to its
+head:
+
+ OSSL_QUEUE queue = OSSL_QUEUE_INIT;
+ ITEM *tail = NULL;
+
+ ossl_queue_pending_add_tail(&queue, &tail, item);
+
+ while ((p = ossl_queue_pending_head(&queue)) != NULL) {
+     ossl_queue_pending_del_keep_tail(&queue, &tail, p);
+     /* serve p */
+ }
+
+A queue that elements are only added to.  The readers take no lock:
+
+ typedef struct item_st {
+     int n;
+     OSSL_QUEUE_MEMBER(pub);
+ } ITEM;
+
+ DEFINE_QUEUE_OF(pub, ITEM);
+
+ OSSL_QUEUE queue = OSSL_QUEUE_INIT;
+ ITEM *p;
+
+ /* writer, under its lock */
+ item->n = n;                            /* all of item, before the add */
+ ossl_queue_pub_init_elem(item);         /* unless item was zeroed */
+ ossl_queue_add_head_rcu(&queue, &item->ossl_queue_pub);
+
+ /* reader, no lock */
+ OSSL_QUEUE_FOREACH_RCU (p, pub, &queue)
+     if (p->n == n)
+         break;
+
+A queue that elements are removed from, outside libcrypto.  The readers are
+on the read side of an B<OSSL_RCU_LOCK_FAST>, and the writer waits for them
+before it frees what it took out:
+
+ OSSL_RCU_LOCK_FAST lock;
+ unsigned int token;
+
+ if (!ossl_rcu_lock_init_fast(&lock))
+     return 0;                           /* this build has no such lock */
+
+ /* reader */
+ ossl_rcu_read_lock_fast(&lock, &token);
+ OSSL_QUEUE_FOREACH_RCU (p, pub, &queue)
+     if (p->n == n)
+         break;
+ /* use p */
+ ossl_rcu_read_unlock_fast(&lock, token);
+
+ /* writer, under its lock */
+ ossl_qnode_del_rcu(&item->ossl_queue_pub);
+ ossl_synchronize_rcu_fast(&lock);
+ OPENSSL_free(item);
+
+=head1 SEE ALSO
+
+L<ossl_htable(7)>, L<ossl_rbtree(7)>, L<DEFINE_LIST_OF(3)>,
+L<ossl_rcu_lock_new(3)>
+
+=head1 HISTORY
+
+The functions and macros described here were added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
