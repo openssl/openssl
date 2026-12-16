@@ -615,6 +615,8 @@ int OSSL_CMP_certConf_cb(OSSL_CMP_CTX *ctx, X509 *cert, int fail_info,
                 | X509_V_FLAG_NO_CHECK_TIME
                 | X509_V_FLAG_PARTIAL_CHAIN
                 | X509_V_FLAG_POLICY_CHECK));
+        /* not a verification flag, so the mask above does not cover it */
+        X509_VERIFY_PARAM_set_upki_check(X509_STORE_CTX_get0_param(csc), 0);
         if (X509_verify_cert(csc) <= 0)
             goto err;
 

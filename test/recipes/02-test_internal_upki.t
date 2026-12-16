@@ -10,6 +10,7 @@ use strict;
 use warnings;
 
 use File::Path qw/make_path/;
+use File::Spec::Functions qw/rel2abs/;
 use OpenSSL::Test qw/:DEFAULT srctop_file result_dir/;
 use OpenSSL::Test::Utils;
 
@@ -18,7 +19,9 @@ setup("test_internal_upki");
 plan skip_all => "UPKI is not supported in this build"
     if disabled("upki");
 
-plan tests => 1;
+plan tests => 2;
+
+require_ok(srctop_file('test', 'recipes', 'upkicache.pl'));
 
 my $toml = srctop_file("test", "upki-config.toml");
 
@@ -51,10 +54,99 @@ $ENV{HOME} = $empty;
 $ENV{XDG_CONFIG_HOME} = $empty;
 $ENV{XDG_CACHE_HOME} = $empty;
 
-ok(run(test(["upki_internal_test",
-             $cnf,
-             srctop_file("test", "upki-bad.cnf"),
-             srctop_file("test", "upki-badpath.cnf"),
-             srctop_file("test", "upki-badactivate.cnf"),
-             $toml])),
-   "running upki_internal_test");
+# One test verifies a chain with the revocation checking function
+# replaced, so the default library context needs a UPKI configuration
+# naming a cache that holds the end entity certificate revoked.  That
+# cache is built here; embeddedSCTs1.pem carries an SCT, which is how
+# the UPKI library finds revocation data for a certificate.
+my $ee = srctop_file("test", "certs", "embeddedSCTs1.pem");
+my $issuer = srctop_file("test", "certs", "embeddedSCTs1_issuer.pem");
+
+my @pubkey = run(app(["openssl", "x509", "-noout", "-pubkey", "-in", $issuer]),
+                 capture => 1);
+my @text = run(app(["openssl", "x509", "-noout", "-text", "-in", $ee]),
+               capture => 1);
+
+my $log_hex = "";
+for (my $i = 0; $i < @text; $i++) {
+    next unless $text[$i] =~ /Log ID\s*:\s*([0-9A-Fa-f:]+)/;
+    $log_hex = $1;
+    $log_hex .= $1 if $text[$i + 1] =~ /^\s+([0-9A-Fa-f:]+)\s*$/;
+    last;
+}
+$log_hex =~ s/://g;
+
+SKIP: {
+    skip "could not read the CT log id out of embeddedSCTs1.pem", 1
+        if length($log_hex) != 64;
+
+    my $cachedir = rel2abs(result_dir() . "/upki-revoked-cache");
+    upki_write_cache($cachedir, upki_spki_hash(join("", @pubkey)),
+                     pack("H*", $log_hex));
+
+    # A backslash is an escape in a TOML basic string and is dropped by
+    # the OpenSSL configuration file reader, so a Windows path needs a
+    # TOML literal string and doubling for the OpenSSL configuration.
+    my $revtoml = rel2abs(result_dir() . "/upki-revoked.toml");
+    open($fh, '>', $revtoml) or die "$revtoml: $!";
+    print $fh "cache-dir = '$cachedir'\n\n[revocation]\n"
+        . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
+    close($fh);
+
+    (my $revescaped = $revtoml) =~ s|\\|\\\\|g;
+    my $revcnf = "upki-revoked.cnf";
+    open($fh, '>', $revcnf) or die "$revcnf: $!";
+    print $fh "openssl_conf = openssl_init\n\n[openssl_init]\n"
+        . "upki_section = upki_sect\n\n[upki_sect]\nconfig = $revescaped\n";
+    close($fh);
+
+    # The same cache, with the UPKI check deactivated, so that a chain
+    # known to be revoked goes unnoticed until something asks for the
+    # check.
+    my $offcnf = "upki-off.cnf";
+    open($fh, '>', $offcnf) or die "$offcnf: $!";
+    print $fh "openssl_conf = openssl_init\n\n[openssl_init]\n"
+        . "upki_section = upki_sect\n\n[upki_sect]\nactivate = no\n"
+        . "config = $revescaped\n";
+    close($fh);
+
+    # A second cache, with its filter corrupted, so that the UPKI library
+    # can be asked something it has no answer to.
+    my $brokendir = rel2abs(result_dir() . "/upki-broken-cache");
+    my $filter = upki_write_cache($brokendir, upki_spki_hash(join("", @pubkey)),
+                                  pack("H*", $log_hex));
+    open($fh, '+<:raw', $filter) or die "$filter: $!";
+    print $fh pack("C", 0xFF);          # not a format version it knows
+    close($fh);
+
+    my $brokentoml = rel2abs(result_dir() . "/upki-broken.toml");
+    open($fh, '>', $brokentoml) or die "$brokentoml: $!";
+    print $fh "cache-dir = '$brokendir'\n\n[revocation]\n"
+        . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
+    close($fh);
+
+    # A third cache, left empty, for the installation that has fetched no
+    # revocation data.
+    my $emptydir = rel2abs(result_dir() . "/upki-empty-cache");
+    make_path("$emptydir/revocation");
+    my $emptytoml = rel2abs(result_dir() . "/upki-empty.toml");
+    open($fh, '>', $emptytoml) or die "$emptytoml: $!";
+    print $fh "cache-dir = '$emptydir'\n\n[revocation]\n"
+        . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
+    close($fh);
+
+    local $ENV{OPENSSL_CONF} = rel2abs($revcnf);
+
+    ok(run(test(["upki_internal_test",
+                 $cnf,
+                 srctop_file("test", "upki-bad.cnf"),
+                 srctop_file("test", "upki-badpath.cnf"),
+                 srctop_file("test", "upki-badactivate.cnf"),
+                 $toml,
+                 $ee,
+                 $issuer,
+                 $brokentoml,
+                 $emptytoml,
+                 $offcnf])),
+       "running upki_internal_test");
+}

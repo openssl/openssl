@@ -339,6 +339,9 @@ void X509_STORE_CTX_set_depth(X509_STORE_CTX *ctx, int depth);
 
 #define X509_V_ERR_DUPLICATE_EXTENSION 104
 
+/* Reported to the verification callback, which decides whether it is fatal */
+#define X509_V_ERR_UPKI_CHECK_FAILED 105
+
 /* Certificate verify flags */
 #ifndef OPENSSL_NO_DEPRECATED_1_1_0
 #define X509_V_FLAG_CB_ISSUER_CHECK 0x0 /* Deprecated */
@@ -751,6 +754,8 @@ int X509_VERIFY_PARAM_get_purpose(const X509_VERIFY_PARAM *param);
 int X509_VERIFY_PARAM_set_trust(X509_VERIFY_PARAM *param, int trust);
 void X509_VERIFY_PARAM_set_depth(X509_VERIFY_PARAM *param, int depth);
 void X509_VERIFY_PARAM_set_auth_level(X509_VERIFY_PARAM *param, int auth_level);
+/* doc-exempt: documented in X509_VERIFY_PARAM_set_flags(3) */
+void X509_VERIFY_PARAM_set_upki_check(X509_VERIFY_PARAM *param, int upki_check);
 time_t X509_VERIFY_PARAM_get_time(const X509_VERIFY_PARAM *param);
 void X509_VERIFY_PARAM_set_time(X509_VERIFY_PARAM *param, time_t t);
 int X509_VERIFY_PARAM_add0_policy(X509_VERIFY_PARAM *param,
@@ -803,6 +808,8 @@ int X509_VERIFY_PARAM_add1_ip_asc(X509_VERIFY_PARAM *param,
 
 int X509_VERIFY_PARAM_get_depth(const X509_VERIFY_PARAM *param);
 int X509_VERIFY_PARAM_get_auth_level(const X509_VERIFY_PARAM *param);
+/* doc-exempt: documented in X509_VERIFY_PARAM_set_flags(3) */
+int X509_VERIFY_PARAM_get_upki_check(const X509_VERIFY_PARAM *param);
 const char *X509_VERIFY_PARAM_get0_name(const X509_VERIFY_PARAM *param);
 
 int X509_VERIFY_PARAM_add0_table(X509_VERIFY_PARAM *param);

@@ -69,6 +69,7 @@ struct X509_VERIFY_PARAM_st {
     int64_t check_time; /* Time to use */
     uint32_t inh_flags; /* Inheritance flags */
     unsigned long flags; /* Various verify flags */
+    int upki_check; /* -1 means unset, 0 is off, 1 is on */
     int purpose; /* purpose to check untrusted certificates */
     int trust; /* trust setting to check */
     int depth; /* Verify depth */

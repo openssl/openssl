@@ -8,7 +8,8 @@ X509_VERIFY_PARAM_get_purpose,
 X509_VERIFY_PARAM_get_inh_flags, X509_VERIFY_PARAM_set_inh_flags,
 X509_VERIFY_PARAM_set_trust, X509_VERIFY_PARAM_set_depth,
 X509_VERIFY_PARAM_get_depth, X509_VERIFY_PARAM_set_auth_level,
-X509_VERIFY_PARAM_get_auth_level, X509_VERIFY_PARAM_set_time,
+X509_VERIFY_PARAM_get_auth_level, X509_VERIFY_PARAM_set_upki_check,
+X509_VERIFY_PARAM_get_upki_check, X509_VERIFY_PARAM_set_time,
 X509_VERIFY_PARAM_get_time,
 X509_VERIFY_PARAM_add0_policy, X509_VERIFY_PARAM_set1_policies,
 X509_VERIFY_PARAM_get0_peername
@@ -46,6 +47,9 @@ X509_VERIFY_PARAM_get0_peername
  void X509_VERIFY_PARAM_set_auth_level(X509_VERIFY_PARAM *param,
                                        int auth_level);
  int X509_VERIFY_PARAM_get_auth_level(const X509_VERIFY_PARAM *param);
+ void X509_VERIFY_PARAM_set_upki_check(X509_VERIFY_PARAM *param,
+                                       int upki_check);
+ int X509_VERIFY_PARAM_get_upki_check(const X509_VERIFY_PARAM *param);
 
  char *X509_VERIFY_PARAM_get0_peername(const X509_VERIFY_PARAM *param);
 
@@ -141,6 +145,12 @@ Security level 1 requires at least 80-bit-equivalent security and is broadly
 interoperable, though it will, for example, reject MD5 signatures or RSA keys
 shorter than 1024 bits.
 
+X509_VERIFY_PARAM_set_upki_check() says whether to check the revocation
+status of the chain with the UPKI library.  I<upki_check> is 1 to make
+the check, 0 not to, or -1 to say nothing and leave the decision to the
+B<activate> setting of the UPKI configuration section, which is the
+state of a newly created parameter.  See L</Revocation checking> below.
+
 The remaining accessor on this page reports a result populated during
 certificate verification rather than a configured parameter:
 X509_VERIFY_PARAM_get0_peername() returns the DNS hostname or subject
@@ -169,12 +179,16 @@ X509_VERIFY_PARAM_get_flags() returns the current verification flags.
 X509_VERIFY_PARAM_get_inh_flags() returns the current inheritance flags.
 
 X509_VERIFY_PARAM_set_time(), X509_VERIFY_PARAM_set_depth(), and
-X509_VERIFY_PARAM_set_auth_level() do not return values.
+X509_VERIFY_PARAM_set_auth_level() and X509_VERIFY_PARAM_set_upki_check()
+do not return values.
 
 X509_VERIFY_PARAM_get_time() returns the verification time previously
 configured on I<param> via X509_VERIFY_PARAM_set_time().
 
 X509_VERIFY_PARAM_get_depth() returns the current verification depth.
+
+X509_VERIFY_PARAM_get_upki_check() returns 1 if the check was asked for, 0
+if it was turned off, and -1 if the parameter says nothing about it.
 
 X509_VERIFY_PARAM_get_auth_level() returns the current authentication security
 level.
@@ -206,6 +220,57 @@ enabled, and is otherwise ignored.
 
 For both OCSP flags, response expiry is checked against B<nextUpdate> when
 that field is present. No maximum response age is imposed when it is absent.
+
+Builds configured with B<enable-upki> check the revocation status of the
+chain leaf certificate with the UPKI library when the purpose of the
+verification is B<X509_PURPOSE_SSL_CLIENT> or B<X509_PURPOSE_SSL_SERVER>,
+which is what libssl asks for.  The revocation data the UPKI library
+works from covers the WebPKI, so it has nothing to say about certificates
+issued for other purposes, and they are not checked against it.
+
+The UPKI library answers from a locally cached revocation data set rather
+than from the network.  The whole chain is passed to it, so no check is
+made for a chain of fewer than two certificates.
+
+The check is made once the signatures of the chain have been verified,
+as the UPKI library parses the chain it is given and states that the
+caller has verified it already.  A chain that fails verification for any
+other reason is therefore never passed to it.
+
+Only a revoked certificate is rejected, with
+B<X509_V_ERR_CERT_REVOKED>.  A certificate the UPKI library answers for
+and does not hold revoked, including one it does not cover, passes.
+
+A library context with no UPKI configuration, as a set-user-ID program
+has, is not checked at all, and neither is a cache that holds no
+revocation data yet reported: both are installations that do not use
+UPKI rather than checks that went wrong.  When the UPKI library cannot
+answer, because the chain is one it will not parse, because its cache
+cannot be read or because it failed, the verification callback is told
+with B<X509_V_ERR_UPKI_CHECK_FAILED> and its I<ok> argument set.  The
+verification is not failed by that on its own; a callback that returns 0
+makes it fatal.  So by default the check never rejects a chain that
+OpenSSL would otherwise accept, other than for revocation.
+
+X509_VERIFY_PARAM_set_upki_check() asks for that check whatever the
+purpose of the verification, or turns it off, and is ignored by builds
+not configured with B<enable-upki>, which never perform the check.  A
+parameter that was given no value, which is the state of a newly
+created one, leaves the decision to the B<activate> setting of the UPKI
+configuration section; that setting defaults to on and is therefore
+only a default.  See L<config(5)>.
+
+This is a setting of its own rather than a verification flag because
+its off state carries a meaning.  Flags are merged by OR, so a flag
+that is off in the parameter being applied leaves the destination as it
+was, and an application could not turn the check off through a
+parameter it passes to X509_STORE_set1_param() or SSL_CTX_set1_param().
+This setting is carried as the purpose and the authentication security
+level are: X509_VERIFY_PARAM_set1() replaces the value in the
+destination with the one the source was given, whether that is on or
+off, while a source that says nothing leaves the destination alone.
+Plain X509_VERIFY_PARAM_inherit() only fills a destination that was
+given no value, as it does for those fields.
 
 If B<X509_V_FLAG_EXTENDED_CRL_SUPPORT> is set, some additional features
 such as indirect CRLs and CRLs signed by different keys are enabled. By
@@ -425,6 +490,9 @@ enabling policy checking however the implementation has never done this.
 The documentation was changed to align with the implementation.
 
 The X509_VERIFY_PARAM_get_purpose() function was added in OpenSSL 3.5.
+
+The X509_VERIFY_PARAM_set_upki_check() and
+X509_VERIFY_PARAM_get_upki_check() functions were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

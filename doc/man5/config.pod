@@ -473,6 +473,13 @@ example:
  [upki_sect]
  activate = no
 
+This setting is only a default for the verifications in the library
+context.  An application can ask for the check whatever it says, and
+can turn the check off for a particular verification, with
+X509_VERIFY_PARAM_set_upki_check(); see
+L<X509_VERIFY_PARAM_set_flags(3)>.  It is therefore not a way to
+guarantee that no verification on the system consults UPKI.
+
 A value that is not a boolean makes loading the section fail.
 
 =item B<config>
@@ -491,7 +498,9 @@ If this name is absent, the UPKI library searches for a configuration file
 itself; running C<upki show-config-path> reports where it would be found.
 
 A path given together with B<activate> set to off is still loaded, so
-that the two names can be given in either order.
+that a verification that asks for the check with
+X509_VERIFY_PARAM_set_upki_check() uses the configuration file named
+here.
 
 =back
 

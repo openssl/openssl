@@ -522,6 +522,17 @@ Authority Key Identifier issuer and serial number must be paired.
 
 Certificate includes more than one instance of a particular extension.
 
+=item B<X509_V_ERR_UPKI_CHECK_FAILED: UPKI gave no revocation status for the certificate>
+
+The UPKI library was asked about the certificate and could not answer,
+because the chain is one it will not parse, because its cache cannot be
+read, or because it failed.  A cache holding no revocation data at all is
+not such a failure: it is an installation that has yet to fetch any, and
+the certificate is then treated as not revoked.  This is reported to
+the verification callback with its I<ok> argument set, so by default the
+verification is not failed by it; a callback that returns 0 makes it fatal
+and leaves this as the error of the verification.
+
 =back
 
 =head1 NOTES

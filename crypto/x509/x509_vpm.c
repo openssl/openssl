@@ -380,6 +380,7 @@ X509_VERIFY_PARAM *X509_VERIFY_PARAM_new(void)
     /* param->inh_flags = X509_VP_FLAG_DEFAULT; */
     param->depth = -1;
     param->auth_level = -1; /* -1 means unset, 0 is explicit */
+    param->upki_check = -1; /* -1 means unset, 0 is off, 1 is on */
     return param;
 }
 
@@ -462,6 +463,7 @@ int X509_VERIFY_PARAM_inherit(X509_VERIFY_PARAM *dest,
     x509_verify_param_copy(trust, X509_TRUST_DEFAULT);
     x509_verify_param_copy(depth, -1);
     x509_verify_param_copy(auth_level, -1);
+    x509_verify_param_copy(upki_check, -1);
 
     /* If overwrite or check time not set, copy across */
 
@@ -589,6 +591,11 @@ void X509_VERIFY_PARAM_set_depth(X509_VERIFY_PARAM *param, int depth)
 void X509_VERIFY_PARAM_set_auth_level(X509_VERIFY_PARAM *param, int auth_level)
 {
     param->auth_level = auth_level;
+}
+
+void X509_VERIFY_PARAM_set_upki_check(X509_VERIFY_PARAM *param, int upki_check)
+{
+    param->upki_check = upki_check < 0 ? -1 : upki_check != 0;
 }
 
 time_t X509_VERIFY_PARAM_get_time(const X509_VERIFY_PARAM *param)
@@ -921,6 +928,11 @@ int X509_VERIFY_PARAM_get_auth_level(const X509_VERIFY_PARAM *param)
     return param->auth_level;
 }
 
+int X509_VERIFY_PARAM_get_upki_check(const X509_VERIFY_PARAM *param)
+{
+    return param->upki_check;
+}
+
 const char *X509_VERIFY_PARAM_get0_name(const X509_VERIFY_PARAM *param)
 {
     return param->name;
@@ -939,12 +951,14 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_OBJECT_SIGN,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "default", /* X509 default parameters */
         .flags = X509_V_FLAG_TRUSTED_FIRST,
         .depth = 100,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "pkcs7", /* S/MIME sign parameters */
@@ -952,6 +966,7 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_EMAIL,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "smime_encrypt", /* S/MIME encryption parameters */
@@ -959,6 +974,7 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_EMAIL,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "smime_sign", /* S/MIME signature parameters */
@@ -966,6 +982,7 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_EMAIL,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "ssl_client", /* SSL/TLS client parameters */
@@ -973,6 +990,7 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_SSL_CLIENT,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     },
     {
         .name = "ssl_server", /* SSL/TLS server parameters */
@@ -980,6 +998,7 @@ static const X509_VERIFY_PARAM default_table[] = {
         .trust = X509_TRUST_SSL_SERVER,
         .depth = -1,
         .auth_level = -1,
+        .upki_check = -1,
     }
 };
 

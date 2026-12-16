@@ -168,6 +168,9 @@ revocation status for each certificate.
 It must return 0 on failure and 1 on success.
 I<If no function to get the issuer is provided, the internal default
 function will be used instead.>
+The revocation check that builds configured with B<enable-upki> make
+through the UPKI library is a separate step of the verification and is
+made whatever this function is.
 
 X509_STORE_set_get_crl() sets the function to get the crl for a given
 certificate I<x>.

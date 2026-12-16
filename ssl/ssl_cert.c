@@ -1136,6 +1136,11 @@ int ssl_build_cert_chain(SSL_CONNECTION *s, SSL_CTX *ctx, int flags)
     /* Set suite B flags if needed */
     X509_STORE_CTX_set_flags(xs_ctx,
         c->cert_flags & SSL_CERT_FLAG_SUITEB_128_LOS);
+    /*
+     * This builds our own chain rather than verifying a peer, so the
+     * revocation status of our own certificate is not in question here.
+     */
+    X509_VERIFY_PARAM_set_upki_check(X509_STORE_CTX_get0_param(xs_ctx), 0);
 
     i = X509_verify_cert(xs_ctx);
     if (i <= 0 && flags & SSL_BUILD_CHAIN_FLAG_IGNORE_ERROR) {
