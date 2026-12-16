@@ -52,30 +52,49 @@ pid_t fork(void)
 
 static int add_ocsp_cert(OCSP_REQUEST **req, X509 *cert,
     const EVP_MD *cert_id_md, X509 *issuer,
-    STACK_OF(OCSP_CERTID) *ids);
+    STACK_OF(OCSP_CERTID) *ids, int rfc9919_mode);
 static int add_ocsp_serial(OCSP_REQUEST **req, char *serial,
     const EVP_MD *cert_id_md, X509 *issuer,
-    STACK_OF(OCSP_CERTID) *ids);
+    STACK_OF(OCSP_CERTID) *ids, int rfc9919_mode);
+static int check_rfc9919_response(BIO *out, OCSP_BASICRESP *bs,
+    long nsec, long maxage);
 static int print_ocsp_summary(BIO *out, OCSP_BASICRESP *bs, OCSP_REQUEST *req,
     STACK_OF(OPENSSL_STRING) *names,
     STACK_OF(OCSP_CERTID) *ids, long nsec,
-    long maxage);
+    long maxage, int rfc9919_mode);
 static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req,
     CA_DB *db, STACK_OF(X509) *ca, X509 *rcert,
     EVP_PKEY *rkey, const EVP_MD *md,
     STACK_OF(OPENSSL_STRING) *sigopts,
     STACK_OF(X509) *rother, unsigned long flags,
     int nmin, int ndays, int badsig,
-    const EVP_MD *resp_md);
+    const EVP_MD *resp_md, int rfc9919_mode);
 
 static char **lookup_serial(CA_DB *db, ASN1_INTEGER *ser);
 static int do_responder(OCSP_REQUEST **preq, BIO **pcbio, BIO *acbio,
     int timeout);
-static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp);
+static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp, int rfc9919_mode);
+
+#ifndef OPENSSL_NO_SOCK
+static OCSP_RESPONSE *process_responder_get(
+    OCSP_REQUEST *req, const char *host, const char *port,
+    const char *path, const char *proxy, const char *no_proxy,
+    int use_ssl, STACK_OF(CONF_VALUE) *headers,
+    int req_timeout, int *attempted);
+#endif
+
 static char *prog;
 
 #ifndef OPENSSL_NO_POSIX_IO
 static int index_changed(CA_DB *);
+#endif
+
+#ifndef OPENSSL_NO_SOCK
+static char *ocsp_cache_path(const char *dir, const char *host,
+    const char *port, const char *path, int use_ssl, OCSP_REQUEST *req);
+static OCSP_RESPONSE *ocsp_cache_load(const char *file,
+    OCSP_REQUEST *req, long nsec, long maxage);
+static void ocsp_cache_store(const char *file, OCSP_RESPONSE *resp);
 #endif
 
 typedef enum OPTION_choice {
@@ -95,6 +114,9 @@ typedef enum OPTION_choice {
     OPT_NO_NONCE,
     OPT_RESP_NO_CERTS,
     OPT_RESP_KEY_ID,
+    OPT_NO_RESP_KEY_ID,
+    OPT_RFC9919,
+    OPT_RESP_CACHE,
     OPT_NO_CERTS,
     OPT_NO_SIGNATURE_VERIFY,
     OPT_NO_CERT_VERIFY,
@@ -161,7 +183,10 @@ const OPTIONS ocsp_options[] = {
         "Do not load certificates from the default certificates directory" },
     { "no-CAstore", OPT_NOCASTORE, '-',
         "Do not load certificates from the default certificates store" },
-
+    { "rfc9919", OPT_RFC9919, '-',
+        "Enable RFC 9919 lightweight OCSP profile restrictions" },
+    { "resp_cache", OPT_RESP_CACHE, '/',
+        "RFC 9919: directory for locally cached OCSP responses" },
     OPT_SECTION("Responder"),
     { "timeout", OPT_TIMEOUT, 'p',
         "Connection timeout (in seconds) to the OCSP responder" },
@@ -216,6 +241,8 @@ const OPTIONS ocsp_options[] = {
         "Don't check signature on response" },
     { "resp_key_id", OPT_RESP_KEY_ID, '-',
         "Identify response by signing certificate key ID" },
+    { "no_resp_key_id",OPT_NO_RESP_KEY_ID,'-',
+    	"Identify response by signer name instead of key ID, for legacy clients"},
     { "no_cert_verify", OPT_NO_CERT_VERIFY, '-',
         "Don't check signing certificate" },
     { "text", OPT_TEXT, '-', "Print text form of request and response" },
@@ -289,8 +316,14 @@ int ocsp_main(int argc, char **argv)
     char *thost = NULL, *tport = NULL, *tpath = NULL;
     int noCAfile = 0, noCApath = 0, noCAstore = 0;
     int accept_count = -1, add_nonce = 1, noverify = 0, use_ssl = -1;
+    int nonce_explicit = 0;
+    int resp_key_id_explicit = 0;
     int vpmtouched = 0, badsig = 0, i, ignore_err = 0, nmin = 0, ndays = -1;
     int req_text = 0, resp_text = 0, res, ret = 1;
+    int rfc9919_mode = 0;
+    const char *cache_dir = NULL;
+    char *cache_path = NULL;
+    int from_cache = 0;
     int req_timeout = -1;
     long nsec = MAX_VALIDITY_PERIOD, maxage = -1;
     unsigned long sign_flags = 0, verify_flags = 0, rflags = 0;
@@ -301,6 +334,17 @@ int ocsp_main(int argc, char **argv)
         || (vpm = X509_VERIFY_PARAM_new()) == NULL)
         goto end;
 
+    /*
+    * Determine RFC 9919 mode before processing certificate IDs,
+    * regardless of command-line option order.
+    */
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-rfc9919") == 0
+            || strcmp(argv[i], "--rfc9919") == 0) {
+            rfc9919_mode = 1;
+            break;
+            }
+    }
     opt_set_unknown_name("digest");
     prog = opt_init(argc, argv, ocsp_options);
     while ((o = opt_next()) != OPT_EOF) {
@@ -314,6 +358,12 @@ int ocsp_main(int argc, char **argv)
             ret = 0;
             opt_help(ocsp_options);
             goto end;
+        case OPT_RFC9919:
+            rfc9919_mode = 1;
+            break;
+        case OPT_RESP_CACHE:
+            cache_dir = opt_arg();
+            break;
         case OPT_OUTFILE:
             outfile = opt_arg();
             break;
@@ -362,16 +412,23 @@ int ocsp_main(int argc, char **argv)
             break;
         case OPT_NONCE:
             add_nonce = 2;
+            nonce_explicit = 1;
             break;
         case OPT_NO_NONCE:
             add_nonce = 0;
+            nonce_explicit = 1;
             break;
         case OPT_RESP_NO_CERTS:
             rflags |= OCSP_NOCERTS;
             break;
         case OPT_RESP_KEY_ID:
             rflags |= OCSP_RESPID_KEY;
+	    resp_key_id_explicit = 1;
             break;
+	case OPT_NO_RESP_KEY_ID:
+	    rflags &= ~OCSP_RESPID_KEY;
+	    resp_key_id_explicit = 1;
+	    break;
         case OPT_NO_CERTS:
             sign_flags |= OCSP_NOCERTS;
             break;
@@ -487,8 +544,8 @@ int ocsp_main(int argc, char **argv)
             if (cert == NULL)
                 goto end;
             if (cert_id_md == NULL)
-                cert_id_md = (EVP_MD *)EVP_sha1();
-            if (!add_ocsp_cert(&req, cert, cert_id_md, issuer, ids))
+                cert_id_md = (EVP_MD *)(rfc9919_mode ? EVP_sha256() : EVP_sha1());
+            if (!add_ocsp_cert(&req, cert, cert_id_md, issuer, ids, rfc9919_mode))
                 goto end;
             if (!sk_OPENSSL_STRING_push(reqnames, opt_arg()))
                 goto end;
@@ -497,8 +554,8 @@ int ocsp_main(int argc, char **argv)
         case OPT_SERIAL:
             reset_unknown();
             if (cert_id_md == NULL)
-                cert_id_md = (EVP_MD *)EVP_sha1();
-            if (!add_ocsp_serial(&req, opt_arg(), cert_id_md, issuer, ids))
+                cert_id_md = (EVP_MD *)(rfc9919_mode ? EVP_sha256() : EVP_sha1());
+            if (!add_ocsp_serial(&req, opt_arg(), cert_id_md, issuer, ids, rfc9919_mode))
                 goto end;
             if (!sk_OPENSSL_STRING_push(reqnames, opt_arg()))
                 goto end;
@@ -580,7 +637,26 @@ int ocsp_main(int argc, char **argv)
             break;
         }
     }
-
+    /* Enforce SHA-256 certificate IDs in RFC 9919 mode. */
+    if (rfc9919_mode && cert_id_md != NULL
+        && !EVP_MD_is_a(cert_id_md, "SHA256")) {
+        BIO_puts(bio_err, "Error: RFC 9919 requires SHA-256 certificate IDs\n");
+        goto end;
+        }
+    /* Response caching is available only in RFC 9919 mode. */
+    if (cache_dir != NULL && !rfc9919_mode) {
+        BIO_printf(bio_err, "%s: -resp_cache requires -rfc9919\n", prog);
+        goto end;
+    }
+         /*
+         * RFC 9919 favors cacheable OCSP responses, so do not
+         * automatically add a nonce unless explicitly requested.
+         * Preserve the existing default outside RFC 9919 mode.
+         */
+    if (rfc9919_mode && !nonce_explicit)
+        add_nonce = 0;
+    if (rfc9919_mode && !resp_key_id_explicit)
+        rflags |= OCSP_RESPID_KEY;
     /* No extra arguments. */
     if (!opt_check_rest_arg(NULL))
         goto opthelp;
@@ -615,7 +691,37 @@ int ocsp_main(int argc, char **argv)
             goto end;
         }
     }
+    /*
+  * RFC 9919 requires exactly one certificate per OCSP request.
+  * Enforce this when the profile is enabled, regardless of
+  * command-line option order or whether the request was loaded from a file.
+  */
 
+    if (rfc9919_mode && req != NULL) {
+        OCSP_ONEREQ *one;
+        OCSP_CERTID *id;
+        ASN1_OBJECT *md_oid = NULL;
+
+        if (OCSP_request_onereq_count(req) != 1) {
+            BIO_puts(bio_err,
+                     "Error: RFC 9919 requires exactly one certificate per request\n");
+            goto end;
+        }
+
+        one = OCSP_request_onereq_get0(req, 0);
+        if (one == NULL)
+            goto end;
+
+        id = OCSP_onereq_get0_id(one);
+        if (id == NULL
+                || !OCSP_id_get0_info(NULL, &md_oid, NULL, NULL, id)
+                || md_oid == NULL
+                || OBJ_obj2nid(md_oid) != NID_sha256) {
+            BIO_puts(bio_err,
+                     "Error: RFC 9919 requires SHA-256 certificate IDs\n");
+            goto end;
+                }
+    }
     if (req == NULL && port != NULL) {
 #ifndef OPENSSL_NO_SOCK
         acbio = http_server_init(prog, port, -1);
@@ -710,7 +816,7 @@ redo_accept:
                 resp = OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST,
                     NULL);
                 if (resp != NULL)
-                    send_ocsp_response(cbio, resp);
+                    send_ocsp_response(cbio, resp, rfc9919_mode);
             }
             goto done_resp;
         }
@@ -771,17 +877,95 @@ redo_accept:
     if (rdb != NULL) {
         make_ocsp_response(bio_err, &resp, req, rdb, rca_certs, rsigner, rkey,
             rsign_md, rsign_sigopts, rother, rflags, nmin, ndays,
-            badsig, resp_certid_md);
+            badsig, resp_certid_md, rfc9919_mode);
         if (resp == NULL)
             goto end;
         if (cbio != NULL)
-            send_ocsp_response(cbio, resp);
+            send_ocsp_response(cbio, resp, rfc9919_mode);
     } else if (host != NULL) {
 #ifndef OPENSSL_NO_SOCK
-        resp = process_responder(req, host, port, path, opt_proxy, opt_no_proxy,
-            use_ssl, headers, req_timeout);
-        if (resp == NULL)
-            goto end;
+        int get_attempted = 0;
+        /*
+         * RFC 9919 s7.1: serve from the local cache while fresh. A request
+         * carrying a nonce cannot match a cached response, so it bypasses.
+         */
+        if (cache_dir != NULL && !noverify
+            && OCSP_REQUEST_get_ext_by_NID(req, NID_id_pkix_OCSP_Nonce, -1) < 0
+            && (cache_path = ocsp_cache_path(cache_dir, host, port, path,
+                use_ssl, req)) != NULL
+            && (resp = ocsp_cache_load(cache_path, req, nsec, maxage)) != NULL)
+            from_cache = 1;
+
+        /* Verify a cached response before accepting the cache hit. */
+        if (from_cache) {
+            store = setup_verify(CAfile, noCAfile, CApath, noCApath,
+                CAstore, noCAstore);
+            if (store == NULL)
+                goto end;
+
+            if (vpmtouched && !X509_STORE_set1_param(store, vpm))
+                goto end;
+
+            if (verify_certfile != NULL
+                && !load_certs(verify_certfile, 0, &verify_other, NULL,
+                    "validator certificates"))
+                goto end;
+
+            bs = OCSP_response_get1_basic(resp);
+            i = bs != NULL
+                ? OCSP_basic_verify(bs, verify_other, store, verify_flags)
+                : 0;
+
+            if (i <= 0 && bs != NULL && issuers != NULL) {
+                i = OCSP_basic_verify(bs, issuers, store, verify_flags);
+                if (i > 0)
+                    ERR_clear_error();
+            }
+
+            OCSP_BASICRESP_free(bs);
+            bs = NULL;
+
+            if (i <= 0) {
+                OCSP_RESPONSE_free(resp);
+                resp = NULL;
+                from_cache = 0;
+                ERR_clear_error();
+                BIO_puts(bio_err,
+                    "Cached OCSP response verification failed, re-querying responder\n");
+            }
+        }
+
+        if (!from_cache) {
+        /*
+        * RFC 9919: Attempt HTTP GET when the complete
+        * encoded request URL is <= 255 bytes.
+        */
+
+            if (rfc9919_mode) {
+                resp = process_responder_get(
+                req,
+                host,
+                port,
+                path,
+                opt_proxy,
+                opt_no_proxy,
+                use_ssl,
+                headers,
+                req_timeout,
+                &get_attempted);
+            }
+            if (resp == NULL) {
+                if (get_attempted) {
+                    ERR_clear_error();
+                    BIO_puts(bio_err,
+                        "HTTP GET failed, retrying using POST\n");
+                }
+                resp = process_responder(req, host, port, path, opt_proxy, opt_no_proxy,
+                    use_ssl, headers, req_timeout);
+            }
+            if (resp == NULL)
+                goto end;
+        }
 #else
         BIO_puts(bio_err,
             "Error creating connect BIO - sockets not supported\n");
@@ -817,7 +1001,7 @@ done_resp:
         if (i != OCSP_RESPONSE_STATUS_SUCCESSFUL) {
             BIO_printf(out, "Responder Error: %s (%d)\n",
                 OCSP_response_status_str(i), i);
-            if (!ignore_err)
+            if (!ignore_err && !cbio)
                 goto end;
         }
 
@@ -853,7 +1037,7 @@ done_resp:
     }
     if (vpmtouched)
         X509_STORE_set1_param(store, vpm);
-    if (verify_certfile != NULL) {
+    if (verify_certfile != NULL && verify_other == NULL) {
         if (!load_certs(verify_certfile, 0, &verify_other, NULL,
                 "validator certificates"))
             goto end;
@@ -864,7 +1048,9 @@ done_resp:
         BIO_puts(bio_err, "Error parsing response\n");
         goto end;
     }
-
+    if (rfc9919_mode
+            && !check_rfc9919_response(bio_err, bs, nsec, maxage))
+        goto end;
     ret = 0;
 
     if (!noverify) {
@@ -878,7 +1064,8 @@ done_resp:
             }
         }
 
-        i = OCSP_basic_verify(bs, verify_other, store, verify_flags);
+        i = from_cache ? 1
+            : OCSP_basic_verify(bs, verify_other, store, verify_flags);
         if (i <= 0 && issuers) {
             i = OCSP_basic_verify(bs, issuers, store, verify_flags);
             if (i > 0)
@@ -890,10 +1077,15 @@ done_resp:
             ret = 1;
         } else {
             BIO_puts(bio_err, "Response verify OK\n");
+#ifndef OPENSSL_NO_SOCK
+            /* RFC 9919 s7.1: cache authoritative (verified) responses only */
+            if (cache_path != NULL && !from_cache)
+                ocsp_cache_store(cache_path, resp);
+#endif
         }
     }
 
-    if (!print_ocsp_summary(out, bs, req, reqnames, ids, nsec, maxage))
+    if (!print_ocsp_summary(out, bs, req, reqnames, ids, nsec, maxage, rfc9919_mode))
         ret = 1;
 
 end:
@@ -926,6 +1118,7 @@ end:
     OPENSSL_free(thost);
     OPENSSL_free(tport);
     OPENSSL_free(tpath);
+    OPENSSL_free(cache_path);
 
     return ret;
 }
@@ -954,14 +1147,30 @@ static int index_changed(CA_DB *rdb)
 
 #endif
 
+/**
+ * @brief Add a certificate identifier to a request.
+ * @param req request created on demand and updated on success
+ * @param cert certificate whose status is requested
+ * @param cert_id_md certificate identifier digest
+ * @param issuer issuer certificate
+ * @param ids list of certificate identifiers
+ * @param rfc9919_mode reject a second identifier when nonzero
+ * @returns 1 on success, 0 on failure
+ */
 static int add_ocsp_cert(OCSP_REQUEST **req, X509 *cert,
     const EVP_MD *cert_id_md, X509 *issuer,
-    STACK_OF(OCSP_CERTID) *ids)
+    STACK_OF(OCSP_CERTID) *ids, int rfc9919_mode)
 {
     OCSP_CERTID *id = NULL;
 
     if (issuer == NULL) {
         BIO_puts(bio_err, "No issuer certificate specified\n");
+        return 0;
+    }
+    if (rfc9919_mode && sk_OCSP_CERTID_num(ids) > 0) {
+        BIO_puts(bio_err,
+	    "Error: only one certificate per request is allowed "
+	    "(RFC 9919 lightweight OCSP profile)\n");
         return 0;
     }
     if (*req == NULL)
@@ -983,9 +1192,19 @@ err:
     return 0;
 }
 
+/**
+ * @brief Add a serial-number certificate identifier to a request.
+ * @param req request created on demand and updated on success
+ * @param serial certificate serial number in text form
+ * @param cert_id_md certificate identifier digest
+ * @param issuer issuer certificate
+ * @param ids list of certificate identifiers
+ * @param rfc9919_mode reject a second identifier when nonzero
+ * @returns 1 on success, 0 on failure
+ */
 static int add_ocsp_serial(OCSP_REQUEST **req, char *serial,
     const EVP_MD *cert_id_md, X509 *issuer,
-    STACK_OF(OCSP_CERTID) *ids)
+    STACK_OF(OCSP_CERTID) *ids, int rfc9919_mode)
 {
     OCSP_CERTID *id = NULL;
     const X509_NAME *iname;
@@ -994,6 +1213,12 @@ static int add_ocsp_serial(OCSP_REQUEST **req, char *serial,
 
     if (issuer == NULL) {
         BIO_puts(bio_err, "No issuer certificate specified\n");
+        return 0;
+    }
+    if  (rfc9919_mode && sk_OCSP_CERTID_num(ids) > 0) {
+        BIO_puts(bio_err,
+           "Error: only one certificate per request is allowed "
+           "(RFC 9919 lightweight OCSP profile)\n");
         return 0;
     }
     if (*req == NULL)
@@ -1023,10 +1248,58 @@ err:
     return 0;
 }
 
+
+/**
+ * @brief Validate RFC 9919 response freshness for every SingleResponse.
+ * Both thisUpdate and nextUpdate are required in this profile.
+ * @param out diagnostic output BIO
+ * @param bs basic OCSP response to check
+ * @param nsec permitted clock skew in seconds
+ * @param maxage maximum age in seconds, or -1 for no additional limit
+ * @returns 1 if all entries pass, 0 otherwise
+ */
+static int check_rfc9919_response(BIO *out, OCSP_BASICRESP *bs,
+                                  long nsec, long maxage)
+{
+    int i, count = OCSP_resp_count(bs);
+
+    if (count <= 0)
+        return 0;
+
+    for (i = 0; i < count; i++) {
+        OCSP_SINGLERESP *single = OCSP_resp_get0(bs, i);
+        ASN1_GENERALIZEDTIME *thisupd = NULL, *nextupd = NULL;
+
+        if (single == NULL
+                || OCSP_single_get0_status(single, NULL, NULL,
+                                           &thisupd, &nextupd) < 0
+                || thisupd == NULL || nextupd == NULL
+                || !OCSP_check_validity(thisupd, nextupd, nsec, maxage)) {
+            BIO_printf(out, "ERROR: Invalid RFC 9919 response entry %d\n", i);
+            return 0;
+                }
+    }
+
+    return 1;
+}
+
+/**
+ * @brief Print statuses and check their validity for requested certificates.
+ * In RFC 9919 mode, a missing nextUpdate is an error.
+ * @param out output BIO
+ * @param bs basic OCSP response
+ * @param req matching OCSP request
+ * @param names names used for the printed results
+ * @param ids requested certificate identifiers
+ * @param nsec permitted clock skew in seconds
+ * @param maxage maximum response age in seconds
+ * @param rfc9919_mode enforce the lightweight profile if nonzero
+ * @returns 1 on success, 0 on failure
+ */
 static int print_ocsp_summary(BIO *out, OCSP_BASICRESP *bs, OCSP_REQUEST *req,
     STACK_OF(OPENSSL_STRING) *names,
     STACK_OF(OCSP_CERTID) *ids, long nsec,
-    long maxage)
+    long maxage, int rfc9919_mode)
 {
     OCSP_CERTID *id;
     const char *name;
@@ -1051,6 +1324,18 @@ static int print_ocsp_summary(BIO *out, OCSP_BASICRESP *bs, OCSP_REQUEST *req,
             ret = 0;
             continue;
         }
+
+	/*
+	 * RFC 9919 (Lightweight OCSP Profile) requires next Update to be
+	 * present so clients can determine freshness/cache lifetime.
+	 * RFC 6960 treats it as optional, so OCSP_check_validity() below
+	 * will not itself reject a NULL nextupd --enforce it here.
+	*/
+        if (rfc9919_mode && nextupd == NULL) {
+            BIO_puts(out, "ERROR: No nextUpdate field in response.\n");
+	    ret = 0;
+	    continue;
+	}
 
         /*
          * Check validity: if invalid write to output BIO so we know which
@@ -1087,13 +1372,34 @@ static int print_ocsp_summary(BIO *out, OCSP_BASICRESP *bs, OCSP_REQUEST *req,
     return ret;
 }
 
+/**
+ * @brief Create an OCSP response from the responder's CA and index records.
+ * In RFC 9919 mode, enforce the lightweight request constraints and create
+ * a nextUpdate timestamp. Return unauthorized if status cannot be supplied.
+ * @param err diagnostic output BIO
+ * @param resp receives an allocated OCSP response
+ * @param req incoming request
+ * @param db responder certificate status database
+ * @param ca issuer certificates
+ * @param rcert responder signing certificate
+ * @param rkey responder signing key
+ * @param rmd response signing digest
+ * @param sigopts responder signature options
+ * @param rother additional responder certificates
+ * @param flags response signing flags
+ * @param nmin minutes until nextUpdate
+ * @param ndays days until nextUpdate, or -1 when unspecified
+ * @param badsig whether to corrupt the signature for tests
+ * @param resp_md optional certificate identifier digest override
+ * @param rfc9919_mode enforce RFC 9919 constraints if nonzero
+ */
 static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req,
     CA_DB *db, STACK_OF(X509) *ca, X509 *rcert,
     EVP_PKEY *rkey, const EVP_MD *rmd,
     STACK_OF(OPENSSL_STRING) *sigopts,
     STACK_OF(X509) *rother, unsigned long flags,
     int nmin, int ndays, int badsig,
-    const EVP_MD *resp_md)
+    const EVP_MD *resp_md, int rfc9919_mode)
 {
     ASN1_TIME *thisupd = NULL, *nextupd = NULL;
     OCSP_CERTID *cid;
@@ -1104,9 +1410,37 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
 
     id_count = OCSP_request_onereq_count(req);
 
-    if (id_count <= 0) {
+    if (id_count <= 0
+            || (rfc9919_mode && id_count > 1)) {
         *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST, NULL);
         goto end;
+    }
+
+    if (rfc9919_mode) {
+        int j;
+        if (OCSP_ONEREQ_get_ext_count(OCSP_request_onereq_get0(req, 0)) > 0) {
+            BIO_puts(err,
+                "Rejecting request: disallowed singleRequestExtensions present\n");
+            *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST, NULL);
+            goto end;
+        }
+        /*
+	 * RFC 9919 3.1.1: clients SHOULD NOT include  requestExtensions
+	 * except the nonce. This is a SHOULD NOT, not a MUST NOT, so
+	 * reject only non-nonce extensions rather than any extension
+	 */
+        for (j=0; j < OCSP_REQUEST_get_ext_count(req); j++) {
+            const X509_EXTENSION *ext = OCSP_REQUEST_get_ext(req, j);
+            const ASN1_OBJECT *obj = X509_EXTENSION_get_object(ext);
+
+            if (OBJ_obj2nid(obj) != NID_id_pkix_OCSP_Nonce) {
+                BIO_puts(err,
+                    "Rejecting request: disallowed requestExtensions present\n");
+                *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_MALFORMEDREQUEST,
+                    NULL);
+                goto end;
+            }
+        }
     }
 
     bs = OCSP_BASICRESP_new();
@@ -1115,9 +1449,18 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
         goto end;
     }
     thisupd = X509_gmtime_adj(NULL, 0);
+    if (rfc9919_mode && ndays == -1) {
+        /* Default to a 60-minute validity period in RFC 9919 mode. */
+        ndays = 0;
+        nmin = 60;
+    }
     if (ndays != -1)
         nextupd = X509_time_adj_ex(NULL, ndays, nmin * 60, NULL);
-
+    if (thisupd == NULL || (rfc9919_mode && nextupd == NULL)) {
+        BIO_puts(err, "Error generating RFC 9919 response timestamps\n");
+        *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_INTERNALERROR, NULL);
+        goto end;
+    }
     /* Examine each certificate id in the request */
     for (i = 0; i < id_count; i++) {
         OCSP_ONEREQ *one;
@@ -1167,12 +1510,21 @@ static void make_ocsp_response(BIO *err, OCSP_RESPONSE **resp, OCSP_REQUEST *req
         cid = (cid_resp_md != NULL) ? cid_resp_md : cid;
 
         if (!found) {
+            if (rfc9919_mode) {
+                *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_UNAUTHORIZED, NULL);
+                goto end;
+            }
             OCSP_basic_add1_status(bs, cid,
                 V_OCSP_CERTSTATUS_UNKNOWN,
                 0, NULL, thisupd, nextupd);
             continue;
         }
         if (inf == NULL) {
+            if (rfc9919_mode) {
+                OCSP_CERTID_free(cid_resp_md);
+                *resp = OCSP_response_create(OCSP_RESPONSE_STATUS_UNAUTHORIZED, NULL);
+                goto end;
+            }
             OCSP_basic_add1_status(bs, cid,
                 V_OCSP_CERTSTATUS_UNKNOWN,
                 0, NULL, thisupd, nextupd);
@@ -1288,10 +1640,100 @@ static int do_responder(OCSP_REQUEST **preq, BIO **pcbio, BIO *acbio,
 #endif
 }
 
-static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp)
+#ifndef OPENSSL_NO_SOCK
+/**
+ * @brief Build HTTP caching headers for an RFC 9919 OCSP response.
+ * Only a successful response with one entry and usable timestamps is
+ * eligible. The headers use CRLF line endings and include an ETag based
+ * on the SHA-256 digest of the encoded OCSP response.
+ * @param resp encoded response source
+ * @param buf destination for the header lines
+ * @param len capacity of buf in bytes
+ * @returns 1 if the headers were generated, 0 otherwise
+ */
+static int build_cache_headers(OCSP_RESPONSE *resp, char *buf, size_t len)
+{
+    OCSP_BASICRESP *bs = NULL;
+    ASN1_GENERALIZEDTIME *thisupd = NULL, *nextupd = NULL;
+    const ASN1_GENERALIZEDTIME *produced;
+    unsigned char *der = NULL, md[32];
+    char date[HTTP_DATE_MAX], lastmod[HTTP_DATE_MAX], expires[HTTP_DATE_MAX];
+    char etag[65];
+    int derlen, days, secs, i, r, ok = 0;
+    long window, maxage;
+
+    if (OCSP_response_status(resp) != OCSP_RESPONSE_STATUS_SUCCESSFUL
+        || (bs = OCSP_response_get1_basic(resp)) == NULL
+        || OCSP_resp_count(bs) != 1 /* RFC 9919 mode: exactly one cert */
+        /* returns the cert status (GOOD == 0), or -1 on error */
+        || OCSP_single_get0_status(OCSP_resp_get0(bs, 0), NULL, NULL,
+               &thisupd, &nextupd) < 0
+        || thisupd == NULL || nextupd == NULL
+        || (produced = OCSP_resp_get0_produced_at(bs)) == NULL
+        || !ASN1_TIME_diff(&days, &secs, thisupd, nextupd)
+        || (derlen = i2d_OCSP_RESPONSE(resp, &der)) <= 0
+        || !EVP_Q_digest(app_get0_libctx(), "SHA256", app_get0_propq(),
+               der, derlen, md, NULL)
+        || !http_date(NULL, date, sizeof(date)) /* NULL = now */
+        || !http_date(produced, lastmod, sizeof(lastmod))
+        || !http_date(nextupd, expires, sizeof(expires)))
+        goto end;
+
+    for (i = 0; i < 32; i++)
+        snprintf(etag + 2 * i, 3, "%02x", md[i]);
+
+    /* max-age must land strictly between thisUpdate and nextUpdate */
+    window = (long)days * 86400 + secs;
+    maxage = window > 1 ? window / 2 : 0;
+
+    r = snprintf(buf, len,
+        "Date: %s\r\n"
+        "Last-Modified: %s\r\n"
+        "Expires: %s\r\n"
+        "ETag: \"%s\"\r\n"
+        "Cache-Control: max-age=%ld, public, no-transform, must-revalidate\r\n",
+        date, lastmod, expires, etag, maxage);
+    ok = r > 0 && (size_t)r < len;
+
+end:
+    OPENSSL_free(der);
+    OCSP_BASICRESP_free(bs);
+    return ok;
+}
+#endif /* OPENSSL_NO_SOCK */
+
+/**
+ * @brief Send an OCSP response, adding cache headers when eligible.
+ * @param cbio HTTP connection BIO
+ * @param resp OCSP response to send
+ * @param rfc9919_mode enable RFC 9919 cache headers if nonzero
+ * @returns 1 on success, 0 on failure
+ */
+static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp,
+                              int rfc9919_mode)
 {
 #ifndef OPENSSL_NO_SOCK
-    return http_server_send_asn1_resp(prog, cbio,
+    char headers[512];
+    const char *extra_headers = NULL;
+
+    if (rfc9919_mode
+        && build_cache_headers((OCSP_RESPONSE *)resp,
+                               headers, sizeof(headers))) {
+        extra_headers = headers;
+                               }
+
+    if (extra_headers != NULL) {
+        return http_server_send_asn1_resp_hdrs(
+            prog, cbio,
+            0 /* no keep-alive */,
+            "application/ocsp-response",
+            extra_headers,
+            ASN1_ITEM_rptr(OCSP_RESPONSE),
+            (const ASN1_VALUE *)resp);
+    }
+
+    return http_server_send_asn1_resp(
+        prog, cbio,
         0 /* no keep-alive */,
         "application/ocsp-response",
         ASN1_ITEM_rptr(OCSP_RESPONSE),
@@ -1302,6 +1744,151 @@ static int send_ocsp_response(BIO *cbio, const OCSP_RESPONSE *resp)
     return 0;
 #endif
 }
+#ifndef OPENSSL_NO_SOCK
+/**
+ * @brief Calculate the signed interval between two ASN.1 times.
+ * @param from start of the interval
+ * @param to end of the interval
+ * @param secs receives the interval in seconds; may be negative
+ * @returns 1 on success, 0 on failure
+ */
+static int ocsp_secs(const ASN1_TIME *from, const ASN1_TIME *to, long *secs)
+{
+    int d, s;
+
+    if (!ASN1_TIME_diff(&d, &s, from, to))
+        return 0;
+    *secs = (long)d * 86400 + s;
+    return 1;
+}
+
+/**
+ * @brief Derive a local cache filename for a responder and OCSP request.
+ * The filename is a SHA-256 digest of the responder URL, a NUL separator,
+ * and the DER-encoded request, followed by the .der suffix.
+ * @param dir caller-supplied cache directory
+ * @param host responder hostname
+ * @param port responder port, or NULL
+ * @param path responder path, or NULL
+ * @param use_ssl nonzero for HTTPS
+ * @param req OCSP request to identify
+ * @returns allocated path to be freed with OPENSSL_free(), or NULL
+ */
+static char *ocsp_cache_path(const char *dir, const char *host,
+    const char *port, const char *path, int use_ssl, OCSP_REQUEST *req)
+{
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    EVP_MD *sha256 = NULL;
+    unsigned char *der = NULL, md[EVP_MAX_MD_SIZE];
+    unsigned int mdlen = 0;
+    char id[1024], *out = NULL;
+    int derlen, idlen, n, i;
+    size_t outlen;
+
+    idlen = snprintf(id, sizeof(id), "%s://%s:%s/%s",
+        use_ssl == 1 ? "https" : "http", host,
+        port != NULL ? port : "", path != NULL ? path : "");
+    derlen = i2d_OCSP_REQUEST(req, &der);
+    sha256 = EVP_MD_fetch(app_get0_libctx(), "SHA256", app_get0_propq());
+
+    if (ctx == NULL || sha256 == NULL
+        || idlen < 0 || (size_t)idlen >= sizeof(id) || derlen <= 0
+        || !EVP_DigestInit_ex(ctx, sha256, NULL)
+        || !EVP_DigestUpdate(ctx, id, (size_t)idlen + 1) /* includes NUL */
+        || !EVP_DigestUpdate(ctx, der, (size_t)derlen)
+        || !EVP_DigestFinal_ex(ctx, md, &mdlen))
+        goto end;
+
+    outlen = strlen(dir) + 1 + 2 * mdlen + sizeof(".der");
+    if ((out = OPENSSL_malloc(outlen)) == NULL)
+        goto end;
+    n = snprintf(out, outlen, "%s/", dir);
+    for (i = 0; i < (int)mdlen; i++)
+        n += snprintf(out + n, outlen - n, "%02x", md[i]);
+    snprintf(out + n, outlen - n, ".der");
+end:
+    OPENSSL_free(der);
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(sha256);
+    return out;
+}
+
+/**
+ * @brief Load a cached OCSP response within its freshness window.
+ * Reject entries lacking usable timestamps. A cache miss, parse failure,
+ * or stale entry returns NULL; normal signature verification still follows
+ * in the caller before the response can be trusted.
+ * @param file path of the cached DER-encoded response
+ * @param req OCSP request the cached response must match
+ * @param nsec permitted clock skew in seconds
+ * @param maxage maximum response age in seconds
+ * @returns a newly allocated response or NULL on cache miss
+ */
+static OCSP_RESPONSE *ocsp_cache_load(const char *file,
+    OCSP_REQUEST *req, long nsec, long maxage)
+{
+    BIO *in = BIO_new_file(file, "rb");
+    OCSP_RESPONSE *resp = NULL;
+    OCSP_BASICRESP *bs = NULL;
+    OCSP_ONEREQ *one = NULL;
+    OCSP_CERTID *id = NULL;
+    ASN1_GENERALIZEDTIME *thisupd = NULL, *nextupd = NULL;
+    ASN1_TIME *now = NULL;
+    long age, window;
+    int ok = 0;
+
+    if (in == NULL) {
+        ERR_clear_error();
+        return NULL;
+    }
+
+    if ((resp = d2i_OCSP_RESPONSE_bio(in, NULL)) != NULL
+        && OCSP_response_status(resp) == OCSP_RESPONSE_STATUS_SUCCESSFUL
+        && (bs = OCSP_response_get1_basic(resp)) != NULL
+        && OCSP_resp_count(bs) == 1
+        && OCSP_request_onereq_count(req) == 1
+        && (one = OCSP_request_onereq_get0(req, 0)) != NULL
+        && (id = OCSP_onereq_get0_id(one)) != NULL
+        && OCSP_resp_find(bs, id, -1) >= 0
+        && OCSP_check_nonce(req, bs) > 0
+        && OCSP_single_get0_status(OCSP_resp_get0(bs, 0), NULL, NULL,
+               &thisupd, &nextupd) >= 0
+        && thisupd != NULL && nextupd != NULL
+        && OCSP_check_validity(thisupd, nextupd, nsec, maxage)
+        && (now = X509_gmtime_adj(NULL, 0)) != NULL
+        && ocsp_secs(thisupd, now, &age)
+        && ocsp_secs(thisupd, nextupd, &window))
+        ok = age >= 0 && age < window / 2;
+
+    ASN1_TIME_free(now);
+    OCSP_BASICRESP_free(bs);
+    BIO_free(in);
+
+    if (!ok) {
+        OCSP_RESPONSE_free(resp);
+        resp = NULL;
+        ERR_clear_error();
+    }
+
+    return resp;
+}
+
+/**
+ * @brief Write a verified OCSP response to the on-disk cache.
+ * The caller must have verified the response before calling this helper.
+ * @param file destination cache file
+ * @param resp DER-encoded response source
+ */
+static void ocsp_cache_store(const char *file, OCSP_RESPONSE *resp)
+{
+    BIO *out = BIO_new_file(file, "wb");
+
+    /* a torn write from a concurrent run fails to parse later: a miss */
+    if (out == NULL || i2d_OCSP_RESPONSE_bio(out, resp) <= 0)
+        BIO_printf(bio_err, "Warning: cannot write OCSP cache file %s\n", file);
+    BIO_free(out);
+}
+#endif
 
 #ifndef OPENSSL_NO_SOCK
 OCSP_RESPONSE *process_responder(OCSP_REQUEST *req, const char *host,
@@ -1333,6 +1920,166 @@ OCSP_RESPONSE *process_responder(OCSP_REQUEST *req, const char *host,
 
 end:
     SSL_CTX_free(ctx);
+    return resp;
+}
+#endif
+
+#ifndef OPENSSL_NO_SOCK
+/**
+ * @brief Send an OCSP request using HTTP GET when its URL is short enough.
+ * The request is DER encoded, Base64 encoded, and URI percent encoded.
+ * A URL longer than 255 bytes is left for the caller to send using POST.
+ * A failed GET returns NULL so the caller can retry using POST.
+ * @param req OCSP request
+ * @param host responder hostname
+ * @param port responder port, or NULL
+ * @param path responder path, or NULL
+ * @param proxy HTTP(S) proxy URL, or NULL
+ * @param no_proxy addresses bypassing the proxy, or NULL
+ * @param use_ssl nonzero to use HTTPS
+ * @param headers additional HTTP headers
+ * @param req_timeout request timeout
+ * @param attempted set to 1 if GET is attempted, 0 if no GET was sent
+ * @returns allocated OCSP response, or NULL on failure or POST fallback
+ */
+static OCSP_RESPONSE *process_responder_get(
+    OCSP_REQUEST *req,
+    const char *host,
+    const char *port,
+    const char *path,
+    const char *proxy,
+    const char *no_proxy,
+    int use_ssl,
+    STACK_OF(CONF_VALUE) *headers,
+    int req_timeout,
+    int *attempted)
+{
+    unsigned char *der = NULL;
+    unsigned char *b64 = NULL;
+    char *url = NULL;
+    char *p;
+    SSL_CTX *ctx = NULL;
+    OCSP_RESPONSE *resp = NULL;
+    int der_len, b64_len;
+    size_t base_len, encoded_len = 0;
+    size_t i, url_len, path_len;
+    const char *scheme = use_ssl == 1 ? "https" : "http";
+    const char *req_path = path != NULL && *path != '\0' ? path : "/";
+    const char *leading_slash, *trailing_slash;
+
+    *attempted = 0;
+
+    /*
+     * Use POST when the responder URL contains a query string
+     * or fragment, since appending the encoded request would
+     * produce an incorrect GET URL.
+     */
+    if (strchr(req_path, '?') != NULL
+        || strchr(req_path, '#') != NULL)
+        return NULL;
+    /* Normalize the path separators before constructing the GET URL. */
+    path_len = strlen(req_path);
+    leading_slash = req_path[0] == '/' ? "" : "/";
+    trailing_slash = req_path[path_len - 1] == '/' ? "" : "/";
+
+    /* DER-encode the OCSP request. */
+    der_len = i2d_OCSP_REQUEST(req, &der);
+    if (der_len <= 0)
+        goto end;
+
+    /* Base64-encode the DER request. */
+    b64 = OPENSSL_malloc(4 * ((der_len + 2) / 3) + 1);
+    if (b64 == NULL)
+        goto end;
+
+    b64_len = EVP_EncodeBlock(b64, der, der_len);
+    if (b64_len <= 0)
+        goto end;
+
+    /*
+     * RFC 3986 URL encoding:
+     * '+' becomes %2B
+     * '/' becomes %2F
+     * '=' becomes %3D
+     */
+    for (i = 0; i < (size_t)b64_len; i++) {
+        if (b64[i] == '+' || b64[i] == '/' || b64[i] == '=')
+            encoded_len += 3;
+        else
+            encoded_len++;
+    }
+    /* Include any required leading and trailing path separators. */
+    base_len = strlen(scheme) + 3 + strlen(host)
+        + (port != NULL ? strlen(port) + 1 : 0)
+        + strlen(leading_slash)
+        + path_len
+        + strlen(trailing_slash);
+    url_len = base_len + encoded_len;
+
+    /*
+     * RFC 9919 Section 6:
+     * GET MUST be used when the complete encoded URL
+     * is less than or equal to 255 bytes.
+     */
+    if (url_len > 255)
+        goto end;
+    url = OPENSSL_malloc(url_len + 1);
+    if (url == NULL)
+        goto end;
+
+    if (port != NULL) {
+        snprintf(url, url_len + 1, "%s://%s:%s%s%s%s",
+            scheme, host, port, leading_slash, req_path,
+            trailing_slash);
+    } else {
+        snprintf(url, url_len + 1, "%s://%s%s%s%s",
+            scheme, host, leading_slash, req_path,
+            trailing_slash);
+    }
+    /* Append the URL-encoded Base64 request. */
+    p = url + strlen(url);
+
+    for (i = 0; i < (size_t)b64_len; i++) {
+        if (b64[i] == '+') {
+            memcpy(p, "%2B", 3);
+            p += 3;
+        } else if (b64[i] == '/') {
+            memcpy(p, "%2F", 3);
+            p += 3;
+        } else if (b64[i] == '=') {
+            memcpy(p, "%3D", 3);
+            p += 3;
+        } else {
+            *p++ = b64[i];
+        }
+    }
+    *p = '\0';
+    /* Create TLS context for HTTPS connections. */
+    if (use_ssl == 1) {
+        ctx = SSL_CTX_new(TLS_client_method());
+        if (ctx == NULL)
+            goto end;
+    }
+
+    *attempted = 1;
+
+    /* Perform ASN.1 HTTP GET. */
+    resp = (OCSP_RESPONSE *)app_http_get_asn1(
+        url,
+        proxy,
+        no_proxy,
+        ctx,
+        headers,
+        req_timeout,
+        "application/ocsp-response",
+        ASN1_ITEM_rptr(OCSP_RESPONSE));
+
+end:
+    OPENSSL_free(der);
+    OPENSSL_free(b64);
+    OPENSSL_free(url);
+    SSL_CTX_free(ctx);
+
     return resp;
 }
 #endif
