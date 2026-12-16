@@ -99,8 +99,8 @@ static int self_test_cipher(const ST_KAT_CIPHER *t, OSSL_SELF_TEST *st,
     int ret = 0, encrypt = 1, len = 0, ct_len = 0, pt_len = 0;
     EVP_CIPHER_CTX *ctx = NULL;
     EVP_CIPHER *cipher = NULL;
-    unsigned char ct_buf[256] = { 0 };
-    unsigned char pt_buf[256] = { 0 };
+    unsigned char ct_buf[1024] = { 0 };
+    unsigned char pt_buf[1024] = { 0 };
 
     OSSL_SELF_TEST_onbegin(st, OSSL_SELF_TEST_TYPE_KAT_CIPHER, t->base.desc);
 
@@ -110,6 +110,11 @@ static int self_test_cipher(const ST_KAT_CIPHER *t, OSSL_SELF_TEST *st,
     cipher = EVP_CIPHER_fetch(libctx, t->base.algorithm, NULL);
     if (cipher == NULL)
         goto err;
+    if (!ossl_assert(t->base.pt_len <= sizeof(ct_buf)
+            && t->base.expected_len <= sizeof(pt_buf))) {
+        ERR_raise(ERR_LIB_PROV, ERR_R_INTERNAL_ERROR);
+        goto err;
+    }
 
     /* Encrypt plain text message */
     if ((t->mode & CIPHER_MODE_ENCRYPT) != 0) {
