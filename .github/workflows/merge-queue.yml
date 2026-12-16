@@ -52,6 +52,8 @@ jobs:
       merge_queue: true
   os-zoo:
     uses: ./.github/workflows/os-zoo.yml
+    with:
+      merge_queue: true
   ct-validation-daily:
     uses: ./.github/workflows/ct-validation-daily.yml
   interop-tests:

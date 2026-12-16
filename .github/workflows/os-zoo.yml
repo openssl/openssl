@@ -25,6 +25,11 @@ on:
         required: false
         type: string
   workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml when it calls this workflow.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -567,9 +572,18 @@ jobs:
   openbsd-x86_64:
     runs-on: ubuntu-latest
     # make test sometimes stalls here (#33722); a good run takes under 20 minutes.
+    # OpenBSD 7.8 to 8.0 can leave a blocking connect(2) to a loopback listener
+    # asleep forever. Fixed in sys/kern/uipc_socket2.c 1.189 (2026-12-14,
+    # https://github.com/openbsd/src/commit/5ad3494377), not yet in a release.
     timeout-minutes: 30
     needs: [validate-dispatch-inputs]
-    if: *upstream_or_dispatch
+    # *upstream_or_dispatch plus !inputs.merge_queue: about a quarter of the
+    # runs stall, so a merge queue candidate skips it until the fix is released.
+    if: |
+      !inputs.merge_queue &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     steps:
     - *checkout
     - name: config
