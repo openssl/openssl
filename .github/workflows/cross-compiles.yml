@@ -118,7 +118,11 @@ jobs:
             arch: mips-linux-gnu,
             label: mips-static,
             libs: libc6-dev-mips-cross,
-            target: -static linux-mips32,
+            # GCC 12 to 14 clobber a callee-saved register when filling
+            # branch delay slots, which crashes cmsapitest.  Build with
+            # -fno-delayed-branch to disable delay slot filling.  Not seen
+            # with GCC 16.1, so re-check when the runner's GCC is updated.
+            target: -static -fno-delayed-branch linux-mips32,
             fips: no,
             tests: -test_includes -test_store -test_x509_store
           }, {
