@@ -26,6 +26,18 @@
  */
 #define QUIC_SFRAME_SET_MAX_RANGES 1024
 
+/*
+ * Maximum number of disjoint ranges buffered across all streams of one
+ * connection (including the CRYPTO streams).  The per-stream limit above is
+ * not sufficient on its own: a peer can open up to its stream limit (200
+ * streams by default: 100 bi-directional and 100 uni-directional) and make
+ * every one of them buffer QUIC_SFRAME_SET_MAX_RANGES ranges, multiplying
+ * the reassembly metadata by the number of streams.  Reassembly state is
+ * already tracked centrally in QUIC_RSTREAM_QPARM (packet buffer overhead),
+ * so enforce the range budget there as well.
+ */
+#define QUIC_SFRAME_SET_MAX_TOTAL_RANGES 4096
+
 typedef struct sframe_set_t {
     OSSL_RBT_HEAD(srange, sframe_set_t)
     ranges;
