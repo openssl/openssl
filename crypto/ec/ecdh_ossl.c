@@ -55,7 +55,7 @@ int ossl_ecdh_simple_compute_key(unsigned char **pout, size_t *poutlen,
     const BIGNUM *priv_key;
     const EC_GROUP *group;
     int ret = 0;
-    size_t buflen, len;
+    size_t buflen;
     unsigned char *buf = NULL;
 
     if ((ctx = BN_CTX_new_ex(ecdh->libctx)) == NULL)
@@ -116,16 +116,17 @@ int ossl_ecdh_simple_compute_key(unsigned char **pout, size_t *poutlen,
      * string conversion routine defined in Appendix C.2
      */
     buflen = (EC_GROUP_get_degree(group) + 7) / 8;
-    len = BN_num_bytes(x);
-    if (len > buflen) {
-        ERR_raise(ERR_LIB_EC, ERR_R_INTERNAL_ERROR);
-        goto err;
-    }
     if ((buf = OPENSSL_malloc(buflen)) == NULL)
         goto err;
 
-    memset(buf, 0, buflen - len);
-    if (len != (size_t)BN_bn2bin(x, buf + buflen - len)) {
+    /*
+     * The x-coordinate must be converted to a fixed-length byte string. Using
+     * BN_num_bytes()/BN_bn2bin() would strip leading zero bytes, making the
+     * length of the conversion depend on the value of the shared secret. Use
+     * BN_bn2binpad() to write the field-element-sized, left-zero-padded value
+     * in constant time instead. It returns -1 if x does not fit in buflen.
+     */
+    if (BN_bn2binpad(x, buf, buflen) != (int)buflen) {
         ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
         goto err;
     }
