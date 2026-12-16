@@ -292,21 +292,23 @@ static int streaming_test(int idx)
                         || !TEST_true(EVP_DecryptFinal_ex(copy, actual + 1 + n, &finallen))
                         || !TEST_mem_eq(actual + 1, n, input + 1, n))
                         goto end;
-
-                    tag[0] ^= 1;
-                    if (!TEST_true(EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL))
-                        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
-                            EVP_CTRL_AEAD_SET_IVLEN, (int)ivlen, NULL))
-                        || !TEST_true(EVP_DecryptInit_ex(ctx, NULL, NULL, gcm_key, iv))
-                        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outlen, aad, sizeof(aad)))
-                        || !TEST_true(EVP_DecryptUpdate(ctx, actual + 1, &outlen,
-                            reference + 1, (int)n))
-                        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
-                            EVP_CTRL_AEAD_SET_TAG, sizeof(tag), tag))
-                        || !TEST_false(EVP_DecryptFinal_ex(ctx, actual + 1 + n, &finallen)))
-                        goto end;
                 }
+                if (split == n)
+                    break;
             }
+            memcpy(tag, expected_tag, sizeof(tag));
+            tag[0] ^= 1;
+            if (!TEST_true(EVP_DecryptInit_ex(ctx, cipher, NULL, NULL, NULL))
+                || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
+                    EVP_CTRL_AEAD_SET_IVLEN, (int)ivlen, NULL))
+                || !TEST_true(EVP_DecryptInit_ex(ctx, NULL, NULL, gcm_key, iv))
+                || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outlen, aad, sizeof(aad)))
+                || !TEST_true(EVP_DecryptUpdate(ctx, actual + 1, &outlen,
+                    reference + 1, (int)n))
+                || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx,
+                    EVP_CTRL_AEAD_SET_TAG, sizeof(tag), tag))
+                || !TEST_false(EVP_DecryptFinal_ex(ctx, actual + 1 + n, &finallen)))
+                goto end;
         }
     }
     ret = 1;

@@ -26,6 +26,10 @@
 #include "internal/cryptlib.h"
 #include "internal/nelem.h"
 
+#if defined(_WIN64) && defined(_MSC_VER)
+#include <windows.h>
+#endif
+
 typedef struct {
     size_t size;
     const unsigned char *data;
@@ -899,7 +903,19 @@ static int test_gcm128(int idx)
 }
 
 #if defined(AESNI_CAPABLE) && defined(AES_GCM_ASM)
+int ossl_aesni_gcm_bulk_compiled(void);
 int ossl_aesni_gcm_vaes256_compiled(void);
+
+static const unsigned int avx_aes_pclmul = (1U << 28) | (1U << 25) | (1U << 1);
+static const unsigned int avx2 = 1U << 5;
+static const unsigned int vaes_vpclmul = (1U << 9) | (1U << 10);
+
+static int vaes256_capable(void)
+{
+    return (OPENSSL_ia32cap_P[1] & avx_aes_pclmul) == avx_aes_pclmul
+        && (OPENSSL_ia32cap_P[2] & avx2) != 0
+        && (OPENSSL_ia32cap_P[3] & vaes_vpclmul) == vaes_vpclmul;
+}
 
 static int test_aesni_gcm_bulk_inner(int idx, int require_vaes256)
 {
@@ -923,6 +939,8 @@ static int test_aesni_gcm_bulk_inner(int idx, int require_vaes256)
 
     if (!AESNI_CAPABLE)
         return TEST_skip("AES-NI is not available");
+    if (!ossl_aesni_gcm_bulk_compiled())
+        return TEST_skip("AES-NI GCM bulk was not compiled");
     for (i = 0; i < sizeof(rawkey); ++i)
         rawkey[i] = (unsigned char)(i * 17 + idx);
     for (i = 0; i < sizeof(input); ++i)
@@ -958,18 +976,15 @@ static int test_aesni_gcm_bulk_inner(int idx, int require_vaes256)
                               actual + 1, n, &key, ctx.Yi.c, ctx.Xi.u)
                         : aesni_gcm_decrypt(inplace ? actual + 1 : input + 1,
                               actual + 1, n, &key, ctx.Yi.c, ctx.Xi.u);
-                    if (n == 512 && bulk == 0
-                        && !ossl_aesni_gcm_vaes256_compiled())
-                        return TEST_skip("AES-NI GCM bulk is unavailable");
                     if (!TEST_size_t_le(bulk, n)
                         || !TEST_size_t_eq(bulk % 16, 0))
                         return 0;
                     if (require_vaes256
-                        && !TEST_size_t_eq(bulk, n < 512 ? (n / 96) * 96
-                            : n & ~(size_t)(idx == 2 && n >= 4096 ? 255 : 127)))
+                        && !TEST_size_t_eq(bulk, n < 512 ? (n / 96) * 96 : n & ~(size_t)(idx == 2 && n >= 4096 ? 255 : 127)))
                         return 0;
-                    if (!require_vaes256 && ossl_aesni_gcm_vaes256_compiled()
-                        && (OPENSSL_ia32cap_P[3] & 0x200U) == 0
+                    if (!require_vaes256
+                        && (!ossl_aesni_gcm_vaes256_compiled()
+                            || !vaes256_capable())
                         && !TEST_size_t_eq(bulk,
                             n < (encrypt ? 288 : 96) ? 0 : (n / 96) * 96))
                         return 0;
@@ -1003,12 +1018,96 @@ static int test_aesni_gcm_vaes256(int idx)
 {
     if (!ossl_aesni_gcm_vaes256_compiled())
         return TEST_skip("VAES256 GCM was not compiled");
-    if ((OPENSSL_ia32cap_P[1] & 0x12000002U) != 0x12000002U
-        || (OPENSSL_ia32cap_P[2] & 0x20U) == 0
-        || (OPENSSL_ia32cap_P[3] & 0x600U) != 0x600U)
+    if (!vaes256_capable())
         return TEST_skip("VAES256 GCM CPU capabilities are unavailable");
     return test_aesni_gcm_bulk_inner(idx, 1);
 }
+
+#if defined(_WIN64) && defined(_MSC_VER)
+static int gcm_exception_filter(EXCEPTION_POINTERS *info, const void *guard,
+    int encrypt, size_t *offset, unsigned char instruction[8])
+{
+    EXCEPTION_RECORD *record = info->ExceptionRecord;
+
+    if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+        || record->NumberParameters < 2
+        || record->ExceptionInformation[0] != 0
+        || record->ExceptionInformation[1] != (ULONG_PTR)guard)
+        return EXCEPTION_CONTINUE_SEARCH;
+    *offset = (size_t)((ULONG_PTR)record->ExceptionAddress
+        - (ULONG_PTR)(encrypt ? aesni_gcm_encrypt : aesni_gcm_decrypt));
+    memcpy(instruction, record->ExceptionAddress, 8);
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
+static int test_aesni_gcm_vaes256_unwind(int idx)
+{
+    static const size_t lengths[] = { 512, 4096 };
+    static const size_t offsets[] = { 0, 128, 256 };
+    unsigned char rawkey[32] = { 0 }, output[4096], instruction[8] = { 0 };
+    unsigned char *allocation, *guard;
+    GCM128_CONTEXT ctx;
+    AES_KEY key;
+    SYSTEM_INFO sysinfo;
+    size_t i, j, offset = 0;
+    int encrypt, ret = 0;
+    volatile int caught;
+
+    if (!ossl_aesni_gcm_vaes256_compiled() || !vaes256_capable())
+        return TEST_skip("VAES256 GCM is unavailable");
+    if (!TEST_int_eq(aesni_set_encrypt_key(rawkey, 128 + 64 * idx, &key), 0))
+        return 0;
+    CRYPTO_gcm128_init(&ctx, &key, (block128_f)aesni_encrypt);
+    if (ctx.funcs.ghash != gcm_ghash_avx)
+        return TEST_skip("AVX GHASH is not available");
+    GetSystemInfo(&sysinfo);
+    if (!TEST_ptr(allocation = VirtualAlloc(NULL, 2 * sysinfo.dwPageSize,
+                      MEM_RESERVE, PAGE_NOACCESS)))
+        return 0;
+    guard = allocation + sysinfo.dwPageSize;
+    if (!TEST_ptr(VirtualAlloc(allocation, sysinfo.dwPageSize,
+            MEM_COMMIT, PAGE_READWRITE)))
+        goto end;
+    memset(allocation, 0x5a, sysinfo.dwPageSize);
+
+    /* Fault both before and after the first bulk iteration, then unwind to C. */
+    for (i = 0; i < OSSL_NELEM(lengths); ++i) {
+        for (j = 0; j < OSSL_NELEM(offsets); ++j) {
+            for (encrypt = 0; encrypt <= 1; ++encrypt) {
+                memset(ctx.Yi.c, 0, sizeof(ctx.Yi.c));
+                memset(ctx.Xi.c, 0, sizeof(ctx.Xi.c));
+                caught = 0;
+                __try {
+                    if (encrypt)
+                        aesni_gcm_encrypt(guard - offsets[j], output,
+                            lengths[i], &key, ctx.Yi.c, ctx.Xi.u);
+                    else
+                        aesni_gcm_decrypt(guard - offsets[j], output,
+                            lengths[i], &key, ctx.Yi.c, ctx.Xi.u);
+                } __except (gcm_exception_filter(GetExceptionInformation(),
+                    guard, encrypt, &offset, instruction)) {
+                    caught = 1;
+                }
+                if (!TEST_int_eq(caught, 1))
+                    goto end;
+                TEST_info("VAES256 SEH AES-%d length=%zu readable=%zu encrypt=%d "
+                          "pc=+0x%zx bytes=%02x%02x%02x%02x%02x%02x%02x%02x",
+                    128 + 64 * idx, lengths[i], offsets[j], encrypt, offset,
+                    instruction[0], instruction[1], instruction[2], instruction[3],
+                    instruction[4], instruction[5], instruction[6], instruction[7]);
+                if (!TEST_true((instruction[0] == 0xc4 && (instruction[2] & 4) != 0)
+                        || (instruction[0] == 0xc5 && (instruction[1] & 4) != 0)))
+                    goto end;
+            }
+        }
+    }
+    ret = 1;
+end:
+    if (!TEST_true(VirtualFree(allocation, 0, MEM_RELEASE)))
+        ret = 0;
+    return ret;
+}
+#endif
 #endif
 
 int setup_tests(void)
@@ -1019,6 +1118,9 @@ int setup_tests(void)
 #if defined(AESNI_CAPABLE) && defined(AES_GCM_ASM)
     ADD_ALL_TESTS(test_aesni_gcm_bulk, 3);
     ADD_ALL_TESTS(test_aesni_gcm_vaes256, 3);
+#if defined(_WIN64) && defined(_MSC_VER)
+    ADD_ALL_TESTS(test_aesni_gcm_vaes256_unwind, 3);
+#endif
 #endif
     return 1;
 }

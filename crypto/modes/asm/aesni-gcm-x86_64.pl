@@ -67,6 +67,7 @@ local $ENV{CC} = $^O eq "MSWin32" ? $ENV{CC} : join(" ", $ENV{CC}, map {
 $win64=0; $win64=1 if ($flavour =~ /[nm]asm|mingw64/ || $output =~ /\.asm$/);
 $vaes256 = 0;
 my $gas_detected = 0;
+my $nasm = $ENV{ASM} || "nasm";
 
 $0 =~ m/(.*[\/\\])[^\/\\]+$/; $dir=$1;
 ( $xlate="${dir}x86_64-xlate.pl" and -f $xlate ) or
@@ -82,7 +83,7 @@ if (`$ENV{CC} -Wa,-v -c -o /dev/null -x assembler /dev/null 2>&1`
 }
 
 if (!$avx && $win64 && ($flavour =~ /nasm/ || $ENV{ASM} =~ /nasm/) &&
-	    `nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)/) {
+	    `$nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)/) {
 	my $ver = $1 + $2/100.0; # 3.1->3.01, 3.10->3.10
 	$avx = ($ver >= 2.09) + ($ver >= 2.10);
 }
@@ -97,7 +98,7 @@ if (!$gas_detected && !$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*
 }
 
 if ($win64 && ($flavour =~ /nasm/ || $ENV{ASM} =~ /nasm/)) {
-	$vaes256 = (`nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/
+	$vaes256 = (`$nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)(?:\.([0-9]+))?/
 		&& ($1 > 2 || ($1 == 2 && ($2 >= 14 || ($2 == 13 && $3 >= 3)))));
 } elsif ($win64 && ($flavour =~ /masm/ || $ENV{ASM} =~ /ml64/)) {
 	$vaes256 = 0;
@@ -135,6 +136,16 @@ if ($avx>1) {{{
 # Local frame: H8..H1 at 0..127, their salts at 128..191, H16..H9 at
 # 192..319, and their salts at 320..383. All vector slots are 32 bytes.
 my $vaes256_frame = 384;
+my $vaes256_four = {
+    streams => 4, key => "%rbp", keyreg => 14, last_round => 10,
+    reduction_round => 8, low => 6, high => 7, middle => 8, temp => 15,
+    folded_low => 9, folded_high => 10, poly => 11, product => 15, xi => 13
+};
+my $vaes256_eight = {
+    streams => 8, key => "%rcx", keyreg => 15, last_round => 14,
+    reduction_round => 9, low => 8, high => 9, middle => 10, temp => 11,
+    folded_low => 11, folded_high => 10, poly => 9, product => 8, xi => 14
+};
 
 sub vaes256_dispatch {
     my ($direction) = @_;
@@ -160,10 +171,12 @@ ___
 }
 
 sub vaes256_round {
-    my ($round) = @_;
+    my ($schedule, $round) = @_;
     my $offset = 16 * $round;
-    my $text = "\tvbroadcasti128\t$offset(%rbp),%ymm14\n";
-    $text .= "\tvaesenc\t%ymm14,%ymm$_,%ymm$_\n" for (0..3);
+    my $keyreg = "%ymm$schedule->{keyreg}";
+    my $text = "\tvbroadcasti128\t$offset($schedule->{key}),$keyreg\n";
+    $text .= "\tvaesenc\t$keyreg,%ymm$_,%ymm$_\n"
+        for (0..$schedule->{streams} - 1);
     return $text;
 }
 
@@ -199,19 +212,23 @@ ___
 }
 
 sub vaes256_store {
-    my $text = "\tvbroadcasti128\t160(%rbp),%ymm14\n";
-    for my $i (0..3) {
+    my ($schedule) = @_;
+    my $key_offset = 16 * $schedule->{last_round};
+    my $keyreg = "%ymm$schedule->{keyreg}";
+    my $bytes = 32 * $schedule->{streams};
+    my $text = "\tvbroadcasti128\t$key_offset($schedule->{key}),$keyreg\n";
+    for my $i (0..$schedule->{streams} - 1) {
         my $offset = 32 * $i;
         $text .= <<___;
-	vaesenclast	%ymm14,%ymm$i,%ymm$i
+	vaesenclast	$keyreg,%ymm$i,%ymm$i
 	vpxor	$offset(%rdi),%ymm$i,%ymm$i
 	vmovdqu	%ymm$i,$offset(%rsi)
 ___
     }
     return $text . <<___;
-	add	\$128,%rdi
-	add	\$128,%rsi
-	sub	\$128,%rdx
+	add	\$$bytes,%rdi
+	add	\$$bytes,%rsi
+	sub	\$$bytes,%rdx
 ___
 }
 
@@ -251,33 +268,61 @@ ___
 }
 
 sub vaes256_reduce {
-    my ($interleave) = @_;
+    my ($schedule, $interleave) = @_;
+    my ($low, $high, $middle, $temp, $folded_low, $folded_high,
+        $poly, $product, $xi) =
+        @{$schedule}{qw(low high middle temp folded_low folded_high
+                       poly product xi)};
     my $text = <<___;
-	vpxor	%ymm6,%ymm8,%ymm8
-	vpxor	%ymm7,%ymm8,%ymm8
-	vpslldq	\$8,%ymm8,%ymm15
-	vpxor	%ymm15,%ymm6,%ymm6
-	vpsrldq	\$8,%ymm8,%ymm8
-	vpxor	%ymm8,%ymm7,%ymm7
-	vextracti128	\$1,%ymm6,%xmm9
-	vpxor	%xmm6,%xmm9,%xmm9
-	vextracti128	\$1,%ymm7,%xmm10
-	vpxor	%xmm7,%xmm10,%xmm10
-	vmovdqa	.Lpoly(%rip),%xmm11
-	vpclmulqdq	\$0x10,%xmm11,%xmm9,%xmm15
+	vpxor	%ymm$low,%ymm$middle,%ymm$middle
+	vpxor	%ymm$high,%ymm$middle,%ymm$middle
+	vpslldq	\$8,%ymm$middle,%ymm$temp
+	vpxor	%ymm$temp,%ymm$low,%ymm$low
+	vpsrldq	\$8,%ymm$middle,%ymm$middle
+	vpxor	%ymm$middle,%ymm$high,%ymm$high
+	vextracti128	\$1,%ymm$low,%xmm$folded_low
+	vpxor	%xmm$low,%xmm$folded_low,%xmm$folded_low
+	vextracti128	\$1,%ymm$high,%xmm$folded_high
+	vpxor	%xmm$high,%xmm$folded_high,%xmm$folded_high
+	vmovdqa	.Lpoly(%rip),%xmm$poly
+	vpclmulqdq	\$0x10,%xmm$poly,%xmm$folded_low,%xmm$product
 ___
-    $text .= vaes256_round(8) if $interleave;
+    $text .= vaes256_round($schedule, $schedule->{reduction_round})
+        if $interleave;
     $text .= <<___;
-	vpshufd	\$0x4e,%xmm9,%xmm9
-	vpxor	%xmm15,%xmm9,%xmm9
-	vpclmulqdq	\$0x10,%xmm11,%xmm9,%xmm15
+	vpshufd	\$0x4e,%xmm$folded_low,%xmm$folded_low
+	vpxor	%xmm$product,%xmm$folded_low,%xmm$folded_low
+	vpclmulqdq	\$0x10,%xmm$poly,%xmm$folded_low,%xmm$product
 ___
-    $text .= vaes256_round(9) if $interleave;
+    $text .= vaes256_round($schedule, $schedule->{reduction_round} + 1)
+        if $interleave;
     return $text . <<___;
-	vpshufd	\$0x4e,%xmm9,%xmm9
-	vpxor	%xmm15,%xmm9,%xmm9
-	vpxor	%xmm10,%xmm9,%xmm13
+	vpshufd	\$0x4e,%xmm$folded_low,%xmm$folded_low
+	vpxor	%xmm$product,%xmm$folded_low,%xmm$folded_low
+	vpxor	%xmm$folded_high,%xmm$folded_low,%xmm$xi
 ___
+}
+
+sub vaes256_pack_salts {
+    my ($powers, $salts) = @_;
+    my $text = "";
+    for my $pair (0..1) {
+        my $a = $powers + 64 * $pair;
+        my $b = $a + 32;
+        my $salt = $salts + 32 * $pair;
+        die "VAES256 local frame overflow" if $salt + 32 > $vaes256_frame;
+        $text .= <<___;
+	vmovdqa	$a(%rsp),%ymm0
+	vmovdqa	$b(%rsp),%ymm1
+	vpshufd	\$0x4e,%ymm0,%ymm2
+	vpshufd	\$0x4e,%ymm1,%ymm3
+	vpxor	%ymm0,%ymm2,%ymm2
+	vpxor	%ymm1,%ymm3,%ymm3
+	vpunpcklqdq	%ymm3,%ymm2,%ymm2
+	vmovdqa	%ymm2,$salt(%rsp)
+___
+    }
+    return $text;
 }
 
 sub vaes256_wide_powers {
@@ -315,31 +360,7 @@ ___
 	vmovdqa	%ymm5,$output(%rsp)
 ___
     }
-    for my $pair (0..1) {
-        my $a = 192 + 64 * $pair;
-        my $b = $a + 32;
-        my $salt = 320 + 32 * $pair;
-        die "VAES256 local frame overflow" if $salt + 32 > $vaes256_frame;
-        $text .= <<___;
-	vmovdqa	$a(%rsp),%ymm0
-	vmovdqa	$b(%rsp),%ymm1
-	vpshufd	\$0x4e,%ymm0,%ymm2
-	vpshufd	\$0x4e,%ymm1,%ymm3
-	vpxor	%ymm0,%ymm2,%ymm2
-	vpxor	%ymm1,%ymm3,%ymm3
-	vpunpcklqdq	%ymm3,%ymm2,%ymm2
-	vmovdqa	%ymm2,$salt(%rsp)
-___
-    }
-    return $text;
-}
-
-sub vaes256_wide_round {
-    my ($round) = @_;
-    my $offset = 16 * $round;
-    my $text = "\tvbroadcasti128\t$offset(%rcx),%ymm15\n";
-    $text .= "\tvaesenc\t%ymm15,%ymm$_,%ymm$_\n" for (0..7);
-    return $text;
+    return $text . vaes256_pack_salts(192, 320);
 }
 
 sub vaes256_wide_counters {
@@ -401,49 +422,6 @@ ___
     return $text;
 }
 
-sub vaes256_wide_reduce {
-    my ($interleave) = @_;
-    my $text = <<'___';
-	vpxor	%ymm8,%ymm10,%ymm10
-	vpxor	%ymm9,%ymm10,%ymm10
-	vpslldq	$8,%ymm10,%ymm11
-	vpxor	%ymm11,%ymm8,%ymm8
-	vpsrldq	$8,%ymm10,%ymm10
-	vpxor	%ymm10,%ymm9,%ymm9
-	vextracti128	$1,%ymm8,%xmm11
-	vpxor	%xmm8,%xmm11,%xmm11
-	vextracti128	$1,%ymm9,%xmm10
-	vpxor	%xmm9,%xmm10,%xmm10
-	vmovdqa	.Lpoly(%rip),%xmm9
-	vpclmulqdq	$0x10,%xmm9,%xmm11,%xmm8
-___
-    $text .= vaes256_wide_round(9) if $interleave;
-    $text .= <<'___';
-	vpshufd	$0x4e,%xmm11,%xmm11
-	vpxor	%xmm8,%xmm11,%xmm11
-	vpclmulqdq	$0x10,%xmm9,%xmm11,%xmm8
-___
-    $text .= vaes256_wide_round(10) if $interleave;
-    return $text . <<'___';
-	vpshufd	$0x4e,%xmm11,%xmm11
-	vpxor	%xmm8,%xmm11,%xmm11
-	vpxor	%xmm10,%xmm11,%xmm14
-___
-}
-
-sub vaes256_wide_store {
-    my $text = "\tvbroadcasti128\t224(%rcx),%ymm15\n";
-    for my $i (0..7) {
-        my $offset = 32 * $i;
-        $text .= <<___;
-	vaesenclast	%ymm15,%ymm$i,%ymm$i
-	vpxor	$offset(%rdi),%ymm$i,%ymm$i
-	vmovdqu	%ymm$i,$offset(%rsi)
-___
-    }
-    return $text . "\tadd\t\$256,%rdi\n\tadd\t\$256,%rsi\n\tsub\t\$256,%rdx\n";
-}
-
 sub vaes256_wide_body {
     my ($direction) = @_;
     my $encrypt = $direction eq "enc";
@@ -457,8 +435,8 @@ sub vaes256_wide_body {
 ___
     if ($encrypt) {
         $text .= vaes256_wide_counters();
-        $text .= vaes256_wide_round($_) for (1..13);
-        $text .= vaes256_wide_store();
+        $text .= vaes256_round($vaes256_eight, $_) for (1..13);
+        $text .= vaes256_store($vaes256_eight);
     }
     $text .= ".align\t32\n.Lvaes256_${direction}_wide_loop:\n";
     # Decryption hashes the current input before any in-place plaintext stores.
@@ -467,16 +445,16 @@ ___
     $text .= vaes256_wide_counters();
     for my $pair (0..7) {
         $text .= vaes256_wide_multiply($pair, !$encrypt);
-        $text .= vaes256_wide_round($pair + 1);
+        $text .= vaes256_round($vaes256_eight, $pair + 1);
     }
-    $text .= vaes256_wide_reduce(1);
-    $text .= vaes256_wide_round($_) for (11..13);
-    $text .= vaes256_wide_store();
+    $text .= vaes256_reduce($vaes256_eight, 1);
+    $text .= vaes256_round($vaes256_eight, $_) for (11..13);
+    $text .= vaes256_store($vaes256_eight);
     $text .= "\tjnz\t.Lvaes256_${direction}_wide_loop\n";
     if ($encrypt) {
         $text .= "\tlea\t-256(%rsi),%r11\n";
         $text .= vaes256_wide_multiply($_) for (0..7);
-        $text .= vaes256_wide_reduce(0);
+        $text .= vaes256_reduce($vaes256_eight, 0);
     }
     return $text . <<___;
 	vmovdqa	%ymm13,%ymm5
@@ -515,21 +493,7 @@ ___
 	vmovdqa	%ymm0,$offset(%rsp)
 ___
     }
-    for my $pair (0..1) {
-        my $a = 64 * $pair;
-        my $b = $a + 32;
-        my $salt = 128 + 32 * $pair;
-        $text .= <<___;
-	vmovdqa	$a(%rsp),%ymm0
-	vmovdqa	$b(%rsp),%ymm1
-	vpshufd	\$0x4e,%ymm0,%ymm2
-	vpshufd	\$0x4e,%ymm1,%ymm3
-	vpxor	%ymm0,%ymm2,%ymm2
-	vpxor	%ymm1,%ymm3,%ymm3
-	vpunpcklqdq	%ymm3,%ymm2,%ymm2
-	vmovdqa	%ymm2,$salt(%rsp)
-___
-    }
+    $text .= vaes256_pack_salts(0, 128);
     $text .= <<___;
 	cmp	\$13,%ebx
 	jne	.Lvaes256_${direction}_powers_ready
@@ -555,8 +519,8 @@ ___
 ___
     if ($encrypt) {
         $text .= vaes256_counters("${direction}_prime");
-        $text .= vaes256_round($_) for (1..9);
-        $text .= vaes256_store();
+        $text .= vaes256_round($vaes256_four, $_) for (1..9);
+        $text .= vaes256_store($vaes256_four);
     }
     $text .= ".align\t32\n.Lvaes256_${direction}_loop:\n";
     $text .= $encrypt ? "\tlea\t-128(%rsi),%r11\n"
@@ -564,19 +528,18 @@ ___
     $text .= vaes256_counters("${direction}_loop");
     for my $pair (0..3) {
         $text .= vaes256_multiply($pair);
-        $text .= vaes256_round(2 * $pair + 1);
-        $text .= vaes256_round(2 * $pair + 2) if $pair != 3;
+        $text .= vaes256_round($vaes256_four, 2 * $pair + 1);
+        $text .= vaes256_round($vaes256_four, 2 * $pair + 2) if $pair != 3;
     }
-    $text .= vaes256_reduce(1);
-    $text .= vaes256_store();
+    $text .= vaes256_reduce($vaes256_four, 1);
+    $text .= vaes256_store($vaes256_four);
     $text .= "\tjnz\t.Lvaes256_${direction}_loop\n";
     if ($encrypt) {
         $text .= "\tlea\t-128(%rsi),%r11\n";
         $text .= vaes256_multiply($_) for (0..3);
-        $text .= vaes256_reduce(0);
-        $text .= "\tjmp\t.Lvaes256_enc_finish\n";
+        $text .= vaes256_reduce($vaes256_four, 0);
     }
-    $text .= "\tjmp\t.Lvaes256_${direction}_finish\n" unless $encrypt;
+    $text .= "\tjmp\t.Lvaes256_${direction}_finish\n";
     $text .= vaes256_wide_body($direction);
     $text .= ".Lvaes256_${direction}_finish:\n";
     $text .= <<___;
@@ -1647,9 +1610,21 @@ aesni_gcm_decrypt:
 ___
 }}}
 
-my $vaes256_compiled = ($avx > 1 && $vaes256) ? 1 : 0;
+my $bulk_compiled = $avx > 1 ? 1 : 0;
+my $vaes256_compiled = ($bulk_compiled && $vaes256) ? 1 : 0;
 $code .= <<___;
 .text
+.globl	ossl_aesni_gcm_bulk_compiled
+.type	ossl_aesni_gcm_bulk_compiled,\@abi-omnipotent
+.align	16
+ossl_aesni_gcm_bulk_compiled:
+.cfi_startproc
+	endbranch
+	mov	\$$bulk_compiled,%eax
+	ret
+.cfi_endproc
+.size	ossl_aesni_gcm_bulk_compiled,.-ossl_aesni_gcm_bulk_compiled
+
 .globl	ossl_aesni_gcm_vaes256_compiled
 .type	ossl_aesni_gcm_vaes256_compiled,\@abi-omnipotent
 .align	16
