@@ -2557,24 +2557,24 @@ static int test_evp_aead_enc_tag_set(int idx)
     EVP_CIPHER_CTX *ctx_dec = NULL;
     OSSL_PARAM tagparams[2], tag2params[2], junkparams[2];
 
-    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
-    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
-    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
-    unsigned char tag2[EVPTEST_TAG_LEN_MAX] = { 0 };
-    unsigned char junk[EVPTEST_TAG_LEN_MAX];
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag2[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t junk[EVPTEST_TAG_LEN_MAX];
 
-    static const unsigned char msg[] = "enc tag set";
-    static const unsigned char aad[] = "enc tag set aad";
-    unsigned char ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
-    unsigned char pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    static const uint8_t msg[] = "enc tag set";
+    static const uint8_t aad[] = "enc tag set aad";
+    uint8_t ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
 
     size_t i = 0;
     int len = 0, testresult = 0;
 
     for (i = 0; i < (size_t)info->keylen; i++)
-        key[i] = (unsigned char)(0xA0 + i);
+        key[i] = (uint8_t)(0xA0 + i);
     for (i = 0; i < (size_t)info->ivlen; i++)
-        iv[i] = (unsigned char)(0xB0 + i);
+        iv[i] = (uint8_t)(0xB0 + i);
     memset(junk, 0xD0, sizeof(junk));
 
     tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
