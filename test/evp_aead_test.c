@@ -2588,9 +2588,11 @@ static int test_evp_aead_enc_tag_set(int idx)
     junkparams[1] = OSSL_PARAM_construct_end();
 
     /* encrypt: Init, refused tag set, (CCM len), AAD, Update, Final, get tag */
+    ERR_clear_error();
     if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
         || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
         || !TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, junkparams))
+        || !TEST_err_r(ERR_LIB_PROV, PROV_R_TAG_NOT_NEEDED)
         || (info->mode == EVP_CIPH_CCM_MODE
             && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, sizeof(msg))))
         || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
@@ -2602,7 +2604,9 @@ static int test_evp_aead_enc_tag_set(int idx)
     }
 
     /* refused tag set after Final: the generated tag must survive */
+    ERR_clear_error();
     if (!TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, junkparams))
+        || !TEST_err_r(ERR_LIB_PROV, PROV_R_TAG_NOT_NEEDED)
         || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tag2params))
         || !TEST_mem_eq(tag2, info->taglen, tag, info->taglen)) {
         TEST_info("%s: tag set after Final", info->name);
