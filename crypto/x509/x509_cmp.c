@@ -420,8 +420,7 @@ err:
 int ossl_x509_add_certs_new(STACK_OF(X509) **p_sk, const STACK_OF(X509) *certs, int flags)
 /* compiler would allow 'const' for the certs, yet they may get up-ref'ed */
 {
-    int i, n, dst_count, keep_count;
-    X509 **keep = NULL;
+    int i, n, dst_count;
 
     n = sk_X509_num(certs /* may be NULL */);
     if (n <= 0)
@@ -438,30 +437,31 @@ int ossl_x509_add_certs_new(STACK_OF(X509) **p_sk, const STACK_OF(X509) *certs, 
      * quadratic over the batch but cheaper for so few certificates.
      */
     if ((flags & X509_ADD_FLAG_NO_DUP) != 0 && (n > 4 || dst_count > 4)) {
-        keep = x509_certs_dedup(*p_sk, dst_count, certs, n, flags, &keep_count);
+        int keep_count;
+        X509 **keep = x509_certs_dedup(*p_sk, dst_count, certs, n, flags,
+            &keep_count);
+
         if (keep == NULL)
             return 0;
-        n = keep_count;
+
+        /* Already deduplicated, and in insertion order. */
         flags &= ~X509_ADD_FLAG_NO_DUP;
+        for (i = 0; i < keep_count; i++) {
+            if (!ossl_x509_add_cert_new(p_sk, keep[i], flags))
+                break;
+        }
+        OPENSSL_free(keep);
+        return i == keep_count;
     }
 
     for (i = 0; i < n; i++) {
-        X509 *cert;
+        /* If prepending, add in reverse order to preserve source order. */
+        int j = (flags & X509_ADD_FLAG_PREPEND) == 0 ? i : n - 1 - i;
 
-        if (keep != NULL) {
-            /* x509_certs_dedup() returns them in insertion order. */
-            cert = keep[i];
-        } else {
-            /* If prepending, add in reverse order to preserve source order. */
-            int j = (flags & X509_ADD_FLAG_PREPEND) == 0 ? i : n - 1 - i;
-
-            cert = sk_X509_value(certs, j);
-        }
-        if (!ossl_x509_add_cert_new(p_sk, cert, flags))
-            break;
+        if (!ossl_x509_add_cert_new(p_sk, sk_X509_value(certs, j), flags))
+            return 0;
     }
-    OPENSSL_free(keep);
-    return i == n;
+    return 1;
 }
 
 int X509_NAME_cmp(const X509_NAME *a, const X509_NAME *b)
