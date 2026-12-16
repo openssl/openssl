@@ -212,12 +212,6 @@ extern "C" {
 #define BIO_get_ktls_send(b) (0)
 #define BIO_get_ktls_recv(b) (0)
 #endif
-#define BIO_set_ktls(b, keyblob, is_tx) \
-    BIO_ctrl(b, BIO_CTRL_SET_KTLS, is_tx, keyblob)
-#define BIO_set_ktls_ctrl_msg(b, record_type) \
-    BIO_ctrl(b, BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG, record_type, NULL)
-#define BIO_clear_ktls_ctrl_msg(b) \
-    BIO_ctrl(b, BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG, 0, NULL)
 
 /* modifiers */
 #define BIO_FP_READ 0x02
@@ -814,6 +808,7 @@ int BIO_sock_non_fatal_error(int error);
 int BIO_err_is_non_fatal(unsigned int errcode);
 int BIO_socket_wait(int fd, int for_read, time_t max_time);
 int BIO_socket_ready(int fd, int for_read);
+#endif
 /**
  * @brief Install kernel TLS keys passed with BIO_CTRL_SET_KTLS on a socket.
  * @see BIO_ktls_start(3)
@@ -830,7 +825,6 @@ int BIO_ktls_send_ctrl_message(int fd, unsigned char record_type,
  * @see BIO_ktls_read_record(3)
  */
 int BIO_ktls_read_record(int fd, void *data, size_t length);
-#endif
 long BIO_set_send_flags(BIO *b, int flags);
 int BIO_wait(BIO *bio, time_t max_time, unsigned int nap_milliseconds);
 int BIO_do_connect_retry(BIO *bio, int timeout, int nap_milliseconds);

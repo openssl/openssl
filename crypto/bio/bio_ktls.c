@@ -18,7 +18,13 @@
 #include "bio_local.h"
 #include "internal/ktls.h"
 
-#ifndef OPENSSL_NO_SOCK
+/*
+ * Invalid arguments and missing KTLS support raise an error.  A failing
+ * system call does not: it only sets errno, as in the socket BIO.  The record
+ * layer treats a failure to enable KTLS as non-fatal and falls back to
+ * user-space records, and EAGAIN is an ordinary retry, so an error left on
+ * the queue there would be misleading.
+ */
 
 int BIO_ktls_start(int fd, void *crypto_info, int is_tx)
 {
@@ -28,11 +34,14 @@ int BIO_ktls_start(int fd, void *crypto_info, int is_tx)
         return 0;
     }
 #ifdef OPENSSL_NO_KTLS_RX
-    if (!is_tx)
+    if (!is_tx) {
+        ERR_raise(ERR_LIB_BIO, ERR_R_UNSUPPORTED);
         return 0;
+    }
 #endif
     return ktls_start(fd, (ktls_crypto_info_t *)crypto_info, is_tx);
 #else
+    ERR_raise(ERR_LIB_BIO, ERR_R_UNSUPPORTED);
     return 0;
 #endif
 }
@@ -47,6 +56,7 @@ int BIO_ktls_send_ctrl_message(int fd, unsigned char record_type,
     }
     return ktls_send_ctrl_message(fd, record_type, data, length, flags);
 #else
+    ERR_raise(ERR_LIB_BIO, ERR_R_UNSUPPORTED);
     errno = ENOSYS;
     return -1;
 #endif
@@ -61,9 +71,8 @@ int BIO_ktls_read_record(int fd, void *data, size_t length)
     }
     return ktls_read_record(fd, data, length);
 #else
+    ERR_raise(ERR_LIB_BIO, ERR_R_UNSUPPORTED);
     errno = ENOSYS;
     return -1;
 #endif
 }
-
-#endif /* OPENSSL_NO_SOCK */
