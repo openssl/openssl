@@ -201,6 +201,7 @@ $code.=<<___	if ($avx>1);
 	lea	poly1305_blocks_avx2(%rip),%rax
 	bt	\$`5+32`,%r9		# AVX2?
 	cmovc	%rax,%r10
+	cmovc	%rcx,%r11		# emit_avx, keep blocks/emit in base 2^26
 ___
 $code.=<<___	if ($avx>3 && !$win64);
 	mov	\$`(1<<31|1<<21|1<<16)`,%rax
