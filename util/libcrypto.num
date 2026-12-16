@@ -6260,6 +6260,6 @@ ERR_HANDLE_new                          ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_debug                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_set_error                    ?	4_2_0	EXIST::FUNCTION:
 ERR_HANDLE_vset_error                   ?	4_2_0	EXIST::FUNCTION:
-BIO_ktls_start                          ?	4_2_0	EXIST::FUNCTION:SOCK
-BIO_ktls_send_ctrl_message              ?	4_2_0	EXIST::FUNCTION:SOCK
-BIO_ktls_read_record                    ?	4_2_0	EXIST::FUNCTION:SOCK
+BIO_ktls_start                          ?	4_2_0	EXIST::FUNCTION:
+BIO_ktls_send_ctrl_message              ?	4_2_0	EXIST::FUNCTION:
+BIO_ktls_read_record                    ?	4_2_0	EXIST::FUNCTION:

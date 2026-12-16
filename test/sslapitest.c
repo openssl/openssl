@@ -2863,6 +2863,7 @@ static int ktls_app_bio_read(BIO *b, char *out, int outl)
     return ret;
 }
 
+/* The KTLS commands, implemented as BIO_ktls_start(3) describes */
 static long ktls_app_bio_ctrl(BIO *b, int cmd, long num, void *ptr)
 {
     struct ktls_app_bio_st *d = BIO_get_data(b);
@@ -2951,7 +2952,8 @@ static int test_ktls_app_bio(int test)
     static const char msg[] = "after key update";
     size_t readbytes;
 
-    OPENSSL_assert(test < (int)NUM_KTLS_TEST_CIPHERS);
+    if (!TEST_true(test < (int)NUM_KTLS_TEST_CIPHERS))
+        return 0;
     cipher = &ktls_test_ciphers[test];
 
     if (!TEST_true(create_test_sockets(&cfd, &sfd, SOCK_STREAM, NULL)))
