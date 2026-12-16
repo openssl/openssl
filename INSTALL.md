@@ -809,12 +809,14 @@ from ASN.1 formats.
 
 Don't build support for Encrypted Client Hello (ECH) extension.
 
-### enable-ec_nistp_64_gcc_128
+### no-ec_nistp_64_gcc_128
 
-Enable support for optimised implementations of some commonly used NIST
+Don't build the optimised 64-bit implementations of some commonly used NIST
 elliptic curves.
 
-This option is only supported on platforms:
+These implementations are built by default on 64-bit platforms that support
+them, and are automatically disabled on all others, even if
+`enable-ec_nistp_64_gcc_128` is given. Supported platforms are those:
 
  - with little-endian storage of non-byte types
  - where the compiler:
