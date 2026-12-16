@@ -143,8 +143,12 @@ int ASN1_BIT_STRING_set_bit(ASN1_BIT_STRING *a, int n, int value)
     a->flags &= ~(ASN1_STRING_FLAG_BITS_LEFT | 0x07); /* clear, set on write */
 
     if ((a->length < (w + 1)) || (a->data == NULL)) {
+        /*
+         * Nothing to clear, but the unused bits cleared above still
+         * need to be recomputed.
+         */
         if (!value)
-            return 1; /* Don't need to set */
+            goto trim;
         c = OPENSSL_clear_realloc(a->data, a->length, w + 1);
         if (c == NULL)
             return 0;
@@ -155,6 +159,7 @@ int ASN1_BIT_STRING_set_bit(ASN1_BIT_STRING *a, int n, int value)
     }
     a->data[w] = ((a->data[w]) & iv) | v;
 
+trim:
     while ((a->length > 0) && (a->data[a->length - 1] == 0))
         a->length--;
 
