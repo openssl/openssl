@@ -10,8 +10,10 @@
 /*
  * Functional and constant-time tests for the OSSL_FXN "quick" modular
  * helpers, which the constant-time EC point arithmetic applies to secret
- * coordinates, and for OSSL_FXN_mod_exp_mont() with a secret exponent.  Only
- * the widths and the modulus are public.
+ * coordinates, for OSSL_FXN_mod_exp_mont() with a secret exponent, and for
+ * OSSL_FXN_gcd() with secret operands of equal width.  Only the widths and
+ * the modulus are public.  OSSL_FXN_gcd() with operands of different widths
+ * is checked only functionally, as its reduction step is not constant-time.
  *
  * When built with enable-ct-validation, CONSTTIME_SECRET marks the operands
  * as undefined for Valgrind's memcheck, so any branch or memory index derived
@@ -521,6 +523,125 @@ err:
     return ret;
 }
 
+/*
+ * The OSSL_FXN_gcd() cases: the operands, their widths in bytes, and whether
+ * the operands are marked secret.  Equal widths run safegcd alone, which is
+ * constant-time, so both operands are secret.  A narrower b takes the path
+ * that first reduces a modulo b, as for gcd(Y - 1, e) in RSA key generation;
+ * that division is not constant-time yet (OSSL_FXN_div()'s quotient
+ * estimation branches on both operands), so those cases mark nothing secret
+ * and only check the result.  Mark them secret once OSSL_FXN_div() is
+ * constant-time.
+ */
+enum gcd_operand {
+    GCD_ZERO,
+    GCD_X, /* the pattern mod P-384, even */
+    GCD_Y, /* P-384 - 1 */
+    GCD_X_POW2, /* GCD_X * 2^67 */
+    GCD_Y_POW2, /* GCD_Y * 2^67 */
+    GCD_F4 /* 65537 */
+};
+
+static const struct {
+    enum gcd_operand a, b;
+    size_t alen, blen;
+    int secret;
+} gcd_cases[] = {
+    { GCD_X, GCD_Y, 64, 64, 1 },
+    { GCD_Y, GCD_X, 64, 64, 1 },
+    { GCD_X_POW2, GCD_Y_POW2, 64, 64, 1 },
+    { GCD_X, GCD_X, 64, 64, 1 },
+    { GCD_ZERO, GCD_Y, 64, 64, 1 },
+    { GCD_Y, GCD_ZERO, 64, 64, 1 },
+    { GCD_ZERO, GCD_ZERO, 64, 64, 1 },
+    { GCD_Y, GCD_F4, 64, 8, 0 },
+    { GCD_X_POW2, GCD_F4, 64, 8, 0 },
+    { GCD_Y, GCD_ZERO, 64, 8, 0 },
+};
+
+/**
+ * Set a gcd test operand.
+ *
+ * @param[out]  a       The operand
+ * @param[in]   k       Which operand
+ * @param[in]   ctx     A BN_CTX for the reductions
+ * @returns             1 on success, 0 on error
+ */
+static int set_gcd_operand(BIGNUM *a, enum gcd_operand k, BN_CTX *ctx)
+{
+    BIGNUM *m = NULL;
+    int ok;
+
+    switch (k) {
+    case GCD_ZERO:
+        BN_zero(a);
+        return 1;
+    case GCD_F4:
+        return BN_set_word(a, 65537);
+    default:
+        break;
+    }
+    ok = BN_hex2bn(&m, moduli[0])
+        && set_operand(a, m, k == GCD_X || k == GCD_X_POW2 ? OP_PATTERN : OP_M_MINUS_1,
+            ctx)
+        && (k == GCD_X || k == GCD_Y || BN_lshift(a, a, 67));
+    BN_free(m);
+    return ok;
+}
+
+/*
+ * OSSL_FXN_gcd() with secret operands, as in the RSA key generation and
+ * checks and in the enhanced Miller-Rabin test.
+ */
+static int test_gcd(int idx)
+{
+    BN_CTX *bnctx = BN_CTX_new();
+    BIGNUM *a = BN_new(), *b = BN_new(), *e = BN_new();
+    OSSL_FXN *fa = NULL, *fb = NULL, *r = NULL;
+    OSSL_FXN_CTX *ctx = NULL;
+    size_t alen = gcd_cases[idx].alen, blen = gcd_cases[idx].blen;
+    size_t al = alen / OSSL_FXN_BYTES, bl = blen / OSSL_FXN_BYTES;
+    int ret = 0, secret = gcd_cases[idx].secret;
+
+    if (!TEST_ptr(bnctx) || !TEST_ptr(a) || !TEST_ptr(b) || !TEST_ptr(e)
+        || !TEST_true(set_gcd_operand(a, gcd_cases[idx].a, bnctx))
+        || !TEST_true(set_gcd_operand(b, gcd_cases[idx].b, bnctx))
+        || !TEST_true(BN_gcd(e, a, b, bnctx))
+        || !TEST_ptr(fa = fxn_from_bn(a, al, alen))
+        || !TEST_ptr(fb = fxn_from_bn(b, bl, blen))
+        || !TEST_ptr(r = OSSL_FXN_new_limbs(al))
+        || !TEST_ptr(ctx = OSSL_FXN_CTX_new_size(NULL,
+                         OSSL_FXN_gcd_ctx_size_from_nums(fa, fb))))
+        goto err;
+
+    if (secret) {
+        fxn_secret(fa, al);
+        fxn_secret(fb, bl);
+    }
+
+    if (!TEST_true(OSSL_FXN_gcd(r, fa, fb, ctx))
+        || !check("gcd", r, al, e, alen)) {
+        TEST_info("gcd case %d", idx);
+        goto err;
+    }
+
+    ret = 1;
+err:
+    if (fa != NULL && secret)
+        fxn_declassify(fa, al);
+    if (fb != NULL && secret)
+        fxn_declassify(fb, bl);
+    OSSL_FXN_CTX_free(ctx);
+    OSSL_FXN_free(fa);
+    OSSL_FXN_free(fb);
+    OSSL_FXN_free(r);
+    BN_free(a);
+    BN_free(b);
+    BN_free(e);
+    BN_CTX_free(bnctx);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_quick_ops, (int)(OSSL_NELEM(moduli) * OSSL_NELEM(pairs)));
@@ -529,5 +650,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_mod_exp, (int)OSSL_NELEM(exp_limbs));
     ADD_ALL_TESTS(test_mod_inverse_prime,
         (int)(OSSL_NELEM(moduli) * OSSL_NELEM(pairs)));
+    ADD_ALL_TESTS(test_gcd, (int)OSSL_NELEM(gcd_cases));
     return 1;
 }

@@ -1956,10 +1956,11 @@ static int test_gcd_common(struct test_case_st test_case, int alias)
     OSSL_FXN *fxn1 = NULL, *fxn2 = NULL, *res = NULL;
     OSSL_FXN_CTX *ctx = NULL;
     const OSSL_FXN_ULONG *u = NULL;
-    size_t max = n1_new_limbs > n2_new_limbs ? n1_new_limbs : n2_new_limbs;
     int ret = 0;
 
-    if (!TEST_ptr(ctx = OSSL_FXN_CTX_new(NULL, 1, 4, (max + 1) * 4))
+    if (!TEST_ptr(ctx = OSSL_FXN_CTX_new_size(NULL,
+                      OSSL_FXN_gcd_ctx_size_from_sizes(n1_new_limbs,
+                          n2_new_limbs)))
         || !TEST_ptr(fxn1 = OSSL_FXN_new_limbs(n1_new_limbs))
         || !TEST_ptr(fxn2 = OSSL_FXN_new_limbs(n2_new_limbs))
         || !TEST_true(ossl_fxn_set_words(fxn1, n1, n1_limbs))
