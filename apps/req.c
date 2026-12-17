@@ -852,7 +852,7 @@ int req_main(int argc, char **argv)
             if (ext_copy == EXT_COPY_UNSET) {
                 if (infile != NULL)
                     BIO_puts(bio_err, "Warning: No -copy_extensions given; ignoring any extensions in the request\n");
-            } else if (!copy_extensions(new_x509, req, ext_copy)) {
+            } else if (!copy_extensions(new_x509, req, ext_copy, NULL)) {
                 BIO_puts(bio_err, "Error copying extensions from request\n");
                 goto end;
             }

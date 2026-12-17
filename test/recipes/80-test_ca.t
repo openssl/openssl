@@ -11,6 +11,7 @@ use strict;
 use warnings;
 
 use POSIX;
+use File::Copy qw/copy/;
 use File::Path 2.00 qw/rmtree/;
 use OpenSSL::Test qw/:DEFAULT cmdstr data_file srctop_file/;
 use OpenSSL::Test::Utils;
@@ -29,7 +30,7 @@ sub src_file {
 
 rmtree("demoCA", { safe => 0 });
 
-plan tests => 31;
+plan tests => 32;
 
 require_ok(srctop_file("test", "recipes", "tconversion.pl"));
 
@@ -92,6 +93,41 @@ has_AKID($v3_cert, 1);
 test_extfile('extfile_default', [], qr/Digital Signature/);
 test_extfile('extfile_section', ['-extensions', 'alt_ext'],
              qr/Key Encipherment/);
+
+subtest 'Selective extension copying' => sub {
+    local $ENV{CN2} = 'copy_extensions';
+    ok(run(app(['openssl', 'req', '-new', '-config', $cnf, '-section', 'userreq',
+                '-key', data_file('revoked.key'), '-out', 'copy-req.pem',
+                '-addext', 'subjectAltName=DNS:example.test',
+                '-addext', 'basicConstraints=CA:TRUE',
+                '-addext', 'extendedKeyUsage=clientAuth',
+                '-addext', '1.2.3.4=DER:05:00',
+                '-addext', '1.2.3.40=DER:05:00'])),
+       'Request extensions including CA privileges');
+
+    copy($cnf, 'copy.cnf') or die "Cannot copy $cnf: $!";
+    open my $cfg, '>>', 'copy.cnf' or die "Cannot open copy.cnf: $!";
+    print $cfg "\n[CA_default]\ncopy_extensions = \$ENV::COPY_EXTS\n";
+    close $cfg or die "Cannot write copy.cnf: $!";
+    my @ca = ('openssl', 'ca', '-batch', '-config', 'copy.cnf',
+              '-extensions', 'v3_ee', '-in', 'copy-req.pem', '-out', 'copy-cert.pem');
+    for my $bad ('subjectAltName,unknownExtension', 'subjectAltName,',
+                 '1.2..3', '1.2.3.', '1.2 3', 'copy,subjectAltName') {
+        local $ENV{COPY_EXTS} = $bad;
+        ok(!run(app(\@ca)), "Reject invalid copy_extensions value '$bad'");
+    }
+
+    local $ENV{COPY_EXTS} = 'subjectAltName, 1.2.3.4, basicConstraints';
+    ok(run(app(\@ca)), 'Sign with a list of extension names and OIDs');
+    my $cert = join('', run(app(['openssl', 'x509', '-in', 'copy-cert.pem',
+                                 '-noout', '-text']), capture => 1));
+    like($cert, qr/DNS:example\.test/, 'Copy the requested subjectAltName');
+    like($cert, qr/1\.2\.3\.4:/, 'Copy the listed private extension');
+    unlike($cert, qr/1\.2\.3\.40:/, 'Match private OIDs exactly');
+    unlike($cert, qr/Extended Key Usage/, 'Ignore unlisted extensions');
+    like($cert, qr/CA:FALSE/, 'Keep the CA basic constraints');
+    unlike($cert, qr/CA:TRUE/, 'Do not add duplicate basic constraints');
+};
 
 # Generate a CRL with extensions from the config section named by -crlexts
 ok(run(app(['openssl', 'ca', '-config', $cnf, '-gencrl', '-crlsec', '60',
