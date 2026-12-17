@@ -100,6 +100,22 @@ jobs:
         #   capslabel: label used for artifacts.
         platform: [
           {
+            # Neon-only AES and SHA fallbacks
+            #   include/crypto/aes_platform.h
+            #   providers/implementations/ciphers/cipher_aes_hw.c
+            #   crypto/aes/asm/bsaes-armv8.pl
+            #   crypto/aes/asm/vpaes-armv8.pl
+            #   crypto/sha/asm/sha1-armv8.pl
+            #   crypto/sha/asm/sha512-armv8.pl (also generates SHA-256)
+            arch: aarch64-linux-gnu,
+            libs: libc6-dev-arm64-cross,
+            target: linux-aarch64,
+            fips: no,
+            qemucpu: max,
+            opensslcapsname: armcap, # OPENSSL_armcap
+            opensslcaps: "0x1",
+            capslabel: armv8-neon
+          }, {
             # Baseline Armv8 crypto extensions:
             #   include/crypto/aes_platform.h
             #   providers/implementations/ciphers/cipher_aes_hw_armv8.inc
@@ -137,6 +153,21 @@ jobs:
             opensslcapsname: armcap, # OPENSSL_armcap
             opensslcaps: "0x7d",
             capslabel: armv8-sha512
+          }, {
+            # Hardware SM3 and SM4 with the baseline Armv8 crypto extensions
+            #   crypto/sm3/sm3_local.h
+            #   crypto/sm3/asm/sm3-armv8.pl
+            #   include/crypto/sm4_platform.h
+            #   providers/implementations/ciphers/cipher_sm4_hw.c
+            #   crypto/sm4/asm/sm4-armv8.pl
+            arch: aarch64-linux-gnu,
+            libs: libc6-dev-arm64-cross,
+            target: linux-aarch64,
+            fips: no,
+            qemucpu: max,
+            opensslcapsname: armcap, # OPENSSL_armcap
+            opensslcaps: "0x61d",
+            capslabel: armv8-sm3-sm4
           }, {
             # SHA3-accelerated path. Since OPENSSL_armcap short-circuits runtime
             # detection, include the derived "worth using" and unroll bits too:
