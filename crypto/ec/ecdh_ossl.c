@@ -126,7 +126,7 @@ int ossl_ecdh_simple_compute_key(unsigned char **pout, size_t *poutlen,
      * BN_bn2binpad() to write the field-element-sized, left-zero-padded value
      * in constant time instead. It returns -1 if x does not fit in buflen.
      */
-    if (BN_bn2binpad(x, buf, buflen) != (int)buflen) {
+    if (BN_bn2binpad(x, buf, (int)buflen) != (int)buflen) {
         ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
         goto err;
     }
