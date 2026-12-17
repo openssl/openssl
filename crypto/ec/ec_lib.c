@@ -1859,16 +1859,18 @@ OSSL_PARAM *EC_GROUP_to_params(const EC_GROUP *group, OSSL_LIB_CTX *libctx,
     OSSL_PARAM *params = NULL;
 
     if (group == NULL)
-        goto err;
+        return NULL;
 
     tmpl = OSSL_PARAM_BLD_new();
     if (tmpl == NULL)
-        goto err;
+        return NULL;
 
     if (bnctx == NULL)
         bnctx = new_bnctx = BN_CTX_new_ex(libctx);
-    if (bnctx == NULL)
-        goto err;
+    if (bnctx == NULL) {
+        OSSL_PARAM_BLD_free(tmpl);
+        return NULL;
+    }
     BN_CTX_start(bnctx);
 
     if (!ossl_ec_group_todata(

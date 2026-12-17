@@ -2167,6 +2167,108 @@ err:
     return r;
 }
 
+static int ec_group_to_params_bnctx_test(void)
+{
+    BN_CTX *bn_ctx = NULL;
+    BIGNUM *a, *b;
+    int r = 0;
+
+    if (!TEST_ptr(bn_ctx = BN_CTX_new()))
+        goto err;
+
+    /* NULL group with no active BN_CTX frame must not underflow bn_ctx */
+    if (!TEST_ptr_null(EC_GROUP_to_params(NULL, NULL, NULL, bn_ctx)))
+        goto err;
+
+    /* NULL group with an active caller frame must not end that frame */
+    BN_CTX_start(bn_ctx);
+    a = BN_CTX_get(bn_ctx);
+    if (!TEST_ptr(a)
+        || !TEST_ptr_null(EC_GROUP_to_params(NULL, NULL, NULL, bn_ctx))) {
+        BN_CTX_end(bn_ctx);
+        goto err;
+    }
+    b = BN_CTX_get(bn_ctx);
+    if (!TEST_ptr(b) || !TEST_ptr_ne(a, b)) {
+        BN_CTX_end(bn_ctx);
+        goto err;
+    }
+    BN_CTX_end(bn_ctx);
+
+    r = 1;
+err:
+    BN_CTX_free(bn_ctx);
+    return r;
+}
+
+static int ec_group_to_params_mfail_test(void)
+{
+    EC_GROUP *group = NULL;
+    BN_CTX *bn_ctx = NULL;
+    OSSL_PARAM *params = NULL;
+    BIGNUM *a;
+    int r = -1;
+
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_ptr(bn_ctx = BN_CTX_new()))
+        goto err;
+
+    MFAIL_start();
+    params = EC_GROUP_to_params(group, NULL, NULL, bn_ctx);
+    MFAIL_end();
+
+    /* Verify bn_ctx was not underflowed */
+    BN_CTX_start(bn_ctx);
+    a = BN_CTX_get(bn_ctx);
+    BN_CTX_end(bn_ctx);
+    if (!TEST_ptr(a))
+        goto err;
+
+    r = params != NULL;
+err:
+    OSSL_PARAM_free(params);
+    EC_GROUP_free(group);
+    BN_CTX_free(bn_ctx);
+    return r;
+}
+
+static int ec_group_to_params_frame_mfail_test(void)
+{
+    EC_GROUP *group = NULL;
+    BN_CTX *bn_ctx = NULL;
+    OSSL_PARAM *params = NULL;
+    BIGNUM *a, *b;
+    int r = -1;
+
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_ptr(bn_ctx = BN_CTX_new()))
+        goto err;
+
+    BN_CTX_start(bn_ctx);
+    a = BN_CTX_get(bn_ctx);
+    if (!TEST_ptr(a)) {
+        BN_CTX_end(bn_ctx);
+        goto err;
+    }
+
+    MFAIL_start();
+    params = EC_GROUP_to_params(group, NULL, NULL, bn_ctx);
+    MFAIL_end();
+
+    /* Verify the caller's open frame was preserved */
+    b = BN_CTX_get(bn_ctx);
+    BN_CTX_end(bn_ctx);
+    if (!TEST_ptr(b) || !TEST_ptr_ne(a, b))
+        goto err;
+
+    r = params != NULL;
+err:
+    OSSL_PARAM_free(params);
+    EC_GROUP_free(group);
+    BN_CTX_free(bn_ctx);
+    return r;
+}
+
 static int ossl_explicit_parameter_options_test(void)
 {
     EC_GROUP *source = NULL, *imported = NULL;
@@ -3272,6 +3374,9 @@ int setup_tests(void)
     ADD_TEST(parameter_test);
     ADD_TEST(group_cmp_no_generator_test);
     ADD_TEST(ossl_parameter_test);
+    ADD_TEST(ec_group_to_params_bnctx_test);
+    ADD_MFAIL_NO_CHECK_TEST(ec_group_to_params_mfail_test);
+    ADD_MFAIL_TEST(ec_group_to_params_frame_mfail_test);
     ADD_TEST(ossl_explicit_parameter_options_test);
 #ifndef OPENSSL_NO_EC_EXPLICIT_CURVES
     ADD_TEST(cofactor_range_test);
