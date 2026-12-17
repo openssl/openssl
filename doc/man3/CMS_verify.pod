@@ -136,10 +136,13 @@ chain verified, unless B<CMS_CADES> flag is also set.
 If B<CMS_NO_ATTR_VERIFY> is set the signed attributes signature is not
 verified, unless CMS_CADES flag is also set.
 
-If B<CMS_REQUIRE_SIGNED_ATTRS> is set then verification fails for any signer
-that has no signed attributes present. This can be used to enforce the
-recipient checks recommended for CMS SignedData, which rely on protected
-attributes such as the content type and message digest.
+If B<CMS_REQUIRE_SIGNED_ATTRS> is set then any signer that has no signed
+attributes present is treated as having failed verification, regardless of
+whether B<CMS_NO_ATTR_VERIFY> is set. Unless B<CMS_VERIFY_PARTIAL> is also set
+this causes the overall verification to fail; with B<CMS_VERIFY_PARTIAL> it
+only marks that signer as failed. This can be used to enforce the recipient
+checks recommended for CMS SignedData, which rely on protected attributes such
+as the content type and message digest.
 
 If B<CMS_CADES> is set, each signer certificate is checked against the
 ESS signingCertificate or ESS signingCertificateV2 extension
