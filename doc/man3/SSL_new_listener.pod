@@ -339,7 +339,10 @@ L<DTLSv1_handle_timeout(3)> fail instead of retransmitting. Called on the
 listener itself, L<SSL_handle_events(3)> still returns 1.
 L<SSL_get_event_timeout(3)> reports that no timeout is pending, and
 L<SSL_poll(3)> reports B<SSL_POLL_EVENT_EL> for the listener and
-B<SSL_POLL_EVENT_EC> for its connections.
+B<SSL_POLL_EVENT_EC> for its connections, but only when the caller requests
+them. Only the library and reason code of the original error are retained, so
+any data attached to that error, and its location, are not part of the
+diagnostic which the connections report.
 
 A receive error which concerns only one peer, such as an ICMP error answering
 a datagram sent to a peer which is no longer reachable, is not treated as a
@@ -349,7 +352,11 @@ go on reporting such an error on the shared socket, in which case
 L<SSL_poll(3)> and blocking calls can wake repeatedly and a send on an
 unrelated connection can fail with the same error. For example, on Linux with
 B<IP_RECVERR> set on the socket, the error remains queued until it is read from
-the socket's error queue, which libssl does not do.
+the socket's error queue, which libssl does not do. Every wait on the socket then
+returns at once, so a blocking call, or L<SSL_poll(3)> with a long timeout, can
+use all of a CPU until the error queue is read. An application which sets
+B<IP_RECVERR> on the socket of a listener is responsible for reading that
+queue, for example with B<MSG_ERRQUEUE>.
 
 An example DTLS server using the listener API in single threaded mode which only
 accepts one connection at a time. A typical implementation would utilize L<SSL_poll(3)>

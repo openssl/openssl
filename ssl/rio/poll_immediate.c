@@ -401,6 +401,19 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
         }
     }
 
+    /*
+     * An item polled only for exceptions has no read interest of its own, but a
+     * failure of the shared transport is found by reading it. Watch the
+     * listener's socket, so that a tick runs when it becomes readable or fails.
+     */
+    if ((events & SSL_POLL_EVENT_EC) != 0 && (events & SSL_POLL_EVENT_R) == 0
+        && dl != NULL) {
+        rbio = SSL_get_rbio(sc->d1->listener);
+        if (rbio != NULL && BIO_get_rpoll_descriptor(rbio, &rdesc)
+            && rdesc.type == BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD)
+            rfd = rdesc.value.fd;
+    }
+
     /* Shared failure must wake write and exception waits without read interest. */
     if ((events & (SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC)) != 0) {
         if (dl != NULL && dl->have_notifier && nfd == -1) {
@@ -450,8 +463,31 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
     return 1;
 }
 
+/* The listener of an item polled for reads, if it has one. Takes no lock. */
+static DTLS_LISTENER *poll_dtls_item_listener(SSL_POLL_ITEM *item)
+{
+    SSL_CONNECTION *sc;
+    SSL *ssl;
+
+    if (item->desc.type != BIO_POLL_DESCRIPTOR_TYPE_SSL
+        || (item->events & SSL_POLL_EVENT_R) == 0)
+        return NULL;
+
+    ssl = item->desc.value.ssl;
+    if (ssl == NULL || ssl->type != SSL_TYPE_SSL_CONNECTION
+        || !SSL_is_dtls(ssl) || SSL_get_rbio(ssl) != NULL)
+        return NULL;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+    if (sc == NULL || sc->d1 == NULL)
+        return NULL;
+
+    return (DTLS_LISTENER *)sc->d1->listener;
+}
+
 /*
- * Pump the demux of every listener whose connections are polled for reads.
+ * Pump the demux of every listener whose connections are polled for reads, once
+ * per listener however many of its connections are polled.
  *
  * This must complete before translation registers with any listener. A tick can
  * run application callbacks, such as the pending connection callback, which may
@@ -462,27 +498,27 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
 static void poll_dtls_tick_listeners(SSL_POLL_ITEM *items, size_t num_items,
     size_t stride)
 {
-    SSL_POLL_ITEM *item;
-    SSL_CONNECTION *sc;
-    SSL *ssl;
-    size_t i;
+    DTLS_LISTENER *dl;
+    size_t i, j;
 
     for (i = 0; i < num_items; ++i) {
-        item = &ITEM_N(items, stride, i);
-
-        if (item->desc.type != BIO_POLL_DESCRIPTOR_TYPE_SSL
-            || (item->events & SSL_POLL_EVENT_R) == 0)
+        dl = poll_dtls_item_listener(&ITEM_N(items, stride, i));
+        if (dl == NULL || ossl_dtls_listener_has_failed(dl))
             continue;
 
-        ssl = item->desc.value.ssl;
-        if (ssl == NULL || ssl->type != SSL_TYPE_SSL_CONNECTION
-            || !SSL_is_dtls(ssl) || SSL_get_rbio(ssl) != NULL
-            || poll_dtls_has_failed(ssl))
+        /*
+         * Skip a listener an earlier item has already ticked. Connections
+         * polled together almost always share one listener, so the first
+         * earlier item usually matches and this stops at once. Only an item
+         * which is first for its listener scans the whole prefix.
+         */
+        for (j = 0; j < i; ++j)
+            if (poll_dtls_item_listener(&ITEM_N(items, stride, j)) == dl)
+                break;
+        if (j < i)
             continue;
 
-        sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
-        if (sc != NULL && sc->d1 != NULL && sc->d1->listener != NULL)
-            ossl_dtls_tick((DTLS_LISTENER *)sc->d1->listener);
+        ossl_dtls_tick_quiet(dl);
     }
 }
 
