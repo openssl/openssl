@@ -1909,12 +1909,13 @@ err:
 
 /*
  * Collect the ClientHello extensions again, after a callback that may have
- * switched the connection to another SSL_CTX.
+ * replaced the connection's CERT, by switching to another SSL_CTX with
+ * SSL_set_SSL_CTX(), or with SSL_copy_session_id().
  *
- * The collected extensions are indexed by the custom extensions of the SSL_CTX
- * in use when they were collected, and the new SSL_CTX may have a different
- * set.  Nothing is done when the SSL_CTX has not been switched since they
- * were last collected, or when neither set has any custom extensions.
+ * The collected extensions are indexed by the custom extensions of the CERT
+ * in use when they were collected, and the new CERT may have a different
+ * set.  Nothing is done when the CERT has not been replaced since they were
+ * last collected, or when neither set has any custom extensions.
  *
  * The built-in extensions keep their positions.  Those already parsed stay
  * marked as parsed, so that they are not parsed a second time.
@@ -1941,9 +1942,9 @@ static int recollect_client_hello_exts(SSL_CONNECTION *s,
     size_t i;
     int ret;
 
-    if (!clienthello->ctx_switched)
+    if (!clienthello->cert_replaced)
         return 1;
-    clienthello->ctx_switched = 0;
+    clienthello->cert_replaced = 0;
     if (clienthello->pre_proc_exts_len == TLSEXT_IDX_num_builtins
         && s->cert->custext.meths_count == 0)
         return 1;
@@ -2009,8 +2010,8 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     /*
-     * The callback may have switched to an SSL_CTX with a different set of
-     * custom extensions, possibly in an earlier call that returned
+     * The callback may have replaced the CERT with one that has a different
+     * set of custom extensions, possibly in an earlier call that returned
      * SSL_CLIENT_HELLO_RETRY.
      */
     if (!recollect_client_hello_exts(s, clienthello)) {
@@ -2234,11 +2235,20 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     /*
      * The callbacks called since the extensions were last collected, such as
      * the PSK callbacks and the ticket key and decrypt callbacks, may also
-     * have switched to another SSL_CTX.  No custom extension has been parsed
-     * yet.
+     * have replaced the CERT.  No custom extension has been parsed yet.
      */
     if (!recollect_client_hello_exts(s, clienthello)) {
         /* SSLfatal() already called */
+        goto err;
+    }
+
+    /*
+     * The parse below indexes the collected extensions by the custom
+     * extensions of the current CERT, so their numbers must agree.
+     */
+    if (!ossl_assert(clienthello->pre_proc_exts_len
+            == TLSEXT_IDX_num_builtins + s->cert->custext.meths_count)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
     }
 
