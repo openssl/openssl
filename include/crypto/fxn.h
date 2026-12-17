@@ -859,6 +859,15 @@ int OSSL_FXN_mask_bits(OSSL_FXN *a, int n);
  * @param[in]   ctx     A context to get temporary OSSL_FXN
  *                      instances from.
  * @returns             1 on success, 0 on error
+ *
+ * @note When @p a and @p b have the same width, the running time depends
+ *       only on that width, not on the values.
+ *       When the widths differ, the wider operand is first reduced modulo
+ *       the narrower one with OSSL_FXN_mod(), which is not constant-time:
+ *       its running time depends on the narrower operand's top limbs and,
+ *       through OSSL_FXN_div()'s quotient estimation, on the values of both
+ *       operands.  This reduction is what makes gcd(p - 1, e) in RSA key
+ *       generation cheap; it becomes constant-time once OSSL_FXN_div() is.
  */
 int OSSL_FXN_gcd(OSSL_FXN *r, const OSSL_FXN *a, const OSSL_FXN *b,
     OSSL_FXN_CTX *ctx);
