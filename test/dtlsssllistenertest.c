@@ -6583,9 +6583,10 @@ static int nested_poll_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg)
 }
 
 /*
- * A pending connection callback may itself call SSL_poll() on a connection of
- * the same listener. The outer poll must have ticked the listener, and so run
- * the callback, before it registered on the listener's notifier. Otherwise the
+ * Calling SSL_poll() from a pending connection callback is not supported; see
+ * SSL_poll(3). This only guards against a deadlock should an application do it
+ * anyway: the outer poll must have ticked the listener, and so run the
+ * callback, before it registered on the listener's notifier. Otherwise the
  * nested poll's cleanup would wait for a registration which cannot be released
  * until the nested poll returns.
  */
@@ -7781,6 +7782,7 @@ struct failing_recv_data {
     int pending_handshake_seen;
     int silent;
     int errno_untouched;
+    int pass_calls;
     SSL *pending_conn;
 };
 
@@ -7835,6 +7837,19 @@ static int failing_recv_recvmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     BIO_clear_retry_flags(bio);
     *msgs_processed = 0;
     data->receive_calls++;
+
+    /* Receive normally for the first pass_calls calls, then fail every one. */
+    if (data->pass_calls > 0) {
+        if (data->receive_calls <= data->pass_calls) {
+            ret = BIO_recvmmsg(BIO_next(bio), msg, stride, num_msg, flags,
+                msgs_processed);
+            BIO_copy_next_retry(bio);
+            return ret;
+        }
+        ERR_raise_data(ERR_LIB_BIO, BIO_R_TRANSFER_ERROR,
+            "original-bio-diagnostic");
+        return 0;
+    }
 
     if (data->pending_accept) {
         if (data->receive_calls == 1) {
@@ -9188,6 +9203,656 @@ end:
     BIO_ADDR_free(server_addr);
     if (server_fd >= 0)
         BIO_closesocket(server_fd);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+enum poll_error_scenario {
+    POLL_ERR_ERRNO,
+    POLL_ERR_F_ORDER,
+    POLL_ERR_F_TRANSLATE,
+    POLL_ERR_NUM_SCENARIOS
+};
+
+/*
+ * Ticks run by SSL_poll() to discover receive failures must not leave their
+ * diagnostics on the caller's error queue or change errno: the poll itself
+ * succeeded, and the failure is reported through SSL_POLL_EVENT_EC and
+ * SSL_POLL_EVENT_EL.
+ *
+ * POLL_ERR_ERRNO   EC is reported and errno is the caller's, not the
+ *                  failure's.
+ * POLL_ERR_F_ORDER A later item failing with SSL_POLL_EVENT_F supplies the
+ *                  first diagnostic, not a transport error from an earlier
+ *                  item's tick.
+ * POLL_ERR_F_TRANSLATE
+ *                  As F_ORDER, but the item failing is at index 0 and fails
+ *                  during translation, before the failed child at index 1.
+ */
+static int test_dtls_poll_failure_leaves_error_queue(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    SSL *mem_listener = NULL;
+    BIO_ADDR *client_addr = NULL;
+    BIO_METHOD *method = NULL;
+    BIO *filter = NULL, *rbio, *mem_bio1 = NULL, *mem_bio2 = NULL;
+    struct failing_recv_data data = { 0 };
+    SSL_POLL_ITEM items[2];
+    struct timeval timeout = { 0, 20000 };
+    size_t result_count = 0;
+    unsigned long err;
+    int testresult = 0;
+
+    data.system_error = idx == POLL_ERR_ERRNO;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
+                      "Poll failure receive filter"))
+        || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(method, failing_recv_recvmmsg))
+        || !TEST_ptr(filter = BIO_new(method)))
+        goto end;
+
+    BIO_set_data(filter, &data);
+    BIO_set_init(filter, 1);
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+
+    memset(items, 0, sizeof(items));
+    items[0].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    items[0].desc.value.ssl = serverssl;
+    items[0].events = SSL_POLL_EVENT_R;
+    ERR_clear_error();
+
+    switch (idx) {
+    case POLL_ERR_ERRNO:
+        items[0].events |= SSL_POLL_EVENT_EC;
+        timeout.tv_usec = 0;
+        set_sys_error(ENOENT);
+        if (!TEST_true(SSL_poll(items, 1, sizeof(items[0]), &timeout, 0,
+                &result_count))
+            || !TEST_size_t_eq(result_count, 1)
+            || !TEST_uint64_t_eq(items[0].revents, SSL_POLL_EVENT_EC)
+            || !TEST_int_eq(get_last_sys_error(), ENOENT))
+            goto end;
+        break;
+
+    case POLL_ERR_F_ORDER:
+        items[1].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SOCK_FD;
+        items[1].desc.value.fd = 0;
+        items[1].events = SSL_POLL_EVENT_R;
+        timeout.tv_usec = 0;
+        if (!TEST_false(SSL_poll(items, 2, sizeof(items[0]), &timeout, 0,
+                &result_count))
+            || !TEST_size_t_eq(result_count, 1)
+            || !TEST_uint64_t_eq(items[0].revents, 0)
+            || !TEST_uint64_t_eq(items[1].revents, SSL_POLL_EVENT_F))
+            goto end;
+
+        err = ERR_peek_error();
+        if (!TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_SSL)
+            || !TEST_int_eq(ERR_GET_REASON(err), SSL_R_POLL_REQUEST_NOT_SUPPORTED))
+            goto end;
+        break;
+
+    case POLL_ERR_F_TRANSLATE:
+        /*
+         * A listener on a memory datagram pair passes readout but fails
+         * translation, which needs a socket to wait on.
+         */
+        if (!TEST_true(BIO_new_bio_dgram_pair(&mem_bio1, 0, &mem_bio2, 0))
+            || !TEST_ptr(mem_listener = SSL_new_listener(sctx,
+                             SSL_LISTENER_FLAG_NO_VALIDATE
+                                 | SSL_LISTENER_FLAG_SINGLE_THREAD)))
+            goto end;
+        SSL_set_bio(mem_listener, mem_bio1, mem_bio1);
+        mem_bio1 = NULL;
+        if (!TEST_true(SSL_listen(mem_listener)))
+            goto end;
+
+        items[1] = items[0];
+        items[0].desc.value.ssl = mem_listener;
+        items[0].events = SSL_POLL_EVENT_IC;
+        if (!TEST_false(SSL_poll(items, 2, sizeof(items[0]), &timeout,
+                SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count))
+            || !TEST_size_t_eq(result_count, 1)
+            || !TEST_uint64_t_eq(items[0].revents, SSL_POLL_EVENT_F)
+            || !TEST_uint64_t_eq(items[1].revents, 0))
+            goto end;
+
+        err = ERR_peek_error();
+        if (!TEST_int_eq(ERR_GET_LIB(err), ERR_LIB_SSL)
+            || !TEST_int_eq(ERR_GET_REASON(err), SSL_R_POLL_REQUEST_NOT_SUPPORTED))
+            goto end;
+        break;
+    }
+
+    /* The poll succeeded or failed on its own terms, whatever the transport did. */
+    if (idx != POLL_ERR_F_ORDER && idx != POLL_ERR_F_TRANSLATE
+        && !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(filter);
+    SSL_free(mem_listener);
+    BIO_free(mem_bio1);
+    BIO_free(mem_bio2);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+static int tiny_retransmit_timer_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg)
+{
+    DTLS_set_timer_cb(newssl, tiny_timer_cb);
+    return 1;
+}
+
+/*
+ * A child which has failed on its own, with the listener healthy, is neither
+ * readable nor writable: SSL_poll() must report SSL_POLL_EVENT_EC alone, and
+ * must not leave an error on the caller's queue.
+ *
+ * The failure is made by a timeout which is always expired, so the child
+ * exhausts its retransmissions in one call and nothing here waits for a timer.
+ */
+static int test_dtls_poll_failed_conn(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_POLL_ITEM item;
+    struct timeval timeout = { 0, 0 };
+    size_t result_count = 0;
+    int i, ret = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_VERSION, 0, &sctx, &cctx, cert,
+            privkey)))
+        goto end;
+
+    SSL_CTX_set_new_pending_conn_cb(sctx, tiny_retransmit_timer_pending_cb, NULL);
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK)))
+        goto end;
+
+    /*
+     * The client is never driven again, so no flight is ever acknowledged. The
+     * first call sends the flight, and each later one retransmits it at once,
+     * so the budget is spent after a fixed number of calls.
+     */
+    for (i = 0; i < 16; i++) {
+        ret = SSL_accept(serverssl);
+        if (SSL_get_error(serverssl, ret) != SSL_ERROR_WANT_READ)
+            break;
+    }
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL))
+        goto end;
+
+    memset(&item, 0, sizeof(item));
+    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    item.desc.value.ssl = serverssl;
+    item.events = SSL_POLL_EVENT_R | SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC;
+
+    ERR_clear_error();
+    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout, 0, &result_count))
+        || !TEST_uint64_t_eq(item.revents, SSL_POLL_EVENT_EC)
+        || !TEST_size_t_eq(result_count, 1)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * Connections of one listener share its socket, so polling several of them must
+ * tick the listener once, not once per connection.
+ *
+ * What is checked: polling two children of a listener makes no more receives
+ * on the listener's socket than polling one. A tick cannot be counted directly,
+ * so the receives it makes are counted by a filter on the listener's BIO. How
+ * many receives one tick makes is not relied on, only that a second child adds
+ * none.
+ *
+ * Both polls end with a listener on a memory BIO, which has no socket and so
+ * fails translation before any wait, and SSL_POLL_FLAG_NO_HANDLE_EVENTS keeps
+ * the readout from ticking. The receives counted are therefore only those of
+ * the tick that translation makes first.
+ */
+static int test_dtls_poll_ticks_listener_once(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *mem_listener = NULL;
+    SSL *clientssl[2] = { NULL, NULL };
+    SSL *serverssl[2] = { NULL, NULL };
+    BIO_ADDR *server_addr = NULL;
+    BIO_METHOD *method = NULL;
+    BIO *filter = NULL, *rbio, *mem_bio1 = NULL, *mem_bio2 = NULL;
+    struct failing_recv_data data = { 0 };
+    SSL_POLL_ITEM one_child[2], two_children[3];
+    struct timeval timeout = { 0, 20000 };
+    size_t result_count = 0;
+    int server_fd = -1, client_fd[2] = { -1, -1 };
+    int i, receive_calls, calls_one_child, calls_two_children, testresult = 0;
+
+    /* The filter only counts: no receive is made to fail. */
+    data.transient_only = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_udp_listener(sctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &server_addr, &server_fd)))
+        goto end;
+
+    for (i = 0; i < 2; i++) {
+        if (!TEST_true(create_dtls_client_for_addr(cctx, server_addr,
+                &clientssl[i], &client_fd[i]))
+            || !TEST_true(drive_until_connection_queued(listener, clientssl[i]))
+            || !TEST_ptr(serverssl[i] = SSL_accept_connection(listener,
+                             SSL_ACCEPT_CONNECTION_NO_BLOCK))
+            || !TEST_true(create_ssl_connection(serverssl[i], clientssl[i],
+                SSL_ERROR_NONE)))
+            goto end;
+    }
+
+    if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
+                      "Poll tick counting filter"))
+        || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(method, failing_recv_recvmmsg))
+        || !TEST_ptr(filter = BIO_new(method)))
+        goto end;
+
+    BIO_set_data(filter, &data);
+    BIO_set_init(filter, 1);
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+
+    /* A listener on a memory BIO has no socket to wait on, so translation fails. */
+    if (!TEST_true(BIO_new_bio_dgram_pair(&mem_bio1, 0, &mem_bio2, 0))
+        || !TEST_ptr(mem_listener = SSL_new_listener(sctx,
+                         SSL_LISTENER_FLAG_NO_VALIDATE
+                             | SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto end;
+    SSL_set_bio(mem_listener, mem_bio1, mem_bio1);
+    mem_bio1 = NULL;
+    if (!TEST_true(SSL_listen(mem_listener)))
+        goto end;
+
+    /* Both children, then the item which fails translation. */
+    memset(two_children, 0, sizeof(two_children));
+    for (i = 0; i < 2; i++) {
+        two_children[i].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+        two_children[i].desc.value.ssl = serverssl[i];
+        two_children[i].events = SSL_POLL_EVENT_R;
+    }
+    two_children[2].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    two_children[2].desc.value.ssl = mem_listener;
+    two_children[2].events = SSL_POLL_EVENT_IC;
+
+    /* The first child only, then the same item which fails translation. */
+    one_child[0] = two_children[0];
+    one_child[1] = two_children[2];
+
+    receive_calls = data.receive_calls;
+    if (!TEST_false(SSL_poll(one_child, 2, sizeof(one_child[0]), &timeout,
+            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count)))
+        goto end;
+    calls_one_child = data.receive_calls - receive_calls;
+
+    receive_calls = data.receive_calls;
+    if (!TEST_false(SSL_poll(two_children, 3, sizeof(two_children[0]), &timeout,
+            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count)))
+        goto end;
+    calls_two_children = data.receive_calls - receive_calls;
+
+    /* The tick must have received something, or the comparison proves nothing. */
+    if (!TEST_int_gt(calls_one_child, 0)
+        || !TEST_int_eq(calls_two_children, calls_one_child))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(filter);
+    SSL_free(mem_listener);
+    BIO_free(mem_bio1);
+    BIO_free(mem_bio2);
+    for (i = 0; i < 2; i++) {
+        SSL_free(serverssl[i]);
+        SSL_free(clientssl[i]);
+        if (client_fd[i] >= 0)
+            BIO_closesocket(client_fd[i]);
+    }
+    SSL_free(listener);
+    BIO_ADDR_free(server_addr);
+    if (server_fd >= 0)
+        BIO_closesocket(server_fd);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * A connection polled only for SSL_POLL_EVENT_EC has no read interest of its
+ * own, but a failure of the shared transport is found by reading it, so the
+ * poll has to watch the listener's socket. Without it the poll waits on
+ * nothing, or only on the notifier, and sleeps through the failure.
+ *
+ * What is checked: translating such an item asks the listener's read BIO for
+ * its poll descriptor. The query is counted by a filter on that BIO, so this
+ * does not depend on the BIO having a socket.
+ *
+ * The last item is a listener on a memory BIO, which fails translation after
+ * the connection has been translated, so the poll returns without waiting.
+ */
+static int test_dtls_poll_ec_only_watches_listener_socket(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    SSL *mem_listener = NULL;
+    BIO_ADDR *client_addr = NULL;
+    BIO_METHOD *method = NULL;
+    BIO *filter = NULL, *rbio, *mem_bio1 = NULL, *mem_bio2 = NULL;
+    struct failing_recv_data data = { 0 };
+    SSL_POLL_ITEM items[2];
+    struct timeval timeout = { 1, 0 };
+    size_t result_count = 0;
+    int testresult = 0;
+
+    /* The filter only counts receives and descriptor queries. */
+    data.transient_only = 1;
+    data.bound_poll_queries = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
+                      "Poll descriptor counting filter"))
+        || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(method, failing_recv_recvmmsg))
+        || !TEST_ptr(filter = BIO_new(method)))
+        goto end;
+
+    BIO_set_data(filter, &data);
+    BIO_set_init(filter, 1);
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+
+    /* A listener on a memory BIO has no socket to wait on, so translation fails. */
+    if (!TEST_true(BIO_new_bio_dgram_pair(&mem_bio1, 0, &mem_bio2, 0))
+        || !TEST_ptr(mem_listener = SSL_new_listener(sctx,
+                         SSL_LISTENER_FLAG_NO_VALIDATE
+                             | SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto end;
+    SSL_set_bio(mem_listener, mem_bio1, mem_bio1);
+    mem_bio1 = NULL;
+    if (!TEST_true(SSL_listen(mem_listener)))
+        goto end;
+
+    memset(items, 0, sizeof(items));
+    items[0].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    items[0].desc.value.ssl = serverssl;
+    items[0].events = SSL_POLL_EVENT_EC;
+    items[1].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    items[1].desc.value.ssl = mem_listener;
+    items[1].events = SSL_POLL_EVENT_IC;
+
+    if (!TEST_false(SSL_poll(items, 2, sizeof(items[0]), &timeout, 0,
+            &result_count))
+        || !TEST_int_gt(data.poll_queries, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(filter);
+    SSL_free(mem_listener);
+    BIO_free(mem_bio1);
+    BIO_free(mem_bio2);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * A malformed ClientHello fails the handshake of the peer which sent it, and
+ * nothing else. The listener is healthy, so accepting must not leave that
+ * peer's handshake error on the caller's error queue.
+ */
+static int test_dtls_listener_bad_peer_leaves_no_error(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *accepted = NULL;
+    BIO_ADDR *client_addr = NULL, *server_addr = NULL;
+    struct in_addr ina;
+    BIO_MSG msg;
+    size_t sent = 0;
+    int testresult = 0;
+    /* A DTLS 1.2 ClientHello whose body is shorter than its fields need. */
+    unsigned char bad_clienthello[] = {
+        /* Record: handshake, DTLS 1.0, epoch 0, sequence 0, length 16 */
+        0x16, 0xfe, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+        /* Handshake: ClientHello, length 4, sequence 0, offset 0, fragment 4 */
+        0x01, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+        /* Truncated body */
+        0xfe, 0xfd, 0x00, 0x00
+    };
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    /* Send the datagram to the listener's address, from the client's BIO. */
+    ina.s_addr = htonl(INADDR_LOOPBACK);
+    if (!TEST_ptr(server_addr = BIO_ADDR_new())
+        || !TEST_true(BIO_ADDR_rawmake(server_addr, AF_INET, &ina, sizeof(ina),
+            htons(54321))))
+        goto end;
+
+    memset(&msg, 0, sizeof(msg));
+    msg.data = bad_clienthello;
+    msg.data_len = sizeof(bad_clienthello);
+    msg.peer = server_addr;
+    if (!TEST_true(BIO_sendmmsg(SSL_get_wbio(clientssl), &msg, sizeof(msg), 1, 0,
+            &sent))
+        || !TEST_size_t_eq(sent, 1))
+        goto end;
+
+    ERR_clear_error();
+    accepted = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    if (!TEST_ptr_null(accepted)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(accepted);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    BIO_ADDR_free(server_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+#define MANY_PENDING_PEERS 20
+
+/*
+ * When the shared transport fails while handshakes are pending, the diagnostic
+ * of the failure must survive on the caller's error queue. The first pending
+ * connection to find the failure is not the only one which is driven, and each
+ * of the others must not queue the same error again: the queue holds only 16
+ * entries, so enough repeats push out the original.
+ *
+ * Every peer's ClientHello is received by the first receive, which makes all of
+ * them pending, and the second receive, inside the first pending connection's
+ * handshake, is the one which fails.
+ */
+static int test_dtls_listener_failure_keeps_original_error(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *peer = NULL, *accepted = NULL;
+    BIO_ADDR *client_addr = NULL, *peer_addr = NULL;
+    BIO_METHOD *method = NULL;
+    BIO *filter = NULL, *rbio, *client_bio;
+    struct failing_recv_data data = { 0 };
+    struct in_addr ina;
+    unsigned long err;
+    const char *errdata;
+    int flags, i, original_found = 0, testresult = 0;
+
+    data.pass_calls = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_ptr(client_bio = SSL_get_wbio(clientssl)))
+        goto end;
+
+    /* Each peer is a client on the same BIO, from its own address. */
+    ina.s_addr = htonl(INADDR_LOOPBACK);
+    for (i = 0; i < MANY_PENDING_PEERS; i++) {
+        if (!TEST_ptr(peer_addr = BIO_ADDR_new())
+            || !TEST_true(BIO_ADDR_rawmake(peer_addr, AF_INET, &ina, sizeof(ina),
+                htons(20000 + i)))
+            || !TEST_true(BIO_dgram_set0_local_addr(client_bio, peer_addr)))
+            goto end;
+        peer_addr = NULL;
+
+        if (!TEST_true(BIO_up_ref(client_bio)))
+            goto end;
+        if (!TEST_ptr(peer = SSL_new(cctx))) {
+            BIO_free(client_bio);
+            goto end;
+        }
+        SSL_set_bio(peer, client_bio, client_bio);
+        SSL_set_connect_state(peer);
+        if (!TEST_int_le(SSL_connect(peer), 0)) {
+            SSL_free(peer);
+            peer = NULL;
+            goto end;
+        }
+        SSL_free(peer);
+        peer = NULL;
+    }
+
+    if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
+                      "Pass first receive, then fail"))
+        || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(method, failing_recv_recvmmsg))
+        || !TEST_ptr(filter = BIO_new(method)))
+        goto end;
+
+    BIO_set_data(filter, &data);
+    BIO_set_init(filter, 1);
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+
+    ERR_clear_error();
+    accepted = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    while ((err = ERR_get_error_all(NULL, NULL, NULL, &errdata, &flags)) != 0)
+        if (errdata != NULL && strstr(errdata, "original-bio-diagnostic") != NULL)
+            original_found = 1;
+
+    /* The failure came from the second receive, so the first had pending peers. */
+    if (!TEST_ptr_null(accepted)
+        || !TEST_int_ge(data.receive_calls, 2)
+        || !TEST_true(original_found))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(accepted);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_free_all(filter);
+    BIO_ADDR_free(client_addr);
+    BIO_ADDR_free(peer_addr);
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
     BIO_meth_free(method);
@@ -11124,6 +11789,13 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_listener_permanent_recv_error, 2 * RECV_ERROR_NUM_SCENARIOS);
     ADD_TEST(test_dtls_listener_fatal_alert_retry_after_failure);
     ADD_ALL_TESTS(test_dtls_listener_transient_recv_error, 2);
+    ADD_ALL_TESTS(test_dtls_poll_failure_leaves_error_queue,
+        POLL_ERR_NUM_SCENARIOS);
+    ADD_TEST(test_dtls_poll_failed_conn);
+    ADD_TEST(test_dtls_poll_ticks_listener_once);
+    ADD_TEST(test_dtls_poll_ec_only_watches_listener_socket);
+    ADD_TEST(test_dtls_listener_bad_peer_leaves_no_error);
+    ADD_TEST(test_dtls_listener_failure_keeps_original_error);
     ADD_ALL_TESTS(test_dtls_listener_failure_stops_timer, 2);
 #endif
 

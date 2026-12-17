@@ -46,6 +46,10 @@ This function is currently applicable only to DTLS and QUIC connection SSL
 objects. If it is called on any other kind of SSL object, it always outputs
 infinity. This is considered a success condition.
 
+For a DTLS connection created by a listener, once receiving from the listener's
+shared network socket has failed permanently no timer event is pending, so
+I<*is_infinite> is set to 1. See L<SSL_new_listener(3)>.
+
 For DTLS, this function can be used instead of the older
 L<DTLSv1_get_timeout(3)> function. Note that this function differs from
 L<DTLSv1_get_timeout(3)> in that the case where no timeout is active is

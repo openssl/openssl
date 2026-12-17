@@ -985,10 +985,17 @@ static int test_dtls_listener_recv_error_notifier(int idx)
             && (!TEST_size_t_eq(ta.waiters_at_barrier, 1)
                 || !TEST_int_gt(ta.transient_receives, 0)))
         || (multi_item && !TEST_int_eq(ta.registered_descriptor_queries, 2))
-        || !TEST_int_eq(ta.permanent_receives, 1)
-        || !TEST_int_eq(ERR_GET_LIB(error), ERR_LIB_BIO)
-        || !TEST_int_eq(ERR_GET_REASON(error), BIO_R_TRANSFER_ERROR))
+        || !TEST_int_eq(ta.permanent_receives, 1))
         goto end;
+
+    /* SSL_poll() reports the failure as an event and leaves the queue clean. */
+    if (!direct_read) {
+        if (!TEST_ulong_eq(error, 0))
+            goto end;
+    } else if (!TEST_int_eq(ERR_GET_LIB(error), ERR_LIB_BIO)
+        || !TEST_int_eq(ERR_GET_REASON(error), BIO_R_TRANSFER_ERROR)) {
+        goto end;
+    }
 
     if (!direct_read) {
         if (!TEST_int_eq(ret, 1)
