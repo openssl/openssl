@@ -59,9 +59,9 @@ const OPTIONS genpkey_options[] = {
     { "outform", OPT_OUTFORM, 'F', "output format (DER or PEM)" },
     { "encopt", OPT_ENCOPT, 's', "Private key encoder parameter" },
     { "pass", OPT_PASS, 's', "Output file pass phrase source" },
-    { "genparam", OPT_GENPARAM, '-', "Generate parameters, not key" },
-    { "text", OPT_TEXT, '-', "Print the parameters or key in text" },
-    { "text_pub", OPT_TEXT_PUB, '-', "Print text without private key components" },
+    { "genparam", OPT_GENPARAM, '-', "Generate parameters, not a key" },
+    { "text", OPT_TEXT, '-', "Display the parameters or key as text" },
+    { "text_pub", OPT_TEXT_PUB, '-', "Display just the public key as text" },
     { "", OPT_CIPHER, '-', "Cipher to use to encrypt the key" },
 
     OPT_PROV_OPTIONS,
@@ -207,7 +207,6 @@ int genpkey_main(int argc, char **argv)
             text = 1;
             break;
         case OPT_TEXT_PUB:
-            text = 1;
             text_pub = 1;
             break;
         case OPT_CIPHER:
@@ -238,11 +237,18 @@ int genpkey_main(int argc, char **argv)
         goto opthelp;
     }
 
-    if (do_param && text_pub)
-        BIO_puts(bio_err, "Warning: -text_pub is equivalent to -text with -genparam\n");
+    if (do_param && text_pub) {
+        BIO_puts(bio_err, "Cannot use -text_pub with -genparam option\n");
+        goto opthelp;
+    }
+
+    if (text && text_pub) {
+        BIO_puts(bio_err, "Cannot use -text and -text_pub together\n");
+        goto opthelp;
+    }
 
     if (!do_param && noout) {
-        if (outfile != NULL && !text)
+        if (outfile != NULL && !text && !text_pub)
             BIO_puts(bio_err, "Warning: -out has no effect with -noout\n");
         if (outformat_set && outpubkeyfile == NULL)
             BIO_puts(bio_err, "Warning: -outform has no effect with -noout\n");
@@ -331,8 +337,7 @@ int genpkey_main(int argc, char **argv)
         ret = 1;
     }
 
-    /* Prefer public key text output when -text_pub is specified. */
-    if (text) {
+    if (text || text_pub) {
         if (do_param)
             rv = EVP_PKEY_print_params(mem_out, pkey, 0, NULL);
         else if (text_pub)

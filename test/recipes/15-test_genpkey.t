@@ -69,7 +69,7 @@ SKIP: {
 }
 
 subtest "genpkey error cases" => sub {
-    plan tests => 20;
+    plan tests => 26;
 
     app_fails('genpkey', "no algorithm or parameter file should fail",
               qr/Use -help for summary/);
@@ -82,6 +82,15 @@ subtest "genpkey error cases" => sub {
     app_fails('genpkey', "parameter file with -genparam should fail",
               qr/Use -help for summary/,
               '-genparam', '-paramfile', 'dsagen.pem');
+    app_fails('genpkey', "Reject -text_pub with -genparam",
+              qr/Cannot use -text_pub with -genparam option/,
+              '-genparam', '-algorithm', 'EC',
+              '-pkeyopt', 'ec_paramgen_curve:P-256', '-text_pub');
+    foreach my $opts (['-text', '-text_pub'], ['-text_pub', '-text']) {
+        app_fails('genpkey', "Reject @$opts",
+                  qr/Cannot use -text and -text_pub together/,
+                  '-algorithm', 'RSA', '-noout', @$opts);
+    }
     app_fails('genpkey', "unknown algorithm should fail",
               qr/Error initializing FOO context/,
               '-algorithm', 'FOO');
@@ -175,7 +184,7 @@ subtest "genpkey key output options" => sub {
         unless disabled("ec");
 
     plan skip_all => "No supported key algorithms" unless @cases;
-    plan tests => 28 * scalar(@cases);
+    plan tests => 26 * scalar(@cases);
 
     foreach my $case (@cases) {
         my ($alg, $opt, $private) = @$case;
@@ -256,16 +265,13 @@ subtest "genpkey key output options" => sub {
                && $text !~ $private,
            "$alg: Only public key PEM and text are printed");
 
-        foreach my $opts (['-text', '-text_pub'], ['-text_pub', '-text']) {
-            ok(run(app([@cmd, '-noout', @$opts], stdout => $file)),
-               "$alg: Generate key with -noout and @$opts");
+        ok(run(app([@cmd, '-noout', '-text_pub', '-out', $file])),
+           "$alg: Generate key with -noout, -text_pub and -out");
 
-            $text = slurp_file($file);
-
-            ok($text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
-                   && $text !~ $private && $text !~ qr/-----BEGIN /,
-               "$alg: -text_pub takes precedence over -text (@$opts)");
-        }
+        $text = slurp_file($file);
+        ok($text =~ qr/Public-Key:/ && $text !~ qr/Private-Key:/
+               && $text !~ $private && $text !~ qr/-----BEGIN /,
+           "$alg: Only public key text is printed");
     }
 };
 
@@ -285,8 +291,8 @@ SKIP: {
                     '-check'])),
            "Validate the generated parameters");
 
-        ok(run(app([@cmd, '-text_pub', '-out', $params])),
-           "Generate EC parameters with -noout and -text_pub");
+        ok(run(app([@cmd, '-text', '-out', $params])),
+           "Generate EC parameters with -noout and -text");
         ok(run(app(['openssl', 'pkeyparam', '-in', $params, '-noout',
                     '-check'])),
            "Validate the generated parameters with text output");

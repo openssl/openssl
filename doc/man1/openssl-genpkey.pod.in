@@ -170,11 +170,9 @@ parameters along with the PEM or DER structure.
 
 =item B<-text_pub>
 
-Print text without private key components.
+Print the public key as text without private key components.
 This does not affect the encoded output.
-If both B<-text> and B<-text_pub> are specified, only the public key
-components are printed in text form.
-When B<-genparam> is specified, print the generated parameters instead.
+This option cannot be used with B<-text> or B<-genparam>.
 
 This option is useful in combination with B<-noout> when generating
 non-exportable private keys.
