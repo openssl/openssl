@@ -63,8 +63,10 @@ output is used.
 
 Output the public key to the specified file. If this argument is not
 specified then the public key is not output.
+If both B<-out> and B<-outpubkey> write to files, the files must be
+different, regardless of the output format, since each file is overwritten.
 When using B<-outform DER> without B<-noout>, the private and public
-keys must be written to different output destinations, since
+keys must also be written to different output streams, since
 concatenating two DER-encoded keys does not produce a valid DER object.
 Use B<-noout> if only the encoded public key is required.
 This option cannot be used with B<-genparam>.
