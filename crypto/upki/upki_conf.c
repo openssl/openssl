@@ -28,6 +28,8 @@ typedef struct upki_global_st {
     struct upki_config *config;
     /* Whether the configuration the UPKI library finds itself was sought */
     int searched;
+    /* Whether that search found a configuration it would not load */
+    int search_failed;
     /* The default the "activate" setting gives a verification */
     int activate;
 } UPKI_GLOBAL;
@@ -78,16 +80,22 @@ static UPKI_GLOBAL *upki_get_global(OSSL_LIB_CTX *libctx)
  * given none.  Every search goes through here, so that the check is not
  * left out of one of them.
  *
- * Returns NULL when there is nothing to be had, which is not an error.
+ * Returns NULL when there is nothing to be had.  With no file to read at
+ * all the UPKI library still answers with a configuration, so a failure
+ * here is a file that was found and refused; @p failed is set for that
+ * and left alone otherwise, as a program that is given no search is not
+ * one whose configuration is broken.
  */
-static struct upki_config *upki_search_config(void)
+static struct upki_config *upki_search_config(int *failed)
 {
     struct upki_config *config = NULL;
 
     if (OPENSSL_issetugid())
         return NULL;
-    if (upki_config_new(NULL, &config) != UPKI_OK)
+    if (upki_config_new(NULL, &config) != UPKI_OK) {
+        *failed = 1;
         return NULL;
+    }
     return config;
 }
 
@@ -108,6 +116,7 @@ static struct upki_config *upki_search_config(void)
 static int upki_read_lock_configured(UPKI_GLOBAL *upki)
 {
     struct upki_config *config = NULL;
+    int failed = 0;
 
     if (!CRYPTO_THREAD_read_lock(upki->lock))
         return 0;
@@ -115,7 +124,7 @@ static int upki_read_lock_configured(UPKI_GLOBAL *upki)
         return 1;
     CRYPTO_THREAD_unlock(upki->lock);
 
-    config = upki_search_config();
+    config = upki_search_config(&failed);
 
     if (!CRYPTO_THREAD_write_lock(upki->lock)) {
         upki_config_free(config);
@@ -126,10 +135,12 @@ static int upki_read_lock_configured(UPKI_GLOBAL *upki)
         upki_config_free(config);
     } else {
         upki->searched = 1;
-        if (upki->config == NULL)
+        if (upki->config == NULL) {
             upki->config = config;
-        else
+            upki->search_failed = failed;
+        } else {
             upki_config_free(config);
+        }
     }
     CRYPTO_THREAD_unlock(upki->lock);
 
@@ -142,6 +153,7 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path)
     struct upki_config *config = NULL;
     char *tmp = NULL;
     enum upki_result res;
+    int failed = 0;
 
     if (upki == NULL)
         return 0;
@@ -151,7 +163,7 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path)
          * No path is a request for whatever the UPKI library finds for
          * itself, which is a search and may come to nothing.
          */
-        config = upki_search_config();
+        config = upki_search_config(&failed);
     } else {
         if ((tmp = OPENSSL_strdup(path)) == NULL)
             return 0;
@@ -161,6 +173,20 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path)
             ERR_raise_data(ERR_LIB_CRYPTO, CRYPTO_R_UPKI_CONFIG_FAILURE,
                 "path=%s, upki_result=%d", path, (int)res);
             OPENSSL_free(tmp);
+            /*
+             * A library context that has no configuration yet is left
+             * with one that was named and could not be loaded, which
+             * the check reports.  Letting the UPKI library search for
+             * one of its own instead would verify against a
+             * configuration nobody asked for, and say nothing.
+             */
+            if (CRYPTO_THREAD_write_lock(upki->lock)) {
+                if (upki->config == NULL) {
+                    upki->searched = 1;
+                    upki->search_failed = 1;
+                }
+                CRYPTO_THREAD_unlock(upki->lock);
+            }
             return 0;
         }
     }
@@ -176,6 +202,7 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path)
     upki->config_path = tmp;
     /* Searching again would not add anything, whatever happened here. */
     upki->searched = 1;
+    upki->search_failed = failed;
     CRYPTO_THREAD_unlock(upki->lock);
     return 1;
 }
@@ -219,6 +246,18 @@ static int upki_set_activate(OSSL_LIB_CTX *libctx, int activate)
     upki->activate = activate;
     CRYPTO_THREAD_unlock(upki->lock);
     return 1;
+}
+
+int ossl_upki_config_failed(OSSL_LIB_CTX *libctx)
+{
+    UPKI_GLOBAL *upki = upki_get_global(libctx);
+    int ret;
+
+    if (upki == NULL || !upki_read_lock_configured(upki))
+        return 0;
+    ret = upki->config == NULL && upki->search_failed;
+    CRYPTO_THREAD_unlock(upki->lock);
+    return ret;
 }
 
 int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
@@ -345,19 +384,20 @@ static int upki_conf_init(CONF_IMODULE *md, const CONF *cnf)
         }
     }
 
-    if (!upki_set_activate(libctx, activate))
-        return 0;
-
     /*
      * A path is loaded whether or not UPKI is activated here, so that a
      * verification that asks for the check with
      * X509_VERIFY_PARAM_set_upki_check() has the configuration file the
      * section named for it.
+     *
+     * It is loaded before the activate setting is applied, so that a
+     * section which fails leaves the library context as it was rather
+     * than half read.
      */
-    if (path != NULL)
-        return ossl_upki_set1_config(libctx, path);
+    if (path != NULL && !ossl_upki_set1_config(libctx, path))
+        return 0;
 
-    return 1;
+    return upki_set_activate(libctx, activate);
 }
 
 static void upki_conf_deinit(CONF_IMODULE *md)

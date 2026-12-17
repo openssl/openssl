@@ -244,7 +244,9 @@ and does not hold revoked, including one it does not cover, passes.
 A library context with no UPKI configuration, as a set-user-ID program
 has, is not checked at all, and neither is a cache that holds no
 revocation data yet reported: both are installations that do not use
-UPKI rather than checks that went wrong.  When the UPKI library cannot
+UPKI rather than checks that went wrong.  A configuration file that the
+UPKI library found and refused is a check that went wrong, and is
+reported as one.  When the UPKI library cannot
 answer, because the chain is one it will not parse, because its cache
 cannot be read or because it failed, the verification callback is told
 with B<X509_V_ERR_UPKI_CHECK_FAILED> and its I<ok> argument set.  The

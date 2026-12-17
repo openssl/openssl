@@ -28,6 +28,7 @@ static char *revoked_issuer = NULL;
 static char *broken_toml = NULL;
 static char *empty_toml = NULL;
 static char *off_cnf = NULL;
+static char *badpath_off_cnf = NULL;
 
 /*
  * With no OpenSSL configuration loaded and no upki section, a library
@@ -316,8 +317,33 @@ static int test_upki_unloadable_config(void)
 
     ret = TEST_ptr(libctx = OSSL_LIB_CTX_new())
         && TEST_int_eq(OSSL_LIB_CTX_load_config(libctx, badpath_cnf), 0)
-        /* the default configuration is still in place */
-        && TEST_true(ossl_upki_has_config(libctx))
+        /* and is not quietly replaced by whatever libupki would find */
+        && TEST_false(ossl_upki_has_config(libctx))
+        && TEST_true(ossl_upki_config_failed(libctx))
+        && TEST_ptr_null(path = ossl_upki_get1_config_path(libctx));
+
+    ERR_clear_error();
+    OPENSSL_free(path);
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
+}
+
+/*
+ * A section that fails leaves the library context as it was, including
+ * the activate setting it also named.
+ */
+static int test_upki_failed_section_changes_nothing(void)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    char *path = NULL;
+    int ret;
+
+    ret = TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        && TEST_int_eq(OSSL_LIB_CTX_load_config(libctx, badpath_off_cnf), 0)
+        /* the activate = no of the failed section was not applied */
+        && TEST_true(ossl_upki_get_activate(libctx))
+        && TEST_false(ossl_upki_has_config(libctx))
+        && TEST_true(ossl_upki_config_failed(libctx))
         && TEST_ptr_null(path = ossl_upki_get1_config_path(libctx));
 
     ERR_clear_error();
@@ -690,6 +716,46 @@ static int test_upki_no_answer_callback_may_refuse(void)
     return ret;
 }
 
+/*
+ * A configuration file the UPKI library finds for itself and refuses is
+ * reported to the verification callback rather than quietly turning the
+ * check off.  The recipe runs this on its own, with the places the UPKI
+ * library searches pointed at a configuration it will not load.
+ */
+static int test_upki_broken_search_is_reported(void)
+{
+    X509 *ee = NULL, *issuer = NULL;
+    X509_STORE *store = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    int ret = 0;
+
+    advisory_seen = 0;
+    advisory_fatal = 0;
+    if (!TEST_false(ossl_upki_has_config(NULL))
+        || !TEST_true(ossl_upki_config_failed(NULL))
+        || !TEST_ptr(ee = load_cert_pem(revoked_ee, NULL))
+        || !TEST_ptr(issuer = load_cert_pem(revoked_issuer, NULL))
+        || !TEST_ptr(store = X509_STORE_new())
+        || !TEST_true(X509_STORE_add_cert(store, issuer))
+        || !TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, store, ee, NULL))
+        || !TEST_true(X509_STORE_CTX_set_purpose(ctx, X509_PURPOSE_SSL_SERVER)))
+        goto end;
+
+    X509_STORE_CTX_set_verify_cb(ctx, record_advisory);
+
+    /* told about, and not fatal by itself */
+    ret = TEST_int_eq(X509_verify_cert(ctx), 1)
+        && TEST_int_eq(advisory_seen, 1);
+
+end:
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    X509_free(issuer);
+    X509_free(ee);
+    return ret;
+}
+
 int setup_tests(void)
 {
     if (!TEST_ptr(good_cnf = test_get_argument(0))
@@ -701,8 +767,18 @@ int setup_tests(void)
         || !TEST_ptr(revoked_issuer = test_get_argument(6))
         || !TEST_ptr(broken_toml = test_get_argument(7))
         || !TEST_ptr(empty_toml = test_get_argument(8))
-        || !TEST_ptr(off_cnf = test_get_argument(9)))
+        || !TEST_ptr(off_cnf = test_get_argument(9))
+        || !TEST_ptr(badpath_off_cnf = test_get_argument(10)))
         return 0;
+
+    /*
+     * Run on its own, with the UPKI library's own search pointed at a
+     * configuration file it will not load.
+     */
+    if (getenv("OSSL_TEST_UPKI_BROKEN_SEARCH") != NULL) {
+        ADD_TEST(test_upki_broken_search_is_reported);
+        return 1;
+    }
 
     ADD_TEST(test_upki_revoked_is_rejected);
     ADD_TEST(test_upki_survives_replaced_check_revocation);
@@ -724,6 +800,7 @@ int setup_tests(void)
     ADD_TEST(test_upki_cleared_on_ctx);
     ADD_TEST(test_upki_cleared_through_store);
     ADD_TEST(test_upki_unloadable_config);
+    ADD_TEST(test_upki_failed_section_changes_nothing);
     ADD_TEST(test_upki_default_config);
     ADD_TEST(test_upki_failed_set_keeps_config);
     return 1;

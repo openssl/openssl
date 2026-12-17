@@ -1290,10 +1290,14 @@ static int check_cert_upki(X509_STORE_CTX *ctx)
      * A library context with no UPKI configuration, as a set-user-ID
      * program has, is an installation that does not use UPKI rather than
      * one where a check went wrong, and encoding the chain for it would
-     * be work thrown away on every verification.
+     * be work thrown away on every verification.  A configuration that
+     * was found and refused is a check that went wrong, and is reported
+     * as one.
      */
     if (!ossl_upki_has_config(ctx->libctx))
-        return 1;
+        return ossl_upki_config_failed(ctx->libctx)
+            ? verify_cb_advisory(ctx, X509_V_ERR_UPKI_CHECK_FAILED)
+            : 1;
 
     ders = OPENSSL_calloc(n, sizeof(*ders));
     lens = OPENSSL_malloc_array(n, sizeof(*lens));

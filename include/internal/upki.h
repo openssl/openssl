@@ -52,6 +52,18 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path);
  */
 int ossl_upki_has_config(OSSL_LIB_CTX *libctx);
 
+/**
+ * @brief Report whether the UPKI configuration of @p libctx is broken.
+ *
+ * True when the UPKI library found a configuration file of its own and
+ * refused it, which is a configuration to repair rather than an
+ * installation that does not use UPKI.
+ *
+ * @param libctx the library context to read from
+ * @returns 1 if the configuration could not be loaded, 0 if not
+ */
+int ossl_upki_config_failed(OSSL_LIB_CTX *libctx);
+
 /* Verdicts of ossl_upki_check_chain(). */
 #define OSSL_UPKI_STATUS_NOT_REVOKED 0
 #define OSSL_UPKI_STATUS_REVOKED 1

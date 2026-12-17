@@ -19,7 +19,7 @@ setup("test_internal_upki");
 plan skip_all => "UPKI is not supported in this build"
     if disabled("upki");
 
-plan tests => 2;
+plan tests => 3;
 
 require_ok(srctop_file('test', 'recipes', 'upkicache.pl'));
 
@@ -77,7 +77,7 @@ for (my $i = 0; $i < @text; $i++) {
 $log_hex =~ s/://g;
 
 SKIP: {
-    skip "could not read the CT log id out of embeddedSCTs1.pem", 1
+    skip "could not read the CT log id out of embeddedSCTs1.pem", 2
         if length($log_hex) != 64;
 
     my $cachedir = rel2abs(result_dir() . "/upki-revoked-cache");
@@ -147,6 +147,43 @@ SKIP: {
                  $issuer,
                  $brokentoml,
                  $emptytoml,
-                 $offcnf])),
+                 $offcnf,
+                 srctop_file("test", "upki-badpath-off.cnf")])),
        "running upki_internal_test");
+
+    # A configuration file the UPKI library finds for itself and refuses
+    # must not pass for "no UPKI here".  Run separately: the search is
+    # made once per library context and the other cases need it to
+    # succeed.
+    my $brokenhome = rel2abs(result_dir() . "/upki-broken-home");
+    make_path("$brokenhome/upki");
+    open($fh, '>', "$brokenhome/upki/config.toml") or die "$brokenhome: $!";
+    print $fh "this is not a UPKI configuration {{{\n";
+    close($fh);
+
+    # An OpenSSL configuration that names no UPKI configuration file, so
+    # that the UPKI library is left to search for one.
+    my $plaincnf = rel2abs(result_dir() . "/upki-plain.cnf");
+    open($fh, '>', $plaincnf) or die "$plaincnf: $!";
+    print $fh "openssl_conf = openssl_init\n\n[openssl_init]\n";
+    close($fh);
+
+    local $ENV{HOME} = $brokenhome;
+    local $ENV{XDG_CONFIG_HOME} = $brokenhome;
+    local $ENV{OPENSSL_CONF} = $plaincnf;
+    local $ENV{OSSL_TEST_UPKI_BROKEN_SEARCH} = "1";
+
+    ok(run(test(["upki_internal_test",
+                 $cnf,
+                 srctop_file("test", "upki-bad.cnf"),
+                 srctop_file("test", "upki-badpath.cnf"),
+                 srctop_file("test", "upki-badactivate.cnf"),
+                 $toml,
+                 $ee,
+                 $issuer,
+                 $brokentoml,
+                 $emptytoml,
+                 $offcnf,
+                 srctop_file("test", "upki-badpath-off.cnf")])),
+       "running upki_internal_test with an unloadable UPKI configuration");
 }
