@@ -6012,7 +6012,14 @@ SSL *SSL_dup(SSL *s)
     retsc->default_passwd_callback = sc->default_passwd_callback;
     retsc->default_passwd_callback_userdata = sc->default_passwd_callback_userdata;
 
-    X509_VERIFY_PARAM_inherit(retsc->param, sc->param);
+    /*
+     * The copy verifies as the original does, so the settings of the
+     * original replace those SSL_new() took from the SSL_CTX.
+     * X509_VERIFY_PARAM_inherit() would keep the ones from the SSL_CTX,
+     * having already found them set in the copy.
+     */
+    if (!X509_VERIFY_PARAM_set1(retsc->param, sc->param))
+        goto err;
 
     /* dup the cipher_list and cipher_list_by_id stacks */
     if (sc->cipher_list != NULL) {
