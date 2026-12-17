@@ -161,7 +161,7 @@ static int msblob2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     BIO *in = ossl_bio_new_from_core_bio(ctx->provctx, cin);
     BUF_MEM *mem = NULL;
     size_t mem_len = 0, mem_want;
-    const unsigned char *p;
+    PACKET pkt;
     unsigned int bitlen, magic;
     int isdss = -1;
     int ispub = -1;
@@ -185,8 +185,8 @@ static int msblob2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto next;
 
     ERR_set_mark();
-    p = (unsigned char *)&mem->data[0];
-    ok = ossl_do_blob_header(&p, 16, &magic, &bitlen, &isdss, &ispub) > 0;
+    ok = PACKET_buf_init(&pkt, (unsigned char *)&mem->data[0], 16)
+        && ossl_do_blob_header(&pkt, &magic, &bitlen, &isdss, &ispub) > 0;
     ERR_pop_to_mark();
     if (!ok)
         goto next;
@@ -235,7 +235,7 @@ static int pvk2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     BIO *in = ossl_bio_new_from_core_bio(ctx->provctx, cin);
     BUF_MEM *mem = NULL;
     size_t mem_len = 0, mem_want;
-    const unsigned char *p;
+    PACKET pkt;
     unsigned int saltlen, keylen;
     int ok = 0, isdss = -1;
 
@@ -257,8 +257,8 @@ static int pvk2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto next;
 
     ERR_set_mark();
-    p = (unsigned char *)&mem->data[0];
-    ok = ossl_do_PVK_header(&p, 24, 0, &isdss, &saltlen, &keylen) > 0;
+    ok = PACKET_buf_init(&pkt, (unsigned char *)&mem->data[0], 24)
+        && ossl_do_PVK_header(&pkt, 0, &isdss, &saltlen, &keylen) > 0;
     ERR_pop_to_mark();
     if (!ok)
         goto next;

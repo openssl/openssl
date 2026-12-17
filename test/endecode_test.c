@@ -744,12 +744,12 @@ static int test_unprotected_via_MSBLOB(const char *type, EVP_PKEY *key)
 static int check_PVK(const char *file, const int line,
     const char *type, const void *data, size_t data_len)
 {
-    const unsigned char *in = data;
+    PACKET pkt;
     unsigned int saltlen = 0, keylen = 0;
     int isdss = -1;
 
-    return ossl_do_PVK_header(&in, (unsigned int)data_len, 0, &isdss, &saltlen,
-        &keylen);
+    return PACKET_buf_init(&pkt, data, data_len)
+        && ossl_do_PVK_header(&pkt, 0, &isdss, &saltlen, &keylen);
 }
 
 static int test_unprotected_via_PVK(const char *type, EVP_PKEY *key)
@@ -984,12 +984,13 @@ static int check_truncated_MSBLOB(const char *type, int ispub,
 static int check_truncated_MSBLOB_body(const unsigned char *blob,
     size_t blob_len, int ispub)
 {
-    const unsigned char *p = blob;
+    PACKET pkt;
     unsigned int magic, bitlen, needed, n;
     int isdss = -1;
 
-    if (!TEST_int_gt(ossl_do_blob_header(&p, (unsigned int)blob_len, &magic,
-                         &bitlen, &isdss, &ispub),
+    if (!TEST_true(PACKET_buf_init(&pkt, blob, blob_len))
+        || !TEST_int_gt(ossl_do_blob_header(&pkt, &magic, &bitlen, &isdss,
+                            &ispub),
             0))
         return 0;
     /* The DSA readers do not consume the trailing 24-byte DSSSEED */
@@ -998,18 +999,19 @@ static int check_truncated_MSBLOB_body(const unsigned char *blob,
         return 0;
 
     for (n = 0; n < needed; n++) {
-        unsigned char *trunc = OPENSSL_malloc(n > 0 ? n : 1);
+        unsigned char *trunc = n > 0 ? OPENSSL_memdup(blob + 16, n) : NULL;
         void *key = NULL;
 
-        if (!TEST_ptr(trunc))
+        if ((n > 0 && !TEST_ptr(trunc))
+            || !TEST_true(PACKET_buf_init(&pkt, trunc, n))) {
+            OPENSSL_free(trunc);
             return 0;
-        memcpy(trunc, blob + 16, n);
-        p = trunc;
+        }
         if (!isdss)
-            key = ossl_b2i_RSA_after_header(&p, n, bitlen, ispub);
+            key = ossl_b2i_RSA_after_header(&pkt, bitlen, ispub);
 #ifndef OPENSSL_NO_DSA
         else
-            key = ossl_b2i_DSA_after_header(&p, n, bitlen, ispub);
+            key = ossl_b2i_DSA_after_header(&pkt, bitlen, ispub);
 #endif
         OPENSSL_free(trunc);
         /* On failure |key| is leaked; it cannot be freed here */

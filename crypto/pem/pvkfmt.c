@@ -151,21 +151,18 @@ static EVP_PKEY *evp_pkey_new0_key(void *key, int evp_type)
  * -1   No expectations, this function will assign 0 or 1 depending on
  *      header data.
  */
-int ossl_do_blob_header(const unsigned char **in, unsigned int length,
-    unsigned int *pmagic, unsigned int *pbitlen,
-    int *pisdss, int *pispub)
+int ossl_do_blob_header(PACKET *pkt, unsigned int *pmagic,
+    unsigned int *pbitlen, int *pisdss, int *pispub)
 {
-    PACKET pkt;
     unsigned int btype, version;
     unsigned long magic, bitlen;
 
     /* bType, bVersion, reserved, aiKeyAlg, magic and bitlen */
-    if (!PACKET_buf_init(&pkt, *in, length)
-        || !PACKET_get_1(&pkt, &btype)
-        || !PACKET_get_1(&pkt, &version)
-        || !PACKET_forward(&pkt, 6)
-        || !PACKET_get_4(&pkt, &magic)
-        || !PACKET_get_4(&pkt, &bitlen))
+    if (!PACKET_get_1(pkt, &btype)
+        || !PACKET_get_1(pkt, &version)
+        || !PACKET_forward(pkt, 6)
+        || !PACKET_get_4(pkt, &magic)
+        || !PACKET_get_4(pkt, &bitlen))
         return 0;
 
     switch (btype) {
@@ -241,7 +238,6 @@ int ossl_do_blob_header(const unsigned char **in, unsigned int length,
         ERR_raise(ERR_LIB_PEM, PEM_R_BAD_MAGIC_NUMBER);
         return -1;
     }
-    *in = PACKET_data(&pkt);
     return 1;
 }
 
@@ -277,27 +273,24 @@ unsigned int ossl_blob_length(unsigned bitlen, int isdss, int ispub)
     }
 }
 
-static void *do_b2i_key(const unsigned char **in, unsigned int length,
-    int *isdss, int *ispub)
+static void *do_b2i_key(PACKET *pkt, int *isdss, int *ispub)
 {
-    const unsigned char *p = *in;
     unsigned int bitlen, magic;
     void *key = NULL;
 
-    if (ossl_do_blob_header(&p, length, &magic, &bitlen, isdss, ispub) <= 0) {
+    if (ossl_do_blob_header(pkt, &magic, &bitlen, isdss, ispub) <= 0) {
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_HEADER_PARSE_ERROR);
         return NULL;
     }
-    length -= 16;
-    if (length < ossl_blob_length(bitlen, *isdss, *ispub)) {
+    if (PACKET_remaining(pkt) < ossl_blob_length(bitlen, *isdss, *ispub)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
         return NULL;
     }
     if (!*isdss)
-        key = ossl_b2i_RSA_after_header(&p, length, bitlen, *ispub);
+        key = ossl_b2i_RSA_after_header(pkt, bitlen, *ispub);
 #ifndef OPENSSL_NO_DSA
     else
-        key = ossl_b2i_DSA_after_header(&p, length, bitlen, *ispub);
+        key = ossl_b2i_DSA_after_header(pkt, bitlen, *ispub);
 #endif
 
     if (key == NULL) {
@@ -310,15 +303,22 @@ static void *do_b2i_key(const unsigned char **in, unsigned int length,
 
 EVP_PKEY *ossl_b2i(const unsigned char **in, unsigned int length, int *ispub)
 {
+    PACKET pkt;
     int isdss = -1;
-    void *key = do_b2i_key(in, length, &isdss, ispub);
+    void *key;
+
+    if (!PACKET_buf_init(&pkt, *in, length)) {
+        ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
+        return NULL;
+    }
+    key = do_b2i_key(&pkt, &isdss, ispub);
 
     return evp_pkey_new0_key(key, isdss_to_evp_type(isdss));
 }
 
 EVP_PKEY *ossl_b2i_bio(BIO *in, int *ispub)
 {
-    const unsigned char *p;
+    PACKET pkt;
     unsigned char hdr_buf[16], *buf = NULL;
     unsigned int bitlen, magic, length;
     int isdss = -1;
@@ -329,8 +329,8 @@ EVP_PKEY *ossl_b2i_bio(BIO *in, int *ispub)
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
         return NULL;
     }
-    p = hdr_buf;
-    if (ossl_do_blob_header(&p, 16, &magic, &bitlen, &isdss, ispub) <= 0)
+    if (!PACKET_buf_init(&pkt, hdr_buf, sizeof(hdr_buf))
+        || ossl_do_blob_header(&pkt, &magic, &bitlen, &isdss, ispub) <= 0)
         return NULL;
 
     length = ossl_blob_length(bitlen, isdss, *ispub);
@@ -341,17 +341,17 @@ EVP_PKEY *ossl_b2i_bio(BIO *in, int *ispub)
     buf = OPENSSL_malloc(length);
     if (buf == NULL)
         goto err;
-    p = buf;
-    if (BIO_read(in, buf, length) != (int)length) {
+    if (BIO_read(in, buf, length) != (int)length
+        || !PACKET_buf_init(&pkt, buf, length)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
         goto err;
     }
 
     if (!isdss)
-        key = ossl_b2i_RSA_after_header(&p, length, bitlen, *ispub);
+        key = ossl_b2i_RSA_after_header(&pkt, bitlen, *ispub);
 #ifndef OPENSSL_NO_DSA
     else
-        key = ossl_b2i_DSA_after_header(&p, length, bitlen, *ispub);
+        key = ossl_b2i_DSA_after_header(&pkt, bitlen, *ispub);
 #endif
 
     if (key == NULL) {
@@ -366,33 +366,27 @@ err:
 }
 
 #ifndef OPENSSL_NO_DSA
-DSA *ossl_b2i_DSA_after_header(const unsigned char **in, unsigned int length,
-    unsigned int bitlen, int ispub)
+DSA *ossl_b2i_DSA_after_header(PACKET *pkt, unsigned int bitlen, int ispub)
 {
-    PACKET pkt;
     DSA *dsa = NULL;
     BN_CTX *ctx = NULL;
     BIGNUM *pbn = NULL, *qbn = NULL, *gbn = NULL, *priv_key = NULL;
     BIGNUM *pub_key = NULL;
     unsigned int nbyte = (bitlen + 7) >> 3;
 
-    if (!PACKET_buf_init(&pkt, *in, length)) {
-        ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
-        return NULL;
-    }
     dsa = DSA_new();
     if (dsa == NULL)
         goto dsaerr;
-    if (!pkt_get_lebn(&pkt, nbyte, &pbn)
-        || !pkt_get_lebn(&pkt, 20, &qbn)
-        || !pkt_get_lebn(&pkt, nbyte, &gbn))
+    if (!pkt_get_lebn(pkt, nbyte, &pbn)
+        || !pkt_get_lebn(pkt, 20, &qbn)
+        || !pkt_get_lebn(pkt, nbyte, &gbn))
         goto err;
 
     if (ispub) {
-        if (!pkt_get_lebn(&pkt, nbyte, &pub_key))
+        if (!pkt_get_lebn(pkt, nbyte, &pub_key))
             goto err;
     } else {
-        if (!pkt_get_lebn(&pkt, 20, &priv_key))
+        if (!pkt_get_lebn(pkt, 20, &priv_key))
             goto err;
 
         /* Set constant time flag before public key calculation */
@@ -418,7 +412,6 @@ DSA *ossl_b2i_DSA_after_header(const unsigned char **in, unsigned int length,
         goto dsaerr;
     pub_key = priv_key = NULL;
 
-    *in = PACKET_data(&pkt);
     return dsa;
 
 dsaerr:
@@ -439,10 +432,8 @@ err:
 }
 #endif
 
-RSA *ossl_b2i_RSA_after_header(const unsigned char **in, unsigned int length,
-    unsigned int bitlen, int ispub)
+RSA *ossl_b2i_RSA_after_header(PACKET *pkt, unsigned int bitlen, int ispub)
 {
-    PACKET pkt;
     unsigned long pubexp;
     BIGNUM *e = NULL, *n = NULL, *d = NULL;
     BIGNUM *p = NULL, *q = NULL, *dmp1 = NULL, *dmq1 = NULL, *iqmp = NULL;
@@ -450,14 +441,10 @@ RSA *ossl_b2i_RSA_after_header(const unsigned char **in, unsigned int length,
     unsigned int nbyte = (bitlen + 7) >> 3;
     unsigned int hnbyte = (bitlen + 15) >> 4;
 
-    if (!PACKET_buf_init(&pkt, *in, length)) {
-        ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
-        return NULL;
-    }
     rsa = RSA_new();
     if (rsa == NULL)
         goto rsaerr;
-    if (!PACKET_get_4(&pkt, &pubexp)) {
+    if (!PACKET_get_4(pkt, &pubexp)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
         goto err;
     }
@@ -466,15 +453,15 @@ RSA *ossl_b2i_RSA_after_header(const unsigned char **in, unsigned int length,
         goto bnerr;
     if (!BN_set_word(e, pubexp))
         goto bnerr;
-    if (!pkt_get_lebn(&pkt, nbyte, &n))
+    if (!pkt_get_lebn(pkt, nbyte, &n))
         goto err;
     if (!ispub) {
-        if (!pkt_get_lebn(&pkt, hnbyte, &p)
-            || !pkt_get_lebn(&pkt, hnbyte, &q)
-            || !pkt_get_lebn(&pkt, hnbyte, &dmp1)
-            || !pkt_get_lebn(&pkt, hnbyte, &dmq1)
-            || !pkt_get_lebn(&pkt, hnbyte, &iqmp)
-            || !pkt_get_lebn(&pkt, nbyte, &d))
+        if (!pkt_get_lebn(pkt, hnbyte, &p)
+            || !pkt_get_lebn(pkt, hnbyte, &q)
+            || !pkt_get_lebn(pkt, hnbyte, &dmp1)
+            || !pkt_get_lebn(pkt, hnbyte, &dmq1)
+            || !pkt_get_lebn(pkt, hnbyte, &iqmp)
+            || !pkt_get_lebn(pkt, nbyte, &d))
             goto err;
         if (!RSA_set0_factors(rsa, p, q))
             goto rsaerr;
@@ -487,7 +474,6 @@ RSA *ossl_b2i_RSA_after_header(const unsigned char **in, unsigned int length,
         goto rsaerr;
     n = e = d = NULL;
 
-    *in = PACKET_data(&pkt);
     return rsa;
 
 rsaerr:
@@ -755,22 +741,19 @@ int i2b_PublicKey_bio(BIO *out, const EVP_PKEY *pk)
     return do_i2b_bio(out, pk, 1);
 }
 
-int ossl_do_PVK_header(const unsigned char **in, unsigned int length,
-    int skip_magic, int *isdss,
+int ossl_do_PVK_header(PACKET *pkt, int skip_magic, int *isdss,
     unsigned int *psaltlen, unsigned int *pkeylen)
 {
-    PACKET pkt;
     unsigned long pvk_magic = MS_PVKMAGIC, keytype, is_encrypted;
     unsigned long saltlen, keylen;
 
     /* magic (unless skipped), reserved, keytype, encrypted, saltlen, keylen */
-    if (!PACKET_buf_init(&pkt, *in, length)
-        || (!skip_magic && !PACKET_get_4(&pkt, &pvk_magic))
-        || !PACKET_forward(&pkt, 4)
-        || !PACKET_get_4(&pkt, &keytype)
-        || !PACKET_get_4(&pkt, &is_encrypted)
-        || !PACKET_get_4(&pkt, &saltlen)
-        || !PACKET_get_4(&pkt, &keylen)) {
+    if ((!skip_magic && !PACKET_get_4(pkt, &pvk_magic))
+        || !PACKET_forward(pkt, 4)
+        || !PACKET_get_4(pkt, &keytype)
+        || !PACKET_get_4(pkt, &is_encrypted)
+        || !PACKET_get_4(pkt, &saltlen)
+        || !PACKET_get_4(pkt, &keylen)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_PVK_TOO_SHORT);
         return 0;
     }
@@ -808,7 +791,6 @@ int ossl_do_PVK_header(const unsigned char **in, unsigned int length,
         return 0;
     }
 
-    *in = PACKET_data(&pkt);
     return 1;
 }
 
@@ -859,14 +841,14 @@ static int pvk_decrypted_magic_ok(const unsigned char *dec, size_t len)
 }
 #endif
 
-static void *do_PVK_body_key(const unsigned char **in, unsigned int length,
+static void *do_PVK_body_key(PACKET *pkt,
     unsigned int saltlen, unsigned int keylen,
     pem_password_cb *cb, void *u,
     int *isdss, int *ispub,
     OSSL_LIB_CTX *libctx, const char *propq)
 {
-    PACKET pkt, body;
-    const unsigned char *salt, *p;
+    PACKET body;
+    const unsigned char *salt;
     unsigned char *enctmp = NULL;
     unsigned char keybuf[20];
     void *key = NULL;
@@ -875,13 +857,11 @@ static void *do_PVK_body_key(const unsigned char **in, unsigned int length,
 #endif
     EVP_CIPHER_CTX *cctx = NULL;
 
-    if (!PACKET_buf_init(&pkt, *in, length)
-        || !PACKET_get_bytes(&pkt, &salt, saltlen)
-        || !PACKET_get_sub_packet(&pkt, &body, keylen)) {
+    if (!PACKET_get_bytes(pkt, &salt, saltlen)
+        || !PACKET_get_sub_packet(pkt, &body, keylen)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_PVK_DATA_TOO_SHORT);
         return NULL;
     }
-    p = PACKET_data(&body);
 
     cctx = EVP_CIPHER_CTX_new();
     if (cctx == NULL) {
@@ -916,14 +896,13 @@ static void *do_PVK_body_key(const unsigned char **in, unsigned int length,
             goto err;
         }
         memcpy(enctmp, blobhdr, 8);
-        p = PACKET_data(&body);
         inlen = (int)PACKET_remaining(&body);
         q = enctmp + 8;
         if ((rc4 = EVP_CIPHER_fetch(libctx, "RC4", propq)) == NULL)
             goto err;
         if (!EVP_DecryptInit_ex(cctx, rc4, NULL, keybuf, NULL))
             goto err;
-        if (!EVP_DecryptUpdate(cctx, q, &enctmplen, p, inlen))
+        if (!EVP_DecryptUpdate(cctx, q, &enctmplen, PACKET_data(&body), inlen))
             goto err;
         if (!EVP_DecryptFinal_ex(cctx, q + enctmplen, &enctmplen))
             goto err;
@@ -931,7 +910,8 @@ static void *do_PVK_body_key(const unsigned char **in, unsigned int length,
             memset(keybuf + 5, 0, 11);
             if (!EVP_DecryptInit_ex(cctx, rc4, NULL, keybuf, NULL))
                 goto err;
-            if (!EVP_DecryptUpdate(cctx, q, &enctmplen, p, inlen))
+            if (!EVP_DecryptUpdate(cctx, q, &enctmplen, PACKET_data(&body),
+                    inlen))
                 goto err;
             if (!EVP_DecryptFinal_ex(cctx, q + enctmplen, &enctmplen))
                 goto err;
@@ -940,14 +920,15 @@ static void *do_PVK_body_key(const unsigned char **in, unsigned int length,
                 goto err;
             }
         }
-        p = enctmp;
+        if (!PACKET_buf_init(&body, enctmp, keylen))
+            goto err;
 #else
         ERR_raise(ERR_LIB_PEM, PEM_R_UNSUPPORTED_CIPHER);
         goto err;
 #endif
     }
 
-    key = do_b2i_key(&p, keylen, isdss, ispub);
+    key = do_b2i_key(&body, isdss, ispub);
 err:
     EVP_CIPHER_CTX_free(cctx);
 #ifndef OPENSSL_NO_RC4
@@ -964,8 +945,8 @@ static void *do_PVK_key_bio(BIO *in, pem_password_cb *cb, void *u,
     int *isdss, int *ispub,
     OSSL_LIB_CTX *libctx, const char *propq)
 {
+    PACKET pkt;
     unsigned char pvk_hdr[24], *buf = NULL;
-    const unsigned char *p;
     int buflen;
     void *key = NULL;
     unsigned int saltlen, keylen;
@@ -974,21 +955,21 @@ static void *do_PVK_key_bio(BIO *in, pem_password_cb *cb, void *u,
         ERR_raise(ERR_LIB_PEM, PEM_R_PVK_DATA_TOO_SHORT);
         return NULL;
     }
-    p = pvk_hdr;
 
-    if (!ossl_do_PVK_header(&p, 24, 0, isdss, &saltlen, &keylen))
+    if (!PACKET_buf_init(&pkt, pvk_hdr, sizeof(pvk_hdr))
+        || !ossl_do_PVK_header(&pkt, 0, isdss, &saltlen, &keylen))
         return 0;
     buflen = (int)keylen + saltlen;
     buf = OPENSSL_malloc(buflen);
     if (buf == NULL)
         return 0;
-    p = buf;
-    if (BIO_read(in, buf, buflen) != buflen) {
+    if (BIO_read(in, buf, buflen) != buflen
+        || !PACKET_buf_init(&pkt, buf, buflen)) {
         ERR_raise(ERR_LIB_PEM, PEM_R_PVK_DATA_TOO_SHORT);
         goto err;
     }
-    key = do_PVK_body_key(&p, (unsigned int)buflen, saltlen, keylen, cb, u,
-        isdss, ispub, libctx, propq);
+    key = do_PVK_body_key(&pkt, saltlen, keylen, cb, u, isdss, ispub,
+        libctx, propq);
 
 err:
     OPENSSL_clear_free(buf, buflen);
