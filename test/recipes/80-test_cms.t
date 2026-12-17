@@ -1946,10 +1946,11 @@ subtest "sign and verify with multiple keys and -verify_partial" => sub {
 };
 
 subtest "verify with -require_signed_attrs" => sub {
-    plan tests => 3;
+    plan tests => 4;
 
     my $sig_noattr = "ra_noattr.cms";
     my $sig_attr = "ra_attr.cms";
+    my $out = "ra_out.txt";
 
     # Sign without signed attributes, then with them.
     ok(run(app(['openssl', 'cms',
@@ -1971,16 +1972,26 @@ subtest "verify with -require_signed_attrs" => sub {
                  @defaultprov,
                  '-verify', '-require_signed_attrs',
                  '-in', $sig_noattr, '-inform', 'DER',
-                 '-CAfile', $smroot, '-out', '/dev/null',
+                 '-CAfile', $smroot, '-out', $out,
                 ])),
        "no signed attributes is rejected with -require_signed_attrs");
+
+    # The requirement must hold even when attribute signatures are not
+    # verified.
+    ok(!run(app(['openssl', 'cms',
+                 @defaultprov,
+                 '-verify', '-require_signed_attrs', '-no_attr_verify',
+                 '-in', $sig_noattr, '-inform', 'DER',
+                 '-CAfile', $smroot, '-out', $out,
+                ])),
+       "-require_signed_attrs still applies with -no_attr_verify");
 
     # With signed attributes, -require_signed_attrs must succeed.
     ok(run(app(['openssl', 'cms',
                 @defaultprov,
                 '-verify', '-require_signed_attrs',
                 '-in', $sig_attr, '-inform', 'DER',
-                '-CAfile', $smroot, '-out', '/dev/null',
+                '-CAfile', $smroot, '-out', $out,
                ])),
        "signed attributes present is accepted with -require_signed_attrs");
 };

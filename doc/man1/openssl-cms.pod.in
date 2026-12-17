@@ -589,7 +589,9 @@ Do not verify signed attribute signatures.
 
 =item B<-require_signed_attrs>
 
-Fail verification if any signer has no signed attributes present.
+Treat any signer that has no signed attributes present as having failed
+verification. Unless B<-verify_partial> is also given, this makes the
+overall verification fail.
 
 =item B<-nosigs>
 
