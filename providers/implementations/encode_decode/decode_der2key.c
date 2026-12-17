@@ -1227,10 +1227,59 @@ static void *rfc10073_composite_d2i_PKCS8(const unsigned char **der,
 
 /*
  * The per-variant #defines the decoder macros expect (key type, d2i
- * callbacks, free function) are generated from the variants listed in
- * rfc10073_composite.asn1.
+ * callbacks, free function). The d2i callbacks are the same functions for
+ * every variant: they find the variant from the decoder's key type.
  */
-#include "providers/implementations/encode_decode/rfc10073_composite_decoders.inc"
+
+#define mldsa44_rsa2048_pss_sha256_evp_type NID_ML_DSA_44_RSA2048_PSS_SHA256
+#define mldsa44_rsa2048_pss_sha256_d2i_private_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_public_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_key_params NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa44_rsa2048_pss_sha256_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa44_rsa2048_pss_sha256_check NULL
+#define mldsa44_rsa2048_pss_sha256_adjust NULL
+#define mldsa44_rsa2048_pss_sha256_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa65_ecdsa_p384_sha512_evp_type NID_ML_DSA_65_ECDSA_P384_SHA512
+#define mldsa65_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa65_ecdsa_p384_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa65_ecdsa_p384_sha512_check NULL
+#define mldsa65_ecdsa_p384_sha512_adjust NULL
+#define mldsa65_ecdsa_p384_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_ecdsa_p384_sha512_evp_type NID_ML_DSA_87_ECDSA_P384_SHA512
+#define mldsa87_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_ecdsa_p384_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_ecdsa_p384_sha512_check NULL
+#define mldsa87_ecdsa_p384_sha512_adjust NULL
+#define mldsa87_ecdsa_p384_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_rsa4096_pss_sha512_evp_type NID_ML_DSA_87_RSA4096_PSS_SHA512
+#define mldsa87_rsa4096_pss_sha512_d2i_private_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_public_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_key_params NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_rsa4096_pss_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_rsa4096_pss_sha512_check NULL
+#define mldsa87_rsa4096_pss_sha512_adjust NULL
+#define mldsa87_rsa4096_pss_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_ecdsa_p521_sha512_evp_type NID_ML_DSA_87_ECDSA_P521_SHA512
+#define mldsa87_ecdsa_p521_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_ecdsa_p521_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_ecdsa_p521_sha512_check NULL
+#define mldsa87_ecdsa_p521_sha512_adjust NULL
+#define mldsa87_ecdsa_p521_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
 
 #endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 

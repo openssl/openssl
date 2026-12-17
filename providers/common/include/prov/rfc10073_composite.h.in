@@ -37,13 +37,13 @@ typedef enum {
  * @struct rfc10073_composite_variant_st
  * @brief Everything that distinguishes one RFC 10073 composite variant.
  *
- * The keymgmt, signature and codec code look a variant up in the table in
- * rfc10073_composite_codecs.c with ossl_rfc10073_composite_variant_by_name()
- * or ossl_rfc10073_composite_variant_by_nid() and read what they need from it,
- * so a new variant is described in one place.
+ * The keymgmt and signature code take the address of the object of their
+ * variant, declared below and defined in rfc10073_composite_codecs.c, and the
+ * decoders find theirs with ossl_rfc10073_composite_variant_by_nid(). They read
+ * what they need from it, so a new variant is described in one place.
  */
 typedef struct rfc10073_composite_variant_st {
-    const char *name; /**< Algorithm name, matched case-insensitively */
+    const char *name; /**< Algorithm name */
     int nid; /**< NID of the algorithm */
     const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
     size_t oid_sz; /**< Length in bytes of oid */
@@ -60,11 +60,19 @@ typedef struct rfc10073_composite_variant_st {
 } RFC10073_COMPOSITE_VARIANT;
 
 /**
- * @brief Look up a composite variant by algorithm name.
- * @param name the algorithm name, compared case-insensitively; may be NULL
- * @returns the table entry, or NULL if name is NULL or unknown
+ * @brief The composite variants, one object each.
+ *
+ * Each variant is defined in rfc10073_composite_codecs.c. The keymgmt and
+ * signature code take the address of the object of their variant, so a
+ * variant that is referred to but not defined does not link. A new variant
+ * needs a declaration here, a definition in rfc10073_composite_codecs.c and an
+ * entry in the array searched by ossl_rfc10073_composite_variant_by_nid().
  */
-const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_name(const char *name);
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa44_rsa2048_pss_sha256;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa65_ecdsa_p384_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_ecdsa_p384_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_rsa4096_pss_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_ecdsa_p521_sha512;
 
 /**
  * @brief Look up a composite variant by NID.
