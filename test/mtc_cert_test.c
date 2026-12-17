@@ -274,6 +274,33 @@ static const uint8_t proof_extensions_overrun[] = {
     0x00, 0x00, 0x00
 };
 
+/* One extension: type 1, with the single data byte 0xaa. */
+static const uint8_t proof_one_extension[] = {
+    0x00, 0x05, 0x00, 0x01, 0x00, 0x01, 0xaa,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
+    0x00, 0x00,
+    0x00, 0x00, 0x00
+};
+
+/* An extension that ends inside its extension_data length. */
+static const uint8_t proof_extension_truncated[] = {
+    0x00, 0x03, 0x00, 0x01, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
+    0x00, 0x00,
+    0x00, 0x00, 0x00
+};
+
+/* An extension_data length that runs past the end of the extensions. */
+static const uint8_t proof_extension_data_overrun[] = {
+    0x00, 0x05, 0x00, 0x01, 0x00, 0x02, 0xaa,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x0a,
+    0x00, 0x00,
+    0x00, 0x00, 0x00
+};
+
 /* A signatures length that claims more than the bytes present. */
 static const uint8_t proof_signatures_overrun[] = {
     0x00, 0x00,
@@ -347,6 +374,12 @@ static int test_parse_synthetic(void)
             sizeof(proof_inverted_subtree), 0 },
         { "extensions overrun", proof_extensions_overrun,
             sizeof(proof_extensions_overrun), 0 },
+        { "one extension", proof_one_extension,
+            sizeof(proof_one_extension), 1 },
+        { "truncated extension", proof_extension_truncated,
+            sizeof(proof_extension_truncated), 0 },
+        { "extension data overrun", proof_extension_data_overrun,
+            sizeof(proof_extension_data_overrun), 0 },
         { "signatures overrun", proof_signatures_overrun,
             sizeof(proof_signatures_overrun), 0 },
         { "empty cosigner_id", proof_empty_cosigner_id,
