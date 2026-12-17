@@ -143,7 +143,7 @@ $code=<<___;
 RC4:
 .cfi_startproc
 	endbranch
-	or	$len,$len
+	test	$len,$len
 	jne	.Lentry
 	ret
 .Lentry:

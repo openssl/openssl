@@ -2406,7 +2406,7 @@ ___
 my ($arg_hash,$arg_msg,$arg_num_blks)=("%rdi","%rsi","%rdx");
 
 $code.=<<___;
-    or $arg_num_blks, $arg_num_blks
+    test $arg_num_blks, $arg_num_blks
     je .Lsha512ext_done
 ___
 
