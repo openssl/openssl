@@ -581,10 +581,10 @@ static int advertised_ids_are(OSSL_MTC_CA *ca, const uint8_t *expect,
 /*
  * Advertised trust anchor IDs (section 8.2.1) are precomputed on the CA and
  * repacked on each update: a CA without landmark state advertises its bare CA
- * ID; once a log has a hashed landmark subtree it advertises that log's
- * landmark group ID (CA ID . 2 . log . newest landmark) instead;
- * directly-added subtrees never contribute a group.  Each emitted ID carries
- * a u8 length prefix.
+ * ID; a log advertises the landmark group ID (CA ID . 2 . log . landmark) of
+ * its newest landmark with every subtree of it and of each older landmark
+ * hashed, instead of the bare CA ID.  Each emitted ID carries a u8 length
+ * prefix.
  */
 static int test_ca_advertised_ids(void)
 {
@@ -619,27 +619,44 @@ static int test_ca_advertised_ids(void)
         || !advertised_ids_are(ca, bare, sizeof(bare)))
         goto err;
 
-    /* Hash [3,4) (landmark 2): the group for landmark 2 replaces the CA ID. */
+    /* Landmark 2 is [3,4) and [4,6): one hash of the two is not enough. */
     if (!TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 3, 4, hash,
+            sizeof(hash)))
+        || !advertised_ids_are(ca, bare, sizeof(bare)))
+        goto err;
+
+    /* Both: the group for landmark 2 replaces the CA ID. */
+    if (!TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 4, 6, hash,
             sizeof(hash)))
         || !advertised_ids_are(ca, group_l2, sizeof(group_l2)))
         goto err;
 
-    /* Hash [7,8) (landmark 3): the newest hashed landmark wins. */
+    /* Landmark 3 is [6,7) and [7,8): it is advertised once both are hashed. */
     if (!TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 7, 8, hash,
+            sizeof(hash)))
+        || !advertised_ids_are(ca, group_l2, sizeof(group_l2))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 6, 7, hash,
             sizeof(hash)))
         || !advertised_ids_are(ca, group_l3, sizeof(group_l3)))
         goto err;
 
     /*
      * A second log with its own landmark state contributes its own group, after
-     * the first log's: landmark 5 of log 2 is tree size 4, covered by [0,2) and
-     * [2,4), and hashing [0,2) makes log 2 advertise 32473.1.2.2.5.
+     * the first log's.  Landmark 5 of log 2 is [2,3) and [3,4), landmark 4 is
+     * [0,1) and [1,2).  With landmark 5 hashed and landmark 4 not, log 2
+     * advertises nothing; with both it advertises 32473.1.2.2.5.
      */
     BIO_free(bio);
-    if (!TEST_ptr(bio = BIO_new_mem_buf("5\n4 100\n0 50\n", -1))
+    if (!TEST_ptr(bio = BIO_new_mem_buf("5\n4 100\n2 100\n0 50\n", -1))
         || !TEST_true(OSSL_MTC_CA_load_landmarks(ca, 2, bio, INT64_MIN))
-        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 2, 0, 2, hash,
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 2, 2, 3, hash,
+            sizeof(hash)))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 2, 3, 4, hash,
+            sizeof(hash)))
+        || !advertised_ids_are(ca, group_l3, sizeof(group_l3))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 2, 0, 1, hash,
+            sizeof(hash)))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 2, 1, 2, hash,
             sizeof(hash)))
         || !advertised_ids_are(ca, two_groups, sizeof(two_groups)))
         goto err;

@@ -556,9 +556,15 @@ static int test_default_ta_construct_landmarks(void)
                          EVP_sha256(), 0, ca_key)))
         goto err;
 
-    /* Log 1 current to landmark 3, with the landmark-3 subtree [7,8) vetted. */
+    /* Log 1 current to landmark 3, with landmarks 2 and 3 fully vetted. */
     if (!TEST_ptr(bio = BIO_new_mem_buf("3\n8 100\n6 100\n3 50\n", -1))
         || !TEST_true(OSSL_MTC_CA_load_landmarks(ca, 1, bio, INT64_MIN))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 3, 4, hash,
+            sizeof(hash)))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 4, 6, hash,
+            sizeof(hash)))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 6, 7, hash,
+            sizeof(hash)))
         || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 7, 8, hash,
             sizeof(hash))))
         goto err;
