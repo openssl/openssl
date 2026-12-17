@@ -384,7 +384,22 @@ int ossl_rsa_sp800_56b_derive_params_from_pq(RSA *rsa, int nbits,
         fxn_q = bn_get_ossl_fxn(rsa->q);
         if (fxn_e == NULL || fxn_lcm == NULL || fxn_p == NULL || fxn_q == NULL)
             goto err;
-        nl = ossl_fxn_get_dsize((OSSL_FXN *)fxn_lcm);
+        /*
+         * n = pq < 2^(bits(p) + bits(q)) and d < lcm < n, so both fit in
+         * that many bits.  Size them from it rather than from the views of
+         * p, q and lcm, which keep the prime search's headroom limb: a
+         * modulus one or two limbs wider than its value makes the pairwise
+         * test below about twice as slow.  The bit lengths of the primes
+         * are public (nbits / 2 each for a generated key).
+         *
+         * bn_acquire_ossl_fxn() can only widen a BIGNUM, so rsa->d (just
+         * above) and rsa->n (below) are both created here rather than
+         * reused: a caller's RSA may hold an older, wider key.  Their views
+         * thus get exactly nl limbs, as the pairwise test needs.
+         */
+        nl = ((size_t)BN_num_bits(rsa->p) + (size_t)BN_num_bits(rsa->q)
+                 + OSSL_FXN_BITS - 1)
+            / OSSL_FXN_BITS;
 
         /* (Step 3) d = (e^-1) mod lcm, on OSSL_FXN views. */
         if ((fxn_d = bn_acquire_ossl_fxn(rsa->d, (int)nl)) == NULL)
@@ -410,16 +425,13 @@ int ossl_rsa_sp800_56b_derive_params_from_pq(RSA *rsa, int nbits,
             goto err;
         }
 
-        /* (Step 4) n = pq */
-        if (rsa->n == NULL)
-            rsa->n = BN_new();
+        /* (Step 4) n = pq, in a new BIGNUM for the reason given above */
+        BN_free(rsa->n);
+        rsa->n = BN_new();
         if (rsa->n == NULL)
             goto err;
 
-        size_t npl = ossl_fxn_get_dsize((OSSL_FXN *)fxn_p);
-        size_t nql = ossl_fxn_get_dsize((OSSL_FXN *)fxn_q);
-
-        if ((fxn_n = bn_acquire_ossl_fxn(rsa->n, (int)(npl + nql))) == NULL)
+        if ((fxn_n = bn_acquire_ossl_fxn(rsa->n, (int)nl)) == NULL)
             goto err;
         fxn_size = OSSL_FXN_mul_ctx_size_from_nums(fxn_n, fxn_p, fxn_q);
         if (fxn_size == 0)
@@ -429,7 +441,7 @@ int ossl_rsa_sp800_56b_derive_params_from_pq(RSA *rsa, int nbits,
             goto err;
         if (!OSSL_FXN_mul(fxn_n, fxn_p, fxn_q, fxn_ctx))
             goto fxn_err;
-        bn_release(rsa->n, (int)(npl + nql));
+        bn_release(rsa->n, (int)nl);
         fxn_n = NULL;
         OSSL_FXN_CTX_free(fxn_ctx);
         fxn_ctx = NULL;
