@@ -3326,6 +3326,16 @@ int ossl_dtls_get_blocking_mode(const SSL *s);
 int ossl_dtls_conn_wait_for_datagram(SSL *s);
 int ossl_dtls_conn_wait_for_write(SSL *s);
 int ossl_dtls_tick(DTLS_LISTENER *dl);
+/**
+ * @brief Tick a listener without disturbing the caller's error state.
+ *
+ * Calls ossl_dtls_tick(), then discards any errors it raised and restores
+ * the system error number. Used from SSL_poll(), where a listener failure is
+ * reported as an event rather than left on the caller's error queue.
+ *
+ * @param dl the listener
+ */
+void ossl_dtls_tick_quiet(DTLS_LISTENER *dl);
 int ossl_dtls_listener_has_pending_input(SSL *s);
 
 /* DTLS Listener internal cookie callbacks */
