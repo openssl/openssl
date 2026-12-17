@@ -26,32 +26,80 @@ OSSL_SAFE_MATH_ADDU(size_t, size_t, OSSL_SAFE_MATH_MAXU(size_t))
 OSSL_SAFE_MATH_MULU(size_t, size_t, OSSL_SAFE_MATH_MAXU(size_t))
 OSSL_SAFE_MATH_MULS(int, int, OSSL_SAFE_MATH_MINS(int), OSSL_SAFE_MATH_MAXS(int))
 
-/*
+/**
+ * Calculate the arena payload size that mont_set_rr() needs.
+ *
+ * @param[in]   mod_dsize  The width of the modulus, in limbs
+ * @returns                The arena payload size, in bytes.
+ * @retval      0          on arithmetic overflow or invalid input.
+ */
+static size_t mont_set_rr_ctx_size(size_t mod_dsize)
+{
+    /* The numerator 2^(2 * ri) needs one limb above 2 * mod_dsize */
+    size_t nl = 2 * mod_dsize + 1;
+
+    if (mod_dsize == 0 || nl < mod_dsize)
+        return 0;
+    return ossl_fxn_ctx_add_size(OSSL_FXN_CTX_size(1, 1, nl),
+        OSSL_FXN_mod_ctx_size_from_sizes(mod_dsize, nl, mod_dsize));
+}
+
+/**
+ * Compute RR = 2^(2 * ri) mod N for a Montgomery context, by one division.
+ *
+ * @param[out]  RR    The result, at @p mod's width.
+ * @param[in]   mod   The modulus, greater than 1.
+ * @param[in]   ri    The Montgomery radix exponent: the width of @p mod in
+ *                    bits.
+ * @param[in]   ctx   A context to get temporary OSSL_FXN instances from,
+ *                    sized with mont_set_rr_ctx_size().
+ * @returns           1 on success, 0 on error.
+ *
+ * @note The division branches only on the number of significant limbs of
+ *       @p mod and on the bit length of its top limb, as BN_div() does for
+ *       BN_MONT_CTX_set(); nothing else depends on the value of @p mod.
+ */
+static int mont_set_rr(OSSL_FXN *RR, const OSSL_FXN *mod, size_t ri,
+    OSSL_FXN_CTX *ctx)
+{
+    const void *token = OSSL_FXN_CTX_start(ctx);
+    OSSL_FXN *num;
+    int ret;
+
+    if (token == NULL)
+        return 0;
+    /* Arena numbers come zeroed, so setting one bit makes 2^(2 * ri) */
+    num = OSSL_FXN_CTX_get_limbs(ctx, token, 2 * mod->dsize + 1);
+    ret = num != NULL
+        && OSSL_FXN_set_bit(num, 2 * ri)
+        && OSSL_FXN_mod(RR, num, mod, ctx);
+    if (!OSSL_FXN_CTX_end(ctx, token))
+        ret = 0;
+    return ret;
+}
+
+/*-
  * Precompute the Montgomery context (N, n0, RR) for a modulus.
  *
- * This is one-time setup that is expected to run on a public modulus; it is
- * not constant-time in the modulus value.
+ * The modulus may be secret, as an RSA prime or a prime candidate is, so the
+ * setup must not branch on its value beyond what the Montgomery arithmetic
+ * itself reveals.
  *
  * Constant-time profile:
- *   - No masked conditional swap/select is used, and none is attempted.
- *   - What leaks: essentially the whole modulus value.  The parity/size guard
- *     (mod->d[0] & 1) and the mod_len <= 1 early return branch on the value
- *     and bit length; the RR-generation loop's control flow -- the
- *     OSSL_FXN_cmp(RR, mod) test and the left-shift amounts j derived from the
- *     bit lengths of mod and RR -- depends on the modulus value throughout,
- *     so the loop's iteration pattern reveals it.  The Hensel-lifting loop
- *     that computes n0 is itself constant-time (a fixed 6 iterations of
- *     multiplies) but consumes the low word(s) of mod.
- *   - The OSSL_FXN primitives used here (OSSL_FXN_num_bits, OSSL_FXN_lshift,
- *     OSSL_FXN_lshift1, OSSL_FXN_cmp, OSSL_FXN_sub) branch only on public
- *     widths, not on limb values; the leak above is the value-dependent control
- *     flow that drives them, not the primitives themselves.  OSSL_FXN_num_bits
- *     and OSSL_FXN_cmp compute in constant time but their returned values feed
- *     that control flow.
+ *   - The parity guard (mod->d[0] & 1) and the mod_len <= 1 early return
+ *     branch on the value; both only reject or short-cut invalid moduli.
+ *   - n0 comes from a fixed 6 iterations of Hensel lifting on the low
+ *     word(s) of mod: constant time.
+ *   - RR comes from one OSSL_FXN_mod() of 2^(2 * ri) by mod, which branches
+ *     only on mod's significant limb count and the bit length of its top
+ *     limb (the normalising shift): both public for a modulus of a known
+ *     size.  The quotient digit estimation is the same as BN_div()'s.
+ *   - The division needs scratch, so a temporary OSSL_FXN_CTX is allocated
+ *     here, in secure memory when mod is.
  */
 OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
 {
-    size_t i, j;
+    size_t i;
     int err = 0;
 
     if (ossl_unlikely(mod == NULL)) {
@@ -134,24 +182,17 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
     if (ossl_unlikely(mod_len <= 1))
         return ctx;
 
-    RR->d[0] = 1;
-    size_t rr_bits = 2 * (size_t)ctx->ri;
-    for (i = 0; i < rr_bits;) {
-        j = mod_len - OSSL_FXN_num_bits(RR);
-        if (j > rr_bits - i)
-            j = rr_bits - i;
-        if (j > 0) {
-            OSSL_FXN_lshift(RR, RR, (int)j);
-            i += j;
-        }
-        if (OSSL_FXN_cmp(RR, mod) < 0) {
-            if (i == rr_bits)
-                break;
-            OSSL_FXN_lshift1(RR, RR);
-            i++;
-        }
-        OSSL_FXN_sub(RR, RR, mod);
+    size_t fxn_size = mont_set_rr_ctx_size(mod->dsize);
+    OSSL_FXN_CTX *fxn_ctx = mod->is_securely_allocated
+        ? OSSL_FXN_CTX_secure_new_size(NULL, fxn_size)
+        : OSSL_FXN_CTX_new_size(NULL, fxn_size);
+
+    if (fxn_ctx == NULL || !mont_set_rr(RR, mod, (size_t)ctx->ri, fxn_ctx)) {
+        OSSL_FXN_CTX_free(fxn_ctx);
+        OSSL_FXN_MONT_CTX_free(ctx);
+        return NULL;
     }
+    OSSL_FXN_CTX_free(fxn_ctx);
 
     return ctx;
 }
