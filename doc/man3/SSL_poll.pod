@@ -152,6 +152,12 @@ at least one of the specified resources is ready, whichever comes first.
 
 =back
 
+A wait for ever with nothing to wait on has no possible wakeup. If I<timeout> is
+NULL and none of the items contributes anything to wait on, such as an array of
+NULL items, or of failed objects for which no exception event is requested,
+SSL_poll() fails with B<SSL_R_POLL_REQUEST_NOT_SUPPORTED> on the ERR stack
+instead of blocking.
+
 The present implementation of SSL_poll() is a subset of the functionality which
 will eventually be available. For more information, see L</LIMITATIONS>.
 

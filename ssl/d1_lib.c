@@ -2519,11 +2519,21 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
      * else can make progress while it does, including whatever it would be
      * waiting for.
      */
+    ERR_set_mark();
     sc->listener_force_nonblocking = 1;
     ret = SSL_accept(ssl);
     sc->listener_force_nonblocking = 0;
     ssl_err = SSL_get_error(ssl, ret);
     sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ;
+
+    /*
+     * One peer's handshake error is not the caller's. A failure of the shared
+     * transport is, and is what the caller of the tick must be left to find.
+     */
+    if (ossl_dgram_demux_get_error(dl->demux) == 0)
+        ERR_pop_to_mark();
+    else
+        ERR_clear_last_mark();
 
     /*
      * Always clear the stateless flag after SSL_accept() completes.
@@ -2610,6 +2620,13 @@ static int dtls_listener_drive_pass(DTLS_LISTENER *dl, int last_pass,
      * packet_handler(), which needs to acquire the mutex.
      */
     for (i = 0; i < sk_SSL_num(ctx.to_drive); i++) {
+        /*
+         * Once the transport has failed, driving another connection only
+         * queues the same error again. Phase 3 still releases every entry.
+         */
+        if (ossl_dgram_demux_get_error(dl->demux) != 0)
+            break;
+
         ssl = sk_SSL_value(ctx.to_drive, i);
         drive_single_connection(ssl, dl, &ctx);
     }
@@ -2782,6 +2799,22 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
     }
 
     return ret;
+}
+
+/*
+ * Tick on behalf of a caller which only reports readiness, such as SSL_poll().
+ * A failure the tick discovers is retained by the listener and reported through
+ * SSL_POLL_EVENT_EC and SSL_POLL_EVENT_EL, so it must not also leave its
+ * diagnostic on the caller's error queue or change errno.
+ */
+void ossl_dtls_tick_quiet(DTLS_LISTENER *dl)
+{
+    int saved_errno = get_last_sys_error();
+
+    ERR_set_mark();
+    ossl_dtls_tick(dl);
+    ERR_pop_to_mark();
+    set_sys_error(saved_errno);
 }
 
 /*
@@ -3775,7 +3808,7 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
     dl = (DTLS_LISTENER *)s;
 
     if (do_tick && !ossl_dtls_listener_has_failed(dl))
-        ossl_dtls_tick(dl);
+        ossl_dtls_tick_quiet(dl);
 
     if (ossl_dtls_listener_has_failed(dl)) {
         *revents = events & SSL_POLL_EVENT_EL;
@@ -3818,7 +3851,7 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
      * we have a listener reference, pump the demux to get new data.
      */
     if (do_tick && dl != NULL && !ossl_dtls_listener_has_failed(dl))
-        ossl_dtls_tick(dl);
+        ossl_dtls_tick_quiet(dl);
 
     if (dl != NULL && ossl_dtls_listener_has_failed(dl)) {
         *revents = events & SSL_POLL_EVENT_EC;
@@ -3832,10 +3865,22 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
      * deadline would be recomputed as "now" on every subsequent wait.
      *
      * A failure here leaves the connection in a fatal error state, which the
-     * SSL_POLL_EVENT_EC check below reports.
+     * SSL_POLL_EVENT_EC check below reports. Like a failed tick, it must not
+     * leave its diagnostic on the caller's error queue or change errno, and a
+     * failed connection is neither readable nor writable.
      */
-    if (do_tick)
-        SSL_handle_events(s);
+    if (do_tick) {
+        int saved_errno = get_last_sys_error();
+        int handled;
+
+        ERR_set_mark();
+        handled = SSL_handle_events(s);
+        ERR_pop_to_mark();
+        set_sys_error(saved_errno);
+
+        if (!handled || sc->statem.state == MSG_FLOW_ERROR)
+            goto check_ec;
+    }
 
     if ((events & SSL_POLL_EVENT_R) != 0) {
         /*
@@ -3883,6 +3928,7 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
         result |= SSL_POLL_EVENT_W;
     }
 
+check_ec:
     if ((events & SSL_POLL_EVENT_EC) != 0) {
         if (sc->statem.state == MSG_FLOW_ERROR || SSL_get_shutdown(s) != 0)
             result |= SSL_POLL_EVENT_EC;
