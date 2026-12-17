@@ -378,6 +378,10 @@ static int qrx_validate_initial_pkt(OSSL_QRX *qrx, QUIC_URXE *urxe,
     if ((rxe = qrx_reserve_rxe(&qrx->rx_free, rxe, rxe->hdr.len + i)) == NULL)
         goto malformed;
 
+    /* The RXE may have moved, so restore the relocated token pointer. */
+    if (i != 0)
+        rxe->hdr.token = rxe_data(rxe);
+
     /*
      * We decrypt the packet body to immediately after the token at the start of
      * the RXE buffer (where present).
@@ -1204,6 +1208,10 @@ static int qrx_process_pkt(OSSL_QRX *qrx, QUIC_URXE *urxe,
         eop = NULL;
         goto malformed;
     }
+
+    /* The RXE may have moved, so restore the relocated token pointer. */
+    if (i != 0)
+        rxe->hdr.token = rxe_data(rxe);
 
     /*
      * We decrypt the packet body to immediately after the token at the start of
