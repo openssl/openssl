@@ -981,10 +981,179 @@ static int rfc10073_composite_digest_verify(void *vctx, const uint8_t *sig,
 }
 
 /*
- * The per-variant newctx functions and the OSSL_DISPATCH tables are generated
- * from the variants listed in rfc10073_composite.asn1. newctx receives no
- * information about the variant, so each variant gets its own, which looks the
- * variant up in the table in rfc10073_composite_codecs.c; every other callback
- * is shared by all variants.
+ * The per-variant newctx functions and the OSSL_DISPATCH tables. newctx
+ * receives no information about the variant, so each variant has its own,
+ * which gets the variant from the table in rfc10073_composite_codecs.c; every
+ * other callback is shared by all variants. A new variant needs a newctx and a
+ * dispatch table.
  */
-#include "providers/implementations/signature/rfc10073_composite_sig_variants.inc"
+
+/* ML-DSA-44-RSA2048-PSS-SHA256 */
+
+static void *rfc10073_composite_mldsa44_rsa2048_pss_sha256_newctx(void *provctx,
+    const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        &ossl_rfc10073_composite_variant_mldsa44_rsa2048_pss_sha256);
+}
+
+const OSSL_DISPATCH ossl_mldsa44_rsa2048_pss_sha256_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_mldsa44_rsa2048_pss_sha256_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
+
+/* ML-DSA-65-ECDSA-P384-SHA512 */
+
+static void *rfc10073_composite_mldsa65_ecdsa_p384_sha512_newctx(void *provctx,
+    const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        &ossl_rfc10073_composite_variant_mldsa65_ecdsa_p384_sha512);
+}
+
+const OSSL_DISPATCH ossl_mldsa65_ecdsa_p384_sha512_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_mldsa65_ecdsa_p384_sha512_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
+
+/* ML-DSA-87-ECDSA-P384-SHA512 */
+
+static void *rfc10073_composite_mldsa87_ecdsa_p384_sha512_newctx(void *provctx,
+    const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        &ossl_rfc10073_composite_variant_mldsa87_ecdsa_p384_sha512);
+}
+
+const OSSL_DISPATCH ossl_mldsa87_ecdsa_p384_sha512_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_mldsa87_ecdsa_p384_sha512_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
+
+/* ML-DSA-87-RSA4096-PSS-SHA512 */
+
+static void *rfc10073_composite_mldsa87_rsa4096_pss_sha512_newctx(void *provctx,
+    const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        &ossl_rfc10073_composite_variant_mldsa87_rsa4096_pss_sha512);
+}
+
+const OSSL_DISPATCH ossl_mldsa87_rsa4096_pss_sha512_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_mldsa87_rsa4096_pss_sha512_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
+
+/* ML-DSA-87-ECDSA-P521-SHA512 */
+
+static void *rfc10073_composite_mldsa87_ecdsa_p521_sha512_newctx(void *provctx,
+    const char *propq)
+{
+    return rfc10073_composite_newctx(provctx, propq,
+        &ossl_rfc10073_composite_variant_mldsa87_ecdsa_p521_sha512);
+}
+
+const OSSL_DISPATCH ossl_mldsa87_ecdsa_p521_sha512_signature_functions[] = {
+    { OSSL_FUNC_SIGNATURE_NEWCTX, (void (*)(void))rfc10073_composite_mldsa87_ecdsa_p521_sha512_newctx },
+    { OSSL_FUNC_SIGNATURE_FREECTX, (void (*)(void))rfc10073_composite_freectx },
+    { OSSL_FUNC_SIGNATURE_DUPCTX, (void (*)(void))rfc10073_composite_dupctx },
+    { OSSL_FUNC_SIGNATURE_SIGN_INIT, (void (*)(void))rfc10073_composite_sign_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_INIT, (void (*)(void))rfc10073_composite_sign_msg_init },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_SIGN_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_sign_msg_final },
+    { OSSL_FUNC_SIGNATURE_SIGN, (void (*)(void))rfc10073_composite_sign },
+    { OSSL_FUNC_SIGNATURE_VERIFY_INIT, (void (*)(void))rfc10073_composite_verify_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_INIT, (void (*)(void))rfc10073_composite_verify_msg_init },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_UPDATE, (void (*)(void))rfc10073_composite_signverify_msg_update },
+    { OSSL_FUNC_SIGNATURE_VERIFY_MESSAGE_FINAL, (void (*)(void))rfc10073_composite_verify_msg_final },
+    { OSSL_FUNC_SIGNATURE_VERIFY, (void (*)(void))rfc10073_composite_verify },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_SIGN, (void (*)(void))rfc10073_composite_digest_sign },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT, (void (*)(void))rfc10073_composite_digest_signverify_init },
+    { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY, (void (*)(void))rfc10073_composite_digest_verify },
+    { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS, (void (*)(void))rfc10073_composite_get_ctx_params },
+    { OSSL_FUNC_SIGNATURE_GETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_gettable_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SET_CTX_PARAMS, (void (*)(void))rfc10073_composite_set_ctx_params },
+    { OSSL_FUNC_SIGNATURE_SETTABLE_CTX_PARAMS, (void (*)(void))rfc10073_composite_settable_ctx_params },
+    OSSL_DISPATCH_END
+};
