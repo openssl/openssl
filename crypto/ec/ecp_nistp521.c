@@ -1856,7 +1856,8 @@ static int ecp_nistp521_point_get_affine_coords_bytes(const EC_GROUP *group,
         ERR_raise(ERR_LIB_EC, EC_R_INVALID_ARGUMENT);
         return 0;
     }
-    if (EC_POINT_is_at_infinity(group, point)) {
+    /* Z may be secret; only a bad peer key gives the point at infinity */
+    if (ossl_ec_fxn_is_zero_public(point->Z)) {
         ERR_raise(ERR_LIB_EC, EC_R_POINT_AT_INFINITY);
         return 0;
     }
