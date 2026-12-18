@@ -2966,6 +2966,15 @@ static int tls_handle_status_request(SSL_CONNECTION *s)
     s->ext.status_expected = 0;
 
     /*
+     * A ClientHello that is answered with a HelloRetryRequest cookie has
+     * not validated the client's address yet. Do not ask the callback,
+     * which may fetch an OCSP response, for that ClientHello: the retried
+     * ClientHello, which carries the valid cookie, is handled as usual.
+     */
+    if (tls_hrr_cookie_pending(s))
+        return 1;
+
+    /*
      * If status request then ask callback what to do. Note: this must be
      * called after servername callbacks in case the certificate has changed,
      * and must be called after the cipher has been chosen because this may
@@ -3018,6 +3027,16 @@ int tls_handle_alpn(SSL_CONNECTION *s)
     const unsigned char *selected = NULL;
     unsigned char selected_len = 0;
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+
+    /*
+     * A ClientHello that is answered with a HelloRetryRequest cookie has
+     * not validated the client's address yet, and the HelloRetryRequest
+     * carries no ALPN extension. Do not call the callback, which could
+     * also fail the handshake, for that ClientHello: the retried
+     * ClientHello, which carries the valid cookie, is handled as usual.
+     */
+    if (tls_hrr_cookie_pending(s))
+        return 1;
 
     if (sctx->ext.alpn_select_cb != NULL && s->s3.alpn_proposed != NULL) {
         int r = sctx->ext.alpn_select_cb(SSL_CONNECTION_GET_USER_SSL(s),
@@ -3115,8 +3134,16 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
              * Let cert callback update server certificates if required. A
              * deferred PSK gets a HelloRetryRequest, which needs no
              * certificate, so the callback runs for the retried ClientHello.
+             * The same applies while a HelloRetryRequest cookie is pending
+             * and a certificate is already set: the client's address has
+             * not been validated yet, so do not let the callback do work,
+             * or fail the handshake, for that ClientHello. With no
+             * certificate set the callback is the only source of one and
+             * still runs, as the signature algorithm selection below needs
+             * a certificate.
              */
-            if (!s->hit && !s->ext.psk_deferred && s->cert->cert_cb != NULL) {
+            if (!s->hit && !s->ext.psk_deferred && s->cert->cert_cb != NULL
+                && !(tls_hrr_cookie_pending(s) && ssl_has_any_cert(s))) {
                 int rv = s->cert->cert_cb(ussl, s->cert->cert_cb_arg);
 
                 if (rv == 0) {

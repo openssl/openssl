@@ -825,9 +825,27 @@ static int state_clear_cookie_exchange_cb(SSL *s, int *al, void *arg)
     return SSL_TLSEXT_ERR_OK;
 }
 
+static int state_alpn_cb_calls = 0;
+static int state_status_cb_calls = 0;
+
+static int state_alpn_cb(SSL *s, const unsigned char **out,
+    unsigned char *outlen, const unsigned char *in, unsigned int inlen,
+    void *arg)
+{
+    static const unsigned char alpn[] = "\x02h2";
+
+    state_alpn_cb_calls++;
+    if (SSL_select_next_proto((unsigned char **)out, outlen, alpn,
+            sizeof(alpn) - 1, in, inlen)
+        != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_NOACK;
+    return SSL_TLSEXT_ERR_OK;
+}
+
 #ifndef OPENSSL_NO_OCSP
 static int state_status_cb(SSL *s, void *arg)
 {
+    state_status_cb_calls++;
     return SSL_TLSEXT_ERR_NOACK;
 }
 #endif
@@ -1131,6 +1149,94 @@ end:
     deferred_psk = NULL;
     SSL_SESSION_free(deferred_srv_psk);
     deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Without a PSK, the first ClientHello to a DTLS 1.3 server with
+ * SSL_OP_COOKIE_EXCHANGE is still answered with a HelloRetryRequest cookie
+ * before the client's address is validated. The ALPN, certificate status
+ * and certificate callbacks must not run for that ClientHello: they can do
+ * expensive work, such as fetching an OCSP response, for an unvalidated
+ * peer, and a failure would answer it with an alert instead of the cookie.
+ * They run once, for the retried ClientHello that carries the cookie.
+ */
+static int test_cookie_exchange_deferred_callbacks(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    const unsigned char *alpn = NULL;
+    unsigned int alpnlen = 0;
+    int testresult = 0, ret;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_client_hello_cb(sctx, count_client_hello_cb, NULL);
+    SSL_CTX_set_alpn_select_cb(sctx, state_alpn_cb, NULL);
+    SSL_CTX_set_cert_cb(sctx, state_cert_cb, NULL);
+#ifndef OPENSSL_NO_OCSP
+    SSL_CTX_set_tlsext_status_cb(sctx, state_status_cb);
+#endif
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_int_eq(SSL_set_alpn_protos(clientssl,
+                            (const unsigned char *)"\x02h2", 3),
+                0))
+        goto end;
+#ifndef OPENSSL_NO_OCSP
+    if (!TEST_true(SSL_set_tlsext_status_type(clientssl,
+            TLSEXT_STATUSTYPE_ocsp)))
+        goto end;
+#endif
+
+    client_hello_count = client_hello_cookie_count = 0;
+    state_alpn_cb_calls = state_status_cb_calls = state_cert_cb_calls = 0;
+
+    /* First ClientHello: HelloRetryRequest, and no application callback */
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(client_hello_count, 1)
+        || !TEST_int_eq(client_hello_cookie_count, 0)
+        || !TEST_int_eq(state_alpn_cb_calls, 0)
+        || !TEST_int_eq(state_status_cb_calls, 0)
+        || !TEST_int_eq(state_cert_cb_calls, 0))
+        goto end;
+
+    /* Second ClientHello: valid cookie, each callback runs once */
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_version(clientssl), DTLS1_3_VERSION)
+        || !TEST_int_eq(client_hello_count, 2)
+        || !TEST_int_eq(client_hello_cookie_count, 1)
+        || !TEST_int_eq(state_alpn_cb_calls, 1)
+        || !TEST_int_eq(state_cert_cb_calls, 1))
+        goto end;
+#ifndef OPENSSL_NO_OCSP
+    if (!TEST_int_eq(state_status_cb_calls, 1))
+        goto end;
+#endif
+    SSL_get0_alpn_selected(clientssl, &alpn, &alpnlen);
+    if (!TEST_mem_eq(alpn, alpnlen, "h2", 2))
+        goto end;
+
+    testresult = 1;
+end:
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
@@ -4015,6 +4121,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
     ADD_ALL_TESTS(test_deferred_psk_ssl_clear, 2);
     ADD_ALL_TESTS(test_deferred_psk_first_hello_state, 8);
+    ADD_TEST(test_cookie_exchange_deferred_callbacks);
     ADD_ALL_TESTS(test_cookie_exchange_raw_first_hello, 7);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
