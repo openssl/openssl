@@ -141,6 +141,32 @@ static int test_kdf_tls1_prf_derive_skey(void)
     return ret;
 }
 
+static int test_kdf_derive_skey_mfail(void)
+{
+    int ret = 0;
+    EVP_KDF_CTX *kctx = NULL;
+    EVP_SKEY *skey = NULL;
+    OSSL_PARAM *params;
+
+    params = construct_tls1_prf_params("sha256", "secret", "seed");
+    if (!TEST_ptr(params)
+        || !TEST_ptr(kctx = get_kdfbyname(OSSL_KDF_NAME_TLS1_PRF)))
+        goto end;
+
+    /* TLS1-PRF uses the raw derive + import fallback. */
+    MFAIL_start();
+    skey = EVP_KDF_derive_SKEY(kctx, NULL, OSSL_SKEY_TYPE_GENERIC,
+        NULL, 16, params);
+    MFAIL_end();
+    ret = skey != NULL;
+
+end:
+    EVP_SKEY_free(skey);
+    EVP_KDF_CTX_free(kctx);
+    OPENSSL_free(params);
+    return ret;
+}
+
 static int test_kdf_tls1_prf_invalid_digest(void)
 {
     int ret;
@@ -3866,6 +3892,7 @@ int setup_tests(void)
     ADD_TEST(test_kdf_tls1_prf);
     ADD_TEST(test_kdf_tls1_prf_set_skey);
     ADD_TEST(test_kdf_tls1_prf_derive_skey);
+    ADD_MFAIL_TEST(test_kdf_derive_skey_mfail);
     ADD_TEST(test_kdf_tls1_prf_invalid_digest);
     ADD_TEST(test_kdf_tls1_prf_zero_output_size);
     ADD_TEST(test_kdf_tls1_prf_empty_secret);
