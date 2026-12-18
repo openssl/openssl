@@ -31,8 +31,7 @@
 #include "prov/endecoder_local.h"
 
 struct msblob2key_ctx_st; /* Forward declaration */
-typedef void *b2i_of_void_fn(const unsigned char **in, unsigned int bitlen,
-    int ispub);
+typedef void *b2i_of_void_fn(PACKET *pkt, unsigned int bitlen, int ispub);
 typedef void adjust_key_fn(void *, struct msblob2key_ctx_st *ctx);
 typedef void free_key_fn(void *);
 struct keytype_desc_st {
@@ -97,9 +96,9 @@ static int msblob2key_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     struct msblob2key_ctx_st *ctx = vctx;
     BIO *in = ossl_bio_new_from_core_bio(ctx->provctx, cin);
-    const unsigned char *p;
+    PACKET pkt;
     unsigned char hdr_buf[16], *buf = NULL;
-    unsigned int bitlen, magic, length;
+    unsigned int bitlen = 0, magic = 0, length;
     int isdss = -1;
     int ispub = -1;
     void *key = NULL;
@@ -113,8 +112,8 @@ static int msblob2key_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto next;
     }
     ERR_HANDLE_set_mark(&hdl);
-    p = hdr_buf;
-    ok = ossl_do_blob_header(&p, 16, &magic, &bitlen, &isdss, &ispub) > 0;
+    ok = PACKET_buf_init(&pkt, hdr_buf, sizeof(hdr_buf))
+        && ossl_do_blob_header(&pkt, &magic, &bitlen, &isdss, &ispub) > 0;
     ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok)
         goto next;
@@ -134,7 +133,6 @@ static int msblob2key_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     buf = OPENSSL_malloc(length);
     if (buf == NULL)
         goto end;
-    p = buf;
     if (BIO_read(in, buf, length) != (int)length) {
         ERR_raise(ERR_LIB_PEM, PEM_R_KEYBLOB_TOO_SHORT);
         goto next;
@@ -149,16 +147,18 @@ static int msblob2key_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         memset(&pwdata, 0, sizeof(pwdata));
         if (!ossl_pw_set_ossl_passphrase_cb(&pwdata, pw_cb, pw_cbarg))
             goto end;
-        p = buf;
-        key = ctx->desc->read_private_key(&p, bitlen, ispub);
+        if (!PACKET_buf_init(&pkt, buf, length))
+            goto next;
+        key = ctx->desc->read_private_key(&pkt, bitlen, ispub);
         if (selection != 0 && key == NULL)
             goto next;
     }
     if (key == NULL && (selection == 0 || (selection & OSSL_KEYMGMT_SELECT_PUBLIC_KEY) != 0)
         && ispub
         && ctx->desc->read_public_key != NULL) {
-        p = buf;
-        key = ctx->desc->read_public_key(&p, bitlen, ispub);
+        if (!PACKET_buf_init(&pkt, buf, length))
+            goto next;
+        key = ctx->desc->read_public_key(&pkt, bitlen, ispub);
         if (selection != 0 && key == NULL)
             goto next;
     }
