@@ -77,6 +77,11 @@ two modified objects are not ordered with respect to each other.
 X509_NAME_cmp() and wrappers utilize the value B<-2> to indicate errors in some
 circumstances, which could cause confusion for the applications.
 
+A name whose encoding could not be built when it was last changed, for example
+because one of its entries cannot be converted to canonical form, is an error
+for these functions.  They do not modify the name, so they can be used on a name
+that is shared between threads, as long as the name is not changed meanwhile.
+
 =head1 SEE ALSO
 
 L<i2d_X509_NAME(3)>, L<i2d_X509(3)>

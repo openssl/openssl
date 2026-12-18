@@ -479,6 +479,18 @@ int ossl_asn1_item_digest_ex(const ASN1_ITEM *it, const EVP_MD *type,
     void *data, unsigned char *md, unsigned int *len,
     OSSL_LIB_CTX *libctx, const char *propq);
 int ossl_x509_add_cert_new(STACK_OF(X509) **sk, const X509 *cert, int flags);
+/**
+ * Rebuild the cached encoding of a name after the name has been changed.
+ *
+ * Call this after every change to the entries of a name, before the name is
+ * used again. The encoding and the canonical hash are rebuilt, and the name
+ * is marked as current on success. If the rebuild fails, the name stays
+ * marked as modified, so the functions that need its encoding report an
+ * error for it. The error from the rebuild is discarded.
+ *
+ * @param a the name whose cached encoding is to be rebuilt
+ */
+void ossl_x509_name_refresh(X509_NAME *a);
 int ossl_x509_add_certs_new(STACK_OF(X509) **p_sk, const STACK_OF(X509) *certs, int flags);
 
 STACK_OF(X509_ATTRIBUTE) *ossl_x509at_dup(const STACK_OF(X509_ATTRIBUTE) *x);

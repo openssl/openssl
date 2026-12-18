@@ -2062,6 +2062,71 @@ err:
     return ret;
 }
 
+/*
+ * A name built with X509_NAME_add_entry_by_txt() and shared by the threads of
+ * test_x509_name_shared(), which all compare it with the same name at once.
+ * Neither name is changed during the comparisons, so no thread may write to
+ * them. When the encoding was built lazily by the first comparison, every
+ * thread could build it at the same time, and that corrupted the heap. Under
+ * TSAN the unsynchronised first comparison is reported.
+ */
+static X509_NAME *shared_name_a = NULL;
+static X509_NAME *shared_name_b = NULL;
+static CRYPTO_RWLOCK *shared_name_start = NULL;
+
+static void test_x509_name_shared_start(void)
+{
+    CRYPTO_THREAD_unlock(shared_name_start);
+}
+
+static void test_x509_name_shared_worker(void)
+{
+    int i;
+
+    /* Block until the main thread releases the start lock. */
+    if (!TEST_true(CRYPTO_THREAD_read_lock(shared_name_start))) {
+        multi_set_success(0);
+        return;
+    }
+    CRYPTO_THREAD_unlock(shared_name_start);
+
+    for (i = 0; i < 1000; i++) {
+        if (!TEST_int_eq(X509_NAME_cmp(shared_name_a, shared_name_b), 0)) {
+            multi_set_success(0);
+            break;
+        }
+    }
+}
+
+static int test_x509_name_shared(void)
+{
+    int ret = 0;
+
+    if (!TEST_ptr(shared_name_a = X509_NAME_new())
+        || !TEST_ptr(shared_name_b = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(shared_name_a, "CN",
+            MBSTRING_ASC, (const unsigned char *)"Example  Name", -1,
+            -1, 0))
+        || !TEST_true(X509_NAME_add_entry_by_txt(shared_name_b, "CN",
+            MBSTRING_ASC, (const unsigned char *)"example name", -1,
+            -1, 0))
+        || !TEST_ptr(shared_name_start = CRYPTO_THREAD_lock_new())
+        || !TEST_true(CRYPTO_THREAD_write_lock(shared_name_start)))
+        goto err;
+
+    ret = thread_run_test(&test_x509_name_shared_start, MAXIMUM_THREADS,
+        &test_x509_name_shared_worker, 0, NULL);
+
+err:
+    CRYPTO_THREAD_lock_free(shared_name_start);
+    shared_name_start = NULL;
+    X509_NAME_free(shared_name_a);
+    shared_name_a = NULL;
+    X509_NAME_free(shared_name_b);
+    shared_name_b = NULL;
+    return ret;
+}
+
 /* Test using OBJ_create in multiple threads */
 static void test_obj_create_worker(void)
 {
@@ -2280,6 +2345,7 @@ int setup_tests(void)
     ADD_TEST(test_pem_read);
     ADD_TEST(test_x509_store);
     ADD_TEST(test_x509_self_signed);
+    ADD_TEST(test_x509_name_shared);
     ADD_TEST(test_obj_stress);
     return 1;
 }

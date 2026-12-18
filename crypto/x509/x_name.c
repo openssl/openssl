@@ -102,13 +102,16 @@ static int x509_name_ex_new(ASN1_VALUE **val, const ASN1_ITEM *it)
         ERR_raise(ERR_LIB_ASN1, ERR_R_BUF_LIB);
         goto err;
     }
-    ret->modified = 1;
+    /* The encoding is current from the start, so the name is never stale */
+    if (x509_name_encode(ret) < 0 || !x509_name_canon(ret))
+        goto err;
     *val = (ASN1_VALUE *)ret;
     return 1;
 
 err:
     if (ret) {
         sk_X509_NAME_ENTRY_free(ret->entries);
+        BUF_MEM_free(ret->bytes);
         OPENSSL_free(ret);
     }
     return 0;
@@ -218,14 +221,14 @@ static int x509_name_ex_i2d(const ASN1_VALUE **val, unsigned char **out,
     int ret;
     X509_NAME *a = (X509_NAME *)*val;
 
+    /*
+     * Encoding never rebuilds the cache here: it is reached from const APIs,
+     * and a name may be shared by threads. Only the functions that change the
+     * name rebuild it, see ossl_x509_name_refresh().
+     */
     if (a->modified) {
-        ret = x509_name_encode(a);
-        if (ret < 0)
-            return ret;
-        ret = x509_name_canon(a);
-        if (!ret)
-            return -1;
-        a->modified = 0;
+        ERR_raise(ERR_LIB_X509, ERR_R_X509_LIB);
+        return -1;
     }
     ret = (int)a->bytes->length;
     if (out != NULL) {
@@ -395,6 +398,15 @@ err:
     sk_STACK_OF_X509_NAME_ENTRY_pop_free(intname,
         local_sk_X509_NAME_ENTRY_pop_free);
     return ret;
+}
+
+void ossl_x509_name_refresh(X509_NAME *a)
+{
+    ERR_set_mark();
+    a->modified = 1;
+    if (x509_name_encode(a) >= 0 && x509_name_canon(a))
+        a->modified = 0;
+    ERR_pop_to_mark();
 }
 
 /* Bitmap of all the types of string that will be canonicalized. */
