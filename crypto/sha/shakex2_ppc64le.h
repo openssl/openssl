@@ -63,22 +63,22 @@ void shakex2_absorb_ppc64le(shakex2_ppc64le_ctx_t *ctx,
 int shake128x2_ppc64le(const void *seed0, size_t seed0_len,
     const void *seed1, size_t seed1_len,
     shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len);
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len);
 
 int shake128x2_squeeze_once_ppc64le(shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len);
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len);
 
 int shake256x2_ppc64le(const void *seed0, size_t seed0_len,
     const void *seed1, size_t seed1_len,
     shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len);
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len);
 
 int shake256x2_squeeze_once_ppc64le(shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len);
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len);
 
 #endif /* __PPC64__ && __LITTLE_ENDIAN__ */
 

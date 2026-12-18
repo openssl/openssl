@@ -636,55 +636,43 @@ static int shakex2_squeeze_cont_pc64le(shakex2_ppc64le_ctx_t *ctx, uint8_t *out0
 int shake128x2_ppc64le(const void *seed0, size_t seed0_len,
     const void *seed1, size_t seed1_len,
     shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len)
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len)
 {
-    if (out0_len != out1_len)
-        return 0;
-
     shakex2_config_ppc64le(ctx, SHAKE128_DIGEST);
 
     shakex2_absorb_ppc64le(ctx, seed0, seed0_len, seed1, seed1_len);
 
-    shakex2_finalize_pc64le(out0, out1, out0_len, ctx);
+    shakex2_finalize_pc64le(out0, out1, out_len, ctx);
 
     return 1;
 }
 
 int shake128x2_squeeze_once_ppc64le(shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len)
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len)
 {
-    if (out0_len != out1_len)
-        return 0;
-
-    return shakex2_squeeze_cont_pc64le(ctx, out0, out1, out0_len);
+    return shakex2_squeeze_cont_pc64le(ctx, out0, out1, out_len);
 }
 
 int shake256x2_ppc64le(const void *seed0, size_t seed0_len,
     const void *seed1, size_t seed1_len,
     shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len)
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len)
 {
-    if (out0_len != out1_len)
-        return 0;
-
     shakex2_config_ppc64le(ctx, SHAKE256_DIGEST);
 
     shakex2_absorb_ppc64le(ctx, seed0, seed0_len, seed1, seed1_len);
 
-    shakex2_finalize_pc64le(out0, out1, out0_len, ctx);
+    shakex2_finalize_pc64le(out0, out1, out_len, ctx);
 
     return 1;
 }
 
 int shake256x2_squeeze_once_ppc64le(shakex2_ppc64le_ctx_t *ctx,
-    uint8_t *out0, size_t out0_len,
-    uint8_t *out1, size_t out1_len)
+    uint8_t *out0,
+    uint8_t *out1, size_t out_len)
 {
-    if (out0_len != out1_len)
-        return 0;
-
-    return shakex2_squeeze_cont_pc64le(ctx, out0, out1, out0_len);
+    return shakex2_squeeze_cont_pc64le(ctx, out0, out1, out_len);
 }

@@ -49,7 +49,7 @@ static __owur int sample_scalar2x_ppc64le(const uint8_t *seed0, size_t seed0_len
     endinx2[0] = buffx2[0] + sizeof(buffx2[0]);
     endinx2[1] = buffx2[1] + sizeof(buffx2[1]);
 
-    if (!shake128x2_ppc64le(seed0, seed0_len, seed1, seed1_len, &stx, buffx2[0], sizeof(buffx2[0]), buffx2[1], sizeof(buffx2[1])))
+    if (!shake128x2_ppc64le(seed0, seed0_len, seed1, seed1_len, &stx, buffx2[0], buffx2[1], sizeof(buffx2[0])))
         return 0;
 
     in = buffx2[0];
