@@ -472,6 +472,24 @@ static int test_check_subject_flags(void)
 
     return failed == 0;
 }
+
+/* An IP address is 4 or 16 bytes long, anything else is malformed input. */
+static int test_check_ip_length(void)
+{
+    static const unsigned char addr[17] = { 192, 0, 2, 1 };
+    X509 *crt = NULL;
+    int ret;
+
+    ret = TEST_ptr(crt = make_cert())
+        && TEST_int_eq(X509_check_ip(crt, addr, 0, 0), -2)
+        && TEST_int_eq(X509_check_ip(crt, addr, 1, 0), -2)
+        && TEST_int_eq(X509_check_ip(crt, addr, 5, 0), -2)
+        && TEST_int_eq(X509_check_ip(crt, addr, 17, 0), -2)
+        && TEST_int_eq(X509_check_ip(crt, addr, 4, 0), 0)
+        && TEST_int_eq(X509_check_ip(crt, addr, 16, 0), 0);
+    X509_free(crt);
+    return ret;
+}
 OSSL_END_ALLOW_DEPRECATED
 #endif /* !defined(OPENSSL_NO_DEPRECATED_4_1) */
 
@@ -809,6 +827,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(call_run_cert, OSSL_NELEM(name_fns));
     ADD_TEST(test_long_names);
     ADD_TEST(test_check_subject_flags);
+    ADD_TEST(test_check_ip_length);
 #endif /* !defined(OPENSSL_NO_DEPRECATED_4_1) */
     ADD_TEST(test_GENERAL_NAME_cmp);
 
