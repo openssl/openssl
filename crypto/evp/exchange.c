@@ -509,7 +509,7 @@ EVP_SKEY *EVP_PKEY_derive_SKEY(EVP_PKEY_CTX *ctx, EVP_SKEYMGMT *mgmt,
     }
 
     if (ctx->op.kex.algctx == NULL) {
-        ERR_raise(ERR_R_EVP_LIB, ERR_R_UNSUPPORTED);
+        ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
         return NULL;
     }
 
@@ -538,13 +538,13 @@ EVP_SKEY *EVP_PKEY_derive_SKEY(EVP_PKEY_CTX *ctx, EVP_SKEYMGMT *mgmt,
         OSSL_PARAM import_params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
 
         if (ctx->op.kex.exchange->derive == NULL) {
-            ERR_raise(ERR_R_EVP_LIB, ERR_R_UNSUPPORTED);
+            ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
             goto cleanup;
         }
 
         key = OPENSSL_zalloc(keylen);
         if (key == NULL) {
-            ERR_raise(ERR_R_EVP_LIB, ERR_R_CRYPTO_LIB);
+            ERR_raise(ERR_LIB_EVP, ERR_R_CRYPTO_LIB);
             goto cleanup;
         }
 
@@ -556,7 +556,7 @@ EVP_SKEY *EVP_PKEY_derive_SKEY(EVP_PKEY_CTX *ctx, EVP_SKEYMGMT *mgmt,
 
         if (keylen != tmplen) {
             OPENSSL_free(key);
-            ERR_raise(ERR_R_EVP_LIB, ERR_R_INTERNAL_ERROR);
+            ERR_raise(ERR_LIB_EVP, ERR_R_INTERNAL_ERROR);
             goto cleanup;
         }
         import_params[0] = OSSL_PARAM_construct_octet_string(OSSL_SKEY_PARAM_raw_bytes,
