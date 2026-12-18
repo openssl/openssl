@@ -260,6 +260,17 @@ static int set_trace_data(int category, int type, BIO **channel,
     curr_prefix = trace_channels[category].prefix;
     curr_suffix = trace_channels[category].suffix;
 
+    /*
+     * The channel may be in use by OSSL_trace_begin(), for example when a
+     * trace callback tries to detach its own category while it is called
+     * with OSSL_TRACE_CTRL_BEGIN.  Freeing it here would leave the caller
+     * of OSSL_trace_begin() and OSSL_trace_end() with a dangling BIO, so
+     * refuse to replace or remove it until the trace has ended.
+     */
+    if (channel != NULL && curr_channel != NULL
+        && curr_channel == current_channel)
+        return 0;
+
     /* Make sure to run the detach callback first on all data */
     if (prefix != NULL && curr_prefix != NULL) {
         detach_cb(category, PREFIX, curr_prefix);
