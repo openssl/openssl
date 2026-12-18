@@ -865,6 +865,24 @@ void ossl_ec_GFp_nistp_points_make_affine_internal(size_t num, void *point_array
  */
 int ossl_ec_GFp_nistp_fxn_scalar_bytes(unsigned char *out, size_t len,
     const OSSL_FXN *scalar);
+/**
+ * Store a point computed by an ecp_nistp* implementation in Jacobian
+ * projective coordinates, without reducing them or deriving anything from
+ * their values but whether Z is one, which is declassified.  The point may be
+ * secret (an ECDH shared point), so unlike
+ * ossl_ec_GFp_simple_set_Jprojective_coordinates_GFp() this never builds a
+ * variable-width BIGNUM or divides by the field modulus.
+ *
+ * @param[out]  r       the point.
+ * @param[in]   x       X, as len big-endian bytes, fully reduced.
+ * @param[in]   y       Y, likewise.
+ * @param[in]   z       Z, likewise.
+ * @param[in]   len     the width of each coordinate, in bytes.
+ * @returns             1 on success, 0 on error.
+ */
+int ossl_ec_GFp_nistp_set_Jprojective_bytes(EC_POINT *r,
+    const unsigned char *x, const unsigned char *y, const unsigned char *z,
+    size_t len);
 void ossl_ec_GFp_nistp_recode_scalar_bits(unsigned char *sign,
     unsigned char *digit,
     unsigned char in);

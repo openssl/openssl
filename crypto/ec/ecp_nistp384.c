@@ -1888,6 +1888,7 @@ static int nistp384_points_mul_bytes(const EC_GROUP *group, EC_POINT *r,
     const EC_POINT *points[],
     felem_bytearray *scalars[], BN_CTX *ctx)
 {
+    felem_bytearray bx, by, bz;
     int ret = 0;
     int j;
     int mixed = 0;
@@ -2018,14 +2019,19 @@ static int nistp384_points_mul_bytes(const EC_GROUP *group, EC_POINT *r,
     felem_contract(x_in, x_out);
     felem_contract(y_in, y_out);
     felem_contract(z_in, z_out);
-    if ((!felem_to_BN(x, x_in)) || (!felem_to_BN(y, y_in)) || (!felem_to_BN(z, z_in))) {
-        ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
-        goto err;
-    }
-    ret = ossl_ec_GFp_simple_set_Jprojective_coordinates_GFp(group, r, x, y, z,
-        ctx);
+    /*
+     * The result may be secret (an ECDH shared point): store it without
+     * reducing it again through BIGNUM, which would divide by p.
+     */
+    felem_to_be48(bx, x_in);
+    felem_to_be48(by, y_in);
+    felem_to_be48(bz, z_in);
+    ret = ossl_ec_GFp_nistp_set_Jprojective_bytes(r, bx, by, bz, sizeof(bx));
 
 err:
+    OPENSSL_cleanse(bx, sizeof(bx));
+    OPENSSL_cleanse(by, sizeof(by));
+    OPENSSL_cleanse(bz, sizeof(bz));
     BN_CTX_end(ctx);
     EC_POINT_free(generator);
     /* 'secrets' holds copies of the (possibly secret) scalars. */

@@ -40,6 +40,8 @@
 #include "ec_local.h"
 #include "crypto/fxn.h"
 #include "crypto/fxn_intern.h" /* ossl_fxn_get_words(), ossl_fxn_get_dsize() */
+#include "crypto/bn.h" /* bn_acquire_ossl_fxn(), bn_release() */
+#include "internal/constant_time.h"
 
 /*
  * Serialise a secret OSSL_FXN scalar into 'len' little-endian bytes, over the
@@ -68,6 +70,41 @@ int ossl_ec_GFp_nistp_fxn_scalar_bytes(unsigned char *out, size_t len,
                 return 0; /* value wider than the field */
         }
     }
+    return 1;
+}
+
+int ossl_ec_GFp_nistp_set_Jprojective_bytes(EC_POINT *r,
+    const unsigned char *x, const unsigned char *y, const unsigned char *z,
+    size_t len)
+{
+    const unsigned char *in[3];
+    BIGNUM *out[3];
+    int limbs = (int)((len + OSSL_FXN_BYTES - 1) / OSSL_FXN_BYTES);
+    unsigned int not_one = z[len - 1] ^ 1;
+    size_t i;
+
+    in[0] = x;
+    in[1] = y;
+    in[2] = z;
+    out[0] = r->X;
+    out[1] = r->Y;
+    out[2] = r->Z;
+    for (i = 0; i < 3; i++) {
+        OSSL_FXN *f = bn_acquire_ossl_fxn(out[i], limbs);
+        int ok;
+
+        if (f == NULL)
+            return 0;
+        ok = OSSL_FXN_from_bytes_be(f, in[i], len);
+        bn_release(out[i], limbs);
+        BN_set_negative(out[i], 0);
+        if (!ok)
+            return 0;
+    }
+    for (i = 0; i + 1 < len; i++)
+        not_one |= z[i];
+    r->Z_is_one = (int)constant_time_declassify_u32(
+        constant_time_is_zero(not_one) & 1);
     return 1;
 }
 
