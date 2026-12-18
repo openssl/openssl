@@ -33,7 +33,7 @@
 #include "progs.h"
 #include "opt.h"
 #include "names.h"
-#include "configuration.h"
+#include "app_conf.h"
 
 static int verbose = 0;
 static const char *select_name = NULL;
@@ -1183,13 +1183,14 @@ static void list_options_for_command(const char *command)
 
 static int is_md_available(const char *name)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     EVP_MD *md;
     const char *propq = app_get0_propq();
 
     /* Look through providers' digests */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     md = EVP_MD_fetch(app_get0_libctx(), name, propq);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (md != NULL) {
         EVP_MD_free(md);
         return 1;
@@ -1200,13 +1201,14 @@ static int is_md_available(const char *name)
 
 static int is_cipher_available(const char *name)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     EVP_CIPHER *cipher;
     const char *propq = app_get0_propq();
 
     /* Look through providers' ciphers */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     cipher = EVP_CIPHER_fetch(app_get0_libctx(), name, propq);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (cipher != NULL) {
         EVP_CIPHER_free(cipher);
         return 1;
@@ -1378,12 +1380,12 @@ static void list_provider_info(void)
         BIO_printf(bio_out, "  %s\n", provname);
 
         /* Query the "known" information parameters, the order matches below */
-        params[0] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_NAME,
+        params[0] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_name,
             &name, 0);
-        params[1] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_VERSION,
+        params[1] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_version,
             &version, 0);
-        params[2] = OSSL_PARAM_construct_int(OSSL_PROV_PARAM_STATUS, &status);
-        params[3] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_BUILDINFO,
+        params[2] = OSSL_PARAM_construct_int(OSSL_PROV_PARAM_status, &status);
+        params[3] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_buildinfo,
             &buildinfo, 0);
         params[4] = OSSL_PARAM_construct_end();
         OSSL_PARAM_set_all_unmodified(params);

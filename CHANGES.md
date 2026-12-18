@@ -33,6 +33,140 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
+   error when called while an application data write is pending retry after
+   `SSL_ERROR_WANT_WRITE`.
+
+   *Viktor Dukhovni*
+
+ * The `s_client` and `s_server` commands can now run with just a private key
+   and no certificate when raw public keys (RFC 7250) are enabled.  The new
+   `-server_cert_type` and `-client_cert_type` options of both commands give
+   explicit control over the advertised certificate types, and the new `s_server`
+   `-no_default_cert` option suppresses the default certificate files without
+   suppressing explicitly named keys and certificates.
+
+   *Viktor Dukhovni*
+
+ * A peer's certificate type extension (RFC 7250) is now processed even
+   when no local certificate type list is configured, as though the local
+   list were just X.509.  When there is no certificate type in common the
+   handshake now fails with an `unsupported_certificate` alert only when the
+   affected certificate would actually be exchanged: optional client
+   authentication proceeds without a CertificateRequest, mismatches on
+   handshakes that exchange no certificate (session resumption, PSK) are
+   ignored, and a post-handshake authentication request that cannot be
+   satisfied fails with `SSL_R_WRONG_CERTIFICATE_TYPE` instead of a
+   misleading "invalid config" error.
+
+   A client that does not send the server certificate type extension is
+   treated as accepting only an X.509 server certificate, so a server whose
+   server certificate type list excludes X.509 now refuses such a client,
+   instead of sending it an X.509 certificate.  Likewise, a client that does
+   not send the client certificate type extension can only send an X.509
+   client certificate, so a server whose client certificate type list
+   excludes X.509 no longer requests one from such a client, and fails the
+   handshake if one is required.
+
+   *Viktor Dukhovni*
+
+ * The hybrid ML-KEM-1024 + X448 TLS key exchange group (KEM) has
+   been registered by IANA under the name "MLKEM1024X448".  This
+   is now supported by OpenSSL TLS implementation under that name.
+   The algorithm is also available under its original OpenSSL 3.5
+   name "X448MLKEM1024".
+
+   The new name is now the primary name of the algorithm, so it is
+   the one returned by `EVP_PKEY_get0_type_name()` and
+   `EVP_KEYMGMT_get0_name()` for these keys.  Code that compares
+   the returned name with "X448MLKEM1024" should instead use
+   `EVP_PKEY_is_a()` or `EVP_KEYMGMT_is_a()`, which accept either
+   name.
+
+   *Viktor Dukhovni*
+
+ * Added `ERR_HANDLE` api to reduce overhead in err stack handling
+
+   *Neil Horman*
+
+ * Added parameter name pointers for faster `OSSL_PARAM` decoding.
+
+   *Dr Paul Dale*
+
+ * Added TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
+
+   *Filip Skokan*
+
+ * Added `CRYPTO_new_ex_data_ex()`, an `OSSL_LIB_CTX`-aware variant of
+   `CRYPTO_new_ex_data()`.
+
+   *Richard Levitte*
+
+ * Restored `darwin-ppc{,64}{,-cc}` targets.
+   <!-- https://github.com/openssl/openssl/pull/33585 -->
+
+   *Sergey Fedorov*
+
+ * Deprecated `SSL_copy_session_id()` and `BIO_ssl_copy_session_id()`.
+   Use `SSL_set_session()` to resume a session on a new connection, or
+   `SSL_dup()` to copy an SSL object.
+
+   *Matt Caswell*
+
+ * Added optimized ML-KEM NTT and inverse NTT implementations for AArch64.
+
+   *Shane Lontis*
+
+ * Added the BoringSSL `X509_set1_signature_algo()` and
+   `X509_set1_signature_value()` functions to set the signature algorithm
+   and signature value of a certificate.
+
+   *Bob Beck*
+
+ * Added `BIO_dgram_pair_set0_pcap_file()` which intercepts and writes UDP
+   datagrams exchanged of over `BIO_dgram_pair` bio memory object to file
+   in libpcap format. To enable `BIO_dgram_pair_set0_pcap_file()` the build
+   must be configured with `enable-dgram-pair-pcap` option.
+   <!-- https://github.com/openssl/openssl/pull/32266 -->
+
+   *Alexandr Nedvedicky*
+
+ * Added `SSL_send_fatal_alert()`, which lets an application send a fatal
+   alert on a TLS or DTLS connection and abort it, for example when it detects
+   an error after the handshake that libssl cannot see. RFC 9846 recommends
+   sending an appropriate fatal alert before closing on a fatal error, but
+   until now there was no public API to do so. After the call the connection
+   is in the same failed state as after an internally detected fatal error,
+   and `SSL_shutdown()` does not send a close_notify. The function has the
+   same signature as in BoringSSL and compatible behaviour. It is not
+   supported on QUIC objects.
+
+   *kinchpik*
+
+ * s390x: Disable mod-expo offloading to a crypto card for small exponents.
+   Add a new keyword `cex_min_bits:<bits>` for the `OPENSSL_s390xcap`
+   environment variable to specify the minimum number of bits that the
+   exponent must have to offload the operation to the crypto card.
+   Operations with smaller exponents fall back to software calculation.
+   Mod-expo operations with small exponents are faster in software than
+   via the crypto card. The default minimum exponent size is 2048 bits,
+   but this can be changed via the `OPENSSL_s390xcap` environment variable.
+
+   *Ingo Franzki*
+
+ * Added the `no-buildinfo-cflags` Configure option.  It stops the compiler
+   command line and flags from being recorded in `libcrypto`, which helps
+   reproducible builds across different build environments.
+   `OpenSSL_version(OPENSSL_CFLAGS)` and `openssl version -f` then report
+   `compiler: information not available`.
+   <!-- https://github.com/openssl/openssl/pull/33280 -->
+
+   *Dmitry Misharov*
+
+ * Added optimized ML-DSA NTT for armv8.
+
+   *Shane Lontis*
+
  * Changed TLS 1.3 clients to offer a PSK, and to attempt 0-RTT early data,
    only when it can actually be used. A resumption ticket or external PSK is
    offered only if some offered ciphersuite shares its handshake digest, and
@@ -48,6 +182,20 @@ OpenSSL 4.2
 
    *Viktor Dukhovni*
 
+ * The EVP layer now enforces the MAC life-cycle described in
+   life_cycle-mac(7).  `EVP_MAC_update()`, `EVP_MAC_final()` and
+   `EVP_MAC_finalXOF()` fail with an error when called on an `EVP_MAC_CTX`
+   that has not been initialised with `EVP_MAC_init()` or
+   `EVP_MAC_init_SKEY()`, or that has already been finalised and not been
+   re-initialised since.  A failed `EVP_MAC_init()` or `EVP_MAC_init_SKEY()`
+   leaves the context uninitialised.  Supplying the key through
+   `EVP_MAC_CTX_set_params()` initialises the context too: with the
+   `OSSL_MAC_PARAM_KEY` parameter it is equivalent to `EVP_MAC_init()` with
+   a NULL key and the same parameters, for every MAC implementation.
+   <!-- https://github.com/openssl/openssl/pull/33084-->
+
+   *Daniel Kubec*
+
  * `EVP_SKEY_get0_raw_key()` now accepts a NULL key pointer to retrieve only
    the key length.  The length is obtained from the `OSSL_SKEY_PARAM_KEY_LENGTH`
    key parameter without exporting the key, so it is also available for keys
@@ -57,6 +205,21 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/33035 -->
 
    *Iva Marinova*
+
+ * Added support for deriving several symmetric keys and IVs from a single
+   KDF operation. `EVP_KDF_derive_SKEYs()` performs the derivation and
+   `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` collect the
+   individual results by purpose, for example "client_cipher_key" or
+   "server_iv". TLS1-PRF and TLS13-KDF implement it, so a TLS 1.2 key block
+   can be produced in one call. The caller names the cipher and MAC the keys
+   are for and the provider chooses the key type accordingly, which lets a
+   provider holding its keys on a token derive them all in a single
+   operation without ever exposing the raw bytes. Providers implement this
+   through the new `OSSL_FUNC_kdf_derive_multi()` and its companion
+   functions.
+   <!-- https://github.com/openssl/openssl/pull/33082 -->
+
+   *Dmitry Belyavskiy*
 
  * `X509_OBJECT_up_ref_count()` has been deprecated. Despite its name,
    `X509_OBJECT_up_ref_count()` does not reference count the `X509_OBJECT`
@@ -85,6 +248,11 @@ OpenSSL 4.2
 
    *John Claus*
 
+ * Added `X509v3_addr_get_safi`, which gets the SAFI from the IPAddressFamily
+   structure.
+
+   *Nihal Kotte*
+
  * Added AVX-512 and VAES optimizations for AES-CTR mode. Performance for
    large inputs (1024 bytes or more) improved by 2.9x to 3.9x.
    <!-- https://github.com/openssl/openssl/pull/30755 -->
@@ -99,6 +267,13 @@ OpenSSL 4.2
    <!-- https://github.com/openssl/openssl/pull/30973 -->
 
    *Dmitry Belyavskiy*
+
+ * Added `PKCS12_check_version()` API function, that verifies that the loaded
+   PKCS #12 file has its version in accordance with [RFC 7292 Section 4].
+   The check has been enabled in the `openssl pkcs12` command by default,
+   and can be disabled using the newly introduced `-noversioncheck` option.
+
+   *Shane Lontis*
 
  * Added the ASCON-AEAD128 cipher as specified in NIST SP 800-232. ASCON-AEAD128
    provides authenticated encryption with associated data (AEAD) using 128-bit
@@ -126,6 +301,39 @@ OpenSSL 4.2
    (with potential reuse for other architectures with 128 bit vector registers).
 
    *Timo Keller*
+
+ * Deprecated ERR_add_error_data() and ERR_add_error_vdata(). Their `num`
+   argument counts the strings that follow it, nothing verifies that the
+   count is right, and a value larger than the number of arguments actually
+   passed reads beyond them. Use ERR_add_error_txt() to append a single
+   string, or ERR_raise_data() to raise an error carrying formatted text.
+
+   *Bob Beck*
+
+ * Ed25519 now uses base 2^51 arithmetic on supported platforms, making it
+   roughly twice as fast.
+   <!-- https://github.com/openssl/openssl/pull/32777 -->
+
+   *Alex Gaynor*
+
+ * `libcrypto` and `libssl` are instrumented with eBPF probes to trace
+   TLS and crypto usage, in a compatible manner with the
+   [crypto-auditing](https://github.com/latchset/crypto-auditing)
+   project. This is enabled by default if the system has a usable
+   `<sys/sdt.h>` header. Use `no-usdt` to disable the support.
+
+   *Daiki Ueno and Clemens Lang*
+
+ * Raised the minimum required Perl version from 5.10.0 to 5.26.0.  Perl
+   5.26.x is the oldest Perl shipped as the system Perl on maintained
+   platforms (RHEL 8, SLES 15, Ubuntu 18.04).
+
+   *Richard Levitte*
+
+ * Added `OSSL_HPKE_get_suite()`, `OSSL_HPKE_get_public_key_size()`,
+   `OSSL_HPKE_mode_is_supported()`, and `OSSL_HPKE_suite2str()` functions.
+
+   *Shivam Kumar*
 
 OpenSSL 4.1
 -----------
@@ -24608,6 +24816,7 @@ ndif
 [RFC 5297]: https://datatracker.ietf.org/doc/html/rfc5297
 [RFC 5652]: https://datatracker.ietf.org/doc/html/rfc5652
 [RFC 7250]: https://datatracker.ietf.org/doc/html/rfc7250
+[RFC 7292 Section 4]: https://datatracker.ietf.org/doc/html/rfc7292#section-4
 [RFC 7685]: https://datatracker.ietf.org/doc/html/rfc7685
 [RFC 7919]: https://datatracker.ietf.org/doc/html/rfc7919
 [RFC 8422]: https://datatracker.ietf.org/doc/html/rfc8422
@@ -24623,6 +24832,7 @@ ndif
 [RFC 9846]: https://datatracker.ietf.org/doc/html/rfc9846
 [RFC 9846 Section 4.3.10]: https://datatracker.ietf.org/doc/html/rfc9846#section-4.3.10
 [RFC 9849]: https://datatracker.ietf.org/doc/html/rfc9849
+[RFC 9861]: https://datatracker.ietf.org/doc/html/rfc9861
 [SECG SEC 1 Section 2.3.4]: https://www.secg.org/sec1-v2.pdf#subsubsection.2.3.4
 [SP 800-132]: https://csrc.nist.gov/pubs/sp/800/132/final
 [SP 800-185]: https://csrc.nist.gov/pubs/sp/800/185/final

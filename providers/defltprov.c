@@ -132,6 +132,17 @@ static const OSSL_ALGORITHM deflt_digests[] = {
     { PROV_NAMES_CSHAKE_128, "provider=default", ossl_cshake_128_functions },
     { PROV_NAMES_CSHAKE_256, "provider=default", ossl_cshake_256_functions },
 
+#ifndef OPENSSL_NO_TURBOSHAKE
+    { PROV_NAMES_TURBOSHAKE_128, "provider=default",
+        ossl_turboshake_128_functions },
+    { PROV_NAMES_TURBOSHAKE_256, "provider=default",
+        ossl_turboshake_256_functions },
+#endif /* OPENSSL_NO_TURBOSHAKE */
+#ifndef OPENSSL_NO_KT
+    { PROV_NAMES_KT_128, "provider=default", ossl_kt_128_functions },
+    { PROV_NAMES_KT_256, "provider=default", ossl_kt_256_functions },
+#endif /* OPENSSL_NO_KT */
+
 #ifndef OPENSSL_NO_BLAKE2
     /*
      * https://blake2.net/ doesn't specify size variants,
@@ -571,7 +582,7 @@ static const OSSL_ALGORITHM deflt_asym_kem[] = {
 #if !defined(OPENSSL_NO_ECX)
     { PROV_NAMES_MLKEM512X25519, "provider=default", ossl_mlx_kem_asym_kem_functions },
     { PROV_NAMES_X25519MLKEM768, "provider=default", ossl_mlx_kem_asym_kem_functions },
-    { PROV_NAMES_X448MLKEM1024, "provider=default", ossl_mlx_kem_asym_kem_functions },
+    { PROV_NAMES_MLKEM1024X448, "provider=default", ossl_mlx_kem_asym_kem_functions },
 #endif
 #if !defined(OPENSSL_NO_EC)
     { PROV_NAMES_SecP256r1MLKEM512, "provider=default", ossl_mlx_kem_asym_kem_functions },
@@ -666,8 +677,8 @@ static const OSSL_ALGORITHM deflt_keymgmt[] = {
         PROV_DESCS_MLKEM512X25519 },
     { PROV_NAMES_X25519MLKEM768, "provider=default", ossl_mlx_x25519_kem_kmgmt_functions,
         PROV_DESCS_X25519MLKEM768 },
-    { PROV_NAMES_X448MLKEM1024, "provider=default", ossl_mlx_x448_kem_kmgmt_functions,
-        PROV_DESCS_X448MLKEM1024 },
+    { PROV_NAMES_MLKEM1024X448, "provider=default", ossl_mlx_x448_kem_kmgmt_functions,
+        PROV_DESCS_MLKEM1024X448 },
 #endif
 #if !defined(OPENSSL_NO_EC)
     { PROV_NAMES_SecP256r1MLKEM512, "provider=default", ossl_mlx_p256_512_kem_kmgmt_functions,

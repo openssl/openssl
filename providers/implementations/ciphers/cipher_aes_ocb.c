@@ -140,6 +140,9 @@ static int aes_ocb_init(void *vctx, const unsigned char *key, size_t keylen,
         }
         if (!ctx->base.hw->init(&ctx->base, key, keylen))
             return 0;
+        /* Re-apply an already applied nonce under the new key. */
+        if (iv == NULL && ctx->iv_state == IV_STATE_COPIED)
+            ctx->iv_state = IV_STATE_BUFFERED;
     }
     return aes_ocb_set_ctx_params(ctx, params);
 }
@@ -516,6 +519,10 @@ static int aes_ocb_cipher(void *vctx, unsigned char *out, size_t *outl,
      */
     if (in == NULL)
         return aes_ocb_block_final(vctx, out, outl, outsize);
+
+    /* A NULL output passes AAD, as with Update */
+    if (out == NULL)
+        return aes_ocb_block_update(vctx, out, outl, outsize, in, inl);
 
     if (outsize < inl) {
         ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);

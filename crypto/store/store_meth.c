@@ -58,7 +58,8 @@ void OSSL_STORE_LOADER_free(OSSL_STORE_LOADER *loader)
 #ifdef OPENSSL_NO_CACHED_FETCH
     free_loader(loader);
 #else
-    if (loader != NULL && (loader->no_store != 0))
+    /* Legacy loaders have no provider and are never in the method store */
+    if (loader != NULL && (loader->no_store != 0 || loader->prov == NULL))
         free_loader(loader);
 #endif
 }
@@ -353,7 +354,8 @@ inner_loader_fetch(struct loader_data_st *methdata,
              */
             if (id == 0)
                 id = ossl_namemap_name2num(namemap, scheme);
-            if (id != 0 && methdata->tmp_store == NULL) {
+            if (id != 0
+                && ((OSSL_STORE_LOADER *)method)->no_store == 0) {
                 ossl_method_store_cache_set(store, prov, id, propq, method,
                     up_ref_loader, free_loader);
             } else {

@@ -15,6 +15,7 @@
 #include <openssl/buffer.h>
 #include <openssl/err.h>
 #include "crypto/asn1.h"
+#include "crypto/err.h"
 #include "internal/numbers.h"
 #include "asn1_local.h"
 
@@ -506,11 +507,11 @@ int asn1_item_embed_d2i(ASN1_VALUE **pval, const unsigned char **in,
 auxerr:
     ERR_raise(ERR_LIB_ASN1, ASN1_R_AUX_ERROR);
 err:
-    if (errtt)
-        ERR_add_error_data(4, "Field=", errtt->field_name,
-            ", Type=", it->sname);
+    if (errtt != NULL)
+        ossl_err_add_error_fmt("Field=%s, Type=%s", errtt->field_name,
+            it->sname);
     else
-        ERR_add_error_data(2, "Type=", it->sname);
+        ossl_err_add_error_fmt("Type=%s", it->sname);
     return 0;
 }
 
@@ -910,7 +911,11 @@ static int asn1_ex_c2i(ASN1_VALUE **pval, const unsigned char *cont, long len,
         } else {
             ASN1_BOOLEAN *tbool;
             tbool = (ASN1_BOOLEAN *)pval;
-            *tbool = *cont;
+            /*
+             * BER allows any non-zero octet for TRUE, DER only 0xFF.
+             * Store the canonical value so that re-encoding yields DER.
+             */
+            *tbool = *cont ? 0xFF : 0;
         }
         break;
 
@@ -1211,14 +1216,6 @@ static int asn1_check_tlen(long *olen, int *otag, unsigned char *oclass,
             ctx->ptag = ptag;
             ctx->hdrlen = (int)(p - q);
             ctx->valid = 1;
-            /*
-             * If definite length, and no error, length + header can't exceed
-             * total amount of data available.
-             */
-            if ((i & 0x81) == 0 && (plen + ctx->hdrlen) > len) {
-                ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_LONG);
-                goto err;
-            }
         }
     }
 

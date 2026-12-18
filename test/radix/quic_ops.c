@@ -6,6 +6,11 @@
  * in the file LICENSE in the source distribution or at
  * https://www.openssl.org/source/license.html
  */
+
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include "internal/sockets.h"
 #include "internal/statem.h"
 #include <openssl/rand.h>
@@ -242,6 +247,12 @@ DEF_FUNC(hf_new_ssl)
         && !TEST_true(ssl_attach_bio_dgram(ssl, 0, NULL)))
         goto err;
 
+    /* The interpreter must remain free to tick peers and advance the clock. */
+    if (!is_domain && !TEST_true(SSL_set_blocking_mode(ssl, 0))) {
+        SSL_free(ssl);
+        goto err;
+    }
+
     if (!TEST_true(ossl_quic_set_override_now_cb(ssl, get_time, NULL))) {
         SSL_free(ssl);
         goto err;
@@ -275,8 +286,11 @@ DEF_FUNC(hf_new_ssl_listener_from)
     if (!TEST_ptr(listener = SSL_new_listener_from(domain, flags)))
         goto err;
 
-    if (!TEST_true(ssl_attach_bio_dgram(listener, 0, NULL)))
+    if (!TEST_true(ssl_attach_bio_dgram(listener, 0, NULL))
+        || !TEST_true(SSL_set_blocking_mode(listener, 0))) {
+        SSL_free(listener);
         goto err;
+    }
 
     if (!TEST_true(RADIX_PROCESS_set_ssl(RP(), listener_name, listener))) {
         SSL_free(listener);
@@ -441,7 +455,9 @@ err:
 
 DEF_FUNC(hf_pop_err)
 {
-    ERR_pop();
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+
+    ERR_HANDLE_pop(&hdl);
 
     return 1;
 }
@@ -633,8 +649,13 @@ DEF_FUNC(hf_write)
     REQUIRE_SSL(ssl);
 
     r = SSL_write_ex(ssl, buf, buf_len, &bytes_written);
+    if (!check_consistent_want(ssl, r))
+        goto err;
+
+    if (r == 0 && is_want(ssl, r))
+        F_SPIN_AGAIN();
+
     if (!TEST_true(r)
-        || !check_consistent_want(ssl, r)
         || !TEST_size_t_eq(bytes_written, buf_len))
         goto err;
 
@@ -1675,6 +1696,8 @@ DEF_FUNC(hf_set_inject_handshake_cb)
     OPENSSL_free(radix_fault.handbuf);
     radix_fault.handbuf = NULL;
     radix_fault.handbuflen = 0;
+    radix_fault.word0 = 0;
+    radix_fault.word1 = 0;
     radix_fault.hcb = radix_fault_ptr_to_handshake_cb(cbptr);
 
     ok = 1;
@@ -1695,6 +1718,8 @@ DEF_FUNC(hf_set_inject_handshake)
     radix_fault.handbuf = NULL;
     radix_fault.handbuflen = 0;
     radix_fault.handbufalloc = 0;
+    radix_fault.word0 = 0;
+    radix_fault.word1 = 0;
     radix_fault.hcb = radix_fault_ptr_to_handshake_cb(cbptr);
 
     if (!TEST_true(ossl_statem_set_mutator(ssl, radix_fault_handshake_mutate,
@@ -1974,6 +1999,11 @@ err:
         OP_PUSH_U64(0),    \
         OP_FUNC(hf_new_ssl))
 
+#define OP_NEW_SSL_C_TA(name) \
+    (OP_PUSH_PZ(#name),       \
+        OP_PUSH_U64(4),       \
+        OP_FUNC(hf_new_ssl))
+
 #define OP_NEW_SSL_L(name) \
     (OP_PUSH_PZ(#name),    \
         OP_PUSH_U64(1),    \
@@ -2019,6 +2049,14 @@ err:
 #define OP_SIMPLE_PAIR_CONN_ND() \
     (OP_SIMPLE_PAIR_CONN(),      \
         OP_SET_DEFAULT_STREAM_MODE(C, SSL_DEFAULT_STREAM_MODE_NONE))
+
+/* Thread-assisted client and listener linked by an in-memory dgram pair. */
+#define OP_SIMPLE_PAIR_CONN_TA()  \
+    (OP_NEW_SSL_L_MEM(L),         \
+        OP_NEW_SSL_C_TA_MEM(C),   \
+        OP_LINK_DGRAM_PAIR(C, L), \
+        OP_LISTEN(L),             \
+        OP_CONNECT_WAIT(C))
 
 #define OP_NEW_STREAM(conn_name, stream_name, flags) \
     (OP_SELECT_SSL(0, conn_name),                    \

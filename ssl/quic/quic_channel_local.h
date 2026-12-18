@@ -501,8 +501,6 @@ struct quic_channel_st {
     /* Has qlog been requested? */
     unsigned int use_qlog : 1;
 
-    /* Has qlog been requested? */
-    unsigned int is_tserver_ch : 1;
     /*
      * RFC 9000 Section 9.2.1 says:
      *      However, an endpoint SHOULD NOT send multiple
@@ -540,6 +538,7 @@ struct quic_channel_st {
     unsigned int path_challenge_rx;
     /* number of path response frames sent */
     unsigned int path_response_tx;
+    uint64_t on_new_conn_id_handled;
 };
 
 #endif

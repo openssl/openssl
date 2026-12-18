@@ -67,6 +67,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         return 0;
 
     ctx->enc = enc;
+    ctx->unapproved = 0;
 
     if (iv != NULL) {
         if (ivlen == 0 || ivlen > sizeof(ctx->iv)) {
@@ -77,6 +78,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         ctx->ivlen = ivlen;
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_state = IV_STATE_BUFFERED;
+        ctx->iv_advanced = 0;
     }
 
     if (key != NULL) {
@@ -87,6 +89,15 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
         if (!ctx->hw->setkey(ctx, key, ctx->keylen))
             return 0;
         ctx->tls_enc_records = 0;
+        /*
+         * A new key resets the GCM128 context (Yi, EK0, Xi), so an IV that
+         * was already applied is applied again. If the IV came from the IV
+         * generator, ctx->iv already holds the next IV, so the IV is marked
+         * as used and a new one must be generated or set.
+         */
+        if (iv == NULL && ctx->iv_state == IV_STATE_COPIED)
+            ctx->iv_state = ctx->iv_advanced ? IV_STATE_FINISHED
+                                             : IV_STATE_BUFFERED;
     }
     return ossl_gcm_set_ctx_params(ctx, params);
 }
@@ -136,6 +147,7 @@ static int getivgen(PROV_GCM_CTX *ctx, unsigned char *out, size_t olen)
      */
     ctr64_inc(ctx->iv + ctx->ivlen - 8);
     ctx->iv_state = IV_STATE_COPIED;
+    ctx->iv_advanced = 1;
     return 1;
 }
 
@@ -146,10 +158,14 @@ static int setivinv(PROV_GCM_CTX *ctx, unsigned char *in, size_t inl)
         || ctx->enc)
         return 0;
 
+    if (inl == 0 || inl > ctx->ivlen)
+        return 0;
+
     memcpy(ctx->iv + ctx->ivlen - inl, in, inl);
     if (!ctx->hw->setiv(ctx, ctx->iv, ctx->ivlen))
         return 0;
     ctx->iv_state = IV_STATE_COPIED;
+    ctx->iv_advanced = 0;
     return 1;
 }
 
@@ -241,6 +257,10 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_SET_PARAMETER);
             return 0;
         }
+#if defined(FIPS_MODULE)
+        if (!gcm_fips_taglen_approved(sz))
+            ctx->unapproved = 1;
+#endif /* defined(FIPS_MODULE) */
     }
 
     if (p.ivgen != NULL)
@@ -255,12 +275,13 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
     /*
      * Externally supplied IVs are permitted but not approved for encryption.
      * Approved tag lengths are 4, 8, and 12 through 16 bytes.
-     * For encryption, requesting only a prefix of the generated tag does not
-     * change the tag length used by the operation.
+     * For encryption, retrieving the tag at an unapproved length makes the
+     * operation unapproved.
      */
     if (!OSSL_FIPS_IND_GET_PARAM_CONDITIONAL(p.ind,
             (!ctx->enc || ctx->iv_gen_rand)
-                && gcm_fips_taglen_approved(ctx->taglen)))
+                && gcm_fips_taglen_approved(ctx->taglen)
+                && !ctx->unapproved))
         return 0;
 
     return 1;
@@ -275,6 +296,7 @@ const OSSL_PARAM *ossl_gcm_settable_ctx_params(
 int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
     PROV_GCM_CTX *ctx = (PROV_GCM_CTX *)vctx;
+    uint8_t tag[EVP_GCM_TLS_TAG_LEN];
     size_t sz;
     void *vp;
     struct ossl_cipher_gcm_set_ctx_params_st p;
@@ -283,8 +305,8 @@ int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         return 0;
 
     if (p.tag != NULL) {
-        vp = ctx->buf;
-        if (!OSSL_PARAM_get_octet_string(p.tag, &vp, EVP_GCM_TLS_TAG_LEN, &sz)) {
+        vp = tag;
+        if (!OSSL_PARAM_get_octet_string(p.tag, &vp, sizeof(tag), &sz)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
             return 0;
         }
@@ -296,6 +318,7 @@ int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG);
             return 0;
         }
+        memcpy(ctx->buf, tag, sz);
         ctx->taglen = sz;
     }
 
@@ -432,6 +455,7 @@ static int gcm_iv_generate(PROV_GCM_CTX *ctx, int offset)
     if (RAND_bytes_ex(ctx->libctx, ctx->iv + offset, sz, 0) <= 0)
         return 0;
     ctx->iv_state = IV_STATE_BUFFERED;
+    ctx->iv_advanced = 0;
     ctx->iv_gen_rand = 1;
     return 1;
 }
@@ -490,6 +514,9 @@ static int gcm_cipher_internal(PROV_GCM_CTX *ctx, unsigned char *out,
     }
 
     if (in != NULL) {
+        /* An empty payload must leave a partial AAD block pending. */
+        if (out != NULL && len == 0)
+            goto finish;
         /*  The input is AAD if out is NULL */
         if (out == NULL) {
             int rv_aad = hw->aadupdate(ctx, in, len);
@@ -573,6 +600,7 @@ static int gcm_tls_iv_set_fixed(PROV_GCM_CTX *ctx, unsigned char *iv,
         ctx->iv_gen_rand = 0;
         ctx->iv_gen = 1;
         ctx->iv_state = IV_STATE_BUFFERED;
+        ctx->iv_advanced = 0;
         return 1;
     }
     /* Fixed field must be at least 4 bytes and invocation field at least 8 */
@@ -589,6 +617,7 @@ static int gcm_tls_iv_set_fixed(PROV_GCM_CTX *ctx, unsigned char *iv,
     }
     ctx->iv_gen = 1;
     ctx->iv_state = IV_STATE_BUFFERED;
+    ctx->iv_advanced = 0;
     return 1;
 }
 

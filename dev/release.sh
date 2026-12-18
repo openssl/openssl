@@ -34,7 +34,7 @@ Usage: release.sh [ options ... ]
                 key (default: use the default e-mail address’ key).
 
 --no-upload     Don't upload to upload@dev.openssl.org.
---no-update     Don't perform 'make update' and 'make update-fips-checksums'.
+--no-update     Don't perform 'make update'.
 --verbose       Verbose output.
 --debug         Include debug output.  Implies --no-upload.
 
@@ -323,7 +323,7 @@ echo "== Configuring OpenSSL for update and release.  This may take a bit of tim
 
 ./Configure cc >&42
 
-$VERBOSE "== Checking source file updates and fips checksums"
+$VERBOSE "== Checking source file updates"
 
 make update >&42
 # As long as we're doing an alpha release, we can have symbols without specific
@@ -332,7 +332,6 @@ make update >&42
 if [ "$next_method" != 'alpha' ]; then
     make renumber >&42
 fi
-make update-fips-checksums >&42
 
 if [ -n "$(git status --porcelain)" ]; then
     $VERBOSE "== Committing updates"
@@ -708,7 +707,7 @@ Don't upload the produced files.
 
 =item B<--no-update>
 
-Don't run C<make update> and C<make update-fips-checksums>.
+Don't run C<make update>.
 
 =item B<--verbose>
 

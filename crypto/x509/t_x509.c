@@ -203,6 +203,8 @@ int X509_ocspid_print(BIO *bp, const X509 *x)
     const ASN1_BIT_STRING *keybstr;
     const X509_NAME *subj;
     EVP_MD *md = NULL;
+    OSSL_LIB_CTX *libctx;
+    const char *propq;
 
     if (x == NULL || bp == NULL)
         return 0;
@@ -220,7 +222,8 @@ int X509_ocspid_print(BIO *bp, const X509 *x)
     if (i2d_X509_NAME(subj, &dertmp) < 0)
         goto err;
 
-    md = EVP_MD_fetch(x->libctx, SN_sha1, x->propq);
+    ossl_x509_get0_libctx(x, &libctx, &propq);
+    md = EVP_MD_fetch(libctx, SN_sha1, propq);
     if (md == NULL)
         goto err;
     if (!EVP_Digest(der, derlen, SHA1md, NULL, md, NULL))
@@ -523,6 +526,7 @@ int X509_STORE_CTX_print_verify_cb(int ok, X509_STORE_CTX *ctx)
  */
 int ossl_serial_number_print(BIO *out, const ASN1_INTEGER *bs, int indent)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     int i, ok;
     int64_t l;
     uint64_t ul;
@@ -534,9 +538,9 @@ int ossl_serial_number_print(BIO *out, const ASN1_INTEGER *bs, int indent)
         return 0;
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = ASN1_INTEGER_get_int64(&l, bs);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     if (ok) { /* Reading an int64_t succeeded: print decimal and hex. */
         if (bs->type == V_ASN1_NEG_INTEGER) {

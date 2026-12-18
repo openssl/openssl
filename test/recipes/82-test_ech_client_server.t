@@ -101,7 +101,7 @@ sub start_ech_client_server
                             "-cert2", $server_pem, "-key2", $server_key,
                             "-ech_dir", $ech_dir,
                             "-ech_noretry_dir", $ech_dir,
-                            "-servername", "example.com",
+                            "-servername", "server.example",
                             "-servername_fatal",
                             "-tls1_3");
         } elsif ($test_type eq "servername_fatal2" ) {
@@ -111,7 +111,7 @@ sub start_ech_client_server
                             "-cert2", $server_pem, "-key2", $server_key,
                             "-ech_dir", $ech_dir,
                             "-ech_noretry_dir", $ech_dir,
-                            "-servername", "example.com",
+                            "-servername", "server.example",
                             "-servername_fatal",
                             "-tls1_3");
         } else {
@@ -265,8 +265,17 @@ sub start_ech_client_server
         my $s_client_pid = open3(*sc_input, my $s_client_o,
                                  my $s_client_e,
                                  $shlib_wrap, $apps_openssl, @s_client_cmd);
-        print sc_input "Q\n";
-        close(sc_input);
+        {
+            # There is a race condition when s_client rejects invalid
+            # command-line parameters, e.g. "-ech_grease_suite thisisnotagoodone",
+            # and exits before we send "Q". Writing to its closed stdin pipe
+            # can kill this test with SIGPIPE. Ignore the signal during both print()
+            # and close(), which can flush buffered output. The client output
+            # is checked below.
+            local $SIG{PIPE} = 'IGNORE';
+            print sc_input "Q\n";
+            close(sc_input);
+        }
         waitpid($s_client_pid, 0);
         my $stillthere = kill 0, $s_server_pid;
         if ($stillthere) {

@@ -1306,6 +1306,10 @@ static int provider_activate(OSSL_PROVIDER *prov, int lock, int upcalls)
 
         if (count == 1 && store != NULL) {
             ret = create_provider_children(prov);
+            if (!ret
+                && CRYPTO_atomic_add(&prov->activatecnt, -1, &count,
+                    prov->activatecnt_lock))
+                prov->flag_activated = 0;
         }
     }
     if (lock) {
@@ -1402,6 +1406,7 @@ static int provider_remove_store_methods(OSSL_PROVIDER *prov)
 int ossl_provider_activate(OSSL_PROVIDER *prov, int upcalls, int aschild)
 {
     int count;
+    int ret;
 
     if (prov == NULL)
         return 0;
@@ -1410,11 +1415,18 @@ int ossl_provider_activate(OSSL_PROVIDER *prov, int upcalls, int aschild)
      * If aschild is true, then we only actually do the activation if the
      * provider is a child. If its not, this is still success.
      */
-    if (aschild && !prov->ischild)
+    if (aschild && !prov->ischild) {
+        ossl_lib_ctx_set_new_providers_loaded(prov->libctx);
         return 1;
+    }
 #endif
-    if ((count = provider_activate(prov, 1, upcalls)) > 0)
-        return count == 1 ? provider_flush_store_cache(prov) : 1;
+    if ((count = provider_activate(prov, 1, upcalls)) > 0) {
+        ret = 1;
+        if (count == 1)
+            ret = provider_flush_store_cache(prov);
+        ossl_lib_ctx_set_new_providers_loaded(prov->libctx);
+        return ret;
+    }
 
     return 0;
 }
@@ -1445,6 +1457,9 @@ static int provider_activate_fallbacks(struct provider_store_st *store)
     int activated_fallback_count = 0;
     int ret = 0;
     const OSSL_PROVIDER_INFO *p;
+    OSSL_PROVIDER tmpl = {
+        0,
+    };
 
     if (!CRYPTO_THREAD_read_lock(store->lock))
         return 0;
@@ -1467,9 +1482,38 @@ static int provider_activate_fallbacks(struct provider_store_st *store)
         OSSL_PROVIDER_INFO *info = store->provinfo;
         STACK_OF(INFOPAIR) *params = NULL;
         size_t i;
+        int idx;
 
         if (!p->is_fallback)
             continue;
+
+        /*
+         * Reuse an explicitly loaded fallback and take the activation
+         * reference normally owned by automatic fallback loading.
+         */
+        tmpl.name = (char *)p->name;
+        idx = sk_OSSL_PROVIDER_find(store->providers, &tmpl);
+        if (idx != -1) {
+            int activate_count;
+
+            prov = sk_OSSL_PROVIDER_value(store->providers, idx);
+            /*
+             * store->lock is held. Take flag_lock in order and suppress
+             * internal locking. Fallback entries cannot require parent upcalls.
+             */
+#ifndef FIPS_MODULE
+            if (!ossl_assert(!prov->ischild))
+                goto err;
+#endif
+            if (!CRYPTO_THREAD_write_lock(prov->flag_lock))
+                goto err;
+            activate_count = provider_activate(prov, 0, 0);
+            CRYPTO_THREAD_unlock(prov->flag_lock);
+            if (activate_count < 0)
+                goto err;
+            activated_fallback_count++;
+            continue;
+        }
 
         for (i = 0; i < store->numprovinfo; info++, i++) {
             if (strcmp(info->name, p->name) != 0)
@@ -2270,11 +2314,17 @@ static OSSL_FUNC_core_get_libctx_fn core_get_libctx;
 static OSSL_FUNC_core_thread_start_fn core_thread_start;
 #ifndef FIPS_MODULE
 static OSSL_FUNC_core_new_error_fn core_new_error;
+static OSSL_FUNC_core_new_error_handle_fn core_new_error_handle;
 static OSSL_FUNC_core_set_error_debug_fn core_set_error_debug;
+static OSSL_FUNC_core_set_error_debug_handle_fn core_set_error_debug_handle;
 static OSSL_FUNC_core_vset_error_fn core_vset_error;
+static OSSL_FUNC_core_vset_error_handle_fn core_vset_error_handle;
 static OSSL_FUNC_core_set_error_mark_fn core_set_error_mark;
+static OSSL_FUNC_core_set_error_mark_handle_fn core_set_error_mark_handle;
 static OSSL_FUNC_core_clear_last_error_mark_fn core_clear_last_error_mark;
+static OSSL_FUNC_core_clear_last_error_mark_handle_fn core_clear_last_error_mark_handle;
 static OSSL_FUNC_core_pop_error_to_mark_fn core_pop_error_to_mark;
+static OSSL_FUNC_core_pop_error_to_mark_handle_fn core_pop_error_to_mark_handle;
 OSSL_FUNC_BIO_new_file_fn ossl_core_bio_new_file;
 OSSL_FUNC_BIO_new_membuf_fn ossl_core_bio_new_mem_buf;
 OSSL_FUNC_BIO_read_ex_fn ossl_core_bio_read_ex;
@@ -2400,10 +2450,21 @@ static void core_new_error(const OSSL_CORE_HANDLE *handle)
     ERR_new();
 }
 
+static void core_new_error_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl)
+{
+    ERR_HANDLE_new(hdl);
+}
+
 static void core_set_error_debug(const OSSL_CORE_HANDLE *handle,
     const char *file, int line, const char *func)
 {
     ERR_set_debug(file, line, func);
+}
+
+static void core_set_error_debug_handle(const OSSL_CORE_HANDLE *handle,
+    ERR_HANDLE **hdl, const char *file, int line, const char *func)
+{
+    ERR_HANDLE_set_debug(hdl, file, line, func);
 }
 
 static void core_vset_error(const OSSL_CORE_HANDLE *handle,
@@ -2427,9 +2488,35 @@ static void core_vset_error(const OSSL_CORE_HANDLE *handle,
     }
 }
 
+static void core_vset_error_handle(const OSSL_CORE_HANDLE *handle,
+    ERR_HANDLE **hdl, uint32_t reason, const char *fmt, va_list args)
+{
+    /*
+     * We created this object originally and we know it is actually an
+     * OSSL_PROVIDER *, so the cast is safe
+     */
+    OSSL_PROVIDER *prov = (OSSL_PROVIDER *)handle;
+
+    /*
+     * If the uppermost 8 bits are non-zero, it's an OpenSSL library
+     * error and will be treated as such.  Otherwise, it's a new style
+     * provider error and will be treated as such.
+     */
+    if (ERR_GET_LIB(reason) != 0) {
+        ERR_HANDLE_vset_error(hdl, ERR_GET_LIB(reason), ERR_GET_REASON(reason), fmt, args);
+    } else {
+        ERR_HANDLE_vset_error(hdl, prov->error_lib, (int)reason, fmt, args);
+    }
+}
+
 static int core_set_error_mark(const OSSL_CORE_HANDLE *handle)
 {
     return ERR_set_mark();
+}
+
+static int core_set_error_mark_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl)
+{
+    return ERR_HANDLE_set_mark(hdl);
 }
 
 static int core_clear_last_error_mark(const OSSL_CORE_HANDLE *handle)
@@ -2437,14 +2524,29 @@ static int core_clear_last_error_mark(const OSSL_CORE_HANDLE *handle)
     return ERR_clear_last_mark();
 }
 
+static int core_clear_last_error_mark_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl)
+{
+    return ERR_HANDLE_clear_last_mark(hdl);
+}
+
 static int core_pop_error_to_mark(const OSSL_CORE_HANDLE *handle)
 {
     return ERR_pop_to_mark();
 }
 
+static int core_pop_error_to_mark_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl)
+{
+    return ERR_HANDLE_pop_to_mark(hdl);
+}
+
 static int core_count_to_mark(const OSSL_CORE_HANDLE *handle)
 {
     return ERR_count_to_mark();
+}
+
+static int core_count_to_mark_handle(const OSSL_CORE_HANDLE *handle, ERR_HANDLE **hdl)
+{
+    return ERR_HANDLE_count_to_mark(hdl);
 }
 
 static void core_indicator_get_callback(OPENSSL_CORE_CTX *libctx,
@@ -2608,13 +2710,21 @@ static const OSSL_DISPATCH core_dispatch_[] = {
     { OSSL_FUNC_CORE_THREAD_START, (void (*)(void))core_thread_start },
 #ifndef FIPS_MODULE
     { OSSL_FUNC_CORE_NEW_ERROR, (void (*)(void))core_new_error },
+    { OSSL_FUNC_CORE_NEW_ERROR_HANDLE, (void (*)(void))core_new_error_handle },
     { OSSL_FUNC_CORE_SET_ERROR_DEBUG, (void (*)(void))core_set_error_debug },
+    { OSSL_FUNC_CORE_SET_ERROR_DEBUG_HANDLE, (void (*)(void))core_set_error_debug_handle },
     { OSSL_FUNC_CORE_VSET_ERROR, (void (*)(void))core_vset_error },
+    { OSSL_FUNC_CORE_VSET_ERROR_HANDLE, (void (*)(void))core_vset_error_handle },
     { OSSL_FUNC_CORE_SET_ERROR_MARK, (void (*)(void))core_set_error_mark },
+    { OSSL_FUNC_CORE_SET_ERROR_MARK_HANDLE, (void (*)(void))core_set_error_mark_handle },
     { OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK,
         (void (*)(void))core_clear_last_error_mark },
+    { OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK_HANDLE,
+        (void (*)(void))core_clear_last_error_mark_handle },
     { OSSL_FUNC_CORE_POP_ERROR_TO_MARK, (void (*)(void))core_pop_error_to_mark },
+    { OSSL_FUNC_CORE_POP_ERROR_TO_MARK_HANDLE, (void (*)(void))core_pop_error_to_mark_handle },
     { OSSL_FUNC_CORE_COUNT_TO_MARK, (void (*)(void))core_count_to_mark },
+    { OSSL_FUNC_CORE_COUNT_TO_MARK_HANDLE, (void (*)(void))core_count_to_mark_handle },
     { OSSL_FUNC_BIO_NEW_FILE, (void (*)(void))ossl_core_bio_new_file },
     { OSSL_FUNC_BIO_NEW_MEMBUF, (void (*)(void))ossl_core_bio_new_mem_buf },
     { OSSL_FUNC_BIO_READ_EX, (void (*)(void))ossl_core_bio_read_ex },

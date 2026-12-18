@@ -14,6 +14,7 @@
 #include <stdarg.h>
 #include <openssl/core.h>
 #include <openssl/indicator.h>
+#include <openssl/err.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -96,6 +97,20 @@ OSSL_CORE_MAKE_FUNC(int, core_clear_last_error_mark,
     (const OSSL_CORE_HANDLE *prov))
 #define OSSL_FUNC_CORE_POP_ERROR_TO_MARK 10
 OSSL_CORE_MAKE_FUNC(int, core_pop_error_to_mark, (const OSSL_CORE_HANDLE *prov))
+#define OSSL_FUNC_CORE_NEW_ERROR_HANDLE 13
+OSSL_CORE_MAKE_FUNC(void, core_new_error_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl))
+#define OSSL_FUNC_CORE_SET_ERROR_DEBUG_HANDLE 14
+OSSL_CORE_MAKE_FUNC(void, core_set_error_debug_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl, const char *file, int line, const char *func))
+#define OSSL_FUNC_CORE_VSET_ERROR_HANDLE 15
+OSSL_CORE_MAKE_FUNC(void, core_vset_error_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl, uint32_t reason, const char *fmt, va_list args))
+#define OSSL_FUNC_CORE_SET_ERROR_MARK_HANDLE 16
+OSSL_CORE_MAKE_FUNC(int, core_set_error_mark_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl))
+#define OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK_HANDLE 17
+OSSL_CORE_MAKE_FUNC(int, core_clear_last_error_mark_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl))
+#define OSSL_FUNC_CORE_POP_ERROR_TO_MARK_HANDLE 18
+OSSL_CORE_MAKE_FUNC(int, core_pop_error_to_mark_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl))
+#define OSSL_FUNC_CORE_COUNT_TO_MARK_HANDLE 19
+OSSL_CORE_MAKE_FUNC(int, core_count_to_mark_handle, (const OSSL_CORE_HANDLE *prov, ERR_HANDLE **hdl))
 
 /* Functions to access the OBJ database */
 
@@ -524,6 +539,9 @@ OSSL_CORE_MAKE_FUNC(int, skeymgmt_get_algorithm_id,
 #define OSSL_FUNC_KDF_SET_CTX_PARAMS 11
 #define OSSL_FUNC_KDF_SET_SKEY 12
 #define OSSL_FUNC_KDF_DERIVE_SKEY 13
+#define OSSL_FUNC_KDF_DERIVE_MULTI 14
+#define OSSL_FUNC_KDF_GET_SKEY 15
+#define OSSL_FUNC_KDF_GET_IV 16
 
 OSSL_CORE_MAKE_FUNC(void *, kdf_newctx, (void *provctx))
 OSSL_CORE_MAKE_FUNC(void *, kdf_dupctx, (void *src))
@@ -543,6 +561,20 @@ OSSL_CORE_MAKE_FUNC(int, kdf_set_ctx_params,
 OSSL_CORE_MAKE_FUNC(int, kdf_set_skey,
     (void *kctx, void *skeydata, const char *paramname))
 OSSL_CORE_MAKE_FUNC(void *, kdf_derive_skey, (void *ctx, const char *key_type, void *provctx, OSSL_FUNC_skeymgmt_import_fn *import, size_t keylen, const OSSL_PARAM params[]))
+/*
+ * Multi-key derivation.  kdf_derive_multi() derives every key and IV at once
+ * and retains them in the KDF context, where kdf_freectx() releases them and
+ * kdf_dupctx() copies them.  The key type chosen for each purpose is reported
+ * through kdf_get_ctx_params(), in a parameter named after that purpose.
+ */
+OSSL_CORE_MAKE_FUNC(int, kdf_derive_multi,
+    (void *kctx, const OSSL_PARAM params[]))
+OSSL_CORE_MAKE_FUNC(void *, kdf_get_skey,
+    (void *kctx, const char *purpose, void *provctx,
+        OSSL_FUNC_skeymgmt_import_fn *import))
+OSSL_CORE_MAKE_FUNC(int, kdf_get_iv,
+    (void *kctx, const char *purpose,
+        const unsigned char **pIV, size_t *pIVlen))
 
 /* RAND */
 

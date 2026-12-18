@@ -6,7 +6,7 @@ SUBDIRS=objects buffer bio stack lhash hashtable rand evp asn1 pem x509 conf \
         siphash sm3 des aes rc2 rc4 rc5 idea aria ascon bf cast camellia \
         seed sm4 chacha modes bn ec rsa dsa dh sm2 dso \
         err comp http ocsp cms ts srp cmac ct async ess crmf cmp encode_decode \
-        ffc hpke thread lms ml_dsa slh_dsa rbtree
+        ffc hpke thread lms ml_dsa slh_dsa rbtree rcu
 
 LIBS=../libcrypto
 
@@ -87,7 +87,7 @@ DEFINE[../providers/libdefault.a]=$CPUIDDEF
 
 # The Core
 $CORE_COMMON=provider_core.c provider_predefined.c \
-        core_fetch.c core_algorithm.c core_namemap.c self_test_core.c
+        core_fetch.c core_algorithm.c core_namemap.c self_test_core.c core_names.c
 
 SOURCE[../libcrypto]=$CORE_COMMON provider_conf.c indicator_core.c
 SOURCE[../providers/libfips.a]=$CORE_COMMON
@@ -114,15 +114,21 @@ DEFINE[../libcrypto]=$UPLINKDEF
 
 DEPEND[info.o]=buildinf.h
 DEPEND[cversion.o]=buildinf.h
-GENERATE[buildinf.h]=../util/mkbuildinf.pl "$(CC) $(LIB_CFLAGS) $(CPPFLAGS_Q)" "$(PLATFORM)"
+IF[{- !$disabled{"buildinfo-cflags"} -}]
+  GENERATE[buildinf.h]=../util/mkbuildinf.pl "$(CC) $(LIB_CFLAGS) $(CPPFLAGS_Q)" "$(PLATFORM)"
+ELSE
+  GENERATE[buildinf.h]=../util/mkbuildinf.pl "$(PLATFORM)"
+ENDIF
 
 GENERATE[uplink-x86.S]=../ms/uplink-x86.pl
 GENERATE[uplink-x86_64.s]=../ms/uplink-x86_64.pl
+DEPEND[uplink-x86_64.s]=perlasm/x86_64-xlate.pl
 
 GENERATE[x86cpuid.S]=x86cpuid.pl
 DEPEND[x86cpuid.s]=perlasm/x86asm.pl
 
 GENERATE[x86_64cpuid.s]=x86_64cpuid.pl
+DEPEND[x86_64cpuid.s]=perlasm/x86_64-xlate.pl
 
 GENERATE[ia64cpuid.s]=ia64cpuid.S
 GENERATE[ppccpuid.s]=ppccpuid.pl

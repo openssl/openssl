@@ -16,6 +16,7 @@
 #include <openssl/rand.h>
 #include <openssl/trace.h>
 #endif
+#include "internal/usdt.h"
 
 #define COOKIE_STATE_FORMAT_VERSION 1
 
@@ -212,9 +213,13 @@ int tls_parse_ctos_maxfragmentlen(SSL_CONNECTION *s, PACKET *pkt,
      * RFC 6066: The negotiated length applies for the duration of the session
      * including session resumptions.
      *
-     * So we only set the value in case it is unspecified.
+     * So we only set the value in case it is unspecified. A deferred PSK may
+     * still resume, so a ClientHello that defers it does not set the value:
+     * final_maxfragmentlen() would apply it to the record layer, and the
+     * HelloRetryRequest then discards this session.
      */
-    if (s->session->ext.max_fragment_len_mode == TLSEXT_max_fragment_length_UNSPECIFIED)
+    if (!s->ext.psk_deferred
+        && s->session->ext.max_fragment_len_mode == TLSEXT_max_fragment_length_UNSPECIFIED)
         /*
          * Store it in session, so it'll become binding for us
          * and we'll include it in a next Server Hello.
@@ -316,8 +321,8 @@ int tls_parse_ctos_status_request(SSL_CONNECTION *s, PACKET *pkt,
 {
     PACKET responder_id_list, exts;
 
-    /* We ignore this in a resumption handshake */
-    if (s->hit)
+    /* We ignore this in a resumption handshake, or one that may still be */
+    if (s->hit || s->ext.psk_deferred)
         return 1;
 
     /* Not defined if we get one of these in a client Certificate */
@@ -768,10 +773,10 @@ failure:
 static void check_overlap(SSL_CONNECTION *s,
     const uint16_t *prio_groups, size_t prio_num_groups,
     const uint16_t *candidate_groups, size_t candidate_num_groups,
-    int *prio_group_idx, int *candidate_group_idx,
+    size_t *prio_group_idx, size_t *candidate_group_idx,
     uint16_t *selected_group)
 {
-    uint16_t current_group;
+    size_t current_group_idx;
     size_t group_idx = prio_num_groups;
     size_t new_group_idx = 0;
     const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION : TLS1_3_VERSION;
@@ -780,12 +785,13 @@ static void check_overlap(SSL_CONNECTION *s,
     *prio_group_idx = 0;
     *selected_group = 0;
 
-    for (current_group = 0; current_group < candidate_num_groups; current_group++) {
-        if (!check_in_list(s, candidate_groups[current_group], prio_groups,
+    for (current_group_idx = 0; current_group_idx < candidate_num_groups;
+        current_group_idx++) {
+        if (!check_in_list(s, candidate_groups[current_group_idx], prio_groups,
                 prio_num_groups, 1, &new_group_idx)
-            || !tls_group_allowed(s, candidate_groups[current_group],
+            || !tls_group_allowed(s, candidate_groups[current_group_idx],
                 SSL_SECOP_CURVE_SUPPORTED)
-            || !tls_valid_group(s, candidate_groups[current_group], version1_3,
+            || !tls_valid_group(s, candidate_groups[current_group_idx], version1_3,
                 version1_3, NULL, NULL))
             /* No overlap or group not suitable, check next group */
             continue;
@@ -796,8 +802,8 @@ static void check_overlap(SSL_CONNECTION *s,
          */
         if (new_group_idx < group_idx) {
             group_idx = new_group_idx;
-            *candidate_group_idx = current_group;
-            *prio_group_idx = (int)group_idx;
+            *candidate_group_idx = current_group_idx;
+            *prio_group_idx = group_idx;
             *selected_group = prio_groups[group_idx];
         }
     }
@@ -813,6 +819,7 @@ int tls_parse_ctos_key_share(SSL_CONNECTION *s, PACKET *pkt,
     const size_t *srvrtuples;
     uint16_t *first_group_in_tuple;
     size_t clnt_num_groups, srvr_num_groups, srvr_num_tuples;
+    size_t srvr_groups_remaining;
     PACKET *encoded_pubkey_arr = NULL;
     uint16_t *keyshares_arr = NULL;
     size_t keyshares_cnt = 0;
@@ -823,17 +830,24 @@ int tls_parse_ctos_key_share(SSL_CONNECTION *s, PACKET *pkt,
     int ret = 0;
 
     s->s3.group_id_candidate = 0;
-    if (s->hit && (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE_DHE) == 0)
-        return 1;
 
     /*
      * If prior Client Hello in HRR set the peer_temp clear it out to process
-     * the key share in the second client hello
+     * the key share in the second client hello. Do this also when that key
+     * share is not used: a PSK that is accepted only on the second client
+     * hello, with a PSK-only key exchange, must not leave the first key share
+     * behind, or the handshake secret is never generated.
      */
     if (s->s3.peer_tmp != NULL) {
         EVP_PKEY_free(s->s3.peer_tmp);
         s->s3.peer_tmp = NULL;
         s->s3.group_id = 0;
+    }
+
+    if (s->hit && (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE_DHE) == 0) {
+        /* Nor the group that a HelloRetryRequest selected */
+        s->s3.group_id = 0;
+        return 1;
     }
 
     if (!PACKET_as_length_prefixed_2(pkt, &key_share_list)) {
@@ -899,9 +913,22 @@ int tls_parse_ctos_key_share(SSL_CONNECTION *s, PACKET *pkt,
      * Remark: Selection priority different for client- or server-preference
      */
     first_group_in_tuple = (uint16_t *)srvrgroups;
+    srvr_groups_remaining = srvr_num_groups;
     for (current_tuple = 0; current_tuple < srvr_num_tuples; current_tuple++) {
         size_t number_of_groups_in_tuple = srvrtuples[current_tuple];
-        int prio_group_idx = 0, candidate_group_idx = 0;
+        size_t prio_group_idx = 0, candidate_group_idx = 0;
+
+        /*
+         * The tuple sizes must partition srvrgroups exactly. A tuple larger
+         * than the groups still left means the group and tuple lists have
+         * come from different sources, which is an internal error: stop here
+         * rather than reading past the end of srvrgroups.
+         */
+        if (number_of_groups_in_tuple > srvr_groups_remaining) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+            goto err;
+        }
+        srvr_groups_remaining -= number_of_groups_in_tuple;
 
         /* Server or client preference ? */
         if (s->options & SSL_OP_SERVER_PREFERENCE) {
@@ -1108,12 +1135,10 @@ int tls_parse_ctos_cookie(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
         return 0;
     }
-    if (group_id != s->s3.group_id
-        || s->s3.tmp.new_cipher
-            != ssl_get_cipher_by_char(s, ciphdata, 0)) {
+    if (s->s3.tmp.new_cipher != ssl_get_cipher_by_char(s, ciphdata, 0)) {
         /*
-         * We chose a different cipher or group id this time around to what is
-         * in the cookie. Something must have changed.
+         * We chose a different cipher this time around to what is in the
+         * cookie. Something must have changed.
          */
         SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_CIPHER);
         return 0;
@@ -1202,7 +1227,7 @@ int tls_parse_ctos_cookie(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     if (key_share) {
         if (!WPACKET_put_bytes_u16(&hrrpkt, TLSEXT_TYPE_key_share)
             || !WPACKET_start_sub_packet_u16(&hrrpkt)
-            || !WPACKET_put_bytes_u16(&hrrpkt, s->s3.group_id)
+            || !WPACKET_put_bytes_u16(&hrrpkt, group_id)
             || !WPACKET_close(&hrrpkt)) {
             WPACKET_cleanup(&hrrpkt);
             SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
@@ -1232,6 +1257,9 @@ int tls_parse_ctos_cookie(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
 
     /* Act as if this ClientHello came after a HelloRetryRequest */
     s->hello_retry_request = SSL_HRR_PENDING;
+    /* The key_share parsing then checks the client sent the group we asked for */
+    if (key_share)
+        s->s3.group_id = group_id;
 
     s->ext.cookieok = 1;
 #endif
@@ -1336,6 +1364,36 @@ static SSL_TICKET_STATUS tls_get_stateful_ticket(SSL_CONNECTION *s, PACKET *tick
     return SSL_TICKET_SUCCESS;
 }
 
+/*
+ * No PSK in the ClientHello can be used. Returns 1 to continue with a full
+ * handshake, or 0 after SSLfatal() when there is nothing to fall back to.
+ */
+static int tls_psk_not_found(SSL_CONNECTION *s)
+{
+    if (!ssl_has_any_cert(s)
+        && s->cert->cert_cb == NULL
+        && SSL_CONNECTION_GET_CTX(s)->ext.servername_cb == NULL
+        && s->session_ctx->ext.servername_cb == NULL) {
+        /*
+         * No certificate, and no callback that could supply one later, so
+         * there is nothing to fall back to.  Use decrypt_error here to keep
+         * the alert the same as if the binder failed.  See RFC9846
+         * Appendix F.6.  Note we make no attempt to do this in constant
+         * time compared to verifying the binder.  None of this code is
+         * constant time anyway.
+         */
+        SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_PSK_IDENTITY_NOT_FOUND);
+        return 0;
+    }
+    /*
+     * Fall back to a full handshake.  If there is no certificate yet, a
+     * callback may still supply one, so tls_post_process_client_hello()
+     * makes the final decision once the callbacks have run.
+     */
+    s->ext.psk_unknown_identity = 1;
+    return 1;
+}
+
 int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     X509 *x, size_t chainidx)
 {
@@ -1345,8 +1403,10 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     SSL_SESSION *sess = NULL;
     unsigned int id, i, ext = 0;
     const EVP_MD *md = NULL;
-    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     SSL *ussl = SSL_CONNECTION_GET_USER_SSL(s);
+    /* Each ticket is used only once, see "Check for replay" below */
+    int anti_replay = s->max_early_data > 0
+        && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0;
 
     /*
      * If we have no PSK kex mode that we recognise then we can't resume so
@@ -1356,6 +1416,19 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             & (TLSEXT_KEX_MODE_FLAG_KE | TLSEXT_KEX_MODE_FLAG_KE_DHE))
         == 0)
         return 1;
+
+    /*
+     * A DTLS 1.3 server that has not validated the client's address answers
+     * this ClientHello with a HelloRetryRequest. Do not look the identities
+     * up yet: a stateless server may not be able to, the lookup and its
+     * callbacks would act on an unvalidated peer, and any difference in the
+     * reply would tell that peer which identities exist. The retried
+     * ClientHello, which carries the valid cookie, is checked as usual.
+     */
+    if (tls_hrr_cookie_pending(s)) {
+        s->ext.psk_deferred = 1;
+        return 1;
+    }
 
     if (!PACKET_get_length_prefixed_2(pkt, &identities)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
@@ -1480,14 +1553,27 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
              * SSL_OP_NO_TICKET is set - we are caching tickets anyway so there
              * is no point in using full stateless tickets.
              */
-            if ((s->options & SSL_OP_NO_TICKET) != 0
-                || (s->max_early_data > 0
-                    && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0))
+            if (anti_replay
+                && s->hello_retry_request == SSL_HRR_PENDING
+                && s->ext.anti_replay_session != NULL
+                && PACKET_equal(&identity,
+                    s->ext.anti_replay_session->session_id,
+                    s->ext.anti_replay_session->session_id_length)) {
+                /* This connection's first ClientHello used the ticket up */
+                if (!SSL_SESSION_up_ref(s->ext.anti_replay_session)) {
+                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+                    goto err;
+                }
+                sess = s->ext.anti_replay_session;
+                s->ext.ticket_expected = 1;
+                ret = SSL_TICKET_SUCCESS;
+            } else if ((s->options & SSL_OP_NO_TICKET) != 0 || anti_replay) {
                 ret = tls_get_stateful_ticket(s, &identity, &sess);
-            else
+            } else {
                 ret = tls_decrypt_ticket(s, PACKET_data(&identity),
                     PACKET_remaining(&identity), NULL, 0,
                     &sess);
+            }
 
             if (ret == SSL_TICKET_EMPTY) {
                 SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
@@ -1501,15 +1587,6 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             }
             if (ret == SSL_TICKET_NONE || ret == SSL_TICKET_NO_DECRYPT)
                 continue;
-
-            /* Check for replay */
-            if (s->max_early_data > 0
-                && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0
-                && !SSL_CTX_remove_session(s->session_ctx, sess)) {
-                SSL_SESSION_free(sess);
-                sess = NULL;
-                continue;
-            }
 
             /* Undo ticket age obfuscation modulo 2^32 (RFC 9846, 4.3.11.1). */
             age = ossl_ms2time((uint32_t)(ticket_agel - sess->ext.tick_age_add));
@@ -1562,13 +1639,18 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             continue;
         }
 
-        md = ssl_md(sctx, sess->cipher->algorithm2);
+        /*
+         * The callbacks above may have called SSL_set_SSL_CTX(), which can
+         * free the context this function started with, so always look up
+         * the digests in the current one.
+         */
+        md = ssl_md(SSL_CONNECTION_GET_CTX(s), sess->cipher->algorithm2);
         if (md == NULL) {
             SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
         }
         if (!EVP_MD_is_a(md,
-                EVP_MD_get0_name(ssl_md(sctx,
+                EVP_MD_get0_name(ssl_md(SSL_CONNECTION_GET_CTX(s),
                     s->s3.tmp.new_cipher->algorithm2)))) {
             /* The ciphersuite is not compatible with this session. */
             SSL_SESSION_free(sess);
@@ -1592,24 +1674,8 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         break;
     }
 
-    if (sess == NULL) {
-        size_t j;
-
-        for (j = 0; j < s->ssl_pkey_num && !ssl_has_cert(s, (int)j); j++)
-            ;
-        if (j < s->ssl_pkey_num) {
-            /* A certificate exists. Fallback to a full handshake */
-            return 1;
-        }
-        /*
-         * decrypt_error here to keep the alert the same as if the binder
-         * failed. See RFC9846 Appendix F.6. Note we make no attempt to do this
-         * in constant time compared to verifying the binder. None of this code
-         * is constant time anyway.
-         */
-        SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_BAD_EXTENSION);
-        goto err;
-    }
+    if (sess == NULL)
+        return tls_psk_not_found(s);
 
     binderoffset = PACKET_data(pkt) - PACKET_msg_start(pkt);
     hashsize = EVP_MD_get_size(md);
@@ -1637,6 +1703,36 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         != 1) {
         /* SSLfatal() already called */
         goto err;
+    }
+
+    /*
+     * Check for replay: with anti-replay each ticket is used only once. Use
+     * it up only now that the binder has verified, so that a ClientHello
+     * that cannot resume does not use it up.
+     */
+    if (!ext && anti_replay && sess != s->ext.anti_replay_session) {
+        if (tls_hrr_cookie_required(s) && !s->ext.cookieok) {
+            /*
+             * This ClientHello is answered with a HelloRetryRequest, so it
+             * cannot resume. The one with the valid cookie uses the ticket
+             * up. That also works for a stateless server, which keeps nothing
+             * from this ClientHello.
+             */
+            s->ext.early_data_ok = 0;
+        } else if (!SSL_CTX_remove_session(s->session_ctx, sess)) {
+            /* Used up already, by a replay or by another connection */
+            SSL_SESSION_free(sess);
+            s->ext.early_data_ok = 0;
+            return tls_psk_not_found(s);
+        } else {
+            /* Kept for a HelloRetryRequest for a key_share group */
+            if (!SSL_SESSION_up_ref(sess)) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+                goto err;
+            }
+            SSL_SESSION_free(s->ext.anti_replay_session);
+            s->ext.anti_replay_session = sess;
+        }
     }
 
     s->ext.tick_identity = id;
@@ -1844,14 +1940,12 @@ EXT_RETURN tls_construct_stoc_session_ticket(SSL_CONNECTION *s, WPACKET *pkt,
     size_t chainidx)
 {
     /*
-     * Don't tell the client to expect a NewSessionTicket when any
-     * ticket we'd mint would be rejected by ssl_get_prev_session()
-     * whenever SSL_VERIFY_PEER is set with no sid_ctx configured (see
-     * the checks there).  In TLS 1.2, once promised the ticket MUST
-     * be sent.
+     * Don't tell the client to expect a NewSessionTicket for a session that
+     * can't be resumed, see ssl_session_lacks_sid_ctx().  In TLS 1.2, once
+     * promised the ticket MUST be sent.
      */
     if (!s->ext.ticket_expected || !tls_use_ticket(s)
-        || ((s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0)) {
+        || ssl_session_lacks_sid_ctx(s)) {
         s->ext.ticket_expected = 0;
         return EXT_RETURN_NOT_SENT;
     }
@@ -2114,6 +2208,9 @@ EXT_RETURN tls_construct_stoc_key_share(SSL_CONNECTION *s, WPACKET *pkt,
         return EXT_RETURN_FAIL;
     }
 
+    OSSL_USDT_new_context_with_data(s, "tls::key_exchange",
+        { "tls::group", OSSL_USDT_WORD(ginf->group_id) });
+
     if (!ginf->is_kem) {
         /* Regular KEX */
         skey = ssl_generate_pkey(s, ckey);
@@ -2222,7 +2319,8 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
     int have_gen_cb = (sctx->gen_stateless_cookie_cb != NULL);
 #endif
 
-    if (!tls_hrr_cookie_required(s))
+    /* See final_key_share() for a deferred PSK */
+    if (!tls_hrr_cookie_required(s) && !s->ext.psk_deferred)
         return EXT_RETURN_NOT_SENT;
 
     if (!have_gen_cb) {
@@ -2287,6 +2385,12 @@ EXT_RETURN tls_construct_stoc_cookie(SSL_CONNECTION *s, WPACKET *pkt,
         if (sctx->gen_stateless_cookie_cb != NULL) {
         gen_ret = sctx->gen_stateless_cookie_cb(ussl, appcookie1, &appcookielen);
     }
+
+    /*
+     * The callback may have called SSL_set_SSL_CTX(), which can free the
+     * context we started with. Use the current one from here on.
+     */
+    sctx = SSL_CONNECTION_GET_CTX(s);
 
     if (gen_ret == 0) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_COOKIE_GEN_CALLBACK_FAILURE);
@@ -2438,14 +2542,42 @@ EXT_RETURN tls_construct_stoc_client_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
 {
-    if (sc->ext.client_cert_type_ctos == OSSL_CERT_TYPE_CTOS_ERROR
-        && (send_certificate_request(sc)
-            || sc->post_handshake_auth == SSL_PHA_EXT_RECEIVED)) {
-        /* Did not receive an acceptable cert type - and doing client auth */
-        SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE, SSL_R_BAD_EXTENSION);
-        return EXT_RETURN_FAIL;
+    int canask;
+
+    /*
+     * A client that sends no client certificate type extension offers just
+     * X.509, which is a mismatch when our list excludes it.
+     */
+    if (sc->ext.client_cert_type_ctos == OSSL_CERT_TYPE_CTOS_NONE
+        && sc->client_cert_type != NULL
+        && memchr(sc->client_cert_type, TLSEXT_cert_type_x509,
+               sc->client_cert_type_len)
+            == NULL)
+        sc->ext.client_cert_type_ctos = OSSL_CERT_TYPE_CTOS_ERROR;
+
+    canask = send_certificate_request(sc);
+
+    switch (sc->ext.client_cert_type_ctos) {
+    case OSSL_CERT_TYPE_CTOS_NONE:
+        sc->ext.client_cert_type = TLSEXT_cert_type_x509;
+        return EXT_RETURN_NOT_SENT;
+
+    case OSSL_CERT_TYPE_CTOS_ERROR:
+        /*
+         * No client certificate type in common.  This is fatal only when a
+         * client certificate is required in a full handshake.  Otherwise no
+         * CertificateRequest is sent, and a later post-handshake request is
+         * refused when a certificate is optional, or ends the connection
+         * with a certificate_required alert when one is required.
+         */
+        if (canask > 0 && !sc->hit) {
+            SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE, SSL_R_WRONG_CERTIFICATE_TYPE);
+            return EXT_RETURN_FAIL;
+        }
+        return EXT_RETURN_NOT_SENT;
     }
 
+    /* X.509 is an implicit choice */
     if (sc->ext.client_cert_type == TLSEXT_cert_type_x509) {
         sc->ext.client_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
         return EXT_RETURN_NOT_SENT;
@@ -2455,10 +2587,8 @@ EXT_RETURN tls_construct_stoc_client_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
      * Note: only supposed to send this if we are going to do a cert request,
      * but (D)TLSv1.3 could do a PHA request if the client supports it
      */
-    if ((!send_certificate_request(sc) && sc->post_handshake_auth != SSL_PHA_EXT_RECEIVED)
-        || sc->ext.client_cert_type_ctos != OSSL_CERT_TYPE_CTOS_GOOD
-        || sc->client_cert_type == NULL) {
-        /* if we don't send it, reset to TLSEXT_cert_type_x509 */
+    if (canask <= 0 && sc->post_handshake_auth != SSL_PHA_EXT_RECEIVED) {
+        /* Without the extension the client assumes X.509 */
         sc->ext.client_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
         sc->ext.client_cert_type = TLSEXT_cert_type_x509;
         return EXT_RETURN_NOT_SENT;
@@ -2474,7 +2604,12 @@ EXT_RETURN tls_construct_stoc_client_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
     return EXT_RETURN_SENT;
 }
 
-/* One of |pref|, |other| is configured and the values are sanitized */
+/*
+ * One of |pref|, |other| is configured and the values are sanitized.
+ * Unknown code points in the peer's list are deliberately skipped, not
+ * rejected: a peer offering a future certificate type alongside one we
+ * support must not be turned away.
+ */
 static int reconcile_cert_type(const unsigned char *pref, size_t pref_len,
     const unsigned char *other, size_t other_len,
     uint8_t *chosen_cert_type)
@@ -2494,16 +2629,11 @@ int tls_parse_ctos_client_cert_type(SSL_CONNECTION *sc, PACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
 {
+    const uint8_t dflt = TLSEXT_cert_type_x509;
+    const uint8_t *our = &dflt;
     PACKET supported_cert_types;
     const unsigned char *data;
-    size_t len;
-
-    /* Ignore the extension */
-    if (sc->client_cert_type == NULL) {
-        sc->ext.client_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
-        sc->ext.client_cert_type = TLSEXT_cert_type_x509;
-        return 1;
-    }
+    size_t len, our_len = 1;
 
     if (!PACKET_as_length_prefixed_1(pkt, &supported_cert_types)) {
         sc->ext.client_cert_type_ctos = OSSL_CERT_TYPE_CTOS_ERROR;
@@ -2520,12 +2650,22 @@ int tls_parse_ctos_client_cert_type(SSL_CONNECTION *sc, PACKET *pkt,
         SSLfatal(sc, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
         return 0;
     }
+
+    if (sc->client_cert_type != NULL) {
+        our = sc->client_cert_type;
+        our_len = sc->client_cert_type_len;
+    }
+
     /* client_cert_type: client (peer) has priority */
     sc->ext.client_cert_type_ctos = reconcile_cert_type(data, len,
-        sc->client_cert_type, sc->client_cert_type_len,
-        &sc->ext.client_cert_type);
+        our, our_len, &sc->ext.client_cert_type);
 
-    /* Ignore the error until sending - so we can check cert auth*/
+    /*
+     * A mismatch matters only if a CertificateRequest is sent, which
+     * depends on the cipher, not yet chosen with TLS 1.2 and earlier.
+     * The mismatch is therefore checked in
+     * tls_construct_stoc_client_cert_type().
+     */
     return 1;
 }
 
@@ -2533,15 +2673,45 @@ EXT_RETURN tls_construct_stoc_server_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
 {
-    if (sc->ext.server_cert_type == TLSEXT_cert_type_x509) {
-        sc->ext.server_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
-        return EXT_RETURN_NOT_SENT;
-    }
-    if (sc->ext.server_cert_type_ctos != OSSL_CERT_TYPE_CTOS_GOOD
-        || sc->server_cert_type == NULL) {
-        /* if we don't send it, reset to TLSEXT_cert_type_x509 */
+    switch (sc->ext.server_cert_type_ctos) {
+    case OSSL_CERT_TYPE_CTOS_NONE:
+        /*
+         * When the client does not signal a server certificate type,
+         * X.509 is implicit; if we cannot provide one for a handshake
+         * that includes a Certificate message, we have no choice but
+         * to fail.  Without a Certificate message (session resumption,
+         * PSK, SRP or anonymous ciphers) the mismatch is harmless.
+         */
+        if (sc->server_cert_type != NULL && ossl_send_server_certificate(sc)) {
+            const uint8_t dflt = TLSEXT_cert_type_x509;
+
+            sc->ext.server_cert_type_ctos = reconcile_cert_type(
+                sc->server_cert_type, sc->server_cert_type_len,
+                &dflt, 1, &sc->ext.server_cert_type);
+            if (sc->ext.server_cert_type_ctos == OSSL_CERT_TYPE_CTOS_ERROR) {
+                SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE,
+                    SSL_R_WRONG_CERTIFICATE_TYPE);
+                return EXT_RETURN_FAIL;
+            }
+        }
+        break;
+
+    case OSSL_CERT_TYPE_CTOS_ERROR:
+        /* The client's list had no type we can provide */
+        if (ossl_send_server_certificate(sc)) {
+            SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE,
+                SSL_R_WRONG_CERTIFICATE_TYPE);
+            return EXT_RETURN_FAIL;
+        }
+        /* ... but no Certificate message makes the mismatch harmless */
         sc->ext.server_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
         sc->ext.server_cert_type = TLSEXT_cert_type_x509;
+        return EXT_RETURN_NOT_SENT;
+    }
+
+    /* Negotiation of X.509 is implicit */
+    if (sc->ext.server_cert_type == TLSEXT_cert_type_x509) {
+        sc->ext.server_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
         return EXT_RETURN_NOT_SENT;
     }
 
@@ -2559,16 +2729,11 @@ int tls_parse_ctos_server_cert_type(SSL_CONNECTION *sc, PACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
 {
+    const uint8_t dflt = TLSEXT_cert_type_x509;
+    const uint8_t *our = &dflt;
     PACKET supported_cert_types;
     const unsigned char *data;
-    size_t len;
-
-    /* Ignore the extension */
-    if (sc->server_cert_type == NULL) {
-        sc->ext.server_cert_type_ctos = OSSL_CERT_TYPE_CTOS_NONE;
-        sc->ext.server_cert_type = TLSEXT_cert_type_x509;
-        return 1;
-    }
+    size_t len, our_len = 1;
 
     if (!PACKET_as_length_prefixed_1(pkt, &supported_cert_types)) {
         SSLfatal(sc, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
@@ -2583,16 +2748,23 @@ int tls_parse_ctos_server_cert_type(SSL_CONNECTION *sc, PACKET *pkt,
         SSLfatal(sc, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
         return 0;
     }
-    /* server_cert_type: server (this) has priority */
-    sc->ext.server_cert_type_ctos = reconcile_cert_type(sc->server_cert_type, sc->server_cert_type_len,
-        data, len,
-        &sc->ext.server_cert_type);
-    if (sc->ext.server_cert_type_ctos == OSSL_CERT_TYPE_CTOS_GOOD)
-        return 1;
 
-    /* Did not receive an acceptable cert type */
-    SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE, SSL_R_BAD_EXTENSION);
-    return 0;
+    if (sc->server_cert_type != NULL) {
+        our = sc->server_cert_type;
+        our_len = sc->server_cert_type_len;
+    }
+
+    /* server_cert_type: server (this) has priority */
+    sc->ext.server_cert_type_ctos = reconcile_cert_type(our, our_len,
+        data, len, &sc->ext.server_cert_type);
+
+    /*
+     * A mismatch matters only if the server sends a Certificate message,
+     * which depends on the cipher, not yet chosen with TLS 1.2 and
+     * earlier.  The mismatch is therefore checked in
+     * tls_construct_stoc_server_cert_type().
+     */
+    return 1;
 }
 
 #ifndef OPENSSL_NO_ECH

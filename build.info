@@ -47,7 +47,8 @@ DEPEND[libssl]=libcrypto
 
 # Empty DEPEND "indices" means the dependencies are expected to be built
 # unconditionally before anything else.
-DEPEND[]=include/openssl/asn1.h \
+DEPEND[]=crypto/core_names.c \
+         include/openssl/asn1.h \
          include/openssl/asn1t.h \
          include/openssl/bio.h \
          include/openssl/cmp.h \
@@ -80,6 +81,7 @@ DEPEND[]=include/openssl/asn1.h \
          include/crypto/dso_conf.h \
          include/crypto/ec_params.h \
          include/crypto/rsa_params.h \
+         crypto/evp/evp_enc.inc \
          ssl/t1_lib.inc \
          ssl/record/methods/tls_common.inc \
          providers/implementations/asymciphers/rsa_enc.inc \
@@ -169,6 +171,8 @@ DEPEND[]=include/openssl/asn1.h \
          providers/implementations/digests/sha3_prov.inc \
          providers/implementations/digests/ml_dsa_mu_prov.inc \
          providers/implementations/digests/cshake_prov.inc \
+         providers/implementations/digests/turboshake_prov.inc \
+         providers/implementations/digests/kt_prov.inc \
          providers/implementations/include/prov/blake2_params.inc \
          providers/implementations/macs/cmac_prov.inc \
          providers/implementations/macs/gmac_prov.inc \
@@ -223,7 +227,9 @@ GENERATE[include/openssl/x509_acert.h]=include/openssl/x509_acert.h.in
 GENERATE[include/openssl/x509_vfy.h]=include/openssl/x509_vfy.h.in
 GENERATE[include/crypto/dso_conf.h]=include/crypto/dso_conf.h.in
 
-DEPEND[ssl/t1_lib.inc \
+DEPEND[crypto/core_names.c \
+       crypto/evp/evp_enc.inc \
+       ssl/t1_lib.inc \
        ssl/record/methods/tls_common.inc \
        providers/implementations/asymciphers/rsa_enc.inc \
        providers/implementations/asymciphers/sm2_enc.inc \
@@ -312,6 +318,8 @@ DEPEND[ssl/t1_lib.inc \
        providers/implementations/digests/sha2_prov.inc \
        providers/implementations/digests/sha3_prov.inc \
        providers/implementations/digests/cshake_prov.inc \
+       providers/implementations/digests/turboshake_prov.inc \
+       providers/implementations/digests/kt_prov.inc \
        providers/implementations/include/prov/blake2_params.inc \
        providers/implementations/macs/cmac_prov.inc \
        providers/implementations/macs/gmac_prov.inc \
@@ -334,6 +342,7 @@ GENERATE[include/crypto/ec_params.h]=\
     include/crypto/ec_params.h.in
 GENERATE[include/crypto/rsa_params.h]=\
     include/crypto/rsa_params.h.in
+GENERATE[crypto/evp/evp_enc.inc]=crypto/evp/evp_enc.inc.in
 GENERATE[ssl/t1_lib.inc]=ssl/t1_lib.inc.in
 GENERATE[ssl/record/methods/tls_common.inc]=\
     ssl/record/methods/tls_common.inc.in
@@ -509,6 +518,10 @@ GENERATE[providers/implementations/digests/sha3_prov.inc]=\
     providers/implementations/digests/sha3_prov.inc.in
 GENERATE[providers/implementations/digests/cshake_prov.inc]=\
     providers/implementations/digests/cshake_prov.inc.in
+GENERATE[providers/implementations/digests/turboshake_prov.inc]=\
+    providers/implementations/digests/turboshake_prov.inc.in
+GENERATE[providers/implementations/digests/kt_prov.inc]=\
+    providers/implementations/digests/kt_prov.inc.in
 GENERATE[providers/implementations/include/prov/blake2_params.inc]=\
     providers/implementations/include/prov/blake2_params.inc.in
 GENERATE[providers/implementations/digests/ml_dsa_mu_prov.inc]=\
@@ -540,6 +553,7 @@ GENERATE[providers/implementations/rands/seed_src_jitter.inc]=\
 GENERATE[providers/implementations/rands/test_rng.inc]=\
     providers/implementations/rands/test_rng.inc.in
 GENERATE[include/openssl/core_names.h]=include/openssl/core_names.h.in
+GENERATE[crypto/core_names.c]=crypto/core_names.c.in
 
 IF[{- defined $target{shared_defflag} -}]
   SHARED_SOURCE[libcrypto]=libcrypto.ld
@@ -584,7 +598,7 @@ DEPEND[openssl.pc]=libcrypto.pc libssl.pc
 
 GENERATE[builddata.pm]=util/mkinstallvars.pl \
     COMMENT="This file should be used when building against this OpenSSL build, and should never be installed" \
-    PREFIX=. BINDIR=apps APPLINKDIR=ms \
+    PREFIX=. BINDIR=apps "APPLINKDIR=$(SRCDIR)/ms" \
     LIBDIR= INCLUDEDIR=include "INCLUDEDIR=$(SRCDIR)/include" \
     MODULESDIR=providers \
     libdir= CMAKECONFIGDIR= PKGCONFIGDIR= \

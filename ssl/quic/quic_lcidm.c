@@ -11,6 +11,7 @@
 #include "internal/quic_types.h"
 #include "internal/quic_vlint.h"
 #include "internal/common.h"
+#include "internal/hashfunc.h"
 #include "crypto/siphash.h"
 #include <openssl/lhash.h>
 #include <openssl/rand.h>
@@ -100,7 +101,7 @@ static int lcid_comp(const QUIC_LCID *a, const QUIC_LCID *b)
 
 static unsigned long lcidm_conn_hash(const QUIC_LCIDM_CONN *conn)
 {
-    return (unsigned long)(uintptr_t)conn->opaque;
+    return ossl_lh_hash_ptr(conn->opaque);
 }
 
 static int lcidm_conn_comp(const QUIC_LCIDM_CONN *a, const QUIC_LCIDM_CONN *b)
@@ -119,8 +120,9 @@ QUIC_LCIDM *ossl_quic_lcidm_new(OSSL_LIB_CTX *libctx, size_t lcid_len)
         goto err;
 
     /* generate a random key for the hash tables hash function */
-    if (!RAND_bytes_ex(libctx, (unsigned char *)&lcidm->hash_key,
-            sizeof(uint64_t) * 2, 0))
+    if (RAND_bytes_ex(libctx, (unsigned char *)&lcidm->hash_key,
+            sizeof(uint64_t) * 2, 0)
+        <= 0)
         goto err;
 
     if ((lcidm->lcids = lh_QUIC_LCID_new(lcid_hash, lcid_comp)) == NULL)

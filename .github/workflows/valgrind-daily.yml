@@ -41,7 +41,7 @@ permissions:
 jobs:
     validate-dispatch-inputs:
       if: |
-        github.repository == 'openssl/openssl' &&
+        github.repository_owner == 'openssl' &&
         (inputs.pr != '' || inputs.head_sha != '' || inputs.check_run_id != '')
       uses: ./.github/workflows/validate-dispatch-inputs.yml
       with:

@@ -23,6 +23,7 @@
 #include <openssl/x509.h>
 #include <openssl/trace.h>
 #include <openssl/encoder.h>
+#include "internal/usdt.h"
 
 /*
  * Map error codes to TLS/SSL alart types.
@@ -353,13 +354,16 @@ CON_FUNC_RETURN tls_construct_cert_verify(SSL_CONNECTION *s, WPACKET *pkt)
         goto err;
     }
 
+    OSSL_USDT_new_context_with_data(s, "tls::sign",
+        { "tls::signature_algorithm", OSSL_USDT_WORD(lu->sigalg) });
+
     /*
      * To avoid problems with older RSA providers we must also pass the digest
      * name when passing any other parameters.
      */
-    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_TLS_VERSION, &s->version);
+    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_tls_version, &s->version);
     if (md != NULL)
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_digest,
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
@@ -526,13 +530,16 @@ MSG_PROCESS_RETURN tls_process_cert_verify(SSL_CONNECTION *s, PACKET *pkt)
     OSSL_TRACE1(TLS, "Using client verify alg %s\n",
         md == NULL ? "n/a" : EVP_MD_get0_name(md));
 
+    OSSL_USDT_new_context_with_data(s, "tls::verify",
+        { "tls::signature_algorithm", OSSL_USDT_WORD(s->s3.tmp.peer_sigalg->sigalg) });
+
     /*
      * To avoid problems with older RSA providers we must also pass the digest
      * name when passing any other parameters.
      */
-    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_TLS_VERSION, &s->version);
+    *p++ = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_tls_version, &s->version);
     if (md != NULL)
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_digest,
             (char *)EVP_MD_get0_name(md), 0);
     *p = OSSL_PARAM_construct_end();
 
@@ -728,9 +735,18 @@ MSG_PROCESS_RETURN tls_process_key_update(SSL_CONNECTION *s, PACKET *pkt)
      * If we get a request for us to update our sending keys too then, we need
      * to additionally send a KeyUpdate message. However that message should
      * not also request an update (otherwise we get into an infinite loop).
+     * For DTLS1.3 specifically, this doesn't go through the public
+     * SSL_key_update() API, so it has to set in_init itself: without it,
+     * nothing tells a later SSL_write()/SSL_do_handshake() call to
+     * re-enter the state machine and notice key_update is no longer
+     * SSL_KEY_UPDATE_NONE, and the scheduled KeyUpdate would never
+     * actually get sent.
      */
-    if (updatetype == SSL_KEY_UPDATE_REQUESTED)
+    if (updatetype == SSL_KEY_UPDATE_REQUESTED) {
         s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
+        if (SSL_CONNECTION_IS_DTLS13(s))
+            ossl_statem_set_in_init(s, 1);
+    }
 
     if (!tls13_update_key(s, 0)) {
         /* SSLfatal() already called */
@@ -1532,8 +1548,17 @@ WORK_STATE tls_finish_handshake(SSL_CONNECTION *s, ossl_unused WORK_STATE wst,
     else if (sctx->info_callback != NULL)
         cb = sctx->info_callback;
 
-    /* The callback may expect us to not be in init at handshake done */
-    ossl_statem_set_in_init(s, 0);
+    /*
+     * The callback may expect us to not be in init at handshake done --
+     * but not for DTLS1.3 if a KeyUpdate is still scheduled and hasn't
+     * been constructed yet (e.g. a reciprocal one scheduled by
+     * tls_process_key_update() while processing the very message whose
+     * completion brought us here): clearing in_init here would mean
+     * nothing ever tells a later SSL_write()/SSL_do_handshake() call to
+     * re-enter the state machine and actually send it.
+     */
+    if (!SSL_CONNECTION_IS_DTLS13(s) || s->key_update == SSL_KEY_UPDATE_NONE)
+        ossl_statem_set_in_init(s, 0);
 
     if (cb != NULL) {
         if (cleanuphand
@@ -2309,16 +2334,13 @@ int ssl_choose_server_version(SSL_CONNECTION *s, CLIENTHELLO_MSG *hello,
             return SSL_R_LENGTH_MISMATCH;
         }
 
-        /*
-         * The TLSv1.3 spec says the client MUST set this to TLS1_2_VERSION.
-         * The spec only requires servers to check that it isn't SSLv3:
-         * "Any endpoint receiving a Hello message with
-         * ClientHello.legacy_version or ServerHello.legacy_version set to
-         * 0x0300 MUST abort the handshake with a "protocol_version" alert."
-         * We are slightly stricter and require that it isn't SSLv3 or lower.
-         * We tolerate TLSv1 and TLSv1.1.
+        /*-
+         * RFC 9846 sections 4.2.2 and E.5 require a server to abort the
+         * handshake with a protocol_version alert if a ClientHello carries
+         * a legacy_version other than 0x0303.  This check is applied to
+         * DTLS too, with the DTLS 1.2 value from RFC 9147 section 5.3.
          */
-        if (client_version <= SSL3_VERSION)
+        if (client_version != version1_2)
             return SSL_R_BAD_LEGACY_VERSION;
 
         while (PACKET_get_net_2(&versionslist, (unsigned int *)&candidate_vers)) {
@@ -2424,6 +2446,8 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
     const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
                                                      : TLS1_3_VERSION;
+    const int version1_2 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_2_VERSION
+                                                     : TLS1_2_VERSION;
 
     origv = s->version;
     s->version = version;
@@ -2458,6 +2482,21 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
         return 0;
     }
 #endif
+
+    /*-
+     * RFC 9846 section 4.2.3 requires a client receiving a TLS 1.3
+     * ServerHello whose legacy_version is not 0x0303 to abort the handshake
+     * with a protocol_version alert.  RFC 8446 placed no such requirement
+     * on the client.  The requirement on the server to send 0x0303 is not
+     * new -- it was already in RFC 8446 -- and OpenSSL servers comply, as
+     * do any others we know of.  The same check applies to DTLS 1.3 as per
+     * RFC 9147 section 5.4.
+     */
+    if (s->version == version1_3 && version != version1_2) {
+        s->version = origv;
+        SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_BAD_LEGACY_VERSION);
+        return 0;
+    }
 
     switch (ssl->method->version) {
     default:

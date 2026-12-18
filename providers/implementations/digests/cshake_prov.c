@@ -151,7 +151,7 @@ static int cshake_set_encode_string(const char *in,
      */
     if (inlen == 0)
         return 1;
-    if (inlen >= CSHAKE_MAX_STRING)
+    if (inlen > CSHAKE_MAX_STRING)
         return 0;
     return ossl_sp800_185_encode_string(out, outmax, outlen,
         (const unsigned char *)in, inlen);
@@ -165,7 +165,7 @@ static int cshake_set_xoflen(CSHAKE_CTX *ctx, size_t xoflen)
 {
     OSSL_PARAM params[2];
 
-    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN, &xoflen);
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_xoflen, &xoflen);
     params[1] = OSSL_PARAM_construct_end();
 
     ctx->xoflen = xoflen;
@@ -193,7 +193,7 @@ static int cshake_set_shake_mode(CSHAKE_CTX *ctx, int shake)
         if (ctx->md == NULL)
             return 0;
     }
-    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN,
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_xoflen,
         &ctx->xoflen);
     params[1] = OSSL_PARAM_construct_end();
     return EVP_DigestInit_ex2(ctx->mdctx, ctx->md, params);
@@ -270,8 +270,10 @@ static int cshake_init(void *vctx, const OSSL_PARAM params[])
         return 0;
     ctx->inited = 0;
     ctx->xoflen = (ctx->bitlen == 128) ? 32 : 64; /* Set default values here */
-    cshake_set_func_encode_string(NULL, &ctx->func, &ctx->funclen);
-    cshake_set_encode_string(NULL, ctx->custom, sizeof(ctx->custom), &ctx->customlen);
+    if (!cshake_set_func_encode_string(NULL, &ctx->func, &ctx->funclen)
+        || !cshake_set_encode_string(NULL, ctx->custom, sizeof(ctx->custom),
+            &ctx->customlen))
+        return 0;
     return cshake_set_ctx_params(vctx, params);
 }
 
@@ -419,8 +421,13 @@ static int cshake_final(void *vctx, uint8_t *out, size_t *outl, size_t outsz)
     if (ossl_unlikely(!ossl_prov_is_running()))
         return 0;
 
-    if (outsz > 0)
+    if (outsz > 0) {
+        if (outsz < ctx->xoflen) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+            return 0;
+        }
         ret = check_init(ctx) && EVP_DigestFinal_ex(ctx->mdctx, out, &der);
+    }
     *outl = der;
     return ret;
 }
@@ -456,10 +463,8 @@ static int cshake_get_ctx_params(void *vctx, OSSL_PARAM params[])
 
     /* Size is an alias of xoflen */
     if (p.xoflen != NULL || p.size != NULL) {
+        /* The inner context may still hold the previous operation's size */
         size_t xoflen = ctx->xoflen;
-
-        if (ctx->md != NULL)
-            xoflen = EVP_MD_CTX_get_size_ex(ctx->mdctx);
 
         if (p.size != NULL && !OSSL_PARAM_set_size_t(p.size, xoflen)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);

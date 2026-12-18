@@ -68,6 +68,7 @@ SOURCE[../../providers/libfips.a]=$COMMON
 # Implementations are now spread across several libraries, so the defines
 # need to be applied to all affected libraries and modules.
 DEFINE[../../libcrypto]=$MODESDEF
+DEFINE[../../providers/libdefault.a]=$MODESDEF
 DEFINE[../../providers/libfips.a]=$MODESDEF
 
 
@@ -76,8 +77,11 @@ INCLUDE[gcm128.o]=..
 GENERATE[ghash-ia64.s]=asm/ghash-ia64.pl
 GENERATE[ghash-x86.S]=asm/ghash-x86.pl
 GENERATE[ghash-x86_64.s]=asm/ghash-x86_64.pl
+DEPEND[ghash-x86_64.s]=../perlasm/x86_64-xlate.pl
 GENERATE[aesni-gcm-x86_64.s]=asm/aesni-gcm-x86_64.pl
+DEPEND[aesni-gcm-x86_64.s]=../perlasm/x86_64-xlate.pl
 GENERATE[aes-gcm-avx512.s]=asm/aes-gcm-avx512.pl
+DEPEND[aes-gcm-avx512.s]=../perlasm/x86_64-xlate.pl
 GENERATE[ghash-sparcv9.S]=asm/ghash-sparcv9.pl
 INCLUDE[ghash-sparcv9.o]=..
 GENERATE[ghash-alpha.S]=asm/ghash-alpha.pl

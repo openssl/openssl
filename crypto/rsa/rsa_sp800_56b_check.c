@@ -221,7 +221,7 @@ int ossl_rsa_check_private_exponent(const RSA *rsa, int nbits, BN_CTX *ctx)
 
 /*
  * Check exponent is odd.
- * For FIPS also check the bit length is in the range [17..256]
+ * For FIPS also check it is positive and the bit length is in the range [17..256]
  */
 int ossl_rsa_check_public_exponent(const BIGNUM *e)
 {
@@ -229,7 +229,7 @@ int ossl_rsa_check_public_exponent(const BIGNUM *e)
     int bitlen;
 
     bitlen = BN_num_bits(e);
-    return (BN_is_odd(e) && bitlen > 16 && bitlen < 257);
+    return (!BN_is_negative(e) && BN_is_odd(e) && bitlen > 16 && bitlen < 257);
 #else
     /* Allow small exponents larger than 1 for legacy purposes */
     return BN_is_odd(e) && BN_cmp(e, BN_value_one()) > 0;

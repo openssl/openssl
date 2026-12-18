@@ -50,7 +50,7 @@ static int loader_set_params(OSSL_STORE_LOADER *loader,
             /* use the propq from params */
             return 1;
 
-        propp[0] = OSSL_PARAM_construct_utf8_string(OSSL_STORE_PARAM_PROPERTIES,
+        propp[0] = OSSL_PARAM_construct_utf8_string(OSSL_STORE_PARAM_properties,
             (char *)propq, 0);
         propp[1] = OSSL_PARAM_construct_end();
 
@@ -77,6 +77,7 @@ OSSL_STORE_open_ex(const char *uri, OSSL_LIB_CTX *libctx, const char *propq,
     char scheme_copy[256], *p = scheme_copy, *schemes[2], *scheme = NULL;
     size_t schemes_n = 0;
     size_t i;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (uri == NULL) {
         ERR_raise(ERR_LIB_OSSL_STORE, ERR_R_PASSED_NULL_PARAMETER);
@@ -108,7 +109,7 @@ OSSL_STORE_open_ex(const char *uri, OSSL_LIB_CTX *libctx, const char *propq,
         }
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     if (ui_method != NULL
         && (!ossl_pw_set_ui_method(&pwdata, ui_method, ui_data)
@@ -129,9 +130,9 @@ OSSL_STORE_open_ex(const char *uri, OSSL_LIB_CTX *libctx, const char *propq,
         scheme = schemes[i];
         OSSL_TRACE1(STORE, "Looking up scheme %s\n", scheme);
 #ifndef OPENSSL_NO_DEPRECATED_3_0
-        ERR_set_mark();
+        ERR_HANDLE_set_mark(&hdl);
         if ((loader = ossl_store_get0_loader_int(scheme)) != NULL) {
-            ERR_clear_last_mark();
+            ERR_HANDLE_clear_last_mark(&hdl);
             no_loader_found = 0;
             if (loader->open_ex != NULL)
                 loader_ctx = loader->open_ex(loader, uri, libctx, propq,
@@ -139,7 +140,7 @@ OSSL_STORE_open_ex(const char *uri, OSSL_LIB_CTX *libctx, const char *propq,
             else
                 loader_ctx = loader->open(loader, uri, ui_method, ui_data);
         } else {
-            ERR_pop_to_mark();
+            ERR_HANDLE_pop_to_mark(&hdl);
         }
 #endif
         if (loader == NULL
@@ -204,12 +205,12 @@ OSSL_STORE_open_ex(const char *uri, OSSL_LIB_CTX *libctx, const char *propq,
      * other scheme loader succeeded, the failure to open with the 'file'
      * scheme loader leaves an error on the error stack.  Let's remove it.
      */
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     return ctx;
 
 err:
-    ERR_clear_last_mark();
+    ERR_HANDLE_clear_last_mark(&hdl);
     if (loader_ctx != NULL) {
         /*
          * Temporary structure so OSSL_STORE_close() can work even when
@@ -310,7 +311,7 @@ int OSSL_STORE_expect(OSSL_STORE_CTX *ctx, int expected_type)
         && ctx->fetched_loader->p_set_ctx_params != NULL) {
         OSSL_PARAM params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
 
-        params[0] = OSSL_PARAM_construct_int(OSSL_STORE_PARAM_EXPECT, &expected_type);
+        params[0] = OSSL_PARAM_construct_int(OSSL_STORE_PARAM_expect, &expected_type);
         ret = ctx->fetched_loader->p_set_ctx_params(ctx->loader_ctx, params);
     }
 #ifndef OPENSSL_NO_DEPRECATED_3_0
@@ -362,7 +363,7 @@ int OSSL_STORE_find(OSSL_STORE_CTX *ctx, const OSSL_STORE_SEARCH *search)
                      (unsigned char **)&name_der))
                     > 0
                 && OSSL_PARAM_BLD_push_octet_string(bld,
-                    OSSL_STORE_PARAM_SUBJECT,
+                    OSSL_STORE_PARAM_subject,
                     name_der, name_der_sz))
                 ret = 1;
             break;
@@ -372,24 +373,24 @@ int OSSL_STORE_find(OSSL_STORE_CTX *ctx, const OSSL_STORE_SEARCH *search)
                     > 0
                 && (number = ASN1_INTEGER_to_BN(search->serial, NULL)) != NULL
                 && OSSL_PARAM_BLD_push_octet_string(bld,
-                    OSSL_STORE_PARAM_ISSUER,
+                    OSSL_STORE_PARAM_issuer,
                     name_der, name_der_sz)
-                && OSSL_PARAM_BLD_push_BN(bld, OSSL_STORE_PARAM_SERIAL,
+                && OSSL_PARAM_BLD_push_BN(bld, OSSL_STORE_PARAM_serial,
                     number))
                 ret = 1;
             break;
         case OSSL_STORE_SEARCH_BY_KEY_FINGERPRINT:
-            if (OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_STORE_PARAM_DIGEST,
+            if (OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_STORE_PARAM_digest,
                     EVP_MD_get0_name(search->digest),
                     0)
                 && OSSL_PARAM_BLD_push_octet_string(bld,
-                    OSSL_STORE_PARAM_FINGERPRINT,
+                    OSSL_STORE_PARAM_fingerprint,
                     search->string,
                     search->stringlength))
                 ret = 1;
             break;
         case OSSL_STORE_SEARCH_BY_ALIAS:
-            if (OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_STORE_PARAM_ALIAS,
+            if (OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_STORE_PARAM_alias,
                     (char *)search->string,
                     search->stringlength))
                 ret = 1;
@@ -1063,6 +1064,7 @@ OSSL_STORE_CTX *OSSL_STORE_attach(BIO *bp, const char *scheme,
     OSSL_STORE_post_process_info_fn post_process,
     void *post_process_data)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     const OSSL_STORE_LOADER *loader = NULL;
     OSSL_STORE_LOADER *fetched_loader = NULL;
     OSSL_STORE_LOADER_CTX *loader_ctx = NULL;
@@ -1072,7 +1074,7 @@ OSSL_STORE_CTX *OSSL_STORE_attach(BIO *bp, const char *scheme,
         scheme = "file";
 
     OSSL_TRACE1(STORE, "Looking up scheme %s\n", scheme);
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 #ifndef OPENSSL_NO_DEPRECATED_3_0
     if ((loader = ossl_store_get0_loader_int(scheme)) != NULL)
         loader_ctx = loader->attach(loader, bp, libctx, propq,
@@ -1124,12 +1126,12 @@ OSSL_STORE_CTX *OSSL_STORE_attach(BIO *bp, const char *scheme,
      * the scheme cannot be retrieved. But if a loader was successfully
      * fetched then we remove this error from the error stack.
      */
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     return ctx;
 
 err:
-    ERR_clear_last_mark();
+    ERR_HANDLE_clear_last_mark(&hdl);
     if (loader_ctx != NULL) {
         /*
          * Temporary structure so OSSL_STORE_close() can work even when

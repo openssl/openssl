@@ -46,8 +46,7 @@ static OSSL_TIME ch_determine_next_tick_deadline(QUIC_CHANNEL *ch);
 static int ch_retry(QUIC_CHANNEL *ch,
     const unsigned char *retry_token,
     size_t retry_token_len,
-    const QUIC_CONN_ID *retry_scid,
-    int drop_later_pn);
+    const QUIC_CONN_ID *retry_scid);
 static int ch_restart(QUIC_CHANNEL *ch);
 
 static void ch_cleanup(QUIC_CHANNEL *ch);
@@ -75,8 +74,7 @@ static void rxku_detected(QUIC_PN pn, void *arg);
 static int ch_retry(QUIC_CHANNEL *ch,
     const unsigned char *retry_token,
     size_t retry_token_len,
-    const QUIC_CONN_ID *retry_scid,
-    int drop_later_pn);
+    const QUIC_CONN_ID *retry_scid);
 static void ch_update_idle(QUIC_CHANNEL *ch);
 static int ch_discard_el(QUIC_CHANNEL *ch,
     uint32_t enc_level);
@@ -90,8 +88,6 @@ static void ch_start_terminating(QUIC_CHANNEL *ch,
 static void ch_on_txp_ack_tx(const OSSL_QUIC_FRAME_ACK *ack, uint32_t pn_space,
     void *arg);
 static void ch_record_state_transition(QUIC_CHANNEL *ch, uint32_t new_state);
-
-DEFINE_LHASH_OF_EX(QUIC_SRT_ELEM);
 
 typedef struct cfq_data_retire_cid {
     uint64_t rtcid_seq;
@@ -275,18 +271,8 @@ static int ch_init(QUIC_CHANNEL *ch)
 
     ossl_quic_tx_packetiser_set_ack_tx_cb(ch->txp, ch_on_txp_ack_tx, ch);
 
-    /*
-     * qrx does not exist yet, then we must be dealing with client channel
-     * (QUIC connection initiator).
-     * If qrx exists already, then we are dealing with server channel which
-     * qrx gets created by port_default_packet_handler() before
-     * port_default_packet_handler() accepts connection and creates channel
-     * for it.
-     * The exception here is tserver which always creates channel,
-     * before the first packet is ever seen.
-     */
-    if (ch->qrx == NULL && ch->is_tserver_ch == 0) {
-        /* we are regular client, create channel */
+    /* The port may provide a receiver for an incoming connection. */
+    if (ch->qrx == NULL) {
         qrx_args.libctx = ch->port->engine->libctx;
         qrx_args.demux = ch->port->demux;
         qrx_args.short_conn_id_len = rx_short_dcid_len;
@@ -296,22 +282,15 @@ static int ch_init(QUIC_CHANNEL *ch)
             goto err;
     }
 
-    if (ch->qrx != NULL) {
-        /*
-         * callbacks for channels associated with tserver's port
-         * are set up later when we call ossl_quic_channel_bind_qrx()
-         * in port_default_packet_handler()
-         */
-        if (!ossl_qrx_set_late_validation_cb(ch->qrx,
-                rx_late_validate,
-                ch))
-            goto err;
+    if (!ossl_qrx_set_late_validation_cb(ch->qrx,
+            rx_late_validate,
+            ch))
+        goto err;
 
-        if (!ossl_qrx_set_key_update_cb(ch->qrx,
-                rxku_detected,
-                ch))
-            goto err;
-    }
+    if (!ossl_qrx_set_key_update_cb(ch->qrx,
+            rxku_detected,
+            ch))
+        goto err;
 
     ch->rsqp = ossl_quic_rstream_qparm_new(ch);
     if (ch->rsqp == NULL)
@@ -460,17 +439,6 @@ int ossl_quic_channel_init(QUIC_CHANNEL *ch)
     return ch_init(ch);
 }
 
-void ossl_quic_channel_bind_qrx(QUIC_CHANNEL *tserver_ch, OSSL_QRX *qrx)
-{
-    if (tserver_ch->qrx == NULL && tserver_ch->is_tserver_ch == 1) {
-        tserver_ch->qrx = qrx;
-        ossl_qrx_set_late_validation_cb(tserver_ch->qrx, rx_late_validate,
-            tserver_ch);
-        ossl_qrx_set_key_update_cb(tserver_ch->qrx, rxku_detected,
-            tserver_ch);
-    }
-}
-
 QUIC_CHANNEL *ossl_quic_channel_alloc(const QUIC_CHANNEL_ARGS *args)
 {
     QUIC_CHANNEL *ch;
@@ -484,7 +452,6 @@ QUIC_CHANNEL *ossl_quic_channel_alloc(const QUIC_CHANNEL_ARGS *args)
     ch->lcidm = args->lcidm;
     ch->srtm = args->srtm;
     ch->qrx = args->qrx;
-    ch->is_tserver_ch = args->is_tserver_ch;
 #ifndef OPENSSL_NO_QLOG
     ch->use_qlog = args->use_qlog;
 
@@ -2497,6 +2464,9 @@ static void ch_rx_handle_packet(QUIC_CHANNEL *ch, int channel_only)
         if (ch->qrx_pkt->hdr->version != 0)
             return;
 
+        if (!ossl_quic_conn_id_eq(&ch->qrx_pkt->hdr->src_conn_id, &ch->init_dcid))
+            return;
+
         /*
          * RFC 9000 s. 6.2: If a client receives a version negotiation
          * packet, we need to do the following:
@@ -2628,7 +2598,7 @@ static void ch_rx_handle_packet(QUIC_CHANNEL *ch, int channel_only)
 
         if (!ch_retry(ch, ch->qrx_pkt->hdr->data,
                 ch->qrx_pkt->hdr->len - QUIC_RETRY_INTEGRITY_TAG_LEN,
-                &ch->qrx_pkt->hdr->src_conn_id, old_have_processed_any_pkt))
+                &ch->qrx_pkt->hdr->src_conn_id))
             ossl_quic_channel_raise_protocol_error(ch, OSSL_QUIC_ERR_INTERNAL_ERROR,
                 0, "handling retry packet");
         break;
@@ -2996,9 +2966,29 @@ void ossl_quic_channel_local_close(QUIC_CHANNEL *ch, uint64_t app_error_code,
     ch_start_terminating(ch, &tcause, 0);
 }
 
+/*
+ * Force the ACKM to consider every Initial packet still in flight as lost, so
+ * that the CRYPTO data they carried is sent again. None may be in flight, e.g.
+ * when a Version Negotiation packet has just had us mark them all and a Retry
+ * follows before we send again; their data is then already queued.
+ *
+ * Returns 1 on success, 0 on failure.
+ */
+static int ch_mark_initial_pkts_pseudo_lost(QUIC_CHANNEL *ch)
+{
+    OSSL_ACKM *ackm = ch->ackm;
+    QUIC_PN pn;
+
+    while (ossl_ackm_get_largest_unacked(ackm, QUIC_PN_SPACE_INITIAL, &pn))
+        if (!ossl_ackm_mark_packet_pseudo_lost(ackm, QUIC_PN_SPACE_INITIAL, pn))
+            return 0;
+
+    return 1;
+}
+
 /**
  * ch_restart - Restarts the QUIC channel by simulating loss of the initial
- * packet. This forces the packet to be regenerated with the updated protocol
+ * packets. This forces them to be regenerated with the updated protocol
  * version number.
  *
  * @ch: Pointer to the QUIC_CHANNEL structure.
@@ -3008,22 +2998,19 @@ void ossl_quic_channel_local_close(QUIC_CHANNEL *ch, uint64_t app_error_code,
 static int ch_restart(QUIC_CHANNEL *ch)
 {
     /*
-     * Just pretend we lost our initial packet, so it gets
+     * Just pretend we lost our initial packets, so they get
      * regenerated, with our updated protocol version number
      */
-    return ossl_ackm_mark_packet_pseudo_lost(ch->ackm, QUIC_PN_SPACE_INITIAL,
-        /* PN= */ 0);
+    return ch_mark_initial_pkts_pseudo_lost(ch);
 }
 
 /* Called when a server asks us to do a retry. */
 static int ch_retry(QUIC_CHANNEL *ch,
     const unsigned char *retry_token,
     size_t retry_token_len,
-    const QUIC_CONN_ID *retry_scid,
-    int drop_later_pn)
+    const QUIC_CONN_ID *retry_scid)
 {
     void *buf;
-    QUIC_PN pn = 0;
 
     /*
      * RFC 9000 s. 17.2.5.1: "A client MUST discard a Retry packet that contains
@@ -3060,24 +3047,16 @@ static int ch_retry(QUIC_CHANNEL *ch,
     ch->doing_retry = 1;
 
     /*
-     * If a retry isn't our first response, we need to drop packet number
-     * one instead (i.e. the case where we did version negotiation first
-     */
-    if (drop_later_pn == 1)
-        pn = 1;
-
-    /*
-     * We need to stimulate the Initial EL to generate the first CRYPTO frame
+     * We need to stimulate the Initial EL to generate the CRYPTO frames
      * again. We can do this most cleanly by simply forcing the ACKM to consider
-     * the first Initial packet as lost, which it effectively was as the server
-     * hasn't processed it. This also maintains the desired behaviour with e.g.
-     * PNs not resetting and so on.
+     * every Initial packet we have sent as lost, which they effectively were as
+     * the server hasn't processed them (RFC 9002 s. 6.3). This also maintains
+     * the desired behaviour with e.g. PNs not resetting and so on.
      *
-     * The PN we used initially is always zero, because QUIC does not allow
-     * repeated retries.
+     * The ClientHello may span more than one Initial packet, so all of them
+     * must be marked, not only the first.
      */
-    if (!ossl_ackm_mark_packet_pseudo_lost(ch->ackm, QUIC_PN_SPACE_INITIAL,
-            pn))
+    if (!ch_mark_initial_pkts_pseudo_lost(ch))
         return 0;
 
     /*
@@ -3455,6 +3434,13 @@ void ossl_quic_channel_on_new_conn_id(QUIC_CHANNEL *ch,
 
         return;
     }
+
+    /*
+     * do nothing if dealing with older NEW_CONN_ID frame or retransmission.
+     */
+    if (new_remote_seq_num == ch->cur_remote_seq_num)
+        return;
+    ch->on_new_conn_id_handled++;
 
     if (new_remote_seq_num > ch->cur_remote_seq_num) {
         /* Add new stateless reset token */
@@ -4098,12 +4084,7 @@ void ossl_quic_channel_set_msg_callback(QUIC_CHANNEL *ch,
     ossl_qtx_set_msg_callback(ch->qtx, msg_callback, msg_callback_ssl);
     ossl_quic_tx_packetiser_set_msg_callback(ch->txp, msg_callback,
         msg_callback_ssl);
-    /*
-     * postpone msg callback setting for tserver until port calls
-     * port_bind_channel().
-     */
-    if (ch->is_tserver_ch == 0)
-        ossl_qrx_set_msg_callback(ch->qrx, msg_callback, msg_callback_ssl);
+    ossl_qrx_set_msg_callback(ch->qrx, msg_callback, msg_callback_ssl);
 }
 
 void ossl_quic_channel_set_msg_callback_arg(QUIC_CHANNEL *ch,
@@ -4113,12 +4094,7 @@ void ossl_quic_channel_set_msg_callback_arg(QUIC_CHANNEL *ch,
     ossl_qtx_set_msg_callback_arg(ch->qtx, msg_callback_arg);
     ossl_quic_tx_packetiser_set_msg_callback_arg(ch->txp, msg_callback_arg);
 
-    /*
-     * postpone msg callback setting for tserver until port calls
-     * port_bind_channel().
-     */
-    if (ch->is_tserver_ch == 0)
-        ossl_qrx_set_msg_callback_arg(ch->qrx, msg_callback_arg);
+    ossl_qrx_set_msg_callback_arg(ch->qrx, msg_callback_arg);
 }
 
 void ossl_quic_channel_set_txku_threshold_override(QUIC_CHANNEL *ch,
@@ -4408,4 +4384,14 @@ uint64_t ossl_quic_channel_get_path_challenge_count(const QUIC_CHANNEL *ch)
 uint64_t ossl_quic_channel_get_path_response_count(const QUIC_CHANNEL *ch)
 {
     return ch->path_response_tx;
+}
+
+uint64_t ossl_quic_channel_get_on_new_conn_id_handled(const QUIC_CHANNEL *ch)
+{
+    return ch->on_new_conn_id_handled;
+}
+
+const QUIC_CONN_ID *ossl_quic_channel_get_init_dcid(const QUIC_CHANNEL *ch)
+{
+    return &ch->init_dcid;
 }

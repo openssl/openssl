@@ -9,12 +9,18 @@
 
 #include <stdio.h>
 #include "internal/cryptlib.h"
+#include "internal/hashfunc.h"
 #include <openssl/asn1.h>
+#include <openssl/lhash.h>
 #include <openssl/objects.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/core_names.h>
+#include "crypto/lhash.h"
+#include "crypto/rand.h"
 #include "crypto/x509.h"
+
+DEFINE_LHASH_OF_EX(X509);
 
 int X509_issuer_and_serial_cmp(const X509 *a, const X509 *b)
 {
@@ -41,13 +47,16 @@ unsigned long X509_issuer_and_serial_hash(const X509 *a)
     unsigned char md[16];
     char *f = NULL;
     EVP_MD *digest = NULL;
+    OSSL_LIB_CTX *libctx;
+    const char *propq;
 
     if (ctx == NULL)
         goto err;
     f = X509_NAME_oneline(a->cert_info.issuer, NULL, 0);
     if (f == NULL)
         goto err;
-    digest = EVP_MD_fetch(a->libctx, SN_md5, a->propq);
+    ossl_x509_get0_libctx(a, &libctx, &propq);
+    digest = EVP_MD_fetch(libctx, SN_md5, propq);
     if (digest == NULL)
         goto err;
 
@@ -271,15 +280,183 @@ int X509_add_certs(STACK_OF(X509) *sk, const STACK_OF(X509) *certs, int flags)
     return ossl_x509_add_certs_new(&sk, certs, flags);
 }
 
+/**
+ * @brief Hash a certificate for the deduplication table.
+ *
+ * A certificate that has been modified since it was signed or decoded, or
+ * that has no cached fingerprint, has no usable fingerprint. All of these
+ * hash to 0, which leaves it to X509_cmp() to tell them apart.
+ *
+ * The fingerprint uses a fixed SipHash key, so its low bits, which pick the
+ * bucket, can be chosen by whoever crafts the certificate. The table is
+ * therefore keyed with ossl_lh_set_key(), which mixes this hash under a
+ * random key first.
+ *
+ * @param cert the certificate, must not be NULL
+ * @returns the hash of @p cert
+ */
+static unsigned long x509_cert_lh_hash(const X509 *cert)
+{
+    unsigned long h;
+
+    if (cert->cert_info.enc.modified
+        || (cert->ex_flags & (EXFLAG_SET | EXFLAG_NO_FINGERPRINT)) != EXFLAG_SET)
+        return 0;
+
+    memcpy(&h, cert->fingerprint, sizeof(h));
+    return h;
+}
+
+/**
+ * @brief Insert a certificate into the deduplication table.
+ *
+ * The fingerprint is cached first, because the table hashes the certificate
+ * before X509_cmp() gets a chance to cache it. A certificate with an invalid
+ * extension is still fingerprinted and inserted like any other, and the
+ * error raised for it is left on the queue, as X509_cmp() does.
+ *
+ * @param lh the deduplication table
+ * @param cert the certificate to insert
+ * @param found out: whether an equal certificate was already in @p lh,
+ *              may be NULL
+ * @returns 1 on success, 0 if @p cert is NULL, its extensions could not be
+ *          cached at all, or memory allocation fails
+ */
+static int x509_cert_lh_insert(LHASH_OF(X509) *lh, X509 *cert, int *found)
+{
+    X509 *old;
+
+    if (cert == NULL)
+        return 0;
+
+    if (!cert->cert_info.enc.modified) {
+        if (!ossl_x509v3_cache_extensions(cert) && (cert->ex_flags & EXFLAG_SET) == 0)
+            return 0;
+    }
+
+    old = lh_X509_insert(lh, cert);
+    if (lh_X509_error(lh))
+        return 0;
+    if (found != NULL)
+        *found = old != NULL;
+    return 1;
+}
+
+/**
+ * @brief Collect the certificates from @p src not already present in @p dst.
+ *
+ * Builds a hash table keyed on the cached certificate fingerprint and uses
+ * X509_cmp() to resolve collisions, so that the comparison matches the
+ * linear scan in X509_add_cert(). The destination is inserted into the table
+ * first, so certificates equal to one already in @p dst are skipped too.
+ * The table is keyed with ossl_lh_set_key(), so a sender cannot predict
+ * which certificates share a bucket.
+ *
+ * With X509_ADD_FLAG_PREPEND set, @p src is walked backwards so that the
+ * returned certificates stay in the order in which they will be added.
+ *
+ * A certificate that has been modified since it was signed or decoded, or
+ * that cannot be fingerprinted, is still deduplicated: all such certificates
+ * share one bucket and are compared with X509_cmp().
+ *
+ * @param dst the destination stack, may be NULL
+ * @param dst_count the number of certificates in @p dst
+ * @param src the source stack
+ * @param src_count the number of certificates in @p src, must be positive
+ * @param flags the X509_add_cert() flags, X509_ADD_FLAG_PREPEND is honoured
+ * @param keep_count out: the number of certificates written to the returned array
+ * @returns an array of @p keep_count borrowed certificates in insertion order,
+ *          to be freed with OPENSSL_free() by the caller, or NULL if a
+ *          stack holds a NULL certificate, the table key could not be drawn
+ *          or memory allocation fails
+ */
+static X509 **x509_certs_dedup(const STACK_OF(X509) *dst, int dst_count,
+    const STACK_OF(X509) *src, int src_count, int flags, int *keep_count)
+{
+    LHASH_OF(X509) *lh;
+    X509 **keep;
+    X509 *first = sk_X509_value(src, 0);
+    OSSL_LIB_CTX *libctx = NULL;
+    unsigned char key[OSSL_SIPHASH24_KEY_SIZE];
+    int i, count = 0;
+
+    if (first != NULL)
+        ossl_x509_get0_libctx(first, &libctx, NULL);
+
+    lh = lh_X509_new(x509_cert_lh_hash, X509_cmp);
+    keep = OPENSSL_calloc(src_count, sizeof(*keep));
+    if (lh == NULL || keep == NULL
+        || !ossl_rand_hash_salt(libctx, key, sizeof(key)))
+        goto err;
+    if (!ossl_lh_set_key((OPENSSL_LHASH *)lh, key, ossl_siphash24_u64))
+        goto err;
+
+    for (i = 0; i < dst_count; i++) {
+        if (!x509_cert_lh_insert(lh, sk_X509_value(dst, i), NULL))
+            goto err;
+    }
+
+    for (i = 0; i < src_count; i++) {
+        int found;
+        int j = (flags & X509_ADD_FLAG_PREPEND) == 0 ? i : src_count - 1 - i;
+        X509 *cert = sk_X509_value(src, j);
+
+        if (!x509_cert_lh_insert(lh, cert, &found))
+            goto err;
+        if (!found)
+            keep[count++] = cert;
+    }
+
+    lh_X509_free(lh);
+    *keep_count = count;
+    return keep;
+
+err:
+    lh_X509_free(lh);
+    OPENSSL_free(keep);
+    return NULL;
+}
+
 int ossl_x509_add_certs_new(STACK_OF(X509) **p_sk, const STACK_OF(X509) *certs, int flags)
 /* compiler would allow 'const' for the certs, yet they may get up-ref'ed */
 {
-    int n = sk_X509_num(certs /* may be NULL */);
-    int i;
+    int i, n, dst_count;
+
+    n = sk_X509_num(certs /* may be NULL */);
+    if (n <= 0)
+        return 1;
+
+    dst_count = sk_X509_num(*p_sk /* may be NULL */);
+    if (dst_count < 0)
+        dst_count = 0;
+
+    /*
+     * With X509_ADD_FLAG_NO_DUP, use a hash table if either the source or
+     * the destination contains more than four certificates. If both contain
+     * at most four, use the linear scan in X509_add_cert(), which is
+     * quadratic over the batch but cheaper for so few certificates.
+     */
+    if ((flags & X509_ADD_FLAG_NO_DUP) != 0 && (n > 4 || dst_count > 4)) {
+        int keep_count;
+        X509 **keep = x509_certs_dedup(*p_sk, dst_count, certs, n, flags,
+            &keep_count);
+
+        if (keep == NULL)
+            return 0;
+
+        /* Already deduplicated, and in insertion order. */
+        flags &= ~X509_ADD_FLAG_NO_DUP;
+        for (i = 0; i < keep_count; i++) {
+            if (!ossl_x509_add_cert_new(p_sk, keep[i], flags))
+                break;
+        }
+        OPENSSL_free(keep);
+        return i == keep_count;
+    }
 
     for (i = 0; i < n; i++) {
+        /* If prepending, add in reverse order to preserve source order. */
         int j = (flags & X509_ADD_FLAG_PREPEND) == 0 ? i : n - 1 - i;
-        /* if prepend, add certs in reverse order to keep original order */
 
         if (!ossl_x509_add_cert_new(p_sk, sk_X509_value(certs, j), flags))
             return 0;

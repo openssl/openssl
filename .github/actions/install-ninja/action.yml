@@ -1,0 +1,32 @@
+# Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+#
+# Licensed under the Apache License 2.0 (the "License").  You may not use
+# this file except in compliance with the License.  You can obtain a copy
+# in the file LICENSE in the source distribution or at
+# https://www.openssl.org/source/license.html
+
+name: install ninja
+description: Install Ninja on a Windows runner and add it to PATH
+
+runs:
+  using: composite
+  steps:
+  # openssl/* repos use the project mirror; the checksum is in .github/ci-deps.json
+  - name: install ninja
+    if: github.repository_owner == 'openssl'
+    shell: pwsh
+    run: |
+      mkdir C:\ninja
+      Invoke-WebRequest -Uri "https://openssl-library.org/ci-deps/ninja-1.13.2.exe" -OutFile C:\ninja\ninja.exe -MaximumRetryCount 3 -RetryIntervalSec 30
+      $expected = (Get-Content "$env:GITHUB_WORKSPACE\.github\ci-deps.json" -Raw | ConvertFrom-Json).'ninja-1.13.2.exe'
+      $actual = (Get-FileHash C:\ninja\ninja.exe -Algorithm SHA256).Hash
+      if ($actual -ne $expected) { throw "SHA256 mismatch for ninja.exe (expected $expected, got $actual)" }
+      "C:\ninja" | Out-File -FilePath "$env:GITHUB_PATH" -Append
+  - name: install ninja (forks)
+    if: github.repository_owner != 'openssl'
+    shell: pwsh
+    run: |
+      mkdir C:\ninja
+      Invoke-WebRequest -Uri "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip" -OutFile C:\ninja\ninja-win.zip
+      Expand-Archive -Path C:\ninja\ninja-win.zip -DestinationPath C:\ninja
+      "C:\ninja" | Out-File -FilePath "$env:GITHUB_PATH" -Append

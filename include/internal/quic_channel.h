@@ -125,8 +125,6 @@ typedef struct quic_channel_args_st {
     /* Whether to use qlog. */
     int use_qlog;
 
-    int is_tserver_ch;
-
     /* Title to use for the qlog session, or NULL. */
     const char *qlog_title;
 
@@ -195,7 +193,6 @@ typedef struct quic_terminate_cause_st {
  */
 QUIC_CHANNEL *ossl_quic_channel_alloc(const QUIC_CHANNEL_ARGS *args);
 int ossl_quic_channel_init(QUIC_CHANNEL *ch);
-void ossl_quic_channel_bind_qrx(QUIC_CHANNEL *tserver_ch, OSSL_QRX *qrx);
 
 /* No-op if ch is NULL. */
 void ossl_quic_channel_free(QUIC_CHANNEL *ch);
@@ -548,6 +545,20 @@ void ossl_quic_channel_set_tcause(QUIC_CHANNEL *ch, uint64_t app_error_code,
 void ossl_ch_reset_rx_state(QUIC_CHANNEL *ch);
 uint64_t ossl_quic_channel_get_path_challenge_count(const QUIC_CHANNEL *ch);
 uint64_t ossl_quic_channel_get_path_response_count(const QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_get_on_new_conn_id_handled() is just for testing purposes
+ * @param ch pointer to channel
+ * @returns number of NEW_CONNECTION_ID frames handled. Handling means
+ * how many RETIRE_CONN_ID frames we dispatched on behalf of reception
+ * of NEW_CONNECTION_ID.
+ */
+uint64_t ossl_quic_channel_get_on_new_conn_id_handled(const QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_get_init_dcid() is just for testing purposes
+ * @param ch pointer to channel which initial connection id is to be retrieved
+ * @returns pointer to initial destination connection id used by connect()
+ */
+const QUIC_CONN_ID *ossl_quic_channel_get_init_dcid(const QUIC_CHANNEL *ch);
 #endif
 
 #endif

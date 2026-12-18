@@ -106,16 +106,16 @@ static int any2obj_decode_final(void *vctx, int objtype, const char *input_type,
         OSSL_PARAM params[6], *p = params;
 
         if (data_type != NULL)
-            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_DATA_TYPE,
+            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_data_type,
                 (char *)data_type, 0);
         if (input_type != NULL)
-            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_INPUT_TYPE,
+            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_input_type,
                 (char *)input_type, 0);
         if (*ctx->data_structure != '\0')
-            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_DATA_STRUCTURE,
+            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_OBJECT_PARAM_data_structure,
                 (char *)ctx->data_structure, 0);
-        *p++ = OSSL_PARAM_construct_int(OSSL_OBJECT_PARAM_TYPE, &objtype);
-        *p++ = OSSL_PARAM_construct_octet_string(OSSL_OBJECT_PARAM_DATA,
+        *p++ = OSSL_PARAM_construct_int(OSSL_OBJECT_PARAM_type, &objtype);
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_OBJECT_PARAM_data,
             mem->data, mem->length);
         *p = OSSL_PARAM_construct_end();
 
@@ -130,6 +130,7 @@ static int der2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     OSSL_CALLBACK *data_cb, void *data_cbarg,
     OSSL_PASSPHRASE_CALLBACK *pw_cb, void *pw_cbarg)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     struct any2obj_ctx_st *ctx = vctx;
     BIO *in = ossl_bio_new_from_core_bio(ctx->provctx, cin);
     BUF_MEM *mem = NULL;
@@ -138,9 +139,9 @@ static int der2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     if (in == NULL)
         return 0;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = (asn1_d2i_read_bio(in, &mem) >= 0);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok && mem != NULL) {
         BUF_MEM_free(mem);
         mem = NULL;
@@ -162,10 +163,11 @@ static int msblob2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     BUF_MEM *mem = NULL;
     size_t mem_len = 0, mem_want;
     PACKET pkt;
-    unsigned int bitlen, magic;
+    unsigned int bitlen = 0, magic = 0;
     int isdss = -1;
     int ispub = -1;
     int ok = 0;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (in == NULL)
         goto err;
@@ -177,17 +179,17 @@ static int msblob2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto err;
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = BIO_read(in, &mem->data[0], (int)mem_want) == (int)mem_want;
     mem_len += mem_want;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok)
         goto next;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = PACKET_buf_init(&pkt, (unsigned char *)&mem->data[0], 16)
         && ossl_do_blob_header(&pkt, &magic, &bitlen, &isdss, &ispub) > 0;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok)
         goto next;
 
@@ -202,10 +204,10 @@ static int msblob2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto err;
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = BIO_read(in, &mem->data[mem_len], (int)mem_want) == (int)mem_want;
     mem_len += mem_want;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
 next:
     /* Free resources we no longer need. */
@@ -236,8 +238,9 @@ static int pvk2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
     BUF_MEM *mem = NULL;
     size_t mem_len = 0, mem_want;
     PACKET pkt;
-    unsigned int saltlen, keylen;
+    unsigned int saltlen = 0, keylen = 0;
     int ok = 0, isdss = -1;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (in == NULL)
         goto err;
@@ -249,17 +252,17 @@ static int pvk2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto err;
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = BIO_read(in, &mem->data[0], (int)mem_want) == (int)mem_want;
     mem_len += mem_want;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok)
         goto next;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = PACKET_buf_init(&pkt, (unsigned char *)&mem->data[0], 24)
         && ossl_do_PVK_header(&pkt, 0, &isdss, &saltlen, &keylen) > 0;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (!ok)
         goto next;
 
@@ -270,10 +273,10 @@ static int pvk2obj_decode(void *vctx, OSSL_CORE_BIO *cin, int selection,
         goto err;
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ok = BIO_read(in, &mem->data[mem_len], (int)mem_want) == (int)mem_want;
     mem_len += mem_want;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
 next:
     /* Free resources we no longer need. */

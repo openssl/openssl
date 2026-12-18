@@ -109,7 +109,7 @@ static EVP_PKEY *evp_pkey_new_raw_nist_public_key(OSSL_LIB_CTX *libctx,
     EVP_PKEY *ret = NULL;
     EVP_PKEY_CTX *cctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq);
 
-    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_group_name,
         (char *)gname, 0);
     params[1] = OSSL_PARAM_construct_end();
     if (cctx == NULL
@@ -149,7 +149,7 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
     size_t taglen;
 
     taglen = hctx->aead_info->taglen;
-    if (ctlen <= taglen || *ptlen < ctlen - taglen
+    if (ctlen < taglen || *ptlen < ctlen - taglen
         || aadlen > INT_MAX || ctlen > INT_MAX) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
@@ -180,9 +180,13 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
             goto err;
         }
     }
-    if (EVP_DecryptUpdate(ctx, pt, &len, ct, (int)(ctlen - taglen)) != 1) {
-        ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
-        goto err;
+    if (ctlen > taglen) {
+        if (EVP_DecryptUpdate(ctx, pt, &len, ct, (int)(ctlen - taglen)) != 1) {
+            ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
+            goto err;
+        }
+    } else {
+        len = 0;
     }
     *ptlen = len;
     if (!EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
@@ -190,11 +194,19 @@ static int hpke_aead_dec(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    /* Finalise decryption.  */
-    if (EVP_DecryptFinal_ex(ctx, pt + len, &len) <= 0) {
+    /*
+     * Finalise decryption, which checks the tag. Ideally, we would simply write
+     * pt + len here, but the caller may have passed a zero-length output buffer
+     * if ctlen == taglen. pt may be NULL for a zero-length buffer. However,
+     * before C2y, NULL + 0 was undefined. While this will be fixed and applied
+     * to old C versions retroactively, we support old compilers and sanitizers.
+     * https://developers.redhat.com/articles/2024/12/11/making-memcpynull-null-0-well-defined
+     */
+    if (EVP_DecryptFinal_ex(ctx, len ? pt + len : pt, &len) <= 0) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }
+    *ptlen += len;
     erv = 1;
 
 err:
@@ -228,7 +240,7 @@ static int hpke_aead_enc(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
     unsigned char tag[EVP_MAX_AEAD_TAG_LENGTH];
 
     taglen = hctx->aead_info->taglen;
-    if (*ctlen <= taglen || ptlen > *ctlen - taglen
+    if (*ctlen < taglen || ptlen > *ctlen - taglen
         || aadlen > INT_MAX || ptlen > INT_MAX) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
@@ -263,9 +275,13 @@ static int hpke_aead_enc(OSSL_HPKE_CTX *hctx, const unsigned char *iv,
             goto err;
         }
     }
-    if (EVP_EncryptUpdate(ctx, ct, &len, pt, (int)ptlen) != 1) {
-        ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
-        goto err;
+    if (ptlen != 0) {
+        if (EVP_EncryptUpdate(ctx, ct, &len, pt, (int)ptlen) != 1) {
+            ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
+            goto err;
+        }
+    } else {
+        len = 0;
     }
     *ctlen = len;
     /* Finalise the encryption. */
@@ -490,11 +506,11 @@ static int hpke_encap(OSSL_HPKE_CTX *ctx, unsigned char *enc, size_t *enclen,
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_OPERATION,
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_operation,
         OSSL_KEM_PARAM_OPERATION_DHKEM,
         0);
     if (ctx->ikme != NULL) {
-        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KEM_PARAM_IKME,
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_KEM_PARAM_ikme,
             ctx->ikme, ctx->ikmelen);
     }
     *p = OSSL_PARAM_construct_end();
@@ -574,7 +590,7 @@ static int hpke_decap(OSSL_HPKE_CTX *ctx,
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_OPERATION,
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KEM_PARAM_operation,
         OSSL_KEM_PARAM_OPERATION_DHKEM,
         0);
     *p = OSSL_PARAM_construct_end();
@@ -1019,7 +1035,7 @@ int OSSL_HPKE_CTX_set1_authpub(OSSL_HPKE_CTX *ctx,
     if (lpub == NULL)
         goto err;
     if (EVP_PKEY_get_octet_string_param(pubp,
-            OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+            OSSL_PKEY_PARAM_encoded_public_key,
             lpub, OSSL_HPKE_MAXSIZE, &lpublen)
         != 1) {
         OPENSSL_free(lpub);
@@ -1171,7 +1187,7 @@ int OSSL_HPKE_seal(OSSL_HPKE_CTX *ctx,
     size_t seqlen = 0;
 
     if (ctx == NULL || ct == NULL || ctlen == NULL || *ctlen == 0
-        || pt == NULL || ptlen == 0) {
+        || (pt == NULL && ptlen != 0)) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
     }
@@ -1212,7 +1228,7 @@ int OSSL_HPKE_open(OSSL_HPKE_CTX *ctx,
     unsigned char seqbuf[OSSL_HPKE_MAX_NONCELEN];
     size_t seqlen = 0;
 
-    if (ctx == NULL || pt == NULL || ptlen == NULL || *ptlen == 0
+    if (ctx == NULL || ptlen == NULL || (pt == NULL && *ptlen != 0)
         || ct == NULL || ctlen == 0) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
@@ -1328,7 +1344,7 @@ int OSSL_HPKE_keygen(OSSL_HPKE_SUITE suite,
     }
 
     if (hpke_kem_id_nist_curve(suite.kem_id) == 1) {
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_group_name,
             (char *)kem_info->groupname, 0);
         pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq);
     } else {
@@ -1340,7 +1356,7 @@ int OSSL_HPKE_keygen(OSSL_HPKE_SUITE suite,
         goto err;
     }
     if (ikm != NULL)
-        *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_DHKEM_IKM,
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_dhkem_ikm,
             (char *)ikm, ikmlen);
     *p = OSSL_PARAM_construct_end();
     if (EVP_PKEY_CTX_set_params(pctx, params) <= 0) {
@@ -1353,7 +1369,7 @@ int OSSL_HPKE_keygen(OSSL_HPKE_SUITE suite,
     }
     EVP_PKEY_CTX_free(pctx);
     pctx = NULL;
-    if (EVP_PKEY_get_octet_string_param(skR, OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+    if (EVP_PKEY_get_octet_string_param(skR, OSSL_PKEY_PARAM_encoded_public_key,
             pub, *publen, publen)
         != 1) {
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
@@ -1475,4 +1491,48 @@ size_t OSSL_HPKE_get_recommended_ikmelen(OSSL_HPKE_SUITE suite)
         return 0;
 
     return kem_info->Nsk;
+}
+
+OSSL_HPKE_SUITE OSSL_HPKE_get_suite(const OSSL_HPKE_CTX *ctx)
+{
+    OSSL_HPKE_SUITE rv = { OSSL_HPKE_KEM_ID_RESERVED,
+        OSSL_HPKE_KDF_ID_RESERVED, OSSL_HPKE_AEAD_ID_RESERVED };
+
+    if (ctx == NULL) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
+        return rv;
+    }
+    return ctx->suite;
+}
+
+size_t OSSL_HPKE_get_public_key_size(OSSL_HPKE_SUITE suite)
+{
+    const OSSL_HPKE_KEM_INFO *kem_info = NULL;
+
+    if (hpke_suite_check(suite, &kem_info, NULL, NULL) != 1)
+        return 0;
+    if (kem_info == NULL)
+        return 0;
+
+    return kem_info->Npk;
+}
+
+int OSSL_HPKE_mode_is_supported(OSSL_HPKE_SUITE suite, int mode)
+{
+    if (hpke_mode_check(mode) != 1)
+        return 0;
+    if (hpke_suite_check(suite, NULL, NULL, NULL) != 1)
+        return 0;
+    /*
+     * All DHKEM-based KEMs support AuthEncap/AuthDecap, so all four
+     * modes (BASE, PSK, AUTH, PSKAUTH) are supported for all current
+     * KEMs. If a KEM is added in the future that does not support
+     * authenticated modes, this function should be updated.
+     */
+    return 1;
+}
+
+char *OSSL_HPKE_suite2str(OSSL_HPKE_SUITE suite)
+{
+    return ossl_hpke_suite2str(suite);
 }

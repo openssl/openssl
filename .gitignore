@@ -32,6 +32,7 @@
 /crypto/asn1/charmap.h
 /crypto/bn/bn_prime.h
 /crypto/conf/conf_def.h
+/crypto/core_names.c
 /crypto/objects/obj_dat.h
 /crypto/objects/obj_xref.h
 /include/crypto/*_conf.h
@@ -68,7 +69,7 @@
 /include/openssl/x509_vfy.h
 /include/openssl/core_names.h
 
-/apps/include/configuration.h
+/apps/include/app_conf.h
 
 # Auto generated parameter name files
 /crypto/params_idx.c
@@ -98,6 +99,7 @@ providers/common/include/prov/der_sm2.h
 providers/common/include/prov/der_ml_dsa.h
 providers/common/include/prov/der_hkdf.h
 providers/fips/fipsparams.inc
+crypto/evp/evp_enc.inc
 ssl/t1_lib.inc
 ssl/record/methods/tls_common.inc
 providers/implementations/asymciphers/rsa_enc.inc
@@ -188,6 +190,8 @@ providers/implementations/digests/sha2_prov.inc
 providers/implementations/digests/sha3_prov.inc
 providers/implementations/digests/ml_dsa_mu_prov.inc
 providers/implementations/digests/cshake_prov.inc
+providers/implementations/digests/kt_prov.inc
+providers/implementations/digests/turboshake_prov.inc
 providers/implementations/include/prov/blake2_params.inc
 providers/implementations/macs/cmac_prov.inc
 providers/implementations/macs/gmac_prov.inc
@@ -349,6 +353,7 @@ providers/implementations/rands/test_rng.inc
 /test/evp_pkey_ctx_new_from_name
 /test/threadstest_fips
 /test/timing_load_creds
+/test/timing_namemap_x509store
 
 # Demo applications
 /demos/bio/client-arg

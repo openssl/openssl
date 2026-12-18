@@ -117,19 +117,12 @@ X509_CRL *PKCS12_SAFEBAG_get1_crl(const PKCS12_SAFEBAG *bag)
 X509 *PKCS12_SAFEBAG_get1_cert_ex(const PKCS12_SAFEBAG *bag,
     OSSL_LIB_CTX *libctx, const char *propq)
 {
-    X509 *ret = NULL;
-
     if (PKCS12_SAFEBAG_get_nid(bag) != NID_certBag)
         return NULL;
     if (OBJ_obj2nid(bag->value.bag->type) != NID_x509Certificate)
         return NULL;
-    ret = ASN1_item_unpack_ex(bag->value.bag->value.octet,
+    return ASN1_item_unpack_ex(bag->value.bag->value.octet,
         ASN1_ITEM_rptr(X509), libctx, propq);
-    if (!ossl_x509_set0_libctx(ret, libctx, propq)) {
-        X509_free(ret);
-        return NULL;
-    }
-    return ret;
 }
 
 X509_CRL *PKCS12_SAFEBAG_get1_crl_ex(const PKCS12_SAFEBAG *bag,
@@ -218,7 +211,7 @@ EVP_SKEY *PKCS8_PRIV_KEY_INFO_get1_skey(const PKCS8_PRIV_KEY_INFO *p8inf,
     if (bld == NULL)
         return NULL;
 
-    if (!OSSL_PARAM_BLD_push_octet_string(bld, OSSL_SKEY_PARAM_RAW_BYTES,
+    if (!OSSL_PARAM_BLD_push_octet_string(bld, OSSL_SKEY_PARAM_raw_bytes,
             raw_key, (size_t)raw_key_len))
         goto err;
 
@@ -226,7 +219,7 @@ EVP_SKEY *PKCS8_PRIV_KEY_INFO_get1_skey(const PKCS8_PRIV_KEY_INFO *p8inf,
         oid_der_len = i2d_ASN1_OBJECT(algoid, &oid_der);
         if (oid_der_len > 0
             && !OSSL_PARAM_BLD_push_octet_string(bld,
-                OSSL_SKEY_PARAM_ALGORITHM_OID,
+                OSSL_SKEY_PARAM_algorithm_oid,
                 oid_der, (size_t)oid_der_len))
             goto err;
     }
@@ -236,7 +229,7 @@ EVP_SKEY *PKCS8_PRIV_KEY_INFO_get1_skey(const PKCS8_PRIV_KEY_INFO *p8inf,
         params_der_len = i2d_ASN1_TYPE(algor->parameter, &params_der);
         if (params_der_len > 0
             && !OSSL_PARAM_BLD_push_octet_string(bld,
-                OSSL_SKEY_PARAM_ALGORITHM_PARAMS,
+                OSSL_SKEY_PARAM_algorithm_params,
                 params_der, (size_t)params_der_len))
             goto err;
     }
@@ -381,13 +374,14 @@ PKCS12_SAFEBAG *PKCS12_SAFEBAG_create_pkcs8_encrypt_ex(int pbe_nid,
     OSSL_LIB_CTX *ctx,
     const char *propq)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     PKCS12_SAFEBAG *bag = NULL;
     EVP_CIPHER *pbe_ciph = NULL;
     X509_SIG *p8;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     pbe_ciph = EVP_CIPHER_fetch(ctx, OBJ_nid2sn(pbe_nid), propq);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     if (pbe_ciph != NULL)
         pbe_nid = -1;

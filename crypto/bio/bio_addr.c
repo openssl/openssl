@@ -11,6 +11,10 @@
 #define _GNU_SOURCE
 #endif
 
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 /*
  * VC configurations may define UNICODE, to indicate to the C RTL that
  * WCHAR functions are preferred.
@@ -146,7 +150,7 @@ int BIO_ADDR_rawmake(BIO_ADDR *ap, int family,
         memset(&ap->s_in, 0, sizeof(ap->s_in));
         ap->s_in.sin_family = family;
         ap->s_in.sin_port = port;
-        ap->s_in.sin_addr = *(struct in_addr *)where;
+        memcpy(&ap->s_in.sin_addr, where, sizeof(struct in_addr));
         return 1;
     }
 #if OPENSSL_USE_IPV6
@@ -156,7 +160,7 @@ int BIO_ADDR_rawmake(BIO_ADDR *ap, int family,
         memset(&ap->s_in6, 0, sizeof(ap->s_in6));
         ap->s_in6.sin6_family = family;
         ap->s_in6.sin6_port = port;
-        ap->s_in6.sin6_addr = *(struct in6_addr *)where;
+        memcpy(&ap->s_in6.sin6_addr, where, sizeof(struct in6_addr));
         return 1;
     }
 #endif
@@ -254,7 +258,8 @@ static int addr_strings(const BIO_ADDR *ap, int numeric,
             } else
 #endif
             {
-                ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB, gai_strerror(ret));
+                ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB, "%s",
+                    gai_strerror(ret));
             }
             return 0;
         }
@@ -754,7 +759,7 @@ int BIO_lookup_ex(const char *host, const char *service, int lookup_type,
 #endif
 #ifdef EAI_MEMORY
         case EAI_MEMORY:
-            ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB,
+            ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB, "%s",
                 gai_strerror(old_ret ? old_ret : gai_ret));
             break;
 #endif
@@ -770,7 +775,7 @@ int BIO_lookup_ex(const char *host, const char *service, int lookup_type,
                 goto retry;
             }
 #endif
-            ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB,
+            ERR_raise_data(ERR_LIB_BIO, ERR_R_SYS_LIB, "%s",
                 gai_strerror(old_ret ? old_ret : gai_ret));
             break;
         }

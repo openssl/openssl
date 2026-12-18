@@ -12,6 +12,8 @@
 #include "testutil.h"
 #include "helpers/ssltestlib.h"
 #include "internal/packet.h"
+#include "internal/ssl_unwrap.h"
+#include "../ssl/ssl_local.h"
 
 #ifndef OPENSSL_NO_ECH
 
@@ -25,6 +27,7 @@ static char *cert = NULL;
 static char *privkey = NULL;
 static char *rootcert = NULL;
 static int ch_test_cb_ok = 0;
+static int client_ext1_adds = 0;
 
 /* ECH callback */
 static unsigned int ech_test_cb(SSL *s, const char *str)
@@ -119,6 +122,8 @@ static int new_add_cb(SSL *s, unsigned int ext_type, unsigned int context,
     if (*server != SSL_is_server(s))
         return -1;
     if (ext_type == TEST_EXT_TYPE1) {
+        if (!SSL_is_server(s))
+            client_ext1_adds++;
         if ((data = OPENSSL_malloc(sizeof(*data))) == NULL)
             return -1;
         *data = 1;
@@ -1278,6 +1283,7 @@ end:
 #define OSSL_ECH_TEST_CBS 5 /* test callbacks */
 #define OSSL_ECH_TEST_V12 6 /* test TLSv1.2 */
 #define OSSL_ECH_TEST_NO_INNER 7 /* test no inner SNI */
+#define OSSL_ECH_TEST_CUSTOM_HRR 8 /* custom CH ext + HRR */
 /* note: early-data is prohibited after HRR so no tests for that */
 
 /*
@@ -1354,7 +1360,7 @@ static int test_ech_roundtrip_helper(int idx, int combo)
                 SSL3_RT_MAX_PLAIN_LENGTH)))
             goto end;
     }
-    if (combo == OSSL_ECH_TEST_CUSTOM) {
+    if (combo == OSSL_ECH_TEST_CUSTOM || combo == OSSL_ECH_TEST_CUSTOM_HRR) {
         context = SSL_EXT_CLIENT_HELLO; /* add custom CH ext to client/server */
         if (!TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EXT_TYPE1, context,
                 new_add_cb, new_free_cb,
@@ -1383,7 +1389,7 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
             &clientssl, NULL, NULL)))
         goto end;
-    if (combo == OSSL_ECH_TEST_HRR
+    if ((combo == OSSL_ECH_TEST_HRR || combo == OSSL_ECH_TEST_CUSTOM_HRR)
         && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
         goto end;
     if (combo != OSSL_ECH_TEST_NO_INNER
@@ -1422,10 +1428,15 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         goto end;
     if (combo == OSSL_ECH_TEST_CBS && !TEST_int_eq(ch_test_cb_ok, 1))
         goto end;
+    /* client must have added TEST_EXT_TYPE1 to both inner ClientHellos */
+    if (combo == OSSL_ECH_TEST_CUSTOM_HRR
+        && !TEST_int_eq(client_ext1_adds, 2))
+        goto end;
     /* all good */
     if (combo == OSSL_ECH_TEST_BASIC || combo == OSSL_ECH_TEST_HRR
         || combo == OSSL_ECH_TEST_CUSTOM || combo == OSSL_ECH_TEST_CBS
-        || combo == OSSL_ECH_TEST_NO_INNER) {
+        || combo == OSSL_ECH_TEST_NO_INNER
+        || combo == OSSL_ECH_TEST_CUSTOM_HRR) {
         res = 1;
         goto end;
     }
@@ -1499,6 +1510,7 @@ end:
     SSL_CTX_free(cctx);
     SSL_CTX_free(sctx);
     ch_test_cb_ok = 0;
+    client_ext1_adds = 0;
     return res;
 }
 
@@ -1540,6 +1552,14 @@ static int ech_custom_test(int idx)
     if (verbose)
         TEST_info("Doing: ech_custom_test");
     return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_CUSTOM);
+}
+
+/* Test a roundtrip with ECH, custom CH extensions and HRR */
+static int ech_custom_hrr_test(int idx)
+{
+    if (verbose)
+        TEST_info("Doing: ech_custom_hrr_test");
+    return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_CUSTOM_HRR);
 }
 
 /* Test a roundtrip with No ECH, and early data */
@@ -1813,6 +1833,166 @@ end:
     return res;
 }
 
+/* ALPN callback selector for ech_alpn_in_out_test */
+static const char *inneralpn = "inner";
+static const char *outeralpn = "outer";
+static int alpn_select_cb(SSL *ssl, const unsigned char **out,
+    unsigned char *outlen, const unsigned char *in,
+    unsigned int inlen, void *arg)
+{
+    unsigned int protlen = 0;
+    const unsigned char *prot;
+
+    for (prot = in; prot < in + inlen; prot += protlen) {
+        protlen = *prot++;
+        if (in + inlen < prot + protlen)
+            return SSL_TLSEXT_ERR_NOACK;
+        if (protlen == strlen(inneralpn)
+            && memcmp(prot, inneralpn, protlen) == 0) {
+            *out = prot;
+            *outlen = protlen;
+            return SSL_TLSEXT_ERR_OK;
+        }
+        if (protlen == strlen(outeralpn)
+            && memcmp(prot, outeralpn, protlen) == 0) {
+            *out = prot;
+            *outlen = protlen;
+            return SSL_TLSEXT_ERR_OK;
+        }
+    }
+    return SSL_TLSEXT_ERR_NOACK;
+}
+/*
+ * Test roundtrip with inner/outer ALPN variations and
+ * ensure errors and retry-configs are handled properly.
+ * There's a few cases to test, as usual we pick between
+ * 'em using the idx parameter.
+ *
+ * idx : case
+ * 0   : nominal operation, ECH success, set inner and outer alpns
+ *       inner alpn used
+ * 1   : bad ECHConfig, ECH required, outer alpn used and retry-configs
+ *       provided and available
+ * 2   : bad ECHConfig, ECH required, no outer alpn set (so we get
+ *       inner) and retry-configs provided and available
+ */
+static int ech_alpn_in_out_test(int idx)
+{
+    int res = 0, clientstatus, serverstatus;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *supplied_inner = "inner.server.example"; /* inner set via ECH API */
+    char *cinner = NULL, *couter = NULL, *sinner = NULL, *souter = NULL;
+    unsigned char alpn_inner[] = { /* "inner, secret, http/1.1" */
+        0x05, 0x69, 0x6e, 0x6e, 0x65, 0x72,
+        0x06, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74,
+        0x08, 0x68, 0x74, 0x74, 0x70, 0x2f, 0x31, 0x2e, 0x31
+    };
+    size_t alpn_inner_len = sizeof(alpn_inner);
+    unsigned char alpn_outer[] = { /* "outer, public, h2" */
+        0x05, 0x6f, 0x75, 0x74, 0x65, 0x72, 0x06, 0x70,
+        0x75, 0x62, 0x6c, 0x69, 0x63, 0x02, 0x68, 0x32
+    };
+    size_t alpn_outer_len = sizeof(alpn_outer);
+    const unsigned char *sel_alpn = NULL;
+    unsigned int sel_alpn_len = 0;
+    unsigned char *retryconfig = NULL;
+    size_t retryconfiglen = 0;
+    BIO *in = NULL;
+    OSSL_ECHSTORE *es = NULL;
+
+    /* set up client/server using pem_kp2 */
+    if ((in = BIO_new(BIO_s_mem())) == NULL
+        || BIO_write(in, pem_kp2, (int)strlen(pem_kp2)) <= 0
+        || !TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_read_pem(es, in, OSSL_ECH_FOR_RETRY))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_false(SSL_CTX_set_alpn_protos(cctx, alpn_inner,
+            (unsigned int)alpn_inner_len))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+            &clientssl, NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, supplied_inner)))
+        goto end;
+    /* for test 0 and 1, setup outer alpn, but not for test 2 */
+    if (idx != 2 && !TEST_true(SSL_ech_set1_outer_alpn_protos(clientssl, alpn_outer, alpn_outer_len)))
+        goto end;
+    /* setup alpn callback for server */
+    SSL_CTX_set_alpn_select_cb(sctx, alpn_select_cb, NULL);
+    if (idx == 0) {
+        /* set the correct ECHConfigList on client */
+        if (!TEST_true(SSL_set1_ech_config_list(clientssl,
+                (unsigned char *)ec_kp2, ec_kp2len)))
+            goto end;
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE)))
+            goto end;
+    }
+    if (idx == 1 || idx == 2) {
+        /* set the wrong ECHConfigList on client */
+        if (!TEST_true(SSL_set1_ech_config_list(clientssl,
+                (unsigned char *)ec_kp1, ec_kp1len)))
+            goto end;
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                SSL_R_ECH_REQUIRED))
+            goto end;
+    }
+    /* get ECH results */
+    serverstatus = SSL_ech_get1_status(serverssl, &sinner, &souter);
+    SSL_set_verify_result(clientssl, X509_V_OK); /* override cert check */
+    clientstatus = SSL_ech_get1_status(clientssl, &cinner, &couter);
+    /* check expected ECH and alpn results */
+    SSL_get0_alpn_selected(clientssl, &sel_alpn, &sel_alpn_len);
+    switch (idx) {
+    case 0:
+        if (!TEST_int_eq(serverstatus, SSL_ECH_STATUS_SUCCESS)
+            || !TEST_int_eq(clientstatus, SSL_ECH_STATUS_SUCCESS)
+            || !TEST_mem_eq(sel_alpn, sel_alpn_len, inneralpn, strlen(inneralpn)))
+            goto end;
+        break;
+    case 1:
+        if (!TEST_int_eq(serverstatus, SSL_ECH_STATUS_GREASE)
+            || !TEST_int_eq(clientstatus, SSL_ECH_STATUS_FAILED_ECH)
+            || !TEST_mem_eq(sel_alpn, sel_alpn_len, outeralpn, strlen(outeralpn)))
+            goto end;
+        /* if that happened, we should get retry-configs */
+        if (!TEST_true(SSL_ech_get1_retry_config(clientssl, &retryconfig,
+                &retryconfiglen)))
+            goto end;
+        break;
+    case 2:
+        if (!TEST_int_eq(serverstatus, SSL_ECH_STATUS_GREASE)
+            || !TEST_int_eq(clientstatus, SSL_ECH_STATUS_FAILED_ECH)
+            || !TEST_mem_eq(sel_alpn, sel_alpn_len, inneralpn, strlen(inneralpn)))
+            goto end;
+        if (!TEST_true(SSL_ech_get1_retry_config(clientssl, &retryconfig,
+                &retryconfiglen)))
+            goto end;
+        break;
+    default:
+        TEST_error("Should not get here");
+        goto end;
+    }
+    res = 1; /* all good */
+end:
+    OSSL_ECHSTORE_free(es);
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    BIO_free_all(in);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    OPENSSL_free(retryconfig);
+    return res;
+}
+
 /* Test roundtrip with GREASE'd ECH, then again with retry-config */
 static int ech_grease_test(int idx)
 {
@@ -2063,6 +2243,204 @@ static const char *keylog_line(const char *log, const char *label)
             p++;
     }
     return NULL;
+}
+
+/*
+ * A ClientHello carrying an encrypted_client_hello extension of type inner,
+ * as a split-mode ECH backend receives it. The server keeps a copy of such a
+ * message as the start of the inner transcript.
+ */
+static const unsigned char inner_ch[] = {
+    0x01, 0x00, 0x00, 0x30, /* handshake header */
+    0x03, 0x03, /* legacy_version */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* random */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, /* session_id */
+    0x00, 0x02, 0x13, 0x01, /* cipher_suites */
+    0x01, 0x00, /* compression_methods */
+    0x00, 0x05, /* extensions */
+    0xfe, 0x0d, 0x00, 0x01, 0x01 /* encrypted_client_hello, inner */
+};
+
+#ifndef OPENSSL_NO_TLS1_2
+/*
+ * A ClientHello sent after a TLSv1.2 handshake is refused with a
+ * no_renegotiation warning and the connection carries on. ECH is TLSv1.3 only,
+ * so such a ClientHello must not touch the ECH state, nor be retained.
+ */
+static int ech_reneg_ch_test(void)
+{
+    int res = 0, i;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    unsigned char buf[16];
+    size_t written;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_2_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    /* The default: client initiated renegotiation is refused */
+    SSL_CTX_clear_options(sctx, SSL_OP_ALLOW_CLIENT_RENEGOTIATION);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    for (i = 0; i < 3; i++) {
+        if (!TEST_int_gt(ssl3_write_bytes(clientssl, SSL3_RT_HANDSHAKE,
+                             inner_ch, sizeof(inner_ch), &written),
+                0)
+            || !TEST_int_le(SSL_read(serverssl, buf, sizeof(buf)), 0)
+            || !TEST_int_eq(SSL_get_error(serverssl, 0), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+    if (!TEST_size_t_eq(sc->ext.ech.transbuf_len, 0)
+        || !TEST_int_eq(sc->ext.ech.backend, 0))
+        goto end;
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return res;
+}
+#endif
+
+#if !defined(OPENSSL_NO_DTLS1_2) && !defined(OPENSSL_NO_DGRAM)
+static int dummy_cookie_gen_cb(SSL *ssl, unsigned char *cookie,
+    unsigned int *cookie_len)
+{
+    *cookie = 0;
+    *cookie_len = 1;
+    return 1;
+}
+
+static int dummy_cookie_verify_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    return cookie_len == 1 && *cookie == 0;
+}
+
+/*
+ * A cookie-less DTLS ClientHello with legacy_version 0x0303 and an unknown
+ * extension (0x0002) whose body starts with an inner ECH extension. Parsed as
+ * a TLS ClientHello, without the cookie field, the body is found as an
+ * extension of its own.
+ */
+static const unsigned char dtls_inner_ch[] = {
+    0x16, 0xfe, 0xff, 0x00, 0x00, /* record header */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x45,
+    0x01, 0x00, 0x00, 0x39, 0x00, 0x00, /* handshake header */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x39,
+    0x03, 0x03, /* legacy_version */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, /* random */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, /* session_id */
+    0x00, /* cookie */
+    0x00, 0x02, 0xc0, 0x2f, /* cipher_suites */
+    0x01, 0x00, /* compression_methods */
+    0x00, 0x0d, /* extensions */
+    0x00, 0x02, 0x00, 0x09, /* unknown extension */
+    0xfe, 0x0d, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00
+};
+
+/*
+ * A DTLS server doing cookie exchange answers each cookie-less ClientHello
+ * with a HelloVerifyRequest. Nothing of such a ClientHello may be retained,
+ * and ECH, which we don't support for DTLS, must not be engaged by it.
+ */
+static int ech_dtls_ch_test(void)
+{
+    int res = 0;
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *rbio = NULL, *wbio = NULL;
+    unsigned char rec[64];
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, NULL, DTLS_server_method()))
+        || !TEST_true(SSL_CTX_set_max_proto_version(sctx, DTLS1_2_VERSION)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_cookie_generate_cb(sctx, dummy_cookie_gen_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, dummy_cookie_verify_cb);
+    if (!TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_dgram_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_dgram_mem())))
+        goto end;
+    SSL_set_bio(serverssl, rbio, wbio);
+    if (!TEST_int_eq(BIO_write(rbio, dtls_inner_ch, sizeof(dtls_inner_ch)),
+            (int)sizeof(dtls_inner_ch))
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, 0), SSL_ERROR_WANT_READ)
+        /* the answer is a HelloVerifyRequest */
+        || !TEST_int_ge(BIO_read(wbio, rec, sizeof(rec)), 14)
+        || !TEST_int_eq(rec[0], SSL3_RT_HANDSHAKE)
+        || !TEST_int_eq(rec[13], DTLS1_MT_HELLO_VERIFY_REQUEST)
+        || !TEST_size_t_eq(sc->ext.ech.transbuf_len, 0)
+        || !TEST_int_eq(sc->ext.ech.backend, 0))
+        goto end;
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    return res;
+}
+#endif
+
+/*
+ * SSL_stateless() can be called on the same SSL object again and again, and
+ * each ClientHello it rejects starts afresh. The inner transcript must hold
+ * just the latest ClientHello rather than every one received.
+ */
+static int ech_stateless_ch_test(void)
+{
+    int res = 0, i;
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *rbio = NULL, *wbio = NULL;
+    const unsigned char rechdr[] = {
+        SSL3_RT_HANDSHAKE, 0x03, 0x03, 0x00, sizeof(inner_ch)
+    };
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, NULL, TLS_server_method()))
+        || !TEST_true(SSL_CTX_use_certificate_file(sctx, cert,
+            SSL_FILETYPE_PEM))
+        || !TEST_true(SSL_CTX_use_PrivateKey_file(sctx, privkey,
+            SSL_FILETYPE_PEM))
+        || !TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_mem())))
+        goto end;
+    BIO_set_mem_eof_return(rbio, -1);
+    SSL_set_bio(serverssl, rbio, wbio);
+
+    for (i = 0; i < 3; i++) {
+        if (!TEST_int_eq(BIO_write(rbio, rechdr, sizeof(rechdr)),
+                (int)sizeof(rechdr))
+            || !TEST_int_eq(BIO_write(rbio, inner_ch, sizeof(inner_ch)),
+                (int)sizeof(inner_ch))
+            || !TEST_int_eq(SSL_stateless(serverssl), -1)
+            || !TEST_size_t_eq(sc->ext.ech.transbuf_len, sizeof(inner_ch)))
+            goto end;
+    }
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    return res;
 }
 
 /* compare two keylog lines (each terminated by newline or NUL) */
@@ -2410,6 +2788,75 @@ end:
     return res;
 }
 
+/*
+ * A server which rejects the client's ECH and also sends a HRR. In the 1st
+ * iteration the server has a different ECH key, so treats the ECH as GREASE,
+ * includes an ECH extension with a random value in the HRR and sends
+ * retry-configs. In the 2nd the server has no ECH, so its HRR has no ECH
+ * extension. Either way the client should fall back to the public_name
+ * once, keeping the inner SNI it tried, and fail with ech_required after
+ * the handshake.
+ */
+static int ech_hrr_reject_test(int idx)
+{
+    int res = 0, clientstatus;
+    OSSL_ECHSTORE *es = NULL;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *cinner = NULL, *couter = NULL;
+    unsigned char *retryconfig = NULL;
+    size_t retryconfiglen = 0;
+    BIO *in = NULL;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    if (idx == 0
+        && (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+            || !TEST_int_gt(BIO_write(in, pem_kp2, (int)strlen(pem_kp2)), 0)
+            || !TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+            || !TEST_true(OSSL_ECHSTORE_read_pem(es, in, OSSL_ECH_FOR_RETRY))
+            || !TEST_true(SSL_CTX_set1_echstore(sctx, es))))
+        goto end;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set1_ech_config_list(clientssl,
+            (unsigned char *)ec_kp1, ec_kp1len))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        /* force a HRR */
+        || !TEST_true(SSL_set1_groups_list(serverssl, "P-384"))
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_R_ECH_REQUIRED)))
+        goto end;
+    /* override cert verification */
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    clientstatus = SSL_ech_get1_status(clientssl, &cinner, &couter);
+    if (verbose)
+        TEST_info("client status %d, %s, %s", clientstatus, cinner, couter);
+    if (!TEST_int_eq(clientstatus, idx == 0 ? SSL_ECH_STATUS_FAILED_ECH : SSL_ECH_STATUS_FAILED)
+        || !TEST_str_eq(cinner, "server.example")
+        || !TEST_str_eq(couter, "example.com"))
+        goto end;
+    if (idx == 0
+        && (!TEST_true(SSL_ech_get1_retry_config(clientssl, &retryconfig,
+                &retryconfiglen))
+            || !TEST_ptr(retryconfig)))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    OPENSSL_free(retryconfig);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_ECHSTORE_free(es);
+    BIO_free(in);
+    return res;
+}
+
 static unsigned char sni_cb_random[SSL3_RANDOM_SIZE];
 static int sni_cb_random_cnt = 0;
 
@@ -2512,6 +2959,93 @@ end:
     return res;
 }
 
+/*
+ * A TLSv1.2 ClientHello (no supported_versions) that carries an inner
+ * "encrypted_client_hello" extension, as an on-path attacker could
+ * produce by rewriting a TLSv1.3 client's ClientHello.
+ */
+#ifndef OPENSSL_NO_TLS1_2
+static const unsigned char v12_ch_with_inner_ech[] = {
+    /* record header */
+    0x16, 0x03, 0x01, 0x00, 0x4e,
+    /* ClientHello, length 74 */
+    0x01, 0x00, 0x00, 0x4a,
+    0x03, 0x03,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+    /* empty session id */
+    0x00,
+    /* TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 */
+    0x00, 0x02, 0xc0, 0x2f,
+    /* null compression */
+    0x01, 0x00,
+    /* extensions, length 31 */
+    0x00, 0x1f,
+    /* supported_groups: secp256r1, x25519 */
+    0x00, 0x0a, 0x00, 0x06, 0x00, 0x04, 0x00, 0x17, 0x00, 0x1d,
+    /* ec_point_formats: uncompressed */
+    0x00, 0x0b, 0x00, 0x02, 0x01, 0x00,
+    /* signature_algorithms: rsa_pss_rsae_sha256, rsa_pkcs1_sha256 */
+    0x00, 0x0d, 0x00, 0x06, 0x00, 0x04, 0x08, 0x04, 0x04, 0x01,
+    /* encrypted_client_hello, type inner */
+    0xfe, 0x0d, 0x00, 0x01, 0x01
+};
+
+/*
+ * A server that supports TLSv1.3 but negotiates TLSv1.2 must put the
+ * RFC 8446 downgrade sentinel in its ServerHello.random, even when the
+ * ClientHello has an inner ECH extension: ECH acceptance is only
+ * signalled with TLSv1.3 and must not overwrite the sentinel.
+ */
+static int ech_v12_downgrade_sentinel_test(void)
+{
+    static const unsigned char dgrd[8] = {
+        0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01
+    };
+    int res = 0;
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    BIO *rbio = NULL, *wbio = NULL;
+    unsigned char srandom[SSL3_RANDOM_SIZE];
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, propq, TLS_server_method()))
+        || !TEST_true(SSL_CTX_set_max_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate_file(sctx, cert,
+            SSL_FILETYPE_PEM))
+        || !TEST_true(SSL_CTX_use_PrivateKey_file(sctx, privkey,
+            SSL_FILETYPE_PEM))
+        || !TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_mem())))
+        goto end;
+    SSL_set_bio(serverssl, rbio, wbio);
+    rbio = wbio = NULL;
+    if (!TEST_int_eq(BIO_write(SSL_get_rbio(serverssl), v12_ch_with_inner_ech,
+                         sizeof(v12_ch_with_inner_ech)),
+            (int)sizeof(v12_ch_with_inner_ech))
+        /* The server writes its first flight then waits for the client */
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(SSL_version(serverssl), TLS1_2_VERSION)
+        || !TEST_size_t_eq(SSL_get_server_random(serverssl, srandom,
+                               sizeof(srandom)),
+            sizeof(srandom))
+        || !TEST_mem_eq(srandom + sizeof(srandom) - sizeof(dgrd), sizeof(dgrd),
+            dgrd, sizeof(dgrd)))
+        goto end;
+    res = 1;
+end:
+    BIO_free(rbio);
+    BIO_free(wbio);
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
+#endif /* OPENSSL_NO_TLS1_2 */
+
 #endif
 
 int setup_tests(void)
@@ -2555,15 +3089,28 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_hrr, suite_combos);
     ADD_ALL_TESTS(test_ech_early, suite_combos);
     ADD_ALL_TESTS(ech_custom_test, suite_combos);
+    ADD_ALL_TESTS(ech_custom_hrr_test, suite_combos);
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
     ADD_ALL_TESTS(ech_in_out_test, 14);
+    ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
     ADD_ALL_TESTS(ech_grease_test, 4);
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_TEST(ech_reneg_ch_test);
+#endif
+#if !defined(OPENSSL_NO_DTLS1_2) && !defined(OPENSSL_NO_DGRAM)
+    ADD_TEST(ech_dtls_ch_test);
+#endif
+    ADD_TEST(ech_stateless_ch_test);
     ADD_ALL_TESTS(test_ech_no_inner, suite_combos);
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);
+    ADD_ALL_TESTS(ech_hrr_reject_test, 2);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_TEST(ech_v12_downgrade_sentinel_test);
+#endif
     return 1;
 err:
     return 0;

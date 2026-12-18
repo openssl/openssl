@@ -82,7 +82,7 @@ static int tls1_set_crypto_state(OSSL_RECORD_LAYER *rl, int level,
          * its internal digest as well
          */
         if (rl->propq != NULL)
-            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_PROPERTIES,
+            *p++ = OSSL_PARAM_construct_utf8_string(OSSL_MAC_PARAM_properties,
                 (char *)rl->propq, 0);
 
         *p = OSSL_PARAM_construct_end();
@@ -206,7 +206,7 @@ static int setup_record_header(const OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *rec,
  *    1: Success or Mac-then-encrypt decryption failed (MAC will be randomised)
  */
 static int tls1_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
-    size_t n_recs, int sending, SSL_MAC_BUF *macs,
+    size_t n_recs, int sending, unsigned char **mac,
     size_t macsize)
 {
     EVP_CIPHER_CTX *ds;
@@ -407,13 +407,12 @@ static int tls1_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
         }
 
         /* Now get a pointer to the MAC (if applicable) */
-        if (macs != NULL) {
+        if (mac != NULL) {
             OSSL_PARAM params[2], *p = params;
 
             /* Get the MAC */
-            *p++ = OSSL_PARAM_construct_octet_ptr(OSSL_CIPHER_PARAM_TLS_MAC,
-                (void **)&macs[0].mac,
-                macsize);
+            *p++ = OSSL_PARAM_construct_octet_ptr(OSSL_CIPHER_PARAM_tls_mac,
+                (void **)mac, macsize);
             *p = OSSL_PARAM_construct_end();
 
             if (!EVP_CIPHER_CTX_get_params(ds, params)) {
@@ -471,7 +470,7 @@ static int tls1_mac(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *rec, unsigned char *md
         && ssl3_cbc_record_digest_supported(mac_ctx)) {
         OSSL_PARAM tls_hmac_params[2], *p = tls_hmac_params;
 
-        *p++ = OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_TLS_DATA_SIZE,
+        *p++ = OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_tls_data_size,
             &rec->orig_len);
         *p++ = OSSL_PARAM_construct_end();
 

@@ -23,6 +23,8 @@
 #include "crypto/evp.h"
 #include "evp_local.h"
 
+#include "crypto/evp/evp_enc.inc"
+
 OSSL_SAFE_MATH_SIGNED(int, int)
 
 int EVP_CIPHER_CTX_reset(EVP_CIPHER_CTX *ctx)
@@ -175,19 +177,18 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
         OSSL_PARAM param_lens[3] = { OSSL_PARAM_END, OSSL_PARAM_END,
             OSSL_PARAM_END };
         OSSL_PARAM *q = param_lens;
-        const OSSL_PARAM *p;
-
-        p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_KEYLEN);
-        if (p != NULL)
-            memcpy(q++, p, sizeof(*q));
+        struct evp_cipher_len_params_st p;
 
         /*
          * Note that OSSL_CIPHER_PARAM_AEAD_IVLEN is a synonym for
          * OSSL_CIPHER_PARAM_IVLEN so both are covered here.
          */
-        p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_IVLEN);
-        if (p != NULL)
-            memcpy(q++, p, sizeof(*q));
+        if (!evp_cipher_len_params_decoder(params, &p))
+            return 0;
+        if (p.keylen != NULL)
+            *q++ = *p.keylen;
+        if (p.ivlen != NULL)
+            *q++ = *p.ivlen;
 
         if (q != param_lens) {
             if (!EVP_CIPHER_CTX_set_params(ctx, param_lens)) {
@@ -894,7 +895,7 @@ int EVP_CIPHER_CTX_set_key_length(EVP_CIPHER_CTX *c, int keylen)
         return 0;
     }
 
-    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_KEYLEN, &len);
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_keylen, &len);
     if (!OSSL_PARAM_set_int(params, keylen))
         return 0;
     ok = evp_do_ciph_ctx_setparams(c->cipher, c->algctx, params);
@@ -917,7 +918,7 @@ int EVP_CIPHER_CTX_set_padding(EVP_CIPHER_CTX *ctx, int pad)
 
     if (ctx->cipher != NULL && ctx->cipher->prov == NULL)
         return 1;
-    params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_PADDING, &pd);
+    params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_padding, &pd);
     ok = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
 
     return ok != 0;
@@ -950,12 +951,12 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         if (ctx->key_len == arg)
             /* Skip calling into provider if unchanged. */
             return 1;
-        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_KEYLEN, &sz);
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_keylen, &sz);
         ctx->key_len = -1;
         break;
     case EVP_CTRL_RAND_KEY: /* Used by DES */
         set_params = 0;
-        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_RANDOM_KEY,
+        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_random_key,
             ptr, sz);
         break;
 
@@ -977,14 +978,14 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         if (ctx->iv_len == arg)
             /* Skip calling into provider if unchanged. */
             return 1;
-        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_IVLEN, &sz);
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_ivlen, &sz);
         ctx->iv_len = -1;
         break;
     case EVP_CTRL_CCM_SET_L:
         if (arg < 2 || arg > 8)
             return 0;
         sz = 15 - arg;
-        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_IVLEN, &sz);
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_ivlen, &sz);
         ctx->iv_len = -1;
         break;
     case EVP_CTRL_AEAD_SET_IV_FIXED:
@@ -995,20 +996,20 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         if (arg < -1)
             return 0;
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_AEAD_TLS1_IV_FIXED, ptr, sz);
+            OSSL_CIPHER_PARAM_aead_tls1_iv_fixed, ptr, sz);
         break;
     case EVP_CTRL_GCM_IV_GEN:
         set_params = 0;
         if (arg < 0)
             sz = 0; /* special case that uses the iv length */
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_AEAD_TLS1_GET_IV_GEN, ptr, sz);
+            OSSL_CIPHER_PARAM_aead_tls1_get_iv_gen, ptr, sz);
         break;
     case EVP_CTRL_GCM_SET_IV_INV:
         if (arg < 0)
             return 0;
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_AEAD_TLS1_SET_IV_INV, ptr, sz);
+            OSSL_CIPHER_PARAM_aead_tls1_set_iv_inv, ptr, sz);
         break;
     case EVP_CTRL_GET_RC5_ROUNDS:
         set_params = 0; /* Fall thru */
@@ -1016,28 +1017,28 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         if (arg < 0)
             return 0;
         i = (unsigned int)arg;
-        params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_ROUNDS, &i);
+        params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_rounds, &i);
         break;
     case EVP_CTRL_SET_SPEED:
         if (arg < 0)
             return 0;
         i = (unsigned int)arg;
-        params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_SPEED, &i);
+        params[0] = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_speed, &i);
         break;
     case EVP_CTRL_AEAD_GET_TAG:
         set_params = 0; /* Fall thru */
     case EVP_CTRL_AEAD_SET_TAG:
-        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_aead_tag,
             ptr, sz);
         break;
     case EVP_CTRL_AEAD_TLS1_AAD:
         /* This one does a set and a get - since it returns a size */
-        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD,
+        params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_aead_tls1_aad,
             ptr, sz);
         ret = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0)
             goto end;
-        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD, &sz);
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_aead_tls1_aad_pad, &sz);
         ret = evp_do_ciph_ctx_getparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0)
             goto end;
@@ -1048,19 +1049,19 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
     case EVP_CTRL_GET_RC2_KEY_BITS:
         set_params = 0; /* Fall thru */
     case EVP_CTRL_SET_RC2_KEY_BITS:
-        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_RC2_KEYBITS, &sz);
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_rc2_keybits, &sz);
         break;
 #endif /* OPENSSL_NO_RC2 */
 #if !defined(OPENSSL_NO_MULTIBLOCK)
     case EVP_CTRL_TLS1_1_MULTIBLOCK_MAX_BUFSIZE:
         params[0] = OSSL_PARAM_construct_size_t(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_MAX_SEND_FRAGMENT, &sz);
+            OSSL_CIPHER_PARAM_tls1_multiblock_max_send_fragment, &sz);
         ret = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0)
             return 0;
 
         params[0] = OSSL_PARAM_construct_size_t(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_MAX_BUFSIZE, &sz);
+            OSSL_CIPHER_PARAM_tls1_multiblock_max_bufsize, &sz);
         params[1] = OSSL_PARAM_construct_end();
         ret = evp_do_ciph_ctx_getparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0 || sz > INT_MAX)
@@ -1073,17 +1074,17 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
             return 0;
 
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, (void *)p->inp, p->len);
+            OSSL_CIPHER_PARAM_tls1_multiblock_aad, (void *)p->inp, p->len);
         params[1] = OSSL_PARAM_construct_uint(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE, &p->interleave);
+            OSSL_CIPHER_PARAM_tls1_multiblock_interleave, &p->interleave);
         ret = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0)
             return ret;
         /* Retrieve the return values changed by the set */
         params[0] = OSSL_PARAM_construct_size_t(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD_PACKLEN, &sz);
+            OSSL_CIPHER_PARAM_tls1_multiblock_aad_packlen, &sz);
         params[1] = OSSL_PARAM_construct_uint(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE, &p->interleave);
+            OSSL_CIPHER_PARAM_tls1_multiblock_interleave, &p->interleave);
         params[2] = OSSL_PARAM_construct_end();
         ret = evp_do_ciph_ctx_getparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0 || sz > INT_MAX)
@@ -1094,18 +1095,18 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         EVP_CTRL_TLS1_1_MULTIBLOCK_PARAM *p = (EVP_CTRL_TLS1_1_MULTIBLOCK_PARAM *)ptr;
 
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC, p->out, p->len);
+            OSSL_CIPHER_PARAM_tls1_multiblock_enc, p->out, p->len);
 
         params[1] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_IN, (void *)p->inp,
+            OSSL_CIPHER_PARAM_tls1_multiblock_enc_in, (void *)p->inp,
             p->len);
         params[2] = OSSL_PARAM_construct_uint(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE, &p->interleave);
+            OSSL_CIPHER_PARAM_tls1_multiblock_interleave, &p->interleave);
         ret = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0)
             return ret;
         params[0] = OSSL_PARAM_construct_size_t(
-            OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_ENC_LEN, &sz);
+            OSSL_CIPHER_PARAM_tls1_multiblock_enc_len, &sz);
         params[1] = OSSL_PARAM_construct_end();
         ret = evp_do_ciph_ctx_getparams(ctx->cipher, ctx->algctx, params);
         if (ret <= 0 || sz > INT_MAX)
@@ -1117,7 +1118,7 @@ int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
         if (arg < 0)
             return -1;
         params[0] = OSSL_PARAM_construct_octet_string(
-            OSSL_CIPHER_PARAM_AEAD_MAC_KEY, ptr, sz);
+            OSSL_CIPHER_PARAM_aead_mac_key, ptr, sz);
         break;
     }
 
@@ -1144,23 +1145,21 @@ int EVP_CIPHER_get_params(EVP_CIPHER *cipher, OSSL_PARAM params[])
 int EVP_CIPHER_CTX_set_params(EVP_CIPHER_CTX *ctx, const OSSL_PARAM params[])
 {
     int r = 0;
-    const OSSL_PARAM *p;
+    struct evp_cipher_len_params_st p;
 
     if (ctx->cipher != NULL && ctx->cipher->set_ctx_params != NULL) {
         r = ctx->cipher->set_ctx_params(ctx->algctx, params);
-        if (r > 0) {
-            p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_KEYLEN);
-            if (p != NULL && !OSSL_PARAM_get_int(p, &ctx->key_len)) {
-                r = 0;
-                ctx->key_len = -1;
-            }
+        if (r > 0 && !evp_cipher_len_params_decoder(params, &p))
+            r = 0;
+        if (r > 0 && p.keylen != NULL
+            && !OSSL_PARAM_get_int(p.keylen, &ctx->key_len)) {
+            r = 0;
+            ctx->key_len = -1;
         }
-        if (r > 0) {
-            p = OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_IVLEN);
-            if (p != NULL && !OSSL_PARAM_get_int(p, &ctx->iv_len)) {
-                r = 0;
-                ctx->iv_len = -1;
-            }
+        if (r > 0 && p.ivlen != NULL
+            && !OSSL_PARAM_get_int(p.ivlen, &ctx->iv_len)) {
+            r = 0;
+            ctx->iv_len = -1;
         }
     }
     return r;

@@ -312,7 +312,8 @@ static int chacha20_poly1305_aead_cipher(PROV_CIPHER_CTX *bctx,
             ctx->aad = 1;
             goto finish;
         } else { /* plain- or ciphertext */
-            if (ctx->aad) { /* wrap up aad */
+            /* empty pt/ct does not end AAD, more AAD might follow */
+            if (ctx->aad && inl > 0) {
                 if ((rem = (size_t)ctx->len.aad % POLY1305_BLOCK_SIZE))
                     Poly1305_Update(poly, zero, POLY1305_BLOCK_SIZE - rem);
                 ctx->aad = 0;

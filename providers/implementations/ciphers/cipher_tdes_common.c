@@ -15,6 +15,7 @@
 
 #include <openssl/rand.h>
 #include <openssl/proverr.h>
+#include "internal/constant_time.h"
 #include "prov/ciphercommon.h"
 #include "cipher_tdes.h"
 #include "prov/implementations.h"
@@ -98,6 +99,24 @@ static int tdes_encrypt_check_approved(PROV_TDES_CTX *ctx, int enc)
         return 0;
     return 1;
 }
+
+/*
+ * SP 800-67r2 section 3.1: Key1 != Key2 and Key2 != Key3, ignoring the DES
+ * parity bits. Constant time in the key bytes.
+ */
+static int tdes_key_bundle_valid(const unsigned char *key)
+{
+    unsigned int diff12 = 0, diff23 = 0;
+    size_t i;
+
+    for (i = 0; i < DES_KEY_SZ; i++) {
+        diff12 |= (key[i] ^ key[i + DES_KEY_SZ]) & 0xFE;
+        diff23 |= (key[i + DES_KEY_SZ] ^ key[i + 2 * DES_KEY_SZ]) & 0xFE;
+    }
+    return (~constant_time_is_zero_8(diff12)
+               & ~constant_time_is_zero_8(diff23))
+        & 1;
+}
 #endif
 
 static int tdes_init(void *vctx, const unsigned char *key, size_t keylen,
@@ -129,6 +148,12 @@ static int tdes_init(void *vctx, const unsigned char *key, size_t keylen,
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
             return 0;
         }
+#ifdef FIPS_MODULE
+        if (!tdes_key_bundle_valid(key)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY);
+            return 0;
+        }
+#endif
         if (!ctx->hw->init(ctx, key, ctx->keylen))
             return 0;
         ctx->key_set = 1;

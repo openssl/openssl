@@ -207,9 +207,6 @@ void ossl_cms_RecipientInfos_set_cmsctx(CMS_ContentInfo *cms)
                 break;
             case CMS_RECIPINFO_TRANS:
                 ri->d.ktri->cms_ctx = ctx;
-                ossl_x509_set0_libctx(ri->d.ktri->recip,
-                    ossl_cms_ctx_get0_libctx(ctx),
-                    ossl_cms_ctx_get0_propq(ctx));
                 break;
             case CMS_RECIPINFO_KEK:
                 ri->d.kekri->cms_ctx = ctx;
@@ -612,7 +609,7 @@ static int cms_ktri_harderr_ok(EVP_PKEY_CTX *pctx, EVP_PKEY *pkey)
 
     /* For PKCS#1 v1.5 it is only safe with implicit rejection in effect */
     params[0] = OSSL_PARAM_construct_uint(
-        OSSL_ASYM_CIPHER_PARAM_IMPLICIT_REJECTION,
+        OSSL_ASYM_CIPHER_PARAM_implicit_rejection,
         &implicit_rejection);
     params[1] = OSSL_PARAM_construct_end();
     if (EVP_PKEY_CTX_get_params(pctx, params) <= 0
@@ -628,15 +625,17 @@ static int cms_RecipientInfo_ktri_decrypt(CMS_ContentInfo *cms,
     CMS_KeyTransRecipientInfo *ktri = ri->d.ktri;
     EVP_PKEY *pkey = ktri->pkey;
     unsigned char *ek = NULL;
-    size_t eklen;
+    size_t eklen = 0;
     int ret = 0;
-    size_t fixlen = 0;
+    EVP_CIPHER_CTX *cctx = NULL;
+    evp_cipher_aead_asn1_params aparams;
     const EVP_CIPHER *cipher = NULL;
     EVP_CIPHER *fetched_cipher = NULL;
     CMS_EncryptedContentInfo *ec;
     const CMS_CTX *ctx = ossl_cms_get0_cmsctx(cms);
     OSSL_LIB_CTX *libctx = ossl_cms_ctx_get0_libctx(ctx);
     const char *propq = ossl_cms_ctx_get0_propq(ctx);
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     ec = ossl_cms_get0_env_enc_content(cms);
 
@@ -650,9 +649,9 @@ static int cms_RecipientInfo_ktri_decrypt(CMS_ContentInfo *cms,
         X509_ALGOR *calg = ec->contentEncryptionAlgorithm;
         char name[OSSL_MAX_NAME_SIZE];
 
-        OBJ_obj2txt(name, sizeof(name), calg->algorithm, 0);
+        OBJ_obj2txt(name, sizeof(name), calg->algorithm, 1);
 
-        (void)ERR_set_mark();
+        (void)ERR_HANDLE_set_mark(&hdl);
         fetched_cipher = EVP_CIPHER_fetch(libctx, name, propq);
 
         if (fetched_cipher != NULL)
@@ -660,14 +659,19 @@ static int cms_RecipientInfo_ktri_decrypt(CMS_ContentInfo *cms,
         else
             cipher = EVP_get_cipherbyobj(calg->algorithm);
         if (cipher == NULL) {
-            (void)ERR_clear_last_mark();
+            (void)ERR_HANDLE_clear_last_mark(&hdl);
             ERR_raise(ERR_LIB_CMS, CMS_R_UNKNOWN_CIPHER);
             return 0;
         }
-        (void)ERR_pop_to_mark();
+        (void)ERR_HANDLE_pop_to_mark(&hdl);
 
-        fixlen = EVP_CIPHER_get_key_length(cipher);
-        EVP_CIPHER_free(fetched_cipher);
+        cctx = EVP_CIPHER_CTX_new();
+        if (cctx == NULL
+            || EVP_DecryptInit_ex(cctx, cipher, NULL, NULL, NULL) <= 0
+            || evp_cipher_asn1_to_param_ex(cctx, calg->parameter, &aparams) <= 0) {
+            ERR_raise(ERR_LIB_CMS, CMS_R_CIPHER_PARAMETER_INITIALISATION_ERROR);
+            goto err;
+        }
     }
 
     ktri->pctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, propq);
@@ -691,10 +695,16 @@ static int cms_RecipientInfo_ktri_decrypt(CMS_ContentInfo *cms,
     if (!ec->havenocert && !ec->debug)
         ec->harderr = cms_ktri_harderr_ok(ktri->pctx, pkey);
 
-    if (evp_pkey_decrypt_alloc(ktri->pctx, &ek, &eklen, fixlen,
+    if (evp_pkey_decrypt_alloc(ktri->pctx, &ek, &eklen, 0,
             ktri->encryptedKey->data,
             ktri->encryptedKey->length)
         <= 0)
+        goto err;
+
+    /* Use the same accepted key lengths as content initialization. */
+    if (cctx != NULL
+        && (eklen > INT_MAX
+            || EVP_CIPHER_CTX_set_key_length(cctx, (int)eklen) <= 0))
         goto err;
 
     ret = 1;
@@ -704,10 +714,12 @@ static int cms_RecipientInfo_ktri_decrypt(CMS_ContentInfo *cms,
     ec->keylen = eklen;
 
 err:
+    EVP_CIPHER_CTX_free(cctx);
+    EVP_CIPHER_free(fetched_cipher);
     EVP_PKEY_CTX_free(ktri->pctx);
     ktri->pctx = NULL;
     if (!ret)
-        OPENSSL_free(ek);
+        OPENSSL_clear_free(ek, eklen);
 
     return ret;
 }
@@ -1449,6 +1461,7 @@ int ossl_cms_pkey_get_ri_type(EVP_PKEY *pk)
 {
     int ri_type;
     EVP_PKEY_CTX *ctx = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     /*
      * First check the provider for RecipientInfo support since a key may support
@@ -1456,7 +1469,7 @@ int ossl_cms_pkey_get_ri_type(EVP_PKEY *pk)
      * and/or RSA-KEM.
      */
     if (evp_pkey_is_provided(pk)
-        && EVP_PKEY_get_int_param(pk, OSSL_PKEY_PARAM_CMS_RI_TYPE, &ri_type))
+        && EVP_PKEY_get_int_param(pk, OSSL_PKEY_PARAM_cms_ri_type, &ri_type))
         return ri_type;
 
     /* Check types that we know about */
@@ -1488,14 +1501,14 @@ int ossl_cms_pkey_get_ri_type(EVP_PKEY *pk)
     ri_type = CMS_RECIPINFO_TRANS;
     ctx = EVP_PKEY_CTX_new(pk, NULL);
     if (ctx != NULL) {
-        ERR_set_mark();
+        ERR_HANDLE_set_mark(&hdl);
         if (EVP_PKEY_encrypt_init(ctx) > 0)
             ri_type = CMS_RECIPINFO_TRANS;
         else if (EVP_PKEY_derive_init(ctx) > 0)
             ri_type = CMS_RECIPINFO_AGREE;
         else if (EVP_PKEY_encapsulate_init(ctx, NULL) > 0)
             ri_type = CMS_RECIPINFO_KEM;
-        ERR_pop_to_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
     }
     EVP_PKEY_CTX_free(ctx);
 

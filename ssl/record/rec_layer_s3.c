@@ -73,6 +73,17 @@ int RECORD_LAYER_reset(RECORD_LAYER *rl)
 {
     int ret;
 
+    /*
+     * Buffered DTLS messages belong to the handshake being abandoned, and
+     * may reference the write record layer that is about to be freed, such
+     * as a ClientHello when SSL_set_connect_state() is called while waiting
+     * for the server's response. Drop them first, and cancel the
+     * retransmission timer along with them so that the application is not
+     * told to keep servicing a timer that has nothing left to retransmit.
+     */
+    if (rl->s->d1 != NULL)
+        dtls1_stop_timer(rl->s);
+
     ret = RECORD_LAYER_clear(rl);
 
     /* We try and reset both record layers even if one fails */
@@ -1375,19 +1386,19 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
     }
 
     /* Parameters that *may* be supported by a record layer if passed */
-    *opts++ = OSSL_PARAM_construct_uint64(OSSL_LIBSSL_RECORD_LAYER_PARAM_OPTIONS,
+    *opts++ = OSSL_PARAM_construct_uint64(OSSL_LIBSSL_RECORD_LAYER_PARAM_options,
         &s->options);
-    *opts++ = OSSL_PARAM_construct_uint32(OSSL_LIBSSL_RECORD_LAYER_PARAM_MODE,
+    *opts++ = OSSL_PARAM_construct_uint32(OSSL_LIBSSL_RECORD_LAYER_PARAM_mode,
         &s->mode);
     if (direction == OSSL_RECORD_DIRECTION_READ) {
-        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_READ_BUFFER_LEN,
+        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_read_buffer_len,
             &s->rlayer.default_read_buf_len);
-        *opts++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_READ_AHEAD,
+        *opts++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_read_ahead,
             &s->rlayer.read_ahead);
     } else {
-        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_PARAM_BLOCK_PADDING,
+        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_PARAM_block_padding,
             &s->rlayer.block_padding);
-        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_PARAM_HS_PADDING,
+        *opts++ = OSSL_PARAM_construct_size_t(OSSL_LIBSSL_RECORD_LAYER_PARAM_hs_padding,
             &s->rlayer.hs_padding);
     }
     *opts = OSSL_PARAM_construct_end();
@@ -1410,15 +1421,15 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
     }
 
     if (use_etm)
-        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_USE_ETM,
+        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_use_etm,
             &use_etm);
 
     if (stream_mac)
-        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_STREAM_MAC,
+        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_stream_mac,
             &stream_mac);
 
     if (tlstree)
-        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_TLSTREE,
+        *set++ = OSSL_PARAM_construct_int(OSSL_LIBSSL_RECORD_LAYER_PARAM_tlstree,
             &tlstree);
 
     /*
@@ -1431,7 +1442,7 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
         maxfrag = GET_MAX_FRAGMENT_LENGTH(s->session);
 
     if (maxfrag != SSL3_RT_MAX_PLAIN_LENGTH)
-        *set++ = OSSL_PARAM_construct_uint(OSSL_LIBSSL_RECORD_LAYER_PARAM_MAX_FRAG_LEN,
+        *set++ = OSSL_PARAM_construct_uint(OSSL_LIBSSL_RECORD_LAYER_PARAM_max_frag_len,
             &maxfrag);
 
     /*
@@ -1449,7 +1460,7 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
         max_early_data = ossl_get_max_early_data(s);
 
         if (max_early_data != 0)
-            *set++ = OSSL_PARAM_construct_uint32(OSSL_LIBSSL_RECORD_LAYER_PARAM_MAX_EARLY_DATA,
+            *set++ = OSSL_PARAM_construct_uint32(OSSL_LIBSSL_RECORD_LAYER_PARAM_max_early_data,
                 &max_early_data);
     }
 
@@ -1578,10 +1589,12 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
 
     /*
      * Free the old record layer if we have one except in the case of DTLS when
-     * writing and there are still buffered sent messages in our queue. In that
-     * case the record layer is still referenced by those buffered messages for
-     * potential retransmit. Only when those buffered messages get freed do we
-     * free the record layer object (see dtls1_hm_fragment_free)
+     * writing and buffered sent messages in our queue were sent with it. In
+     * that case the record layer is still referenced by those buffered
+     * messages for potential retransmit. Only when those buffered messages get
+     * freed do we free the record layer object (see dtls1_clear_sent_buffer).
+     * A record layer that no buffered message was sent with, such as the one
+     * for DTLS 1.3 early data, is freed straight away.
      *
      * For a DTLS 1.3 read layer, hand the old one to the new one for
      * retention instead of freeing it: a retransmission of the message that
@@ -1599,7 +1612,7 @@ int ssl_set_new_record_layer(SSL_CONNECTION *s, int version,
         }
     } else if (!SSL_CONNECTION_IS_DTLS(s)
         || direction == OSSL_RECORD_DIRECTION_READ
-        || pqueue_peek(&s->d1->sent_messages) == NULL) {
+        || !dtls1_sent_buffer_uses_current_wrl(s)) {
         if (*thismethod != NULL && !(*thismethod)->free(*thisrl)) {
             SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             return 0;

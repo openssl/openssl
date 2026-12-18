@@ -140,8 +140,9 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
     size_t mac_size = 0;
     size_t rechdrsize = dtls_get_rec_header_size(rl->packet[0]);
     unsigned char md[EVP_MAX_MD_SIZE];
-    SSL_MAC_BUF macbuf = { NULL };
+    unsigned char *macbuf = NULL;
     int ret = 0;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     rr = &rl->rrec[0];
 
@@ -213,7 +214,7 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
      * bad packets are just ignored, and we don't want to leave stray
      * errors in the queue from processing bogus junk that we ignored.
      */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     enc_err = rl->funcs->cipher(rl, rr, 1, 0, &macbuf, mac_size);
 
     /*-
@@ -223,7 +224,7 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
      *    1: Success or MTE decryption failed (MAC will be randomised)
      */
     if (enc_err == 0) {
-        ERR_pop_to_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
         if (rl->alert != SSL_AD_NO_ALERT) {
             /* RLAYERfatal() already called */
             goto end;
@@ -233,7 +234,7 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
         rl->packet_length = 0;
         goto end;
     }
-    ERR_clear_last_mark();
+    ERR_HANDLE_clear_last_mark(&hdl);
     OSSL_TRACE_BEGIN(TLS)
     {
         BIO_printf(trc_out, "dec %zd\n", rr->length);
@@ -248,8 +249,8 @@ static int dtls_process_record(OSSL_RECORD_LAYER *rl, DTLS_BITMAP *bitmap)
         /* rl->md_ctx != NULL => mac_size != -1 */
 
         i = rl->funcs->mac(rl, rr, md, 0 /* not send */);
-        if (i == 0 || macbuf.mac == NULL
-            || CRYPTO_memcmp(md, macbuf.mac, mac_size) != 0)
+        if (i == 0 || macbuf == NULL
+            || CRYPTO_memcmp(md, macbuf, mac_size) != 0)
             enc_err = 0;
         if (rr->length > SSL3_RT_MAX_COMPRESSED_LENGTH + mac_size)
             enc_err = 0;
@@ -465,17 +466,19 @@ int dtls_prev_epoch_allows_type(const OSSL_RECORD_LAYER *crypto_rl, int type)
 }
 
 /*
- * In DTLS 1.3 only the hellos are sent unprotected. Once they are done the
- * read layer still stays in epoch 0 until the peer's first epoch 2 record
- * turns up. libssl marks that point by allowing plaintext alerts, and from
- * then on an alert is the only thing that may still arrive unprotected.
+ * In DTLS 1.3 only the hello handshake messages are sent unprotected. Once
+ * they are done, the read layer stays in epoch 0 until the peer's first
+ * epoch 2 record arrives. libssl marks this phase by allowing plaintext
+ * alerts. Only alerts and ACKs may arrive unprotected in this phase;
+ * dtls_process_ack() checks the epoch authority of each ACK entry.
  */
 static int dtls13_plaintext_allows_type(const OSSL_RECORD_LAYER *rl, int type)
 {
     return rl->version != DTLS1_3_VERSION
         || rl->epoch != 0
         || !rl->allow_plain_alerts
-        || type == SSL3_RT_ALERT;
+        || type == SSL3_RT_ALERT
+        || (type == SSL3_RT_ACK && rl->role == OSSL_RECORD_ROLE_SERVER);
 }
 
 /*-

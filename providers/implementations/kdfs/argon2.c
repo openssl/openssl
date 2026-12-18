@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdarg.h>
 #include <string.h>
+#include <inttypes.h>
 #include <openssl/e_os2.h>
 #include <openssl/evp.h>
 #include <openssl/objects.h>
@@ -235,7 +236,7 @@ static void copy_block(BLOCK *dst, const BLOCK *src);
 static void xor_block(BLOCK *dst, const BLOCK *src);
 static void load_block(BLOCK *dst, const void *input);
 static void store_block(void *output, const BLOCK *src);
-static void fill_first_blocks(uint8_t *blockhash, const KDF_ARGON2 *ctx);
+static int fill_first_blocks(uint8_t *blockhash, const KDF_ARGON2 *ctx);
 static void fill_block(const BLOCK *prev, const BLOCK *ref, BLOCK *next,
     int with_xor);
 
@@ -258,9 +259,11 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx);
 static int fill_mem_blocks_st(KDF_ARGON2 *ctx);
 static ossl_inline int fill_memory_blocks(KDF_ARGON2 *ctx);
 
-static void initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx);
+static int initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx);
 static int initialize(KDF_ARGON2 *ctx);
-static void finalize(const KDF_ARGON2 *ctx, void *out);
+static int finalize(const KDF_ARGON2 *ctx, void *out);
+static void free_memory(KDF_ARGON2 *ctx);
+static int check_md_size(const EVP_MD_CTX *ctx, size_t size);
 
 static int blake2b(EVP_MD *md, EVP_MAC *mac, void *out, size_t outlen,
     const void *in, size_t inlen, const void *key,
@@ -345,10 +348,11 @@ static void store_block(void *output, const BLOCK *src)
         store64((uint8_t *)output + i * sizeof(src->v[i]), src->v[i]);
 }
 
-static void fill_first_blocks(uint8_t *blockhash, const KDF_ARGON2 *ctx)
+static int fill_first_blocks(uint8_t *blockhash, const KDF_ARGON2 *ctx)
 {
     uint32_t l;
     uint8_t blockhash_bytes[ARGON2_BLOCK_SIZE];
+    int ret = 0;
 
     /*
      * Make the first and second block in each lane as G(H0||0||i)
@@ -357,17 +361,24 @@ static void fill_first_blocks(uint8_t *blockhash, const KDF_ARGON2 *ctx)
     for (l = 0; l < ctx->lanes; ++l) {
         store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH, 0);
         store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH + 4, l);
-        blake2b_long(ctx->md, ctx->mac, blockhash_bytes, ARGON2_BLOCK_SIZE,
-            blockhash, ARGON2_PREHASH_SEED_LENGTH);
+        if (blake2b_long(ctx->md, ctx->mac, blockhash_bytes, ARGON2_BLOCK_SIZE,
+                blockhash, ARGON2_PREHASH_SEED_LENGTH)
+            != 1)
+            goto end;
         load_block(&ctx->memory[l * ctx->lane_length + 0],
             blockhash_bytes);
         store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH, 1);
-        blake2b_long(ctx->md, ctx->mac, blockhash_bytes, ARGON2_BLOCK_SIZE,
-            blockhash, ARGON2_PREHASH_SEED_LENGTH);
+        if (blake2b_long(ctx->md, ctx->mac, blockhash_bytes, ARGON2_BLOCK_SIZE,
+                blockhash, ARGON2_PREHASH_SEED_LENGTH)
+            != 1)
+            goto end;
         load_block(&ctx->memory[l * ctx->lane_length + 1],
             blockhash_bytes);
     }
+    ret = 1;
+end:
     OPENSSL_cleanse(blockhash_bytes, ARGON2_BLOCK_SIZE);
+    return ret;
 }
 
 static void fill_block(const BLOCK *prev, const BLOCK *ref,
@@ -574,11 +585,12 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx)
             for (l = 0; l < ctx->lanes; ++l) {
                 ARGON2_POS p;
                 if (l >= ctx->threads) {
-                    if (ossl_crypto_thread_join(t[l - ctx->threads], NULL) == 0)
+                    void *thr = t[l - ctx->threads];
+                    if (ossl_crypto_thread_join(thr, NULL) == 0)
                         goto fail;
-                    if (ossl_crypto_thread_clean(t[l - ctx->threads]) == 0)
+                    t[l - ctx->threads] = NULL;
+                    if (ossl_crypto_thread_clean(thr) == 0)
                         goto fail;
-                    t[l] = NULL;
                 }
 
                 p.pass = r;
@@ -591,22 +603,16 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx)
                 t[l] = ossl_crypto_thread_start(ctx->libctx, &fill_segment_thr,
                     (void *)&t_data[l]);
                 if (t[l] == NULL) {
-                    for (ll = 0; ll < l; ++ll) {
-                        if (ossl_crypto_thread_join(t[ll], NULL) == 0)
-                            goto fail;
-                        if (ossl_crypto_thread_clean(t[ll]) == 0)
-                            goto fail;
-                        t[ll] = NULL;
-                    }
                     goto fail;
                 }
             }
             for (l = ctx->lanes - ctx->threads; l < ctx->lanes; ++l) {
-                if (ossl_crypto_thread_join(t[l], NULL) == 0)
-                    goto fail;
-                if (ossl_crypto_thread_clean(t[l]) == 0)
+                void *thr = t[l];
+                if (ossl_crypto_thread_join(thr, NULL) == 0)
                     goto fail;
                 t[l] = NULL;
+                if (ossl_crypto_thread_clean(thr) == 0)
+                    goto fail;
             }
         }
     }
@@ -617,10 +623,18 @@ static int fill_mem_blocks_mt(KDF_ARGON2 *ctx)
     return 1;
 
 fail:
-    if (t_data != NULL)
-        OPENSSL_free(t_data);
-    if (t != NULL)
-        OPENSSL_free(t);
+    if (t != NULL) {
+        for (ll = 0; ll < ctx->lanes; ++ll) {
+            if (t[ll] == NULL)
+                continue;
+            if (ossl_crypto_thread_join(t[ll], NULL) != 0)
+                (void)ossl_crypto_thread_clean(t[ll]);
+            t[ll] = NULL;
+        }
+    }
+
+    OPENSSL_free(t_data);
+    OPENSSL_free(t);
     return 0;
 }
 
@@ -646,15 +660,16 @@ static ossl_inline int fill_memory_blocks(KDF_ARGON2 *ctx)
 #endif
 }
 
-static void initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx)
+static int initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx)
 {
     EVP_MD_CTX *mdctx;
     uint8_t value[sizeof(uint32_t)];
     unsigned int tmp;
     uint32_t args[7];
+    int ret = 0;
 
     if (ctx == NULL || blockhash == NULL)
-        return;
+        return 0;
 
     args[0] = ctx->lanes;
     args[1] = ctx->outlen;
@@ -665,7 +680,8 @@ static void initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx)
     args[6] = ctx->pwdlen;
 
     mdctx = EVP_MD_CTX_create();
-    if (mdctx == NULL || EVP_DigestInit_ex(mdctx, ctx->md, NULL) != 1)
+    if (mdctx == NULL || EVP_DigestInit_ex(mdctx, ctx->md, NULL) != 1
+        || check_md_size(mdctx, ARGON2_PREHASH_DIGEST_LENGTH) != 1)
         goto fail;
 
     for (tmp = 0; tmp < sizeof(args) / sizeof(uint32_t); ++tmp) {
@@ -716,14 +732,17 @@ static void initial_hash(uint8_t *blockhash, KDF_ARGON2 *ctx)
     tmp = ARGON2_PREHASH_DIGEST_LENGTH;
     if (EVP_DigestFinal_ex(mdctx, blockhash, &tmp) != 1)
         goto fail;
+    ret = 1;
 
 fail:
     EVP_MD_CTX_destroy(mdctx);
+    return ret;
 }
 
 static int initialize(KDF_ARGON2 *ctx)
 {
     uint8_t blockhash[ARGON2_PREHASH_SEED_LENGTH];
+    int ret;
 
     if (ctx == NULL)
         return 0;
@@ -742,24 +761,27 @@ static int initialize(KDF_ARGON2 *ctx)
         return 0;
     }
 
-    initial_hash(blockhash, ctx);
-    OPENSSL_cleanse(blockhash + ARGON2_PREHASH_DIGEST_LENGTH,
-        ARGON2_PREHASH_SEED_LENGTH - ARGON2_PREHASH_DIGEST_LENGTH);
-    fill_first_blocks(blockhash, ctx);
+    ret = initial_hash(blockhash, ctx);
+    if (ret == 1) {
+        OPENSSL_cleanse(blockhash + ARGON2_PREHASH_DIGEST_LENGTH,
+            ARGON2_PREHASH_SEED_LENGTH - ARGON2_PREHASH_DIGEST_LENGTH);
+        ret = fill_first_blocks(blockhash, ctx);
+    }
     OPENSSL_cleanse(blockhash, ARGON2_PREHASH_SEED_LENGTH);
 
-    return 1;
+    return ret;
 }
 
-static void finalize(const KDF_ARGON2 *ctx, void *out)
+static int finalize(const KDF_ARGON2 *ctx, void *out)
 {
     BLOCK blockhash;
     uint8_t blockhash_bytes[ARGON2_BLOCK_SIZE];
     uint32_t last_block_in_lane;
     uint32_t l;
+    int ret;
 
     if (ctx == NULL)
-        return;
+        return 0;
 
     copy_block(&blockhash, ctx->memory + ctx->lane_length - 1);
 
@@ -771,17 +793,40 @@ static void finalize(const KDF_ARGON2 *ctx, void *out)
 
     /* Hash the result */
     store_block(blockhash_bytes, &blockhash);
-    blake2b_long(ctx->md, ctx->mac, out, ctx->outlen, blockhash_bytes,
+    ret = blake2b_long(ctx->md, ctx->mac, out, ctx->outlen, blockhash_bytes,
         ARGON2_BLOCK_SIZE);
     OPENSSL_cleanse(blockhash.v, ARGON2_BLOCK_SIZE);
     OPENSSL_cleanse(blockhash_bytes, ARGON2_BLOCK_SIZE);
 
+    return ret;
+}
+
+static void free_memory(KDF_ARGON2 *ctx)
+{
     if (ctx->type != ARGON2_D)
         OPENSSL_secure_clear_free(ctx->memory,
             ctx->memory_blocks * sizeof(BLOCK));
     else
         OPENSSL_clear_free(ctx->memory,
             ctx->memory_blocks * sizeof(BLOCK));
+    ctx->memory = NULL;
+}
+
+/*
+ * The output buffers passed to EVP_DigestFinal_ex() below are sized for the
+ * requested digest length. A BLAKE2b implementation that does not support
+ * OSSL_DIGEST_PARAM_SIZE ignores it and would write its full digest size, so
+ * check the size the context will actually produce.
+ */
+static int check_md_size(const EVP_MD_CTX *ctx, size_t size)
+{
+    int sz = EVP_MD_CTX_get_size_ex(ctx);
+
+    if (sz <= 0 || (size_t)sz != size) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DIGEST_SIZE);
+        return 0;
+    }
+    return 1;
 }
 
 static int blake2b_mac(EVP_MAC *mac, void *out, size_t outlen, const void *in,
@@ -795,15 +840,16 @@ static int blake2b_mac(EVP_MAC *mac, void *out, size_t outlen, const void *in,
     if ((ctx = EVP_MAC_CTX_new(mac)) == NULL)
         goto fail;
 
-    par[par_n++] = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_KEY,
+    par[par_n++] = OSSL_PARAM_construct_octet_string(OSSL_MAC_PARAM_key,
         (void *)key, keylen);
-    par[par_n++] = OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_SIZE, &outlen);
+    par[par_n++] = OSSL_PARAM_construct_size_t(OSSL_MAC_PARAM_size, &outlen);
     par[par_n++] = OSSL_PARAM_construct_end();
 
     ret = EVP_MAC_CTX_set_params(ctx, par) == 1
         && EVP_MAC_init(ctx, NULL, 0, NULL) == 1
         && EVP_MAC_update(ctx, in, inlen) == 1
-        && EVP_MAC_final(ctx, out, (size_t *)&out_written, outlen) == 1;
+        && EVP_MAC_final(ctx, out, (size_t *)&out_written, outlen) == 1
+        && out_written == outlen;
 
 fail:
     EVP_MAC_CTX_free(ctx);
@@ -820,10 +866,11 @@ static int blake2b_md(EVP_MD *md, void *out, size_t outlen, const void *in,
     if ((ctx = EVP_MD_CTX_create()) == NULL)
         return 0;
 
-    par[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_SIZE, &outlen);
+    par[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_size, &outlen);
     par[1] = OSSL_PARAM_construct_end();
 
     ret = EVP_DigestInit_ex2(ctx, md, par) == 1
+        && check_md_size(ctx, outlen) == 1
         && EVP_DigestUpdate(ctx, in, inlen) == 1
         && EVP_DigestFinal_ex(ctx, out, NULL) == 1;
 
@@ -865,10 +912,11 @@ static int blake2b_long(EVP_MD *md, EVP_MAC *mac, unsigned char *out,
         return 0;
 
     outlen_md = (outlen <= BLAKE2B_OUTBYTES) ? outlen : BLAKE2B_OUTBYTES;
-    par[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_SIZE, &outlen_md);
+    par[0] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_size, &outlen_md);
     par[1] = OSSL_PARAM_construct_end();
 
     ret = EVP_DigestInit_ex2(ctx, md, par) == 1
+        && check_md_size(ctx, outlen_md) == 1
         && EVP_DigestUpdate(ctx, outlen_bytes, sizeof(outlen_bytes)) == 1
         && EVP_DigestUpdate(ctx, in, inlen) == 1
         && EVP_DigestFinal_ex(ctx, (outlen > BLAKE2B_OUTBYTES) ? outbuf : out,
@@ -877,6 +925,7 @@ static int blake2b_long(EVP_MD *md, EVP_MAC *mac, unsigned char *out,
 
     if (ret == 0)
         goto fail;
+    ret = 0;
 
     if (outlen > BLAKE2B_OUTBYTES) {
         memcpy(out, outbuf, BLAKE2B_OUTBYTES / 2);
@@ -1017,6 +1066,7 @@ static int kdf_argon2_derive(void *vctx, unsigned char *out, size_t outlen,
     KDF_ARGON2 *ctx;
     uint32_t memory_blocks, segment_length;
     OSSL_PARAM *size_param;
+    int ret;
 
     ctx = (KDF_ARGON2 *)vctx;
 
@@ -1068,20 +1118,20 @@ static int kdf_argon2_derive(void *vctx, unsigned char *out, size_t outlen,
     if (ctx->threads > 1) {
 #ifdef ARGON2_NO_THREADS
         ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE,
-            "requested %u threads, single-threaded mode supported only",
+            "requested %" PRIu32 " threads, single-threaded mode supported only",
             ctx->threads);
         return 0;
 #else
         if (ctx->threads > ossl_get_avail_threads(ctx->libctx)) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE,
-                "requested %u threads, available: %u",
+                "requested %" PRIu32 " threads, available: %" PRIu64,
                 ctx->threads, ossl_get_avail_threads(ctx->libctx));
             return 0;
         }
 #endif
         if (ctx->threads > ctx->lanes) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_THREAD_POOL_SIZE,
-                "requested more threads (%u) than lanes (%u)",
+                "requested more threads (%" PRIu32 ") than lanes (%" PRIu32 ")",
                 ctx->threads, ctx->lanes);
             return 0;
         }
@@ -1107,15 +1157,16 @@ static int kdf_argon2_derive(void *vctx, unsigned char *out, size_t outlen,
     ctx->passes = ctx->t_cost;
     ctx->lane_length = segment_length * ARGON2_SYNC_POINTS;
 
-    if (initialize(ctx) != 1)
-        return 0;
+    ret = initialize(ctx) == 1
+        && fill_memory_blocks(ctx) == 1
+        && finalize(ctx, out) == 1;
 
-    if (fill_memory_blocks(ctx) != 1)
-        return 0;
+    free_memory(ctx);
+    /* Never hand back a partially computed or unwritten output as a key */
+    if (ret == 0)
+        OPENSSL_cleanse(out, outlen);
 
-    finalize(ctx, out);
-
-    return 1;
+    return ret;
 }
 
 static void kdf_argon2_reset(void *vctx)

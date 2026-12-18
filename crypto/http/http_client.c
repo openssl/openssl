@@ -24,6 +24,7 @@
 #include "internal/sockets.h"
 #include "internal/common.h" /* for ossl_assert() */
 #include "internal/cryptlib.h" /* for ossl_asprintf() */
+#include "crypto/err.h"
 
 #define HTTP_PREFIX "HTTP/"
 #define HTTP_VERSION_PATT "1." /* allow 1.x */
@@ -71,6 +72,17 @@ struct ossl_http_req_ctx_st {
     time_t max_total_time; /* Maximum end time of total transfer, or 0 */
     char *redirection_url; /* Location obtained from HTTP status 301/302 */
     size_t max_hdr_lines; /* Max. number of response header lines, or 0 */
+    /*
+     * Parsing state of the response being received, reset when reading of
+     * the response starts and kept across OSSL_HTTP_REQ_CTX_nbio() calls
+     * that return -1
+     */
+    int status_code; /* HTTP status code of response being received */
+    int got_text; /* Response Content-Type is (likely) text */
+    int found_expected_ct; /* Expected Content-Type was found in response */
+    int found_keep_alive; /* Response indicates persistent connection */
+    size_t resp_hdr_lines; /* Number of response header lines received */
+    size_t err_content_len; /* Length of error response content received */
 };
 
 /* HTTP client OSSL_HTTP_REQ_CTX_nbio() internal states, in typical order */
@@ -419,8 +431,11 @@ static OSSL_HTTP_REQ_CTX *http_req_ctx_new(int free_wbio, BIO *wbio, BIO *rbio,
 {
     OSSL_HTTP_REQ_CTX *rctx = OSSL_HTTP_REQ_CTX_new(wbio, rbio, buf_size);
 
-    if (rctx == NULL)
+    if (rctx == NULL) {
+        if (free_wbio)
+            BIO_free_all(wbio);
         return NULL;
+    }
     rctx->free_wbio = free_wbio;
     rctx->upd_fn = bio_update_fn;
     rctx->upd_arg = arg;
@@ -510,7 +525,7 @@ static int parse_http_line1(char *line, int *found_keep_alive)
             || retcode < HTTP_STATUS_CODES_NONFATAL_ERROR) {
             ERR_raise_data(ERR_LIB_HTTP, HTTP_R_STATUS_CODE_UNSUPPORTED, "code=%s", code);
             if (*reason != '\0')
-                ERR_add_error_data(2, ", reason=", reason);
+                ossl_err_add_error_fmt(", reason=%s", reason);
         } /* must return content normally if status >= 400, still tentatively raised error on 404 */
         return retcode;
     }
@@ -568,14 +583,12 @@ static int may_still_retry(time_t max_time, int *ptimeout)
  */
 int OSSL_HTTP_REQ_CTX_nbio(OSSL_HTTP_REQ_CTX *rctx)
 {
-    int i, found_expected_ct = 0, found_keep_alive = 0;
-    int status_code = 0;
-    int got_text = 1;
     long n;
-    size_t resp_len = 0;
+    int i;
+    size_t resp_len;
     const unsigned char *p;
     char *buf, *key, *value, *line_end = NULL;
-    size_t resp_hdr_lines = 0;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (rctx == NULL) {
         ERR_raise(ERR_LIB_HTTP, ERR_R_PASSED_NULL_PARAMETER);
@@ -593,13 +606,13 @@ next_io:
         if (rctx->expect_asn1 && (rctx->state == OHS_ASN1_HEADER || rctx->state == OHS_ASN1_CONTENT)) {
             n = BIO_read(rctx->rbio, buf, rctx->buf_size);
         } else { /* read one text line */
-            (void)ERR_set_mark();
+            (void)ERR_HANDLE_set_mark(&hdl);
             n = BIO_gets(rctx->rbio, buf, rctx->buf_size);
             if (n == -2) { /* some BIOs, such as SSL, do not support "gets" */
-                (void)ERR_pop_to_mark();
+                (void)ERR_HANDLE_pop_to_mark(&hdl);
                 n = BIO_get_line(rctx->rbio, buf, rctx->buf_size);
             } else {
-                (void)ERR_clear_last_mark();
+                (void)ERR_HANDLE_clear_last_mark(&hdl);
             }
         }
         if (n <= 0) {
@@ -607,7 +620,8 @@ next_io:
                 if (OSSL_TRACE_ENABLED(HTTP))
                     OSSL_TRACE(HTTP, "]\n"); /* end of error response content */
                 /* in addition, throw error on inconsistent length: */
-                (void)check_set_resp_len("error response content", rctx, resp_len);
+                (void)check_set_resp_len("error response content", rctx,
+                    rctx->err_content_len);
                 return 0;
             }
             if (BIO_should_retry(rctx->rbio))
@@ -696,6 +710,13 @@ next_io:
         i = BIO_flush(rctx->wbio);
 
         if (i > 0) {
+            /* start of response: reset response-wide parsing state */
+            rctx->status_code = 0;
+            rctx->got_text = 1;
+            rctx->found_expected_ct = 0;
+            rctx->found_keep_alive = 0;
+            rctx->resp_hdr_lines = 0;
+            rctx->err_content_len = 0;
             rctx->state = OHS_FIRSTLINE;
             goto next_io;
         }
@@ -739,16 +760,18 @@ next_io:
         }
 
         if (rctx->state == OHS_ERROR_CONTENT) {
-            resp_len += n;
-            if (!check_max_len("error response content", rctx->max_resp_len, resp_len))
+            rctx->err_content_len += n;
+            if (!check_max_len("error response content", rctx->max_resp_len,
+                    rctx->err_content_len))
                 return 0;
             if (OSSL_TRACE_ENABLED(HTTP)) /* dump response content line */
-                OSSL_TRACE_STRING(HTTP, got_text, 1, (unsigned char *)buf, n);
+                OSSL_TRACE_STRING(HTTP, rctx->got_text, 1, (unsigned char *)buf, n);
             goto next_line;
         }
 
-        resp_hdr_lines++;
-        if (rctx->max_hdr_lines != 0 && rctx->max_hdr_lines < resp_hdr_lines) {
+        rctx->resp_hdr_lines++;
+        if (rctx->max_hdr_lines != 0
+            && rctx->max_hdr_lines < rctx->resp_hdr_lines) {
             ERR_raise(ERR_LIB_HTTP, HTTP_R_RESPONSE_TOO_MANY_HDRLINES);
             rctx->state = OHS_ERROR;
             return 0;
@@ -770,8 +793,8 @@ next_io:
 
         /* First line in response header */
         if (rctx->state == OHS_FIRSTLINE) {
-            status_code = parse_http_line1(buf, &found_keep_alive);
-            switch (status_code) {
+            rctx->status_code = parse_http_line1(buf, &rctx->found_keep_alive);
+            switch (rctx->status_code) {
             case HTTP_STATUS_CODE_OK:
                 rctx->state = OHS_HEADERS;
                 goto next_line;
@@ -786,7 +809,7 @@ next_io:
                 /* fall through */
             default:
                 /* must return content if status >= 400 */
-                rctx->state = status_code < HTTP_STATUS_CODES_NONFATAL_ERROR
+                rctx->state = rctx->status_code < HTTP_STATUS_CODES_NONFATAL_ERROR
                     ? OHS_HEADERS_ERROR
                     : OHS_HEADERS;
                 goto next_line; /* continue parsing, also on HTTP error */
@@ -815,15 +838,15 @@ next_io:
                 return 0;
             }
             if (OPENSSL_strcasecmp(key, "Content-Type") == 0) {
-                got_text = HAS_CASE_PREFIX(value, "text/");
-                if (got_text
+                rctx->got_text = HAS_CASE_PREFIX(value, "text/");
+                if (rctx->got_text
                     && rctx->state == OHS_HEADERS
                     && rctx->expect_asn1
-                    && (status_code >= HTTP_STATUS_CODES_NONFATAL_ERROR
-                        || status_code == HTTP_STATUS_CODE_OK)) {
+                    && (rctx->status_code >= HTTP_STATUS_CODES_NONFATAL_ERROR
+                        || rctx->status_code == HTTP_STATUS_CODE_OK)) {
                     ERR_raise_data(ERR_LIB_HTTP, HTTP_R_CONTENT_TYPE_MISMATCH,
                         "expected ASN.1 content but got http code %d with Content-Type: %s",
-                        status_code, value);
+                        rctx->status_code, value);
                     rctx->state = OHS_HEADERS_ERROR;
                     goto next_line;
                 }
@@ -845,16 +868,16 @@ next_io:
                             rctx->expected_ct, value);
                         return 0;
                     }
-                    found_expected_ct = 1;
+                    rctx->found_expected_ct = 1;
                 }
             }
 
             /* https://tools.ietf.org/html/rfc7230#section-6.3 Persistence */
             if (OPENSSL_strcasecmp(key, "Connection") == 0) {
                 if (OPENSSL_strcasecmp(value, "keep-alive") == 0)
-                    found_keep_alive = 1;
+                    rctx->found_keep_alive = 1;
                 else if (OPENSSL_strcasecmp(value, "close") == 0)
-                    found_keep_alive = 0;
+                    rctx->found_keep_alive = 0;
             } else if (OPENSSL_strcasecmp(key, "Content-Length") == 0) {
                 size_t content_len = (size_t)strtoul(value, &line_end, 10);
 
@@ -882,7 +905,7 @@ next_io:
             OSSL_TRACE(HTTP, "]\n"); /* end of response header */
 
         if (rctx->keep_alive != 0 /* do not let server initiate keep_alive */
-            && !found_keep_alive /* otherwise there is no change */) {
+            && !rctx->found_keep_alive /* otherwise there is no change */) {
             if (rctx->keep_alive == 2) {
                 rctx->keep_alive = 0;
                 ERR_raise(ERR_LIB_HTTP, HTTP_R_SERVER_CANCELED_CONNECTION);
@@ -895,7 +918,7 @@ next_io:
             rctx->state = OHS_ERROR_CONTENT;
             if (OSSL_TRACE_ENABLED(HTTP)) {
                 OSSL_TRACE1(HTTP, "Receiving error response content (likely %s): [\n",
-                    got_text ? "text" : "ASN.1");
+                    rctx->got_text ? "text" : "ASN.1");
                 goto next_line;
             }
             /* discard response content when trace not enabled */
@@ -903,7 +926,7 @@ next_io:
             return 0;
         }
 
-        if (rctx->expected_ct != NULL && !found_expected_ct) {
+        if (rctx->expected_ct != NULL && !rctx->found_expected_ct) {
             ERR_raise_data(ERR_LIB_HTTP, HTTP_R_MISSING_CONTENT_TYPE,
                 "expected=%s", rctx->expected_ct);
             return 0;
@@ -1096,6 +1119,7 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 {
     BIO *cbio; /* == bio if supplied, used as connection BIO if rbio is NULL */
     OSSL_HTTP_REQ_CTX *rctx = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (use_ssl && bio_update_fn == NULL) {
         ERR_raise(ERR_LIB_HTTP, HTTP_R_TLS_NOT_ENABLED);
@@ -1139,7 +1163,7 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 #endif
     }
 
-    (void)ERR_set_mark(); /* prepare removing any spurious libssl errors */
+    (void)ERR_HANDLE_set_mark(&hdl); /* prepare removing any spurious libssl errors */
     if (rbio == NULL && BIO_do_connect_retry(cbio, overall_timeout, -1) <= 0) {
         if (bio == NULL) /* cbio was not provided by caller */
             BIO_free_all(cbio);
@@ -1167,9 +1191,9 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 end:
     if (rctx != NULL)
         /* remove any spurious error queue entries by ssl_add_cert_chain() */
-        (void)ERR_pop_to_mark();
+        (void)ERR_HANDLE_pop_to_mark(&hdl);
     else
-        (void)ERR_clear_last_mark();
+        (void)ERR_HANDLE_clear_last_mark(&hdl);
 
     return rctx;
 }
@@ -1229,7 +1253,6 @@ BIO *OSSL_HTTP_exchange(OSSL_HTTP_REQ_CTX *rctx, char **redirection_url)
                 /* may be NULL if out of memory: */
                 *redirection_url = OPENSSL_strdup(rctx->redirection_url);
         } else {
-            char buf[200];
             unsigned long err = ERR_peek_error();
             int lib = ERR_GET_LIB(err);
             int reason = ERR_GET_REASON(err);
@@ -1242,20 +1265,16 @@ BIO *OSSL_HTTP_exchange(OSSL_HTTP_REQ_CTX *rctx, char **redirection_url)
                     && reason == CMP_R_POTENTIALLY_INVALID_CERTIFICATE)
 #endif
             ) {
-                if (rctx->server != NULL && *rctx->server != '\0') {
-                    snprintf(buf, sizeof(buf), "server=http%s://%s%s%s",
+                if (rctx->server != NULL && *rctx->server != '\0')
+                    ossl_err_add_error_fmt("server=http%s://%s%s%s",
                         rctx->use_ssl ? "s" : "", rctx->server,
                         rctx->port != NULL ? ":" : "",
                         rctx->port != NULL ? rctx->port : "");
-                    ERR_add_error_data(1, buf);
-                }
                 if (rctx->proxy != NULL)
-                    ERR_add_error_data(2, " proxy=", rctx->proxy);
-                if (err == 0) {
-                    snprintf(buf, sizeof(buf), " peer has disconnected%s",
+                    ossl_err_add_error_fmt(" proxy=%s", rctx->proxy);
+                if (err == 0)
+                    ossl_err_add_error_fmt(" peer has disconnected%s",
                         rctx->use_ssl ? " violating the protocol" : ", likely because it requires the use of TLS");
-                    ERR_add_error_data(1, buf);
-                }
             }
         }
     }

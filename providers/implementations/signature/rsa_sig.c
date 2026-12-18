@@ -737,7 +737,7 @@ static int rsa_sign_directly(PROV_RSA_CTX *prsactx,
         case RSA_X931_PADDING:
             if ((size_t)RSA_size(prsactx->rsa) < tbslen + 1) {
                 ERR_raise_data(ERR_LIB_PROV, PROV_R_KEY_SIZE_TOO_SMALL,
-                    "RSA key size = %d, expected minimum = %d",
+                    "RSA key size = %d, expected minimum = %zu",
                     RSA_size(prsactx->rsa), tbslen + 1);
                 return 0;
             }
@@ -919,6 +919,25 @@ static int rsa_sign(void *vprsactx, unsigned char *sig, size_t *siglen,
     return rsa_sign_directly(prsactx, sig, siglen, sigsize, tbs, tbslen);
 }
 
+#ifdef FIPS_MODULE
+/* Legacy RSA verification modulus sizes (FIPS 140-3 IG C.F) */
+static int rsa_verify_key_size_allowed(PROV_RSA_CTX *ctx, const char *desc)
+{
+    int sz = RSA_bits(ctx->rsa);
+
+    /* Below 2048 bits, only 1024 and the X9.31 sizes are allowed */
+    if (sz == 1024 || sz >= 2048 || ctx->pad_mode == RSA_X931_PADDING)
+        return 1;
+    if (!OSSL_FIPS_IND_ON_UNAPPROVED(ctx, OSSL_FIPS_IND_SETTABLE0,
+            ctx->libctx, desc, "Key size",
+            FIPS_CONFIG_SECURITY_CHECKS)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
+        return 0;
+    }
+    return 1;
+}
+#endif
+
 static int rsa_verify_recover_init(void *vprsactx, void *vrsa,
     const OSSL_PARAM params[])
 {
@@ -953,6 +972,11 @@ static int rsa_verify_recover(void *vprsactx,
         return 1;
     }
 
+#ifdef FIPS_MODULE
+    if (!rsa_verify_key_size_allowed(prsactx, "RSA Verify Recover"))
+        return 0;
+#endif
+
     if (prsactx->md != NULL) {
         switch (prsactx->pad_mode) {
         case RSA_X931_PADDING:
@@ -980,7 +1004,7 @@ static int rsa_verify_recover(void *vprsactx,
             if (rout != prsactx->tbuf) {
                 if (routsize < (size_t)ret) {
                     ERR_raise_data(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL,
-                        "buffer size is %d, should be %d",
+                        "buffer size is %zu, should be %d",
                         routsize, ret);
                     return 0;
                 }
@@ -998,7 +1022,7 @@ static int rsa_verify_recover(void *vprsactx,
             }
             if (routsize < (size_t)mdsize) {
                 ERR_raise_data(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL,
-                    "buffer size is %d, should be %d",
+                    "buffer size is %zu, should be %d",
                     routsize, mdsize);
                 return 0;
             }
@@ -1021,7 +1045,7 @@ static int rsa_verify_recover(void *vprsactx,
 
         if (routsize < (size_t)rsasize) {
             ERR_raise_data(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL,
-                "buffer size is %d, should be %d",
+                "buffer size is %zu, should be %d",
                 routsize, rsasize);
             return 0;
         }
@@ -1064,6 +1088,10 @@ static int rsa_verify_directly(PROV_RSA_CTX *prsactx,
 
     if (!ossl_prov_is_running())
         return 0;
+#ifdef FIPS_MODULE
+    if (!rsa_verify_key_size_allowed(prsactx, "RSA Verify"))
+        return 0;
+#endif
     if (prsactx->md != NULL) {
         switch (prsactx->pad_mode) {
         case RSA_PKCS1_PADDING:
@@ -1093,7 +1121,7 @@ static int rsa_verify_directly(PROV_RSA_CTX *prsactx,
             mdsize = rsa_get_md_size(prsactx);
             if (tbslen != mdsize) {
                 ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_DIGEST_LENGTH,
-                    "Should be %d, but got %d",
+                    "Should be %zu, but got %zu",
                     mdsize, tbslen);
                 return 0;
             }
@@ -1152,7 +1180,7 @@ static int rsa_verify_set_sig(void *vprsactx,
     PROV_RSA_CTX *prsactx = (PROV_RSA_CTX *)vprsactx;
     OSSL_PARAM params[2];
 
-    params[0] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_SIGNATURE,
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_signature,
         (unsigned char *)sig, siglen);
     params[1] = OSSL_PARAM_construct_end();
     return rsa_sigalg_set_ctx_params(prsactx, params);
@@ -1671,7 +1699,7 @@ static int rsa_set_ctx_params(void *vprsactx, const OSSL_PARAM params[])
             else
                 ERR_raise_data(ERR_LIB_PROV,
                     PROV_R_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE,
-                    err_extra_text);
+                    "%s", err_extra_text);
             return 0;
         }
     }

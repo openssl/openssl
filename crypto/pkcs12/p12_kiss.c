@@ -75,6 +75,7 @@ int PKCS12_parse_ex(PKCS12 *p12, const char *pass,
     int initial_skeys_count = 0;
     int ca_added_count = 0;
     int skeys_added_count = 0;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (p12 == NULL) {
         ERR_raise(ERR_LIB_PKCS12, PKCS12_R_INVALID_NULL_PKCS12_POINTER);
@@ -144,9 +145,9 @@ int PKCS12_parse_ex(PKCS12 *p12, const char *pass,
             && ctx->cert != NULL && *ctx->cert == NULL) {
             int match;
 
-            ERR_set_mark();
+            ERR_HANDLE_set_mark(&hdl);
             match = X509_check_private_key(x, *ctx->pkey);
-            ERR_pop_to_mark();
+            ERR_HANDLE_pop_to_mark(&hdl);
             if (match) {
                 *ctx->cert = x;
                 continue;
@@ -383,12 +384,12 @@ static int parse_bag(PKCS12_SAFEBAG *bag, const char *pass, int passlen,
                 fname_utf8_len = ASN1_STRING_to_UTF8(&fname_utf8, fname);
                 if (fname_utf8_len >= 0)
                     extra[nparams++] = OSSL_PARAM_construct_utf8_string(
-                        OSSL_SKEY_PARAM_ALIAS,
+                        OSSL_SKEY_PARAM_alias,
                         (char *)fname_utf8, (size_t)fname_utf8_len);
             }
             if (lkid)
                 extra[nparams++] = OSSL_PARAM_construct_octet_string(
-                    OSSL_SKEY_PARAM_LOCAL_KEYID,
+                    OSSL_SKEY_PARAM_local_keyid,
                     lkid->data, (size_t)lkid->length);
             extra[nparams] = OSSL_PARAM_construct_end();
 

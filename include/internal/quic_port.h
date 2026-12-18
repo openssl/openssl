@@ -28,13 +28,7 @@
  * QUIC_PORT.
  *
  * A QUIC port is responsible for managing a set of channels which all use the
- * same UDP socket, and (in future) for automatically creating new channels when
- * incoming connections are received.
- *
- * In order to retain compatibility with QUIC_TSERVER, it also supports a point
- * of legacy compatibility where a caller can create an incoming (server role)
- * channel and that channel will be automatically be bound to the next incoming
- * connection. In the future this will go away once QUIC_TSERVER is removed.
+ * same UDP socket and creating new channels for incoming connections.
  *
  * All QUIC_PORT instances are created by a QUIC_ENGINE.
  */
@@ -82,12 +76,14 @@ void ossl_quic_port_free(QUIC_PORT *port);
 /* Create an outgoing channel using this port. */
 QUIC_CHANNEL *ossl_quic_port_create_outgoing(QUIC_PORT *port, SSL *tls);
 
-/*
- * Create an incoming channel using this port.
- *
- * TODO(QUIC FUTURE): temporary TSERVER use only - will be removed.
+/**
+ * @brief Create a server channel for an incoming connection.
+ * @param port port accepting the connection
+ * @param qrx receiver to take ownership of, or NULL to create one
+ * @returns the new channel, or NULL on failure
  */
-QUIC_CHANNEL *ossl_quic_port_create_incoming(QUIC_PORT *port, SSL *tls);
+QUIC_CHANNEL *ossl_quic_port_create_server_channel(QUIC_PORT *port,
+    OSSL_QRX *qrx);
 
 /*
  * Pop an incoming channel from the incoming channel queue. Returns NULL if
@@ -247,6 +243,27 @@ void ossl_quic_port_raise_net_error(QUIC_PORT *port,
 uint64_t ossl_quic_port_get_max_pending_channels(const QUIC_PORT *port);
 
 void ossl_quic_port_set_max_pending_channels(QUIC_PORT *port, uint64_t max_pending_channels);
+
+/**
+ * @brief Test-only hook called for each new incoming channel that has a TLS
+ * object (i.e. not one deferred for SSL_listen_ex()) before it processes any
+ * packet. It runs with the engine lock held, so calling most SSL_ functions
+ * on |conn| from it would deadlock.
+ * @param conn the pending connection
+ * @param ch the new channel
+ * @param arg as passed to ossl_quic_port_set_new_channel_cb()
+ */
+typedef void (*ossl_quic_port_new_channel_cb_fn)(SSL *conn, QUIC_CHANNEL *ch,
+    void *arg);
+/**
+ * @brief Set the test-only new channel hook.
+ * @param port port
+ * @param cb callback, or NULL to clear
+ * @param arg passed to |cb|
+ */
+void ossl_quic_port_set_new_channel_cb(QUIC_PORT *port,
+    ossl_quic_port_new_channel_cb_fn cb,
+    void *arg);
 
 #endif
 

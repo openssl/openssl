@@ -420,6 +420,7 @@ static EVP_PKEY *new_raw_key_int(OSSL_LIB_CTX *libctx,
     size_t len,
     int key_is_priv)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     EVP_PKEY *pkey = NULL;
     EVP_PKEY_CTX *ctx = NULL;
     int result = 0;
@@ -431,14 +432,14 @@ static EVP_PKEY *new_raw_key_int(OSSL_LIB_CTX *libctx,
     if (ctx == NULL)
         goto err;
     /* May fail if no provider available */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (EVP_PKEY_fromdata_init(ctx) == 1) {
         OSSL_PARAM params[] = { OSSL_PARAM_END, OSSL_PARAM_END };
 
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         params[0] = OSSL_PARAM_construct_octet_string(
-            key_is_priv ? OSSL_PKEY_PARAM_PRIV_KEY
-                        : OSSL_PKEY_PARAM_PUB_KEY,
+            key_is_priv ? OSSL_PKEY_PARAM_priv_key
+                        : OSSL_PKEY_PARAM_pub_key,
             (void *)key, len);
 
         if (EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_KEYPAIR, params) != 1) {
@@ -450,7 +451,7 @@ static EVP_PKEY *new_raw_key_int(OSSL_LIB_CTX *libctx,
 
         return pkey;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     /* else not supported so fallback to legacy */
 
     /* Legacy code path */
@@ -657,12 +658,12 @@ static EVP_PKEY *new_cmac_key_int(const unsigned char *priv, size_t len,
         goto err;
     }
 
-    *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY,
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_priv_key,
         (void *)priv, len);
-    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_CIPHER,
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_cipher,
         (char *)cipher_name, 0);
     if (propq != NULL)
-        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_PROPERTIES,
+        *p++ = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_properties,
             (char *)propq, 0);
     *p = OSSL_PARAM_construct_end();
 
@@ -1219,6 +1220,8 @@ static void mdname2nid(const char *mdname, void *data)
 static int legacy_asn1_ctrl_to_param(EVP_PKEY *pkey, int op,
     int arg1, void *arg2)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+
     if (pkey->keymgmt == NULL)
         return 0;
     switch (op) {
@@ -1235,9 +1238,9 @@ static int legacy_asn1_ctrl_to_param(EVP_PKEY *pkey, int op,
             OSSL_NAMEMAP *namemap;
             int nid = NID_undef;
 
-            (void)ERR_set_mark();
+            (void)ERR_HANDLE_set_mark(&hdl);
             md = EVP_MD_fetch(libctx, mdname, NULL);
-            (void)ERR_pop_to_mark();
+            (void)ERR_HANDLE_pop_to_mark(&hdl);
             namemap = ossl_namemap_stored(libctx);
 
             /*
@@ -1302,23 +1305,24 @@ int EVP_PKEY_get_default_digest_name(EVP_PKEY *pkey,
 int EVP_PKEY_get_group_name(const EVP_PKEY *pkey, char *gname, size_t gname_sz,
     size_t *gname_len)
 {
-    return EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME,
+    return EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_group_name,
         gname, gname_sz, gname_len);
 }
 
 int EVP_PKEY_digestsign_supports_digest(EVP_PKEY *pkey, OSSL_LIB_CTX *libctx,
     const char *name, const char *propq)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     int rv;
     EVP_MD_CTX *ctx = NULL;
 
     if ((ctx = EVP_MD_CTX_new()) == NULL)
         return -1;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     rv = EVP_DigestSignInit_ex(ctx, NULL, name, libctx,
         propq, pkey, NULL);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     EVP_MD_CTX_free(ctx);
     return rv;
@@ -1334,7 +1338,7 @@ int EVP_PKEY_set1_encoded_public_key(EVP_PKEY *pkey, const unsigned char *pub,
     if (evp_pkey_is_provided(pkey))
 #endif /* !FIPS_MODULE */
         return EVP_PKEY_set_octet_string_param(pkey,
-            OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+            OSSL_PKEY_PARAM_encoded_public_key,
             (unsigned char *)pub, publen);
 
 #ifndef FIPS_MODULE
@@ -1365,7 +1369,7 @@ size_t EVP_PKEY_get1_encoded_public_key(EVP_PKEY *pkey, unsigned char **ppub)
          * to allocate.
          */
         EVP_PKEY_get_octet_string_param(pkey,
-            OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+            OSSL_PKEY_PARAM_encoded_public_key,
             NULL, 0, &return_size);
         if (return_size == OSSL_PARAM_UNMODIFIED)
             return 0;
@@ -1376,7 +1380,7 @@ size_t EVP_PKEY_get1_encoded_public_key(EVP_PKEY *pkey, unsigned char **ppub)
             return 0;
 
         if (!EVP_PKEY_get_octet_string_param(pkey,
-                OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY,
+                OSSL_PKEY_PARAM_encoded_public_key,
                 buf, return_size, NULL)) {
             OPENSSL_free(buf);
             return 0;
@@ -1542,13 +1546,14 @@ static int pkey_set_type(EVP_PKEY *pkey, int type, const char *str,
 #ifndef FIPS_MODULE
 static void find_ameth(const char *name, void *data)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     const char **str = data;
 
     /*
      * The error messages from pkey_set_type() are uninteresting here,
      * and misleading.
      */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     if (pkey_set_type(NULL, EVP_PKEY_NONE, name, (int)strlen(name),
             NULL)) {
@@ -1558,7 +1563,7 @@ static void find_ameth(const char *name, void *data)
             str[1] = name;
     }
 
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 }
 #endif
 
@@ -1879,7 +1884,7 @@ void *evp_pkey_export_to_provider(EVP_PKEY *pk, OSSL_LIB_CTX *libctx,
             p = params;
         } else if (propquery != NULL) {
             params[0] = OSSL_PARAM_construct_utf8_string(
-                OSSL_PKEY_PARAM_PROPERTIES, (char *)propquery, 0);
+                OSSL_PKEY_PARAM_properties, (char *)propquery, 0);
             p = params;
         }
         keydata = evp_keymgmt_newdata(tmp_keymgmt, p);
@@ -2317,8 +2322,25 @@ int EVP_PKEY_set_params(EVP_PKEY *pkey, OSSL_PARAM params[])
 {
     if (pkey != NULL) {
         if (evp_pkey_is_provided(pkey)) {
+            int ret;
+
+            /* Without a set_params method the key cannot change */
+            if (pkey->keymgmt->set_params == NULL)
+                return 1;
+
+            ret = evp_keymgmt_set_params(pkey->keymgmt, pkey->keydata, params);
+
+            /*
+             * Increment the dirty count after the key has changed, under
+             * the lock the export code uses.  An export that read the key
+             * before or during the change carries an older count, so it
+             * is never used as current.
+             */
+            if (!CRYPTO_THREAD_write_lock(pkey->lock))
+                return 0;
             pkey->dirty_cnt++;
-            return evp_keymgmt_set_params(pkey->keymgmt, pkey->keydata, params);
+            CRYPTO_THREAD_unlock(pkey->lock);
+            return ret;
         }
 #ifndef FIPS_MODULE
         /*
@@ -2381,7 +2403,7 @@ int EVP_PKEY_get_ec_point_conv_form(const EVP_PKEY *pkey)
     }
 
     if (!EVP_PKEY_get_utf8_string_param(pkey,
-            OSSL_PKEY_PARAM_EC_POINT_CONVERSION_FORMAT,
+            OSSL_PKEY_PARAM_ec_point_conversion_format,
             name, sizeof(name), &name_len))
         return 0;
 
@@ -2424,7 +2446,7 @@ int EVP_PKEY_get_field_type(const EVP_PKEY *pkey)
 #endif
     }
 
-    if (!EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_EC_FIELD_TYPE,
+    if (!EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_ec_field_type,
             fstr, sizeof(fstr), &fstrlen))
         return 0;
 

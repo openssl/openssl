@@ -1475,6 +1475,7 @@ static int check_named_curve_test(int id)
     BN_CTX *bn_ctx = NULL;
     static const unsigned char invalid_seed[] = "THIS IS NOT A VALID SEED";
     static size_t invalid_seed_len = sizeof(invalid_seed);
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     /* Do some setup */
     nid = curves[id].nid;
@@ -1530,10 +1531,10 @@ static int check_named_curve_test(int id)
 
     /* Fail if the curve name doesn't match the parameters */
     EC_GROUP_set_curve_name(group, nid + 1);
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_int_le(EC_GROUP_check_named_curve(group, 0, NULL), 0))
         goto err;
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     /* Restore curve name and ensure it's passing */
     EC_GROUP_set_curve_name(group, nid);
@@ -1598,32 +1599,32 @@ static int check_named_curve_test(int id)
      * depending on the internal EC_METHOD implementation, hence run
      * these tests conditionally to the success of EC_GROUP_set_curve().
      */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (EC_GROUP_set_curve(gtest, other_p, group_a, group_b, NULL)) {
         if (!TEST_int_le(EC_GROUP_check_named_curve(gtest, 0, NULL), 0))
             goto err;
     } else {
         /* clear the error stack if EC_GROUP_set_curve() failed */
-        ERR_pop_to_mark();
-        ERR_set_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
+        ERR_HANDLE_set_mark(&hdl);
     }
     if (EC_GROUP_set_curve(gtest, group_p, other_a, group_b, NULL)) {
         if (!TEST_int_le(EC_GROUP_check_named_curve(gtest, 0, NULL), 0))
             goto err;
     } else {
         /* clear the error stack if EC_GROUP_set_curve() failed */
-        ERR_pop_to_mark();
-        ERR_set_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
+        ERR_HANDLE_set_mark(&hdl);
     }
     if (EC_GROUP_set_curve(gtest, group_p, group_a, other_b, NULL)) {
         if (!TEST_int_le(EC_GROUP_check_named_curve(gtest, 0, NULL), 0))
             goto err;
     } else {
         /* clear the error stack if EC_GROUP_set_curve() failed */
-        ERR_pop_to_mark();
-        ERR_set_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
+        ERR_HANDLE_set_mark(&hdl);
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     /* Check that restoring the curve parameters passes */
     if (!TEST_true(EC_GROUP_set_curve(gtest, group_p, group_a, group_b, NULL))
@@ -2003,6 +2004,59 @@ err:
 }
 
 /*
+ * EC_GROUP_cmp() reports an error if either group has no generator.
+ */
+static int group_cmp_no_generator_test(void)
+{
+    EC_GROUP *named = NULL, *g = NULL, *h = NULL;
+    EC_POINT *gen = NULL;
+    BIGNUM *p = NULL, *a = NULL, *b = NULL, *x = NULL, *y = NULL;
+    BN_CTX *ctx = NULL;
+    int r = 0;
+
+    if (!TEST_ptr(ctx = BN_CTX_new())
+        || !TEST_ptr(p = BN_new())
+        || !TEST_ptr(a = BN_new())
+        || !TEST_ptr(b = BN_new())
+        || !TEST_ptr(x = BN_new())
+        || !TEST_ptr(y = BN_new())
+        || !TEST_ptr(named = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_true(EC_GROUP_get_curve(named, p, a, b, ctx))
+        || !TEST_ptr(g = EC_GROUP_new_curve_GFp(p, a, b, ctx))
+        || !TEST_ptr(h = EC_GROUP_dup(g))
+        || !TEST_ptr_null(EC_GROUP_get0_generator(g))
+        || !TEST_int_eq(EC_GROUP_cmp(g, h, ctx), -1)
+        || !TEST_int_eq(EC_GROUP_cmp(named, named, ctx), 0))
+        goto err;
+
+    if (!TEST_true(EC_POINT_get_affine_coordinates(named,
+            EC_GROUP_get0_generator(named),
+            x, y, ctx))
+        || !TEST_ptr(gen = EC_POINT_new(h))
+        || !TEST_true(EC_POINT_set_affine_coordinates(h, gen, x, y, ctx))
+        || !TEST_true(EC_GROUP_set_generator(h, gen,
+            EC_GROUP_get0_order(named),
+            EC_GROUP_get0_cofactor(named)))
+        || !TEST_int_eq(EC_GROUP_cmp(g, h, ctx), -1)
+        || !TEST_int_eq(EC_GROUP_cmp(h, g, ctx), -1))
+        goto err;
+
+    r = 1;
+err:
+    EC_GROUP_free(named);
+    EC_GROUP_free(g);
+    EC_GROUP_free(h);
+    EC_POINT_free(gen);
+    BN_free(p);
+    BN_free(a);
+    BN_free(b);
+    BN_free(x);
+    BN_free(y);
+    BN_CTX_free(ctx);
+    return r;
+}
+
+/*
  * This test validates converting an EC_GROUP to an OSSL_PARAM array
  * using EC_GROUP_to_params(). A named and an explicit curve are tested.
  */
@@ -2376,6 +2430,38 @@ err:
     BN_free(x);
     BN_free(y);
     EC_KEY_free(key);
+    return ret;
+}
+
+static int keygen_invalid_order_test(void)
+{
+    int ret = 0;
+    EC_GROUP *group = NULL;
+    EC_POINT *generator = NULL;
+    EC_KEY *key = NULL;
+    BIGNUM *order = NULL;
+
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1))
+        || !TEST_ptr(generator = EC_POINT_dup(
+                         EC_GROUP_get0_generator(group), group))
+        || !TEST_ptr(order = BN_new())
+        || !TEST_true(BN_one(order))
+        || !TEST_true(EC_GROUP_set_generator(group, generator, order,
+            BN_value_one()))
+        || !TEST_ptr(key = EC_KEY_new())
+        || !TEST_true(EC_KEY_set_group(key, group))
+        || !TEST_false(EC_KEY_generate_key(key))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            EC_R_INVALID_GROUP_ORDER))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    BN_free(order);
+    EC_KEY_free(key);
+    EC_POINT_free(generator);
+    EC_GROUP_free(group);
     return ret;
 }
 
@@ -3184,6 +3270,7 @@ int setup_tests(void)
         return 0;
 
     ADD_TEST(parameter_test);
+    ADD_TEST(group_cmp_no_generator_test);
     ADD_TEST(ossl_parameter_test);
     ADD_TEST(ossl_explicit_parameter_options_test);
 #ifndef OPENSSL_NO_EC_EXPLICIT_CURVES
@@ -3203,6 +3290,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(check_named_curve_test, (int)crv_len);
     ADD_ALL_TESTS(check_named_curve_lookup_test, (int)crv_len);
     ADD_ALL_TESTS(check_ec_key_field_public_range_test, (int)crv_len);
+    ADD_TEST(keygen_invalid_order_test);
     ADD_ALL_TESTS(check_named_curve_from_ecparameters, (int)crv_len);
     ADD_ALL_TESTS(ec_point_hex2point_test, (int)crv_len);
     ADD_ALL_TESTS(custom_generator_test, (int)crv_len);

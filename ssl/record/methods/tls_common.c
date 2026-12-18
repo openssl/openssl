@@ -25,12 +25,6 @@
 
 static void tls_int_free(OSSL_RECORD_LAYER *rl);
 
-void ossl_tls_buffer_release(TLS_BUFFER *b)
-{
-    OPENSSL_free(b->buf);
-    b->buf = NULL;
-}
-
 static void TLS_RL_RECORD_release(TLS_RL_RECORD *r, size_t num_recs)
 {
     size_t i;
@@ -72,9 +66,9 @@ int ossl_set_tls_provider_parameters(OSSL_RECORD_LAYER *rl,
     if (imacsize > 0)
         macsize = (size_t)imacsize;
 
-    *pprm++ = OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_TLS_VERSION,
+    *pprm++ = OSSL_PARAM_construct_int(OSSL_CIPHER_PARAM_tls_version,
         &rl->version);
-    *pprm++ = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_TLS_MAC_SIZE,
+    *pprm++ = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_tls_mac_size,
         &macsize);
     *pprm = OSSL_PARAM_construct_end();
 
@@ -582,8 +576,9 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
     int imac_size;
     size_t num_recs = 0, max_recs, j;
     PACKET pkt;
-    SSL_MAC_BUF *macbufs = NULL;
+    unsigned char **macbufs = NULL;
     int ret = OSSL_RECORD_RETURN_FATAL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     rr = rl->rrec;
     rbuf = &rl->rbuf;
@@ -788,7 +783,7 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
         }
     }
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     enc_err = rl->funcs->cipher(rl, rr, num_recs, 0, macbufs, mac_size);
 
     /*-
@@ -800,7 +795,7 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
     if (enc_err == 0) {
         if (rl->alert != SSL_AD_NO_ALERT) {
             /* RLAYERfatal() already got called */
-            ERR_clear_last_mark();
+            ERR_HANDLE_clear_last_mark(&hdl);
             goto end;
         }
         if (num_recs == 1
@@ -815,7 +810,7 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
              * Remove any errors from the stack. Decryption failures are normal
              * behaviour.
              */
-            ERR_pop_to_mark();
+            ERR_HANDLE_pop_to_mark(&hdl);
 
             thisrr = &rr[0];
 
@@ -834,12 +829,12 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
             ret = 1;
             goto end;
         }
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         RLAYERfatal(rl, SSL_AD_BAD_RECORD_MAC,
             SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
         goto end;
     } else {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
     }
     OSSL_TRACE_BEGIN(TLS)
     {
@@ -853,18 +848,18 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
         && !rl->use_etm
         && EVP_MD_CTX_get0_md(rl->md_ctx) != NULL) {
         for (j = 0; j < num_recs; j++) {
-            SSL_MAC_BUF *thismb = &macbufs[j];
+            unsigned char *thismb = macbufs[j];
 
             thisrr = &rr[j];
 
             i = rl->funcs->mac(rl, thisrr, md, 0 /* not send */);
-            if (i == 0 || thismb == NULL || thismb->mac == NULL
-                || CRYPTO_memcmp(md, thismb->mac, (size_t)mac_size) != 0)
+            if (i == 0 || thismb == NULL
+                || CRYPTO_memcmp(md, thismb, (size_t)mac_size) != 0)
                 enc_err = 0;
             if (thisrr->length > SSL3_RT_MAX_COMPRESSED_LENGTH + mac_size)
                 enc_err = 0;
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
-            if (enc_err == 0 && mac_size > 0 && thismb != NULL && thismb->mac != NULL && (md[0] ^ thismb->mac[0]) != 0xFF) {
+            if (enc_err == 0 && mac_size > 0 && thismb != NULL && (md[0] ^ thismb[0]) != 0xFF) {
                 enc_err = 1;
             }
 #endif
@@ -1432,7 +1427,7 @@ static void tls_int_free(OSSL_RECORD_LAYER *rl)
     BIO_free(rl->prev);
     BIO_free_all(rl->bio);
     BIO_free(rl->next);
-    ossl_tls_buffer_release(&rl->rbuf);
+    tls_release_read_buffer(rl);
 
     tls_release_write_buffer(rl);
 
@@ -1949,16 +1944,17 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
             if (rl->isdtls && BIO_ADDR_family(&rl->peer) != AF_UNSPEC) {
                 BIO_MSG msg;
                 size_t processed = 0;
+                ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
                 memset(&msg, 0, sizeof(msg));
                 msg.data = (char *)&(TLS_BUFFER_get_buf(thiswb)[TLS_BUFFER_get_offset(thiswb)]);
                 msg.data_len = left;
                 msg.peer = &rl->peer;
 
-                ERR_set_mark();
+                ERR_HANDLE_set_mark(&hdl);
                 if (BIO_sendmmsg(rl->bio, &msg, sizeof(msg), 1, 0, &processed)
                     && processed == 1) {
-                    ERR_clear_last_mark();
+                    ERR_HANDLE_clear_last_mark(&hdl);
                     tmpwrit = msg.data_len;
                     ret = OSSL_RECORD_RETURN_SUCCESS;
                     i = (int)tmpwrit;
@@ -1969,7 +1965,7 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
                      * of BIO_should_retry() to check for transient errors.
                      */
                     if (BIO_err_is_non_fatal(err)) {
-                        ERR_pop_to_mark();
+                        ERR_HANDLE_pop_to_mark(&hdl);
 
                         /*
                          * A connection in blocking mode waits for the socket to
@@ -1990,7 +1986,7 @@ int tls_retry_write_records(OSSL_RECORD_LAYER *rl)
                         i = 0;
                         tmpwrit = 0;
                     } else {
-                        ERR_clear_last_mark();
+                        ERR_HANDLE_clear_last_mark(&hdl);
                         ERR_raise_data(ERR_LIB_SYS, get_last_sys_error(),
                             "tls_retry_write_records BIO_sendmmsg failure");
                         ret = OSSL_RECORD_RETURN_FATAL;
