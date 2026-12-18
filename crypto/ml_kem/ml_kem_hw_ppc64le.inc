@@ -72,6 +72,11 @@ static __owur int matrix_expand2x_ppc64le(EVP_MD_CTX *mdctx, ML_KEM_KEY *key)
 
     uint8_t inputx2[2][ML_KEM_RANDOM_BYTES_X2];
 
+    /*
+     * As in matrix_expand_scalar(), the seeds and sampling buffers
+     * are not cleansed because they are derived from public data
+     * (see FIPS 203, Section 3.3).
+     */
     memcpy(inputx2[0], key->rho, ML_KEM_RANDOM_BYTES);
     memcpy(inputx2[1], key->rho, ML_KEM_RANDOM_BYTES);
 
