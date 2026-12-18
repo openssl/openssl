@@ -3,8 +3,8 @@
 =head1 NAME
 
 EVP_PKEY_sign_init, EVP_PKEY_sign_init_ex, EVP_PKEY_sign_init_ex2,
-EVP_PKEY_sign, EVP_PKEY_sign_message_init, EVP_PKEY_sign_message_update,
-EVP_PKEY_sign_message_final - sign using a public key algorithm
+EVP_PKEY_sign_init_verified_ex, EVP_PKEY_sign, EVP_PKEY_sign_message_init,
+EVP_PKEY_sign_message_update, EVP_PKEY_sign_message_final - sign using a public key algorithm
 
 =head1 SYNOPSIS
 
@@ -12,6 +12,8 @@ EVP_PKEY_sign_message_final - sign using a public key algorithm
 
  int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
  int EVP_PKEY_sign_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+ int EVP_PKEY_sign_init_verified_ex(EVP_PKEY_CTX *ctx,
+                                  const OSSL_PARAM params[]);
  int EVP_PKEY_sign_init_ex2(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *algo,
                             const OSSL_PARAM params[]);
  int EVP_PKEY_sign_message_init(EVP_PKEY_CTX *ctx, EVP_SIGNATURE *algo,
@@ -81,6 +83,28 @@ If I<sig> is not NULL, then before the call the I<siglen> parameter should
 contain the length of the I<sig> buffer, and if the call is successful the
 signature is written to I<sig> and the amount of data written to I<siglen>.
 
+EVP_PKEY_sign_init_verified_ex() starts a prehashed ECDSA signing
+operation with I<params> and requires verification of every signature before
+returning it from EVP_PKEY_sign(). The operation requires both components
+of an EC key pair from the built-in default provider. Signature selection uses
+the context's library context and property query. The checked initializer
+rejects selection of another provider and does not export the key or fall
+back to another implementation.
+
+After successful initialization, pass the precomputed digest to
+EVP_PKEY_sign(). The signature is verified over the same digest using the
+key's public component before writing any signature bytes to I<sig>. If
+signature generation or verification fails in the checked operation, the call
+fails, I<*siglen> is set to zero, and the caller's output buffer is left
+unchanged. A NULL I<sig> only queries the output bound.
+
+The requirement persists for successive signatures and successful context
+duplication. A fresh initialization starts a new operation, which must select
+verified signing again if it is required. An unsuccessful checked initializer
+leaves no signing operation initialized. The requirement does not apply to
+existing signing initializers, EVP_DigestSignInit(), message-signing
+operations, or keys from other providers including FIPS.
+
 =head1 NOTES
 
 =begin comment
@@ -136,6 +160,9 @@ All functions return 1 for success and 0 or a negative value for failure.
 
 In particular, EVP_PKEY_sign_init() and its other variants may return -2 to
 indicate that the operation is not supported by the public key algorithm.
+EVP_PKEY_sign_init_verified_ex() returns -2 when the selected key or
+signature implementation cannot supply verified signing, and 0 for other
+initialization errors.
 
 =head1 EXAMPLES
 
@@ -356,9 +383,11 @@ The EVP_PKEY_sign_init_ex2(), EVP_PKEY_sign_message_init(),
 EVP_PKEY_sign_message_update() and EVP_PKEY_sign_message_final() functions
 where added in OpenSSL 3.4.
 
+EVP_PKEY_sign_init_verified_ex() was added in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
-Copyright 2006-2025 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2006-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
