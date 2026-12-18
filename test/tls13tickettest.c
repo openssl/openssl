@@ -406,6 +406,30 @@ static int nomasterkey_psk_use_cb(SSL *ssl, const EVP_MD *md,
 }
 
 /*
+ * A client psk_use_session callback that returns a TLS 1.3 session without a
+ * ciphersuite. RFC 9846 4.2.11 says the handshake digest defaults to SHA-256.
+ */
+static int nocipher_psk_use_cb(SSL *ssl, const EVP_MD *md,
+    const unsigned char **id, size_t *idlen, SSL_SESSION **sess)
+{
+    SSL_SESSION *ns = SSL_SESSION_new();
+
+    (void)ssl;
+    (void)md;
+    if (ns == NULL
+        || !SSL_SESSION_set1_master_key(ns, ext_psk_key, sizeof(ext_psk_key))
+        || !SSL_SESSION_set_protocol_version(ns, TLS1_3_VERSION)) {
+        SSL_SESSION_free(ns);
+        return 0;
+    }
+    /* Deliberately leave the ciphersuite unset. */
+    *sess = ns;
+    *id = ext_psk_id;
+    *idlen = sizeof(ext_psk_id);
+    return 1;
+}
+
+/*
  * The server offers a single protocol via server_alpn and selects it when the
  * client advertises it. The client advertises a protocol using the
  * length-prefixed wire form expected by SSL_set_alpn_protos().
@@ -3044,6 +3068,39 @@ static int test_tls13_external_psk_no_master_key(void)
 }
 
 /*
+ * A client psk_use_session callback that returns a session with no ciphersuite
+ * must default to SHA-256 rather than dereferencing a NULL cipher.
+ */
+static int test_tls13_external_psk_no_cipher(void)
+{
+    SSL_CTX *c = NULL, *s = NULL;
+    struct tls13_channel conn = { .c.ssl = NULL, .s.ssl = NULL };
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), TLS_client_method(),
+               TLS1_3_VERSION, TLS1_3_VERSION, &s, &c, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(SSL_CTX_set_ciphersuites(s, "TLS_AES_128_GCM_SHA256"))
+        && TEST_true(SSL_CTX_set_ciphersuites(c, "TLS_AES_128_GCM_SHA256"))
+        && TEST_true(tls_channel_init(c, s, &conn))
+        && TEST_true((SSL_set_psk_use_session_callback(conn.c.ssl,
+                          nocipher_psk_use_cb),
+            1))
+        && TEST_true((SSL_set_psk_find_session_callback(conn.s.ssl,
+                          ext_psk_find_cb),
+            1))
+        && TEST_true(create_ssl_connection(conn.s.ssl, conn.c.ssl,
+            SSL_ERROR_NONE))
+        && TEST_true(SSL_session_reused(conn.c.ssl))
+        && TEST_uint_eq(conn.c.stats.ch_has_psk, 1);
+
+    tls_channel_fini(&conn);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    return test;
+}
+
+/*
  * A server psk_find_session callback whose result is chosen by badsess_kind,
  * to exercise the server-side vetting in tls_parse_ctos_psk():
  *   0: a TLS 1.3 session with no ciphersuite -- its NULL cipher must not be
@@ -3498,6 +3555,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_tls12_session_external_psk_early_data);
     ADD_TEST(test_tls13_external_psk_digest_not_offered);
     ADD_TEST(test_tls13_external_psk_no_master_key);
+    ADD_TEST(test_tls13_external_psk_no_cipher);
     ADD_TEST(test_tls13_ticket_sni_session_ctx);
     ADD_ALL_TESTS(test_tls13_ticket_sni_sid_ctx, 4);
     ADD_ALL_TESTS(test_tls13_ticket_unknown_late_cert, 2);
