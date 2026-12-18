@@ -1489,6 +1489,59 @@ err:
     return ret;
 }
 
+/*
+ * The per-stream range limit must not be multiplied by the number of streams:
+ * all streams of a connection share one reassembly range budget tracked in
+ * QUIC_RSTREAM_QPARM.
+ */
+static int test_rstream_range_limit_conn(void)
+{
+    QUIC_RSTREAM *rs[QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES + 1] = { NULL };
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char pdata[2] = { 0x41, 0x42 };
+    size_t i, j;
+    int ret = 0;
+
+    if (!TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        if (!TEST_ptr(rs[i] = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+            goto err;
+
+    /* Consume the whole connection-wide budget using several streams. */
+    for (i = 0; i < OSSL_NELEM(rs) - 1; ++i)
+        for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+            if (!TEST_true(ossl_quic_rstream_queue_data(rs[i], pkt,
+                    1 + 2 * j, pdata, 1, 0)))
+                goto err;
+
+    if (!TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    /* The next stream cannot add a disjoint range. */
+    if (!TEST_false(ossl_quic_rstream_queue_data(rs[OSSL_NELEM(rs) - 1], pkt,
+            1, pdata, 1, 0))
+        || !TEST_int_eq(ch->protocol_error, 1)
+        || !TEST_uint64_t_eq(ch->terminate_cause.error_code,
+            OSSL_QUIC_ERR_FLOW_CONTROL_ERROR))
+        goto err;
+
+    ret = 1;
+
+err:
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        ossl_quic_rstream_free(rs[i]);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
 static int cleanse_buf_check(const unsigned char *buf, size_t size,
     size_t data_start, size_t data_end)
 {
@@ -3645,6 +3698,223 @@ err:
     return ok;
 }
 
+/*
+ * Closing a stream returns the ranges it buffered to the connection-wide
+ * budget, so another stream can use that capacity afterwards.
+ */
+static int test_rstream_range_release(void)
+{
+    QUIC_RSTREAM *rs[QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES + 1] = { NULL };
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char pdata[4] = { 0x41, 0x42, 0x43, 0x44 };
+    size_t i, j;
+    int ret = 0;
+
+    if (!TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        if (!TEST_ptr(rs[i] = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+            goto err;
+
+    /* Consume the whole connection-wide budget. */
+    for (i = 0; i < QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES; ++i)
+        for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+            if (!TEST_true(ossl_quic_rstream_queue_data(rs[i], pkt,
+                    1 + 2 * j, pdata, 1, 0)))
+                goto err;
+
+    if (!TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    /* Budget exhausted: a new stream cannot add its first range. */
+    if (!TEST_false(ossl_quic_rstream_queue_data(rs[OSSL_NELEM(rs) - 1], pkt,
+            1, pdata, 1, 0)))
+        goto err;
+
+    /* Freeing one stream hands its ranges back to the connection. */
+    ossl_quic_rstream_free(rs[0]);
+    rs[0] = NULL;
+
+    /* The new stream can buffer exactly one per-stream share now. */
+    for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+        if (!TEST_true(ossl_quic_rstream_queue_data(rs[OSSL_NELEM(rs) - 1], pkt,
+                1 + 2 * j, pdata, 1, 0)))
+            goto err;
+
+    /* The per-stream limit still applies on top of the budget. */
+    if (!TEST_false(ossl_quic_rstream_queue_data(rs[OSSL_NELEM(rs) - 1], pkt,
+            1 + 2 * QUIC_SFRAME_SET_MAX_RANGES, pdata, 1, 0)))
+        goto err;
+
+    /* Releasing every stream must bring the connection total back to zero. */
+    for (i = 0; i < OSSL_NELEM(rs); ++i) {
+        ossl_quic_rstream_free(rs[i]);
+        rs[i] = NULL;
+    }
+
+    for (i = 0; i < QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES; ++i)
+        if (!TEST_ptr(rs[i] = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+            goto err;
+    for (i = 0; i < QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES; ++i)
+        for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+            if (!TEST_true(ossl_quic_rstream_queue_data(rs[i], pkt,
+                    1 + 2 * j, pdata, 1, 0)))
+                goto err;
+    if (!TEST_ptr(rs[OSSL_NELEM(rs) - 1]
+            = ossl_quic_rstream_new(NULL, NULL, rsqp))
+        || !TEST_false(ossl_quic_rstream_queue_data(rs[OSSL_NELEM(rs) - 1], pkt,
+            1, pdata, 1, 0)))
+        goto err;
+
+    ret = 1;
+
+err:
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        ossl_quic_rstream_free(rs[i]);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
+/*
+ * Merging ranges must return the slots they occupied to the connection-wide
+ * budget as well, otherwise the budget could be exhausted with ranges that
+ * can be joined afterwards.
+ */
+static int test_rstream_range_merge_release(void)
+{
+    QUIC_RSTREAM *rs[6] = { NULL };
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char pdata[4] = { 0x41, 0x42, 0x43, 0x44 };
+    size_t i, j;
+    int ret = 0;
+
+    if (!TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        if (!TEST_ptr(rs[i] = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+            goto err;
+
+    /* Fill 4 * 1024 - 1 ranges, then one more range on a fifth stream. */
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+            if (!TEST_true(ossl_quic_rstream_queue_data(rs[i], pkt,
+                    1 + 2 * j, pdata, 1, 0)))
+                goto err;
+    for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES - 1; ++j)
+        if (!TEST_true(ossl_quic_rstream_queue_data(rs[3], pkt,
+                1 + 2 * j, pdata, 1, 0)))
+            goto err;
+    if (!TEST_true(ossl_quic_rstream_queue_data(rs[4], pkt, 1, pdata, 1, 0)))
+        goto err;
+
+    if (!TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    /* Budget exhausted: a disjoint range on the fifth stream is refused. */
+    if (!TEST_false(ossl_quic_rstream_queue_data(rs[4], pkt, 5, pdata, 1, 0)))
+        goto err;
+
+    /*
+     * A single frame covering the gaps between the first three ranges of
+     * rs[3] joins them into one range, so two slots must come back.
+     */
+    if (!TEST_true(ossl_quic_rstream_queue_data(rs[3], pkt, 2, pdata, 3, 0)))
+        goto err;
+
+    /* The two freed slots are usable, a third one is not. */
+    if (!TEST_true(ossl_quic_rstream_queue_data(rs[5], pkt, 1, pdata, 1, 0))
+        || !TEST_true(ossl_quic_rstream_queue_data(rs[5], pkt, 5, pdata, 1, 0))
+        || !TEST_false(ossl_quic_rstream_queue_data(rs[5], pkt, 9, pdata, 1, 0)))
+        goto err;
+
+    ret = 1;
+
+err:
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        ossl_quic_rstream_free(rs[i]);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
+/*
+ * Reading data from a stream releases the range it consumed, so the
+ * connection-wide budget must get that slot back.
+ */
+static int test_rstream_range_read_release(void)
+{
+    QUIC_RSTREAM *rs[QUIC_SFRAME_SET_MAX_TOTAL_RANGES / QUIC_SFRAME_SET_MAX_RANGES + 1] = { NULL };
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char pdata[4] = { 0x41, 0x42, 0x43, 0x44 };
+    unsigned char buf[4];
+    size_t i, j, readbytes = 0;
+    int fin = 0, ret = 0;
+
+    if (!TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        if (!TEST_ptr(rs[i] = ossl_quic_rstream_new(NULL, NULL, rsqp)))
+            goto err;
+
+    /*
+     * Consume the whole budget. rs[3] gets one range at offset 0, which is
+     * the only readable data, plus the remaining disjoint ranges.
+     */
+    for (i = 0; i < 3; ++i)
+        for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES; ++j)
+            if (!TEST_true(ossl_quic_rstream_queue_data(rs[i], pkt,
+                    1 + 2 * j, pdata, 1, 0)))
+                goto err;
+    if (!TEST_true(ossl_quic_rstream_queue_data(rs[3], pkt, 0, pdata, 1, 0)))
+        goto err;
+    for (j = 0; j < QUIC_SFRAME_SET_MAX_RANGES - 1; ++j)
+        if (!TEST_true(ossl_quic_rstream_queue_data(rs[3], pkt,
+                2 + 2 * j, pdata, 1, 0)))
+            goto err;
+
+    if (!TEST_int_eq(ch->protocol_error, 0)
+        || !TEST_false(ossl_quic_rstream_queue_data(rs[4], pkt, 1, pdata, 1, 0)))
+        goto err;
+
+    /* Consuming the head range of rs[3] must release its slot. */
+    if (!TEST_true(ossl_quic_rstream_read(rs[3], buf, 1, &readbytes, &fin))
+        || !TEST_size_t_eq(readbytes, 1)
+        || !TEST_uchar_eq(buf[0], 0x41))
+        goto err;
+
+    if (!TEST_true(ossl_quic_rstream_queue_data(rs[4], pkt, 1, pdata, 1, 0))
+        || !TEST_false(ossl_quic_rstream_queue_data(rs[4], pkt, 5, pdata, 1, 0)))
+        goto err;
+
+    ret = 1;
+
+err:
+    for (i = 0; i < OSSL_NELEM(rs); ++i)
+        ossl_quic_rstream_free(rs[i]);
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
+    ossl_quic_channel_free(ch);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_sstream_simple);
@@ -3660,6 +3930,10 @@ int setup_tests(void)
     ADD_TEST(test_rstream_zero_length_read);
     ADD_TEST(test_rstream_fin_final_size);
     ADD_TEST(test_rstream_range_limit);
+    ADD_TEST(test_rstream_range_limit_conn);
+    ADD_TEST(test_rstream_range_release);
+    ADD_TEST(test_rstream_range_merge_release);
+    ADD_TEST(test_rstream_range_read_release);
     ADD_TEST(test_rstream_cleanse_dropped_bytes);
     ADD_TEST(test_rstream_chunk_partial_overlap);
     ADD_TEST(test_rstream_chunk_full_overlap);

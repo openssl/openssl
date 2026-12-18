@@ -63,6 +63,7 @@ struct quic_rstream_qparm_st {
     size_t rsqp_pkt_overhead_treshold;
     size_t rsqp_pkt_overhead_sz;
     size_t rsqp_range_limit;
+    size_t rsqp_range_total; /* ranges buffered across all streams */
     QUIC_CHANNEL *rsqp_ch;
 };
 
@@ -227,7 +228,8 @@ static int keep_schunk_data_on_packet(SFRAME_SET *fs, OSSL_QRX_PKT *pkt,
 
 static int is_range_limit_exceeded(SFRAME_SET *fs)
 {
-    if (fs->stream_ranges >= fs->rsqp->rsqp_range_limit) {
+    if (fs->stream_ranges >= fs->rsqp->rsqp_range_limit
+        || fs->rsqp->rsqp_range_total >= QUIC_SFRAME_SET_MAX_TOTAL_RANGES) {
         ossl_quic_channel_raise_protocol_error(fs->rsqp->rsqp_ch,
             OSSL_QUIC_ERR_FLOW_CONTROL_ERROR,
             OSSL_QUIC_FRAME_TYPE_STREAM,
@@ -1000,6 +1002,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
         sc = NULL;
         OSSL_RBT_INSERT(srange, &fs->ranges, sr);
         fs->stream_ranges++;
+        fs->rsqp->rsqp_range_total++;
     } else {
         /*
          * retransmission, the whole chunk is found in existing range already
@@ -1087,6 +1090,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
          */
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
         fs->stream_ranges--;
+        fs->rsqp->rsqp_range_total--;
         /*
          * _INSERT() returns range where sr needs to be joined
          */
@@ -1099,6 +1103,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
                 (void *)adjacent_sr, adjacent_sr->sr_range.start,
                 adjacent_sr->sr_range.end);
             fs->stream_ranges--;
+            fs->rsqp->rsqp_range_total--;
 
             if (sr->sr_range.start <= adjacent_sr->sr_range.start
                 && sr->sr_range.end >= adjacent_sr->sr_range.end) {
@@ -1137,6 +1142,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
             adjacent_sr = OSSL_RBT_INSERT(srange, &fs->ranges, sr);
         }
         fs->stream_ranges++;
+        fs->rsqp->rsqp_range_total++;
     }
 
 done:
@@ -1288,6 +1294,7 @@ void ossl_sframe_set_destroy_ranges(SFRAME_SET *fs)
     OSSL_RBT_FOREACH_SAFE (sr, srange, &fs->ranges, save_sr) {
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
         fs->stream_ranges--;
+        fs->rsqp->rsqp_range_total--;
         destroy_srange(fs, sr);
     }
 }
@@ -1343,6 +1350,7 @@ int ossl_sframe_set_move_offset(SFRAME_SET *fs, uint64_t new_offset)
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
         destroy_srange(fs, sr);
         fs->stream_ranges--;
+        fs->rsqp->rsqp_range_total--;
         DEBUG_PRINT(stderr, "[ NULL ]\n");
     } else {
         unused_sz = UINT64_TO_SIZE_T(new_offset - sc->sc_range.start);
@@ -1388,6 +1396,7 @@ QUIC_RSTREAM_QPARM *ossl_quic_rstream_qparm_new(QUIC_CHANNEL *ch)
         rsqp->rsqp_pkt_overhead_sz = 0;
         rsqp->rsqp_ch = ch;
         rsqp->rsqp_range_limit = QUIC_SFRAME_SET_MAX_RANGES;
+        rsqp->rsqp_range_total = 0;
     }
 
     return rsqp;
