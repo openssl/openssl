@@ -1613,22 +1613,28 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     }
 
     if (sess == NULL) {
-        size_t j;
-
-        for (j = 0; j < s->ssl_pkey_num && !ssl_has_cert(s, (int)j); j++)
-            ;
-        if (j < s->ssl_pkey_num) {
-            /* A certificate exists. Fallback to a full handshake */
-            return 1;
+        if (!ssl_has_any_cert(s)
+            && s->cert->cert_cb == NULL
+            && SSL_CONNECTION_GET_CTX(s)->ext.servername_cb == NULL
+            && s->session_ctx->ext.servername_cb == NULL) {
+            /*
+             * No certificate, and no callback that could supply one later, so
+             * there is nothing to fall back to.  Use decrypt_error here to keep
+             * the alert the same as if the binder failed.  See RFC9846
+             * Appendix F.6.  Note we make no attempt to do this in constant
+             * time compared to verifying the binder.  None of this code is
+             * constant time anyway.
+             */
+            SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_PSK_IDENTITY_NOT_FOUND);
+            goto err;
         }
         /*
-         * decrypt_error here to keep the alert the same as if the binder
-         * failed. See RFC9846 Appendix F.6. Note we make no attempt to do this
-         * in constant time compared to verifying the binder. None of this code
-         * is constant time anyway.
+         * Fall back to a full handshake.  If there is no certificate yet, a
+         * callback may still supply one, so tls_post_process_client_hello()
+         * makes the final decision once the callbacks have run.
          */
-        SSLfatal(s, SSL_AD_DECRYPT_ERROR, SSL_R_BAD_EXTENSION);
-        goto err;
+        s->ext.psk_unknown_identity = 1;
+        return 1;
     }
 
     binderoffset = PACKET_data(pkt) - PACKET_msg_start(pkt);
@@ -1864,14 +1870,12 @@ EXT_RETURN tls_construct_stoc_session_ticket(SSL_CONNECTION *s, WPACKET *pkt,
     size_t chainidx)
 {
     /*
-     * Don't tell the client to expect a NewSessionTicket when any
-     * ticket we'd mint would be rejected by ssl_get_prev_session()
-     * whenever SSL_VERIFY_PEER is set with no sid_ctx configured (see
-     * the checks there).  In TLS 1.2, once promised the ticket MUST
-     * be sent.
+     * Don't tell the client to expect a NewSessionTicket for a session that
+     * can't be resumed, see ssl_session_lacks_sid_ctx().  In TLS 1.2, once
+     * promised the ticket MUST be sent.
      */
     if (!s->ext.ticket_expected || !tls_use_ticket(s)
-        || ((s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0)) {
+        || ssl_session_lacks_sid_ctx(s)) {
         s->ext.ticket_expected = 0;
         return EXT_RETURN_NOT_SENT;
     }
