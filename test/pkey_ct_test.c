@@ -213,16 +213,20 @@ static int test_dh(int idx)
 
 #ifndef OPENSSL_NO_EC
 /*
- * These use the generic ladder, apart from SM2 on targets with its own
- * implementation: P-192 with plain coordinates when built without
- * assembly, the others in Montgomery form.  brainpoolP512r1 is there for
- * its full-width 512-bit modulus.
+ * The NIST curves and SM2 have their own implementations on some targets.
+ * The rest use the generic ladder: P-192 with plain coordinates when built
+ * without assembly, the others in Montgomery form.  brainpoolP512r1 is
+ * there for its full-width 512-bit modulus.
  */
 static const struct {
     const char *curve;
     int cofactor_mode;
 } ecdh_tests[] = {
     { "P-192", 0 },
+    { "P-224", 0 },
+    { "P-256", 0 },
+    { "P-384", 0 },
+    { "P-521", 0 },
     { "secp256k1", 0 },
     { "brainpoolP256r1", 0 },
     { "brainpoolP512r1", 0 },
