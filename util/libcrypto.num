@@ -922,7 +922,7 @@ EVP_read_pw_string                      920	4_0_0	EXIST::FUNCTION:
 EVP_read_pw_string_min                  921	4_0_0	EXIST::FUNCTION:
 EVP_set_pw_prompt                       922	4_0_0	EXIST::FUNCTION:
 EVP_get_pw_prompt                       923	4_0_0	EXIST::FUNCTION:
-EVP_BytesToKey                          924	4_0_0	EXIST::FUNCTION:
+EVP_BytesToKey                          924	4_0_0	EXIST::FUNCTION:DEPRECATEDIN_4_2
 EVP_CIPHER_CTX_set_flags                925	4_0_0	EXIST::FUNCTION:
 EVP_CIPHER_CTX_clear_flags              926	4_0_0	EXIST::FUNCTION:
 EVP_CIPHER_CTX_test_flags               927	4_0_0	EXIST::FUNCTION:

@@ -15,6 +15,8 @@ $LIBAPPSSRC=apps.c apps_ui.c log.c opt.c fmt.c s_cb.c s_socket.c app_rand.c \
 IF[{- !$disabled{apps} -}]
   LIBS{noinst}=../libapps.a
   SOURCE[../libapps.a]=$LIBAPPSSRC $AUXLIBAPPSSRC
+  # enc must also read legacy ciphertext when libcrypto hides deprecated APIs.
+  SOURCE[../libapps.a]=../../crypto/evp/bytes_to_key.c
   INCLUDE[../libapps.a]=../.. ../../include ../include
 ENDIF
 
