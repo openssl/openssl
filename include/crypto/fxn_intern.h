@@ -289,7 +289,10 @@ int ossl_fxn_gen_dsa_nonce(OSSL_FXN *out, const OSSL_FXN *range,
  * Miller-Rabin probabilistic primality test (FIPS 186-4 C.3.1, or the
  * enhanced variant C.3.2 when |enhanced| is nonzero).
  *
- * @param[in]   w           the candidate to test.
+ * The test works on a copy of |w| at the width of its significant bits, so
+ * a wider container costs nothing beyond that copy.
+ *
+ * @param[in]   w           the candidate to test, at any width.
  * @param[in]   iterations  the number of rounds.
  * @param[in]   ctx         the OSSL_FXN_CTX arena for scratch.
  * @param[in]   cb          an optional BN_GENCB callback, may be NULL.
