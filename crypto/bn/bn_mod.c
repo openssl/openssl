@@ -55,6 +55,8 @@ int bn_mod_add_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
     const BIGNUM *m)
 {
     size_t i, ai, bi, mtop = m->top;
+    size_t atop = a->top, btop = b->top;
+    size_t admax = a->dmax, bdmax = b->dmax;
     BN_ULONG storage[1024 / BN_BITS2];
     BN_ULONG carry, temp, mask, *rp, *tp = storage;
     const BN_ULONG *ap, *bp;
@@ -72,17 +74,17 @@ int bn_mod_add_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
     bp = b->d != NULL ? b->d : tp;
 
     for (i = 0, ai = 0, bi = 0, carry = 0; i < mtop;) {
-        mask = (BN_ULONG)0 - ((i - a->top) >> (8 * sizeof(i) - 1));
+        mask = (BN_ULONG)0 - ((i - atop) >> (8 * sizeof(i) - 1));
         temp = ((ap[ai] & mask) + carry) & BN_MASK2;
         carry = (temp < carry);
 
-        mask = (BN_ULONG)0 - ((i - b->top) >> (8 * sizeof(i) - 1));
+        mask = (BN_ULONG)0 - ((i - btop) >> (8 * sizeof(i) - 1));
         tp[i] = ((bp[bi] & mask) + temp) & BN_MASK2;
         carry += (tp[i] < temp);
 
         i++;
-        ai += (i - a->dmax) >> (8 * sizeof(i) - 1);
-        bi += (i - b->dmax) >> (8 * sizeof(i) - 1);
+        ai += (i - admax) >> (8 * sizeof(i) - 1);
+        bi += (i - bdmax) >> (8 * sizeof(i) - 1);
     }
     rp = r->d;
     carry -= bn_sub_words(rp, tp, m->d, (int)mtop);
@@ -137,6 +139,8 @@ int bn_mod_sub_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
     const BIGNUM *m)
 {
     size_t i, ai, bi, mtop = m->top;
+    size_t atop = a->top, btop = b->top;
+    size_t admax = a->dmax, bdmax = b->dmax;
     BN_ULONG borrow, carry, ta, tb, mask, *rp;
     const BN_ULONG *ap, *bp;
 
@@ -148,18 +152,18 @@ int bn_mod_sub_fixed_top(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
     bp = b->d != NULL ? b->d : rp;
 
     for (i = 0, ai = 0, bi = 0, borrow = 0; i < mtop;) {
-        mask = (BN_ULONG)0 - ((i - a->top) >> (8 * sizeof(i) - 1));
+        mask = (BN_ULONG)0 - ((i - atop) >> (8 * sizeof(i) - 1));
         ta = ap[ai] & mask;
 
-        mask = (BN_ULONG)0 - ((i - b->top) >> (8 * sizeof(i) - 1));
+        mask = (BN_ULONG)0 - ((i - btop) >> (8 * sizeof(i) - 1));
         tb = bp[bi] & mask;
         rp[i] = ta - tb - borrow;
         if (ta != tb)
             borrow = (ta < tb);
 
         i++;
-        ai += (i - a->dmax) >> (8 * sizeof(i) - 1);
-        bi += (i - b->dmax) >> (8 * sizeof(i) - 1);
+        ai += (i - admax) >> (8 * sizeof(i) - 1);
+        bi += (i - bdmax) >> (8 * sizeof(i) - 1);
     }
     ap = m->d;
     for (i = 0, mask = 0 - borrow, carry = 0; i < mtop; i++) {

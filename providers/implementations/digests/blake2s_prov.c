@@ -173,6 +173,11 @@ static void blake2s_compress(BLAKE2S_CTX *S,
      */
     increment = len < BLAKE2S_BLOCKBYTES ? (uint32_t)len : BLAKE2S_BLOCKBYTES;
 
+    uint32_t t0 = S->t[0];
+    uint32_t t1 = S->t[1];
+    const uint32_t f0_iv6 = S->f[0] ^ blake2s_IV[6];
+    const uint32_t f1_iv7 = S->f[1] ^ blake2s_IV[7];
+
     for (i = 0; i < 8; ++i) {
         v[i] = S->h[i];
     }
@@ -183,17 +188,17 @@ static void blake2s_compress(BLAKE2S_CTX *S,
         }
 
         /* blake2s_increment_counter */
-        S->t[0] += increment;
-        S->t[1] += (S->t[0] < increment);
+        t0 += increment;
+        t1 += (t0 < increment);
 
         v[8] = blake2s_IV[0];
         v[9] = blake2s_IV[1];
         v[10] = blake2s_IV[2];
         v[11] = blake2s_IV[3];
-        v[12] = S->t[0] ^ blake2s_IV[4];
-        v[13] = S->t[1] ^ blake2s_IV[5];
-        v[14] = S->f[0] ^ blake2s_IV[6];
-        v[15] = S->f[1] ^ blake2s_IV[7];
+        v[12] = t0 ^ blake2s_IV[4];
+        v[13] = t1 ^ blake2s_IV[5];
+        v[14] = f0_iv6;
+        v[15] = f1_iv7;
 #define G(r, i, a, b, c, d)                         \
     do {                                            \
         a = a + b + m[blake2s_sigma[r][2 * i + 0]]; \
@@ -242,6 +247,9 @@ static void blake2s_compress(BLAKE2S_CTX *S,
         blocks += increment;
         len -= increment;
     } while (len);
+
+    S->t[0] = t0;
+    S->t[1] = t1;
 }
 
 /* Absorb the input data into the hash state.  Always returns 1. */

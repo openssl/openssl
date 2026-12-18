@@ -645,19 +645,24 @@ __owur static int ecp_nistz256_windowed_mul(const EC_GROUP *group,
         } else
             scalars[i] = scalar[i];
 
-        for (j = 0; j < bn_get_top(scalars[i]) * BN_BYTES; j += BN_BYTES) {
-            BN_ULONG d = bn_get_words(scalars[i])[j / BN_BYTES];
+        {
+            const int top_bytes = bn_get_top(scalars[i]) * BN_BYTES;
+            const BN_ULONG *words = bn_get_words(scalars[i]);
 
-            p_str[i][j + 0] = (unsigned char)d;
-            p_str[i][j + 1] = (unsigned char)(d >> 8);
-            p_str[i][j + 2] = (unsigned char)(d >> 16);
-            p_str[i][j + 3] = (unsigned char)(d >>= 24);
-            if (BN_BYTES == 8) {
-                d >>= 8;
-                p_str[i][j + 4] = (unsigned char)d;
-                p_str[i][j + 5] = (unsigned char)(d >> 8);
-                p_str[i][j + 6] = (unsigned char)(d >> 16);
-                p_str[i][j + 7] = (unsigned char)(d >> 24);
+            for (j = 0; j < top_bytes; j += BN_BYTES) {
+                BN_ULONG d = words[j / BN_BYTES];
+
+                p_str[i][j + 0] = (unsigned char)d;
+                p_str[i][j + 1] = (unsigned char)(d >> 8);
+                p_str[i][j + 2] = (unsigned char)(d >> 16);
+                p_str[i][j + 3] = (unsigned char)(d >>= 24);
+                if (BN_BYTES == 8) {
+                    d >>= 8;
+                    p_str[i][j + 4] = (unsigned char)d;
+                    p_str[i][j + 5] = (unsigned char)(d >> 8);
+                    p_str[i][j + 6] = (unsigned char)(d >> 16);
+                    p_str[i][j + 7] = (unsigned char)(d >> 24);
+                }
             }
         }
         for (; j < 33; j++)
@@ -1014,19 +1019,24 @@ __owur static int ecp_nistz256_points_mul(const EC_GROUP *group,
                 scalar = tmp_scalar;
             }
 
-            for (i = 0; i < bn_get_top(scalar) * BN_BYTES; i += BN_BYTES) {
-                BN_ULONG d = bn_get_words(scalar)[i / BN_BYTES];
+            {
+                const int top_bytes = bn_get_top(scalar) * BN_BYTES;
+                const BN_ULONG *words = bn_get_words(scalar);
 
-                p_str[i + 0] = (unsigned char)d;
-                p_str[i + 1] = (unsigned char)(d >> 8);
-                p_str[i + 2] = (unsigned char)(d >> 16);
-                p_str[i + 3] = (unsigned char)(d >>= 24);
-                if (BN_BYTES == 8) {
-                    d >>= 8;
-                    p_str[i + 4] = (unsigned char)d;
-                    p_str[i + 5] = (unsigned char)(d >> 8);
-                    p_str[i + 6] = (unsigned char)(d >> 16);
-                    p_str[i + 7] = (unsigned char)(d >> 24);
+                for (i = 0; i < top_bytes; i += BN_BYTES) {
+                    BN_ULONG d = words[i / BN_BYTES];
+
+                    p_str[i + 0] = (unsigned char)d;
+                    p_str[i + 1] = (unsigned char)(d >> 8);
+                    p_str[i + 2] = (unsigned char)(d >> 16);
+                    p_str[i + 3] = (unsigned char)(d >>= 24);
+                    if (BN_BYTES == 8) {
+                        d >>= 8;
+                        p_str[i + 4] = (unsigned char)d;
+                        p_str[i + 5] = (unsigned char)(d >> 8);
+                        p_str[i + 6] = (unsigned char)(d >> 16);
+                        p_str[i + 7] = (unsigned char)(d >> 24);
+                    }
                 }
             }
 

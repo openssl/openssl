@@ -258,6 +258,12 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
     vector_copy(&t0_ntt, &priv->t0);
     vector_ntt(&t0_ntt);
 
+    const EVP_MD *shake256_md = priv->shake256_md;
+    const uint32_t gamma1_minus_beta = gamma1 - params->beta;
+    const uint32_t gamma2_minus_beta = gamma2 - params->beta;
+    const uint32_t tau = (uint32_t)params->tau;
+    const uint32_t omega = (uint32_t)params->omega;
+
     /*
      * kappa must not exceed 2^16. But the probability of it
      * exceeding even 1000 iterations is vanishingly small.
@@ -269,7 +275,7 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
         uint32_t z_max, r0_max, ct0_max, h_ones;
 
         sample_ops->vector_expand_mask(&y, rho_prime,
-            (uint32_t)kappa, gamma1, md_ctx, priv->shake256_md);
+            (uint32_t)kappa, gamma1, md_ctx, shake256_md);
         vector_copy(y_ntt, &y);
         vector_ntt(y_ntt);
 
@@ -279,12 +285,12 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
         vector_high_bits(&w, gamma2, &w1);
         ossl_ml_dsa_w1_encode(&w1, gamma2, w1_encoded, w1_encoded_len);
 
-        if (!shake_xof_2(md_ctx, priv->shake256_md, mu, mu_len,
+        if (!shake_xof_2(md_ctx, shake256_md, mu, mu_len,
                 w1_encoded, w1_encoded_len, c_tilde, c_tilde_len))
             break;
 
         if (!poly_sample_in_ball_ntt(c_ntt, c_tilde, (int)c_tilde_len,
-                md_ctx, priv->shake256_md, params->tau))
+                md_ctx, shake256_md, tau))
             break;
 
         vector_mult_scalar(&s1_ntt, c_ntt, &cs1);
@@ -309,8 +315,8 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
         z_max = vector_max(&sig.z);
         r0_max = vector_max_signed(r0);
         if (constant_time_declassify_u32(
-                constant_time_ge(z_max, gamma1 - params->beta)
-                | constant_time_ge(r0_max, gamma2 - params->beta)))
+                constant_time_ge(z_max, gamma1_minus_beta)
+                | constant_time_ge(r0_max, gamma2_minus_beta)))
             continue;
 
         vector_mult_scalar(&t0_ntt, c_ntt, ct0);
@@ -322,7 +328,7 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
         /* Same reasoning applies to the leak as above */
         if (constant_time_declassify_u32(
                 constant_time_ge(ct0_max, gamma2)
-                | constant_time_lt(params->omega, h_ones)))
+                | constant_time_lt(omega, h_ones)))
             continue;
 
         /*
