@@ -11,6 +11,7 @@
 #include "../ssl/ssl_local.h"
 #include "../ssl/statem/statem_local.h"
 #include "internal/nelem.h"
+#include "internal/tlsgroups.h"
 #include "internal/ssl_unwrap.h"
 #include "helpers/ssltestlib.h"
 #include "testutil.h"
@@ -1878,6 +1879,56 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
+#ifndef OPENSSL_NO_EC
+static int test_dtls13_keyshare_learning_with_pending_keyupdate(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    SSL_SESSION *session;
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384"))
+        || !TEST_true(SSL_CTX_set1_groups_list(cctx, "P-384")))
+        goto end;
+    SSL_CTX_set_options(cctx, SSL_OP_KEYSHARE_LEARNING);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL)))
+        goto end;
+
+    ret = SSL_connect(client);
+    if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_accept(server);
+    if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_connect(client);
+    if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(SSL_accept(server), 1)
+        || !TEST_true(SSL_key_update(server, SSL_KEY_UPDATE_REQUESTED)))
+        goto end;
+
+    /* Deliver the KeyUpdate before the ACK for the client's Finished. */
+    ret = SSL_do_handshake(server);
+    if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ)
+        || !TEST_true(mempacket_move_packet(SSL_get_rbio(client), 0, 1))
+        || !TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE))
+        || !TEST_ptr(session = SSL_get_session(client)))
+        goto end;
+
+    /* A pending KeyUpdate must not prevent learning the negotiated group. */
+    testresult = TEST_uint_eq(session->key_share_hint, OSSL_TLS_GROUP_ID_secp384r1);
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
 
 /*
  * Recover from a lost ACK for a KeyUpdate: the receiver must still accept a
@@ -9340,6 +9391,9 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_interrupted_retransmit_range);
     ADD_TEST(test_dtls13_ack_bitmap_oob);
     ADD_TEST(test_dtls13_finished_ack_loss_recovers);
+#ifndef OPENSSL_NO_EC
+    ADD_TEST(test_dtls13_keyshare_learning_with_pending_keyupdate);
+#endif
     ADD_ALL_TESTS(test_dtls13_keyupdate_ack_loss_recovers, 2);
     ADD_TEST(test_dtls13_prev_epoch_rl_buffer_freed);
     ADD_TEST(test_dtls_prev_epoch_allows_type);
