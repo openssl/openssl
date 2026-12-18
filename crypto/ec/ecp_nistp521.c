@@ -1475,8 +1475,8 @@ static void select_point(const limb idx, unsigned int size,
         mask |= mask >> 4;
         mask |= mask >> 2;
         mask |= mask >> 1;
-        mask &= 1;
-        mask--;
+        /* The barrier stops clang from making the select a branch */
+        mask = value_barrier_64(mask & 1) - 1;
         for (j = 0; j < NLIMBS * 3; j++)
             outlimbs[j] |= inlimbs[j] & mask;
     }
