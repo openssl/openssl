@@ -25,6 +25,7 @@
 #include "crypto/bn.h"
 #include "crypto/fxn.h" /* OSSL_FXN_CTX / OSSL_FXN_MONT_CTX helpers */
 #include "crypto/fxn_intern.h" /* ossl_fxn_get_dsize() */
+#include "internal/constant_time.h"
 #include "internal/nelem.h"
 #include "ec_local.h"
 
@@ -1278,6 +1279,19 @@ int EC_POINT_mul(const EC_GROUP *group, EC_POINT *r, const BIGNUM *g_scalar,
     return ret;
 }
 
+int ossl_ec_fxn_scalar_too_wide(const OSSL_FXN *scalar, size_t bits)
+{
+    size_t wide = constant_time_lt_s(bits, OSSL_FXN_num_bits(scalar)) & 1;
+
+    return (int)constant_time_declassify_u32((uint32_t)wide);
+}
+
+int ossl_ec_fxn_is_zero_public(const BIGNUM *a)
+{
+    return (int)constant_time_declassify_u32(
+        (uint32_t)OSSL_FXN_is_zero(bn_get_ossl_fxn(a)));
+}
+
 int EC_POINT_mul_fxn(const EC_GROUP *group, EC_POINT *r, const OSSL_FXN *scalar,
     const EC_POINT *point, OSSL_FXN_CTX *ctx)
 {
@@ -1333,7 +1347,8 @@ int EC_POINT_mul_fxn(const EC_GROUP *group, EC_POINT *r, const OSSL_FXN *scalar,
      * in-range scalar passes through untouched with no allocation.  The
      * reduction itself is not constant-time, but never runs for such a secret.
      */
-    if (OSSL_FXN_num_bits(scalar) > (size_t)BN_num_bits(group->cardinality)) {
+    if (ossl_ec_fxn_scalar_too_wide(scalar,
+            (size_t)BN_num_bits(group->cardinality))) {
         OSSL_FXN_CTX *modctx;
         int ok;
 

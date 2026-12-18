@@ -213,13 +213,11 @@ static int ecdh_simple_compute_key_fxn(unsigned char **pout, size_t *poutlen,
     if (EC_KEY_get_flags(ecdh) & EC_FLAG_COFACTOR_ECDH) {
         /*
          * Fold the (public) cofactor into the secret scalar, staying in
-         * OSSL_FXN form: product = (private_key * cofactor) mod cardinality.
-         * As private_key < order and cardinality = order * cofactor, this
-         * equals private_key * cofactor exactly (the reduction never fires);
-         * reducing modulo the cardinality - not the order - preserves the
-         * cofactor's effect.  The result has the cardinality's fixed width, so
-         * a single context can hold |product|, size the modular multiply (any
-         * operand of that width does), and - made large enough - drive
+         * OSSL_FXN form: product = private_key * cofactor.  As private_key <
+         * order and cardinality = order * cofactor, the product is below the
+         * cardinality and fits its fixed width, so it needs no reduction
+         * (which would divide by the secret).  A single context can hold
+         * |product|, size the multiply, and - made large enough - drive
          * EC_POINT_mul_fxn() too, rather than have it allocate its own.
          * |product| stays valid through that call because the multiply and the
          * ladder both nest their scratch in frames above our own.
@@ -236,8 +234,8 @@ static int ecdh_simple_compute_key_fxn(unsigned char **pout, size_t *poutlen,
         }
         width = ossl_fxn_get_dsize(cardinality);
         own = OSSL_FXN_CTX_size(1, 1, width);
-        mulsz = OSSL_FXN_mod_mul_ctx_size_from_sizes(width,
-            ossl_fxn_get_dsize(scalar), ossl_fxn_get_dsize(cofactor), width);
+        mulsz = OSSL_FXN_mul_ctx_size_from_sizes(width,
+            ossl_fxn_get_dsize(scalar), ossl_fxn_get_dsize(cofactor));
         mfsz = EC_POINT_mul_fxn_ctx_size(group, tmp, cardinality, pub_key);
         if (own == 0 || mulsz == 0 || mfsz == 0)
             goto err;
@@ -248,7 +246,7 @@ static int ecdh_simple_compute_key_fxn(unsigned char **pout, size_t *poutlen,
         if ((fxnctx = OSSL_FXN_CTX_secure_new_size(ecdh->libctx, size)) == NULL
             || (token = OSSL_FXN_CTX_start(fxnctx)) == NULL
             || (product = OSSL_FXN_CTX_get_limbs(fxnctx, token, width)) == NULL
-            || !OSSL_FXN_mod_mul(product, scalar, cofactor, cardinality, fxnctx))
+            || !OSSL_FXN_mul(product, scalar, cofactor, fxnctx))
             goto err;
         scalar = product;
     } else {
