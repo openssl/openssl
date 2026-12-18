@@ -4,8 +4,8 @@ Constant-time guarantees for private-key operations
 This document states what OpenSSL guarantees about the constant-time
 behaviour of its private-key operations.  For each operation it gives what
 the guarantee covers, what it requires of the caller, what it deliberately
-leaves out, and how it is checked.  It currently covers DH and ECDH; see
-[Known gaps][].
+leaves out, and how it is checked.  It currently covers DH, ECDH and
+ECDSA; see [Known gaps][].
 
 The guarantees apply to the implementations in libcrypto, as used by the
 default provider.
@@ -94,7 +94,7 @@ on any report.
 The tests are:
 
 - `test_pkey_ct`: the private-key operations end to end, through
-  `EVP_PKEY_derive()`, on provider keys.  The private key's limbs and all
+  `EVP_PKEY_derive()` and `EVP_PKEY_sign()`, on provider keys.  The private key's limbs and all
   private DRBG output are marked secret, so everything from the
   exponentiation or scalar multiplication to the output encoding is
   covered, including the random blinding.
@@ -204,10 +204,42 @@ group order.
 - s390x, whose P-256, P-384 and P-521 use the hardware implementation
 - key generation, and validation of the peer's public key, which is public
 
+ECDSA
+-----
+
+**In scope:** `ossl_ecdsa_simple_sign_sig()` for prime-field curves, as
+reached by `EVP_PKEY_sign()`: generating the nonce k, either from the
+private DRBG, the private key and the digest, or as in RFC 6979; the
+multiplication of the generator by k; the inverse of k modulo the order;
+and the computation of s.
+
+The multiplication by k uses the implementations listed under [ECDH][], and
+the inverse uses `ecp_nistz256`'s own where it applies, and
+`OSSL_FXN_mod_inverse_prime()` otherwise.
+
+**Postconditions:** the signature (r, s) is public.
+
+**Declassified:**
+
+- in the multiplication by k, everything declassified or accepted for the
+  scalar multiplication in [ECDH][].  k is between 1 and n - 1, so the
+  reasons given there hold for it as for a private key below the order.
+- which candidate nonces are rejected, by either generator, and whether a
+  candidate is zero.  None of these depends on the nonce kept.
+- the x-coordinate of k * G, once converted at fixed width.  r is its
+  reduction modulo the order.
+- s
+
+**Out of scope:**
+
+- binary-field (GF(2^m)) curves, which use the `BIGNUM` implementation
+- s390x, whose P-256, P-384 and P-521 sign with the hardware implementation
+- the digest, which is public
+
 Known gaps
 ----------
 
-- DSA, ECDSA, SM2 and RSA
+- DSA, SM2 and RSA
 - key generation for every algorithm
 - the FIPS provider
 - a variant of `test_pkey_ct` that also marks the private key's length
