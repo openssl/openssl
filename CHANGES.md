@@ -33,6 +33,19 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added seven composite post-quantum signature algorithms combining ML-DSA
+   with RSA-PSS, ECDSA or Ed25519 as defined in
+   [RFC 10073](https://datatracker.ietf.org/doc/html/rfc10073):
+   ML-DSA-44-RSA2048-PSS-SHA256, ML-DSA-44-ECDSA-P256-SHA256,
+   ML-DSA-65-ECDSA-P256-SHA512, ML-DSA-44-Ed25519-SHA512,
+   ML-DSA-65-Ed25519-SHA512, ML-DSA-87-ECDSA-P384-SHA512 and
+   ML-DSA-87-RSA4096-PSS-SHA512. Support includes raw key import and export,
+   PKCS#8 and SubjectPublicKeyInfo encoding, and RFC 10082 CMS digest
+   selection and validation. These algorithms are available in the default
+   provider only.
+
+   *Felipe Ventura and penghui liu*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
