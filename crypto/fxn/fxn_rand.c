@@ -384,7 +384,8 @@ int ossl_fxn_gen_dsa_nonce(OSSL_FXN *out, const OSSL_FXN *range,
         if (range_bits % 8 != 0 && !OSSL_FXN_mask_bits(out, range_bits))
             goto end;
 
-        if (OSSL_FXN_cmp(out, range) < 0) {
+        /* Whether a candidate is rejected says nothing of the one kept */
+        if (!fxn_ge_public(out, range)) {
             ret = 1;
             goto end;
         }

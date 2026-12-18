@@ -388,7 +388,10 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
         goto err;
 
     do {
-        /* get random or deterministic value of k */
+        /*
+         * Get a random or deterministic nonce k other than zero.  A rejected
+         * candidate says nothing of the one kept.
+         */
         do {
             if (dgst != NULL) {
                 int res;
@@ -409,7 +412,7 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
                 ERR_raise(ERR_LIB_EC, EC_R_RANDOM_NUMBER_GENERATION_FAILED);
                 goto err;
             }
-        } while (OSSL_FXN_is_zero(kf));
+        } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(kf)));
 
         /*
          * Compute r, the x-coordinate of k*G reduced mod the order.  k is the
