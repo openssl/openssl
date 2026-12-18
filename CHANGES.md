@@ -335,6 +335,14 @@ OpenSSL 4.2
 
    *Shivam Kumar*
 
+ * Added the `-no_pbmac1_pbkdf2` option to `openssl pkcs12`, which selects
+   the traditional PKCS#12 MAC and overrides an earlier `-pbmac1_pbkdf2`.
+   This allows wrappers or distributions to pass `-pbmac1_pbkdf2` by default
+   while still letting users opt out.
+
+   *Dimitri John Ledkov*
+   <!-- https://github.com/openssl/openssl/pull/33800 -->
+
 OpenSSL 4.1
 -----------
 
