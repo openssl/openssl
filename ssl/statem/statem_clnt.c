@@ -1280,8 +1280,6 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
                 SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                 return 0;
             }
-            memcpy(s->session->session_id, s->tmp_session_id, sess_id_len);
-            s->session->session_id_length = sess_id_len;
         } else {
             sess_id_len = 0;
         }
@@ -1325,8 +1323,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
     ossl_ech_pbuf("inner CH", s->ext.ech.innerch, s->ext.ech.innerch_len);
     ossl_ech_pbuf("inner, client_random", s->ext.ech.client_random,
         SSL3_RANDOM_SIZE);
-    ossl_ech_pbuf("inner, session_id", s->session->session_id,
-        s->session->session_id_length);
+    ossl_ech_pbuf("inner, session_id", s->tmp_session_id,
+        s->tmp_session_id_len);
 #endif
     /* Decode inner so that we can make up encoded inner */
     if (!PACKET_buf_init(&rpkt, (unsigned char *)s->ext.ech.innerch + 4,
@@ -1363,8 +1361,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
 #ifdef OSSL_ECH_SUPERVERBOSE
     ossl_ech_pbuf("outer, client_random", s->s3.client_random,
         SSL3_RANDOM_SIZE);
-    ossl_ech_pbuf("outer, session_id", s->session->session_id,
-        s->session->session_id_length);
+    ossl_ech_pbuf("outer, session_id", s->tmp_session_id,
+        s->tmp_session_id_len);
 #endif
     /* Finally, calculate AAD and encrypt using HPKE */
     if (ossl_ech_aad_and_encrypt(s, pkt) != 1) {
@@ -1507,10 +1505,12 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s, WPACKET *pk
             SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_UNSUPPORTED_SSL_VERSION);
             return CON_FUNC_ERROR;
         }
-        if ((s->options & SSL_OP_ENABLE_MIDDLEBOX_COMPAT) != 0)
+        if ((s->options & SSL_OP_ENABLE_MIDDLEBOX_COMPAT) != 0) {
             sess_id_len = sizeof(s->tmp_session_id);
-        else
+            session_id = s->tmp_session_id;
+        } else {
             sess_id_len = 0;
+        }
     } else {
 #endif
         if (s->new_session || s->session->ssl_version == TLS1_3_VERSION) {

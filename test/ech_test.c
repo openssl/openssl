@@ -2789,6 +2789,84 @@ end:
 }
 
 /*
+ * Resuming a session from the client session cache with ECH must not
+ * change the session ID the session is cached under, so that the cache
+ * can still find it and flushing the cache removes it.
+ */
+static int ech_resume_client_cache_test(void)
+{
+    int res = 0, clientstatus;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    char *cinner = NULL, *couter = NULL;
+    const unsigned char *id;
+    unsigned char oldid[SSL_MAX_SSL_SESSION_ID_LENGTH];
+    unsigned int idlen = 0, oldidlen = 0;
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            "example.com", hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es)))
+        goto end;
+    SSL_CTX_set_session_cache_mode(cctx, SSL_SESS_CACHE_CLIENT);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+        goto end;
+    id = SSL_SESSION_get_id(sess, &oldidlen);
+    if (!TEST_uint_gt(oldidlen, 0)
+        || !TEST_uint_le(oldidlen, sizeof(oldid)))
+        goto end;
+    memcpy(oldid, id, oldidlen);
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(SSL_set_session(clientssl, sess))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(clientssl)))
+        goto end;
+    /* override cert verification */
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    clientstatus = SSL_ech_get1_status(clientssl, &cinner, &couter);
+    if (!TEST_int_eq(clientstatus, SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    id = SSL_SESSION_get_id(sess, &idlen);
+    if (!TEST_mem_eq(id, idlen, oldid, oldidlen))
+        goto end;
+    SSL_CTX_flush_sessions_ex(cctx, 0);
+    if (!TEST_long_eq(SSL_CTX_sess_number(cctx), 0))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(cinner);
+    OPENSSL_free(couter);
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_ECHSTORE_free(es);
+    return res;
+}
+
+/*
  * A TLSv1.2 ClientHello (no supported_versions) that carries an inner
  * "encrypted_client_hello" extension, as an on-path attacker could
  * produce by rewriting a TLSv1.3 client's ClientHello.
@@ -2935,6 +3013,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_no_inner, suite_combos);
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
+    ADD_TEST(ech_resume_client_cache_test);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);
 #endif
