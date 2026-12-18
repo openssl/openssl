@@ -89,6 +89,11 @@ OpenSSL 4.2
 
    *Neil Horman*
 
+ * Enforced the per-key AEAD usage limit for userspace TLS 1.3 AES-GCM write
+   keys. OpenSSL now initiates a KeyUpdate before the limit is reached.
+
+   *Max van Amersfort*
+
  * Added parameter name pointers for faster `OSSL_PARAM` decoding.
 
    *Dr Paul Dale*

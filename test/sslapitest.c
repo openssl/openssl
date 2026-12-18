@@ -11388,6 +11388,479 @@ end:
     return testresult;
 }
 
+#if !defined(OSSL_NO_USABLE_TLS1_3)
+static const struct {
+    const char *ciphersuite;
+    int expect_update;
+} tls13_aead_usage_limit_tests[] = {
+    { "TLS_AES_128_GCM_SHA256", 1 },
+    { "TLS_AES_256_GCM_SHA384", 1 },
+    { "TLS_CHACHA20_POLY1305_SHA256", 0 },
+};
+
+/*
+ * Test that TLS 1.3 proactively updates AES-GCM traffic keys before the
+ * per-key record usage limit is reached, without applying the AES-GCM limit
+ * to another AEAD.
+ */
+static int test_tls13_aead_usage_limit(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    int testresult = 0;
+    int expect_update = tls13_aead_usage_limit_tests[idx].expect_update;
+    static const char mess[] = "A test message";
+    char buf[sizeof(mess)];
+
+#if defined(OPENSSL_NO_CHACHA) || defined(OPENSSL_NO_POLY1305)
+    if (!expect_update)
+        return TEST_skip("ChaCha20-Poly1305 is disabled");
+#endif
+    if (!expect_update && is_fips)
+        return TEST_skip("CHACHA is not supported in FIPS");
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            tls13_aead_usage_limit_tests[idx].ciphersuite))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            tls13_aead_usage_limit_tests[idx].ciphersuite))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    clientsc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2 - 1;
+    serversc->rlayer.rrl->sequence = clientsc->rlayer.wrl->sequence;
+
+    if (!TEST_int_eq(SSL_write(clientssl, mess, sizeof(mess)), sizeof(mess))
+        || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), sizeof(buf))
+        || !TEST_mem_eq(buf, sizeof(buf), mess, sizeof(mess))
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence,
+            TLS13_AES_GCM_USAGE_LIMIT / 2)
+        || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence,
+            TLS13_AES_GCM_USAGE_LIMIT / 2))
+        goto end;
+
+    if (expect_update
+        && (!TEST_int_eq(SSL_write(clientssl, mess, sizeof(mess)),
+                sizeof(mess))
+            || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), sizeof(buf))
+            || !TEST_mem_eq(buf, sizeof(buf), mess, sizeof(mess))
+            /* KeyUpdate uses the old key; application data starts at seq 0. */
+            || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence, 1)
+            || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence, 1)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Test retrying an automatic KeyUpdate after a nonblocking write stalls. */
+static int test_tls13_aead_usage_limit_retry(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    BIO *bretry = BIO_new(bio_s_always_retry());
+    BIO *tmp = NULL;
+    int testresult = 0;
+    static const char mess[] = "A test message";
+    char buf[sizeof(mess)];
+
+    if (!TEST_ptr(bretry)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    clientsc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2;
+    serversc->rlayer.rrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2;
+
+    tmp = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(tmp) || !TEST_true(BIO_up_ref(tmp))) {
+        tmp = NULL;
+        goto end;
+    }
+    SSL_set0_wbio(clientssl, bretry);
+    bretry = NULL;
+
+    if (!TEST_int_eq(SSL_write(clientssl, mess, sizeof(mess)), -1)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_WRITE))
+        goto end;
+
+    SSL_set0_wbio(clientssl, tmp);
+    tmp = NULL;
+
+    if (!TEST_int_eq(SSL_write(clientssl, mess, sizeof(mess)), sizeof(mess))
+        || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), sizeof(buf))
+        || !TEST_mem_eq(buf, sizeof(buf), mess, sizeof(mess))
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence, 1)
+        || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence, 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_free(bretry);
+    BIO_free(tmp);
+    return testresult;
+}
+
+/* A five-byte KeyUpdate can span five records with a one-byte fragment. */
+static int test_tls13_aead_usage_limit_split(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    unsigned char in = 1, out = 0;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_true(SSL_set_split_send_fragment(clientssl, 1)))
+        goto end;
+
+    clientsc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2;
+    serversc->rlayer.rrl->sequence = clientsc->rlayer.wrl->sequence;
+
+    if (!TEST_int_eq(SSL_write(clientssl, &in, sizeof(in)), sizeof(in))
+        || !TEST_int_eq(SSL_read(serverssl, &out, sizeof(out)), sizeof(out))
+        || !TEST_uchar_eq(out, in)
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence, 1)
+        || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence, 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Reassess the update trigger after pending session tickets are sent. */
+static int test_tls13_aead_usage_limit_ticket(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    unsigned char *in = NULL, *out = NULL;
+    size_t written = 0, read = 0, total = 0;
+    size_t len = idx == 0 ? SSL3_RT_MAX_PLAIN_LENGTH + 1 : 1;
+    int tickets = idx == 0 ? 1 : 2;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    if (!TEST_ptr(in = OPENSSL_zalloc(len))
+        || !TEST_ptr(out = OPENSSL_zalloc(len)))
+        goto end;
+
+    serversc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2 - tickets;
+    clientsc->rlayer.rrl->sequence = serversc->rlayer.wrl->sequence;
+
+    while (tickets-- > 0) {
+        if (!TEST_true(SSL_new_session_ticket(serverssl)))
+            goto end;
+    }
+
+    if (!TEST_true(SSL_write_ex(serverssl, in, len, &written))
+        || !TEST_size_t_eq(written, len))
+        goto end;
+    while (total < len) {
+        if (!TEST_true(SSL_read_ex(clientssl, out + total, len - total,
+                &read))
+            || !TEST_size_t_gt(read, 0))
+            goto end;
+        total += read;
+    }
+    if (!TEST_mem_eq(out, len, in, len)
+        || !TEST_uint64_t_eq(serversc->rlayer.wrl->sequence,
+            1 + (len - 1) / SSL3_RT_MAX_PLAIN_LENGTH)
+        || !TEST_uint64_t_eq(clientsc->rlayer.rrl->sequence,
+            1 + (len - 1) / SSL3_RT_MAX_PLAIN_LENGTH))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(in);
+    OPENSSL_free(out);
+    return testresult;
+}
+
+/* The last permitted record succeeds; a subsequent one fails closed. */
+static int test_tls13_aead_usage_limit_enforcement(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl)))
+        goto end;
+
+    serversc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT - 1;
+    clientsc->rlayer.rrl->sequence = serversc->rlayer.wrl->sequence;
+
+    if (!TEST_true(SSL_new_session_ticket(serverssl))
+        || !TEST_int_eq(SSL_do_handshake(serverssl), 1)
+        || !TEST_uint64_t_eq(serversc->rlayer.wrl->sequence,
+            TLS13_AES_GCM_USAGE_LIMIT)
+        || !TEST_true(SSL_new_session_ticket(serverssl)))
+        goto end;
+
+    ret = SSL_do_handshake(serverssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_AEAD_USAGE_LIMIT_REACHED))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* A large partial-write offer must write one fragment, not reject the buffer. */
+static int test_tls13_aead_usage_limit_partial_write(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    unsigned char *in = NULL, out = 0;
+    size_t written = 0;
+    int testresult = 0;
+
+    if (!TEST_ptr(in = OPENSSL_zalloc(TLS13_AES_GCM_USAGE_LIMIT))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_set_mode(clientssl, SSL_MODE_ENABLE_PARTIAL_WRITE))
+        || !TEST_true(SSL_set_split_send_fragment(clientssl, 1))
+        || !TEST_true(SSL_write_ex(clientssl, in,
+            TLS13_AES_GCM_USAGE_LIMIT, &written))
+        || !TEST_size_t_eq(written, 1)
+        || !TEST_int_eq(SSL_read(serverssl, &out, sizeof(out)), 1)
+        || !TEST_uchar_eq(out, in[0]))
+        goto end;
+
+    testresult = 1;
+end:
+    OPENSSL_free(in);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Early data cannot update keys, but remains usable until the hard limit. */
+static int test_tls13_aead_usage_limit_early_data(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    unsigned char in = 1, out = 0;
+    size_t written = 0, read = 0;
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl,
+            &serverssl, &sess, 0, SHA256_DIGEST_LENGTH, 0))
+        || !TEST_true(SSL_write_early_data(clientssl, &in, sizeof(in),
+            &written))
+        || !TEST_size_t_eq(written, sizeof(in))
+        || !TEST_int_eq(SSL_read_early_data(serverssl, &out, sizeof(out),
+            &read), SSL_READ_EARLY_DATA_SUCCESS)
+        || !TEST_size_t_eq(read, sizeof(out))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    clientsc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2;
+    serversc->rlayer.rrl->sequence = clientsc->rlayer.wrl->sequence;
+    if (!TEST_true(SSL_write_early_data(clientssl, &in, sizeof(in), &written))
+        || !TEST_size_t_eq(written, sizeof(in))
+        || !TEST_int_eq(SSL_read_early_data(serverssl, &out, sizeof(out),
+            &read), SSL_READ_EARLY_DATA_SUCCESS)
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence,
+            TLS13_AES_GCM_USAGE_LIMIT / 2 + 1))
+        goto end;
+
+    clientsc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT - 1;
+    serversc->rlayer.rrl->sequence = clientsc->rlayer.wrl->sequence;
+    if (!TEST_true(SSL_write_early_data(clientssl, &in, sizeof(in), &written))
+        || !TEST_size_t_eq(written, sizeof(in))
+        || !TEST_int_eq(SSL_read_early_data(serverssl, &out, sizeof(out),
+            &read), SSL_READ_EARLY_DATA_SUCCESS)
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence,
+            TLS13_AES_GCM_USAGE_LIMIT))
+        goto end;
+
+    ERR_clear_error();
+    ret = SSL_write_early_data(clientssl, &in, sizeof(in), &written);
+    if (!TEST_false(ret)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_AEAD_USAGE_LIMIT_REACHED))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* A pending CertificateRequest must be sent before an automatic KeyUpdate. */
+static int test_tls13_aead_usage_limit_pha(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    unsigned char in = 1, out = 0;
+    size_t written = 0, read = 0;
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_int_eq(SSL_CTX_use_certificate_file(cctx, cert,
+            SSL_FILETYPE_PEM), 1)
+        || !TEST_int_eq(SSL_CTX_use_PrivateKey_file(cctx, privkey,
+            SSL_FILETYPE_PEM), 1))
+        goto end;
+    SSL_CTX_set_post_handshake_auth(cctx, 1);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    serversc->rlayer.wrl->sequence = TLS13_AES_GCM_USAGE_LIMIT / 2;
+    clientsc->rlayer.rrl->sequence = serversc->rlayer.wrl->sequence;
+    SSL_set_verify(serverssl, SSL_VERIFY_PEER | SSL_VERIFY_POST_HANDSHAKE,
+        verify_cb);
+
+    if (!TEST_true(SSL_verify_client_post_handshake(serverssl))
+        || !TEST_true(SSL_write_ex(serverssl, &in, sizeof(in), &written))
+        || !TEST_size_t_eq(written, sizeof(in))
+        || !TEST_true(SSL_read_ex(clientssl, &out, sizeof(out), &read))
+        || !TEST_size_t_eq(read, sizeof(out))
+        || !TEST_uchar_eq(out, in))
+        goto end;
+
+    ret = SSL_read(serverssl, NULL, 0);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_ptr(SSL_get0_peer_certificate(serverssl)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
+
 /*
  * Test we can handle a KeyUpdate (update requested) message while
  * write data is pending in peer.
@@ -21857,6 +22330,15 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_key_update_local_in_write, 4);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3)
+    ADD_ALL_TESTS(test_tls13_aead_usage_limit,
+        OSSL_NELEM(tls13_aead_usage_limit_tests));
+    ADD_TEST(test_tls13_aead_usage_limit_retry);
+    ADD_TEST(test_tls13_aead_usage_limit_split);
+    ADD_ALL_TESTS(test_tls13_aead_usage_limit_ticket, 2);
+    ADD_TEST(test_tls13_aead_usage_limit_enforcement);
+    ADD_TEST(test_tls13_aead_usage_limit_partial_write);
+    ADD_TEST(test_tls13_aead_usage_limit_early_data);
+    ADD_TEST(test_tls13_aead_usage_limit_pha);
     ADD_ALL_TESTS(test_key_update_local_in_read, 2);
 #endif
     ADD_ALL_TESTS(test_ssl_clear, 8);
