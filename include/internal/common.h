@@ -41,6 +41,16 @@
 #define ALIGN64
 #endif
 
+/*
+ * Some object file formats (e.g. COFF/DJGPP) cap static/global data
+ * alignment at 16 bytes. Use ALIGN64_DATA for static/global tables.
+ */
+#if defined(__ELF__) || defined(__MACH__) || defined(_WIN64)
+#define ALIGN64_DATA ALIGN64
+#else
+#define ALIGN64_DATA
+#endif
+
 #ifdef NDEBUG
 #define ossl_assert(x) ossl_likely((x) != 0)
 #else
