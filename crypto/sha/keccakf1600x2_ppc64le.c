@@ -15,6 +15,8 @@
 
 #include "shakex2_ppc64le.h"
 
+#define min(a, b) ((a) < (b) ? (a) : (b))
+
 /* ============================================================================
  * Vector Type Constructors and Constants
  * ============================================================================ */
@@ -477,7 +479,7 @@ void shakex2_absorb_ppc64le(shakex2_ppc64le_ctx_t *ctx, const void *data0, size_
         uint64_t *vstate1;
         uint64_t *vstate2;
 
-        untouched = get_min_bsize((ctx->sponge._block_rate - ctx->sponge._threshold), entrysz);
+        untouched = min((ctx->sponge._block_rate - ctx->sponge._threshold), entrysz);
         nwords = (_bytes(untouched));
 
         vstate1 = (uint64_t *)&st1[ctx->sponge._threshold];
@@ -571,7 +573,7 @@ static void shakex2_finalize_pc64le(uint8_t *out0, uint8_t *out1,
     i = 0;
 
     while (remaining > 0) {
-        block = get_min_bsize(remaining, ctx->sponge._avail);
+        block = min(remaining, ctx->sponge._avail);
         offset = ctx->sponge._block_rate - ctx->sponge._avail;
 
         memcpy(out0 + i, st0 + offset, block);
@@ -610,7 +612,7 @@ static int shakex2_squeeze_cont_pc64le(shakex2_ppc64le_ctx_t *ctx, uint8_t *out0
     remaining = len;
 
     while (remaining > 0) {
-        block = get_min_bsize(remaining, ctx->sponge._avail);
+        block = min(remaining, ctx->sponge._avail);
         offset = ctx->sponge._block_rate - ctx->sponge._avail;
 
         memcpy(out0 + i, st0 + offset, block);

@@ -52,7 +52,6 @@ typedef struct {
     sponge_components sponge;
 } shakex2_ppc64le_ctx_t;
 
-#define get_min_bsize(a, b) ((a) < (b) ? (a) : (b))
 
 #if defined(__PPC64__) && defined(__LITTLE_ENDIAN__)
 
