@@ -17,23 +17,25 @@
 /*
  * Calculate the number of binary trailing zero's in any given number
  */
-static uint32_t ocb_ntz(uint64_t n)
+static ossl_inline uint32_t ocb_ntz(uint64_t n)
 {
-    uint32_t cnt = 0;
-
-    /*
-     * We do a right-to-left simple sequential search. This is surprisingly
-     * efficient as the distribution of trailing zeros is not uniform,
-     * e.g. the number of possible inputs with no trailing zeros is equal to
-     * the number with 1 or more; the number with exactly 1 is equal to the
-     * number with 2 or more, etc. Checking the last two bits covers 75% of
-     * all numbers. Checking the last three covers 87.5%
-     */
-    while (!(n & 1)) {
-        n >>= 1;
-        cnt++;
-    }
-    return cnt;
+#if defined(__GNUC__) || defined(__clang__)
+    /* All callers pass i >= 1; __builtin_ctzll compiles to branchless bsf/tzcnt */
+    return (uint32_t)__builtin_ctzll(n);
+#else
+    /* Branchless De Bruijn ctz64 */
+    static const uint32_t debruijn64[64] = {
+        0, 1, 48, 2, 57, 49, 28, 3,
+        61, 58, 50, 42, 38, 29, 17, 4,
+        62, 55, 59, 36, 53, 51, 43, 22,
+        45, 39, 33, 30, 24, 18, 12, 5,
+        63, 47, 56, 27, 60, 41, 37, 16,
+        54, 35, 52, 21, 44, 32, 23, 11,
+        46, 26, 40, 15, 34, 20, 31, 10,
+        25, 14, 19, 9, 13, 8, 7, 6
+    };
+    return debruijn64[((n & (0ULL - n)) * 0x03f79d71b4cb0a89ULL) >> 58];
+#endif
 }
 
 /*
