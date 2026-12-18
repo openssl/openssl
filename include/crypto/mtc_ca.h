@@ -84,11 +84,10 @@ typedef struct ossl_mtc_trusted_subtree_st {
 DEFINE_STACK_OF(OSSL_MTC_TRUSTED_SUBTREE)
 
 /**
- * The largest CA ID whose advertised trust anchor IDs always fit their u8
- * length prefix: a landmark group ID appends three relative-OID components of
- * at most ten bytes each to the CA ID (section 8.2.1).
+ * The largest CA ID: a CA ID is a trust anchor ID, of at most 32 bytes
+ * (section 7.1).
  */
-#define OSSL_MTC_CA_ID_MAX (255 - 3 * 10)
+#define OSSL_MTC_CA_ID_MAX 32
 
 /**
  * @struct ossl_mtc_log_st
@@ -148,8 +147,7 @@ struct ossl_mtc_ca_st {
  * The ca_id bytes are copied and a reference is taken on hash and on
  * cosigner_pkey, each released when the CA is freed.  The caller retains
  * ownership of its inputs.  ca_id must be non-empty and at most
- * OSSL_MTC_CA_ID_MAX bytes, so that the CA's advertised trust anchor IDs
- * always fit their u8 length prefix (see ossl_mtc_ca_put_advertised_ids()).
+ * OSSL_MTC_CA_ID_MAX bytes.
  *
  * @param ca_id the CA identifier (TrustAnchorID relative-OID bytes)
  * @param ca_id_len the length of ca_id
@@ -229,11 +227,11 @@ int ossl_mtc_ca_set_max_serial(OSSL_MTC_CA *ca, uint64_t max_serial);
  * unchanged on any failure.
  *
  * @param ca the CA
- * @param log_number the issuance log to update
+ * @param log_number the issuance log to update, from 1 to 65535 (section 5.2)
  * @param in the landmark description to read
  * @param cutoff the POSIX time before which expired landmarks are not loaded
- * @returns 1 on success, 0 on parse error, inconsistent input, or allocation
- *          failure.
+ * @returns 1 on success, 0 on a log number out of range, parse error,
+ *          inconsistent input, or allocation failure.
  * @see https://datatracker.ietf.org/doc/draft-ietf-plants-merkle-tree-certs-06/
  */
 int ossl_mtc_ca_load_landmarks(OSSL_MTC_CA *ca, uint64_t log_number, BIO *in,

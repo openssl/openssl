@@ -653,6 +653,46 @@ err:
 }
 
 /*
+ * A CA ID is at most 32 bytes, and so is an advertised ID: a landmark group ID
+ * that would be longer is left out, and the bare CA ID is advertised.
+ */
+static int test_ca_advertised_ids_bound(void)
+{
+    EVP_PKEY *ca_key = NULL;
+    OSSL_MTC_CA *ca = NULL;
+    BIO *bio = NULL;
+    static const uint8_t hash[32] = { 0x5a };
+    /* A 30-byte CA ID with its length prefix; its group IDs are 33 bytes. */
+    static const uint8_t bare[] = {
+        0x1e, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01
+    };
+    static const uint8_t too_long[33] = { 0x01 };
+    int ret = 0;
+
+    /* Landmark 1 of log 1 is the single subtree [0,1). */
+    if (!TEST_ptr(ca_key = gen_cosigner_key())
+        || !TEST_ptr_null(OSSL_MTC_CA_new(too_long, sizeof(too_long),
+            EVP_sha256(), 0, ca_key))
+        || !TEST_ptr(ca = OSSL_MTC_CA_new(bare + 1, sizeof(bare) - 1,
+                         EVP_sha256(), 0, ca_key))
+        || !TEST_ptr(bio = BIO_new_mem_buf("1\n1 100\n0 50\n", -1))
+        || !TEST_true(OSSL_MTC_CA_load_landmarks(ca, 1, bio, INT64_MIN))
+        || !TEST_true(OSSL_MTC_CA_add_subtree_hash(ca, 1, 0, 1, hash,
+            sizeof(hash)))
+        || !advertised_ids_are(ca, bare, sizeof(bare)))
+        goto err;
+
+    ret = 1;
+err:
+    BIO_free(bio);
+    OSSL_MTC_CA_free(ca);
+    EVP_PKEY_free(ca_key);
+    return ret;
+}
+
+/*
  * A cutoff ends the description at the first landmark that expired before it:
  * that landmark and everything after it are not loaded, and the lines after it
  * are not read.
@@ -744,6 +784,14 @@ static int test_ca_load_landmarks_bad(void)
         BIO_free(bio);
         bio = NULL;
     }
+
+    /* A log number is from 1 to 65535. */
+    if (!TEST_ptr(bio = BIO_new_mem_buf("3\n8 100\n6 100\n3 50\n", -1))
+        || !TEST_false(OSSL_MTC_CA_load_landmarks(ca, 0, bio, INT64_MIN))
+        || !TEST_false(OSSL_MTC_CA_load_landmarks(ca, 65536, bio, INT64_MIN)))
+        goto err;
+    BIO_free(bio);
+    bio = NULL;
 
     /* Every rejection left the CA with no window installed. */
     if (!TEST_int_eq(ca_log_count(ca, 1), 0))
@@ -1116,6 +1164,7 @@ int setup_tests(void)
     ADD_TEST(test_ca_load_landmarks);
     ADD_TEST(test_ca_load_landmarks_cutoff);
     ADD_TEST(test_ca_advertised_ids);
+    ADD_TEST(test_ca_advertised_ids_bound);
     ADD_TEST(test_ca_load_landmarks_bad);
     ADD_TEST(test_ca_stack);
     ADD_TEST(test_ca_parse_certificate);
