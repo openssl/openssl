@@ -25,7 +25,7 @@ events, or to respond to the availability of new data to be read from an
 underlying BIO, or to respond to the opportunity to write pending data to an
 underlying BIO.
 
-SSL_handle_events() can be used only with the following types of SSL object:
+SSL_handle_events() can be used with the following types of SSL object:
 
 =over 4
 
@@ -43,9 +43,10 @@ automatically by calls to other SSL functions such as L<SSL_read(3)> or
 L<SSL_write(3)>. Note that this is different to QUIC which also performs event
 handling implicitly; see below.
 
-=item QUIC connection SSL objects
+=item QUIC connection and listener SSL objects
 
-Using SSL_handle_events() on an SSL object which represents a QUIC connection allows
+SSL_handle_events() can be used with any QUIC SSL object, including connection and
+listener objects. On an SSL object which represents a QUIC connection, it allows
 timeout events to be handled properly, as well as incoming network data to be
 processed, and queued outgoing network data to be written, if the underlying BIO
 has the capacity to accept it.
