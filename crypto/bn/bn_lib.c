@@ -84,6 +84,13 @@ const BIGNUM *BN_value_one(void)
 #ifndef __e2k__
 int BN_num_bits_word(BN_ULONG l)
 {
+#if (defined(__GNUC__) || defined(__clang__)) && (BN_BITS2 == 64 || BN_BITS2 == 32)
+#if BN_BITS2 == 64
+    return (BN_BITS2 - __builtin_clzll(l | 1)) - (l == 0);
+#else
+    return (BN_BITS2 - __builtin_clz(l | 1)) - (l == 0);
+#endif
+#else
     BN_ULONG x, mask;
     int bits = (l != 0);
 
@@ -125,6 +132,7 @@ int BN_num_bits_word(BN_ULONG l)
     bits += 1 & mask;
 
     return bits;
+#endif
 }
 #else /* __e2k__ */
 #include <x86gprintrin.h>
@@ -424,6 +432,39 @@ typedef enum { BIG,
 typedef enum { SIGNED,
     UNSIGNED } signedness_t;
 
+#if BN_BITS2 == 64 || BN_BITS2 == 32
+static ossl_inline BN_ULONG bn_bswap_word(BN_ULONG l)
+{
+#ifdef L_ENDIAN
+#if BN_BITS2 == 64
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap64(l);
+#else
+    return ((l & 0x00000000000000ffULL) << 56)
+        | ((l & 0x000000000000ff00ULL) << 40)
+        | ((l & 0x0000000000ff0000ULL) << 24)
+        | ((l & 0x00000000ff000000ULL) << 8)
+        | ((l & 0x000000ff00000000ULL) >> 8)
+        | ((l & 0x0000ff0000000000ULL) >> 24)
+        | ((l & 0x00ff000000000000ULL) >> 40)
+        | ((l & 0xff00000000000000ULL) >> 56);
+#endif
+#elif BN_BITS2 == 32
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap32(l);
+#else
+    return ((l & 0x000000ffU) << 24)
+        | ((l & 0x0000ff00U) << 8)
+        | ((l & 0x00ff0000U) >> 8)
+        | ((l & 0xff000000U) >> 24);
+#endif
+#endif
+#else
+    return l;
+#endif
+}
+#endif
+
 static BIGNUM *bin2bn(const unsigned char *s, int len, BIGNUM *ret,
     endianness_t endianness, signedness_t signedness)
 {
@@ -498,6 +539,7 @@ static BIGNUM *bin2bn(const unsigned char *s, int len, BIGNUM *ret,
         ret->top = 0;
         return ret;
     }
+
     n = ((len - 1) / BN_BYTES) + 1; /* Number of resulting bignum chunks */
     if (bn_wexpand(ret, (int)n) == NULL) {
         BN_free(bn);
@@ -505,6 +547,26 @@ static BIGNUM *bin2bn(const unsigned char *s, int len, BIGNUM *ret,
     }
     ret->top = n;
     ret->neg = neg;
+#if BN_BITS2 == 64 || BN_BITS2 == 32
+    if (endianness == BIG && signedness == UNSIGNED) {
+        for (i = 0; len >= BN_BYTES; i++, len -= BN_BYTES, s -= BN_BYTES) {
+            BN_ULONG l;
+
+            memcpy(&l, s - BN_BYTES + 1, BN_BYTES);
+            ret->d[i] = bn_bswap_word(l);
+        }
+        if (len > 0) {
+            BN_ULONG l = 0;
+            unsigned int m = 0;
+
+            for (; len > 0; len--, s--, m += 8)
+                l |= ((BN_ULONG)*s) << m;
+            ret->d[i] = l;
+        }
+        bn_correct_top(ret);
+        return ret;
+    }
+#endif
     for (i = 0; n-- > 0; i++) {
         BN_ULONG l = 0; /* Accumulator */
         unsigned int m = 0; /* Offset in a bignum chunk, in bits */
@@ -588,6 +650,34 @@ static int bn2binpad(const BIGNUM *a, unsigned char *to, int tolen,
             memset(to, '\0', tolen);
         return tolen;
     }
+
+#if BN_BITS2 == 64 || BN_BITS2 == 32
+    if (endianness == BIG && signedness == UNSIGNED) {
+        size_t nlimbs = (size_t)tolen / BN_BYTES;
+        size_t rem = (size_t)tolen % BN_BYTES;
+        size_t dmax = (size_t)a->dmax;
+        size_t atop_words = (size_t)a->top;
+        size_t ai = 0, k;
+        unsigned char *p = to + tolen;
+
+        for (k = 0; k < nlimbs; k++) {
+            mask = (BN_ULONG)0 - ((k - atop_words) >> (8 * sizeof(k) - 1));
+            l = bn_bswap_word(a->d[ai] & mask);
+            p -= BN_BYTES;
+            memcpy(p, &l, BN_BYTES);
+            ai += (k + 1 - dmax) >> (8 * sizeof(k) - 1);
+        }
+        if (rem > 0) {
+            mask = (BN_ULONG)0 - ((nlimbs - atop_words) >> (8 * sizeof(nlimbs) - 1));
+            l = a->d[ai] & mask;
+            for (k = 0; k < rem; k++) {
+                *--p = (unsigned char)(l & 0xff);
+                l >>= 8;
+            }
+        }
+        return tolen;
+    }
+#endif
 
     /*
      * The loop that does the work iterates from least significant
