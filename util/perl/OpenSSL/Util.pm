@@ -1,5 +1,5 @@
 #! /usr/bin/env perl
-# Copyright 2018-2023 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2018-2026 The OpenSSL Project Authors. All Rights Reserved.
 #
 # Licensed under the Apache License 2.0 (the "License").  You may not use
 # this file except in compliance with the License.  You can obtain a copy
@@ -127,6 +127,27 @@ sub quotify_l {
     } @_;
 }
 
+# Escape the contents of a double-quoted Windows argument.  Double
+# backslashes only before a quote, including the closing quote.
+sub quote_arg_win32 {
+    my ($arg) = @_;
+    my $val = "";
+
+    pos($arg) = 0;
+    while (1) {
+        return $val if (pos($arg) == length($arg));
+        if ($arg =~ m{\G((?:(?>[\\]*)[^"\\]+)+)}ogc) {
+            $val .= $1;
+        } elsif ($arg =~ m{\G"}ogc) {
+            $val .= qq{\\"};
+        } elsif ($arg =~ m{\G((?>[\\]+)(?="|\z))}ogc) {
+            $val .= qq{\\} x (2 * length($1));
+        } else {
+            die sprintf("Internal error quoting: '%s'\n", $arg);
+        }
+    }
+}
+
 =over 4
 
 =item fixup_cmd_elements LIST
@@ -163,13 +184,9 @@ sub fixup_cmd_elements {
         };
     } elsif ( $^O eq "MSWin32") { # MSWin setup
         $arg_formatter = sub {
-            $_ = shift;
-            if ($_ eq '' || /\s|["\|\&\*\;<>]/) {
-                s/(["\\])/\\$1/g;
-                '"'.$_.'"';
-            } else {
-                $_;
-            }
+            my ($arg) = @_;
+            return $arg unless $arg eq '' || $arg =~ /\s|["\|\&\*\;<>]/;
+            return '"' . quote_arg_win32($arg) . '"';
         };
     }
 
