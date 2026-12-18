@@ -89,6 +89,11 @@ typedef enum {
     REV_CA_COMPROMISE = 4 /* Value is CA key compromise time */
 } REVINFO_TYPE;
 
+typedef struct {
+    int type;
+    STACK_OF(ASN1_OBJECT) *oids;
+} EXT_COPY;
+
 static char *lookup_conf(const CONF *conf, const char *group, const char *tag);
 
 static int certify(X509 **xret, const char *infile, int informat,
@@ -102,7 +107,7 @@ static int certify(X509 **xret, const char *infile, int informat,
     const char *enddate,
     long days, int batch, const char *ext_sect, CONF *conf,
     int verbose, unsigned long certopt, unsigned long nameopt,
-    int default_op, int ext_copy, int selfsign, unsigned long dateopt);
+    int default_op, EXT_COPY ext_copy, int selfsign, unsigned long dateopt);
 static int certify_cert(X509 **xret, const char *infile, int certformat,
     const char *passin, EVP_PKEY *pkey, X509 *x509,
     const char *dgst,
@@ -113,7 +118,7 @@ static int certify_cert(X509 **xret, const char *infile, int certformat,
     int multirdn, int email_dn, const char *startdate,
     const char *enddate, long days, int batch, const char *ext_sect,
     CONF *conf, int verbose, unsigned long certopt,
-    unsigned long nameopt, int default_op, int ext_copy, unsigned long dateopt);
+    unsigned long nameopt, int default_op, EXT_COPY ext_copy, unsigned long dateopt);
 static int certify_spkac(X509 **xret, const char *infile, EVP_PKEY *pkey,
     X509 *x509, const char *dgst,
     STACK_OF(OPENSSL_STRING) *sigopts,
@@ -122,7 +127,7 @@ static int certify_spkac(X509 **xret, const char *infile, EVP_PKEY *pkey,
     int multirdn, int email_dn, const char *startdate,
     const char *enddate, long days, const char *ext_sect, CONF *conf,
     int verbose, unsigned long certopt,
-    unsigned long nameopt, int default_op, int ext_copy, unsigned long dateopt);
+    unsigned long nameopt, int default_op, EXT_COPY ext_copy, unsigned long dateopt);
 static int do_body(X509 **xret, EVP_PKEY *pkey, X509 *x509,
     const char *dgst, STACK_OF(OPENSSL_STRING) *sigopts,
     STACK_OF(CONF_VALUE) *policy, CA_DB *db, BIGNUM *serial,
@@ -130,7 +135,7 @@ static int do_body(X509 **xret, EVP_PKEY *pkey, X509 *x509,
     int email_dn, const char *startdate, const char *enddate, long days,
     int batch, int verbose, X509_REQ *req, const char *ext_sect,
     CONF *conf, unsigned long certopt, unsigned long nameopt,
-    int default_op, int ext_copy, int selfsign, unsigned long dateopt);
+    int default_op, EXT_COPY ext_copy, int selfsign, unsigned long dateopt);
 static int get_certificate_status(const char *ser_status, CA_DB *db);
 static int check_time_format(const char *str);
 static int do_revoke(X509 *x509, CA_DB *db, REVINFO_TYPE rev_type,
@@ -300,6 +305,39 @@ const OPTIONS ca_options[] = {
     { NULL }
 };
 
+/**
+ * @brief Resolve one copy_extensions entry for CONF_parse_list().
+ *
+ * @param elem Extension name or numeric OID, or NULL for an empty entry.
+ * @param len Length of the entry in bytes.
+ * @param arg Destination STACK_OF(ASN1_OBJECT).
+ * @returns 1 on success, 0 on failure.
+ */
+static int add_copy_extension(const char *elem, int len, void *arg)
+{
+    STACK_OF(ASN1_OBJECT) *oids = arg;
+    ASN1_OBJECT *obj = NULL;
+    char *name;
+    int nid;
+
+    if (len <= 0 || (name = OPENSSL_strndup(elem, len)) == NULL)
+        return 0;
+    if ((nid = OBJ_sn2nid(name)) != NID_undef
+        || (nid = OBJ_ln2nid(name)) != NID_undef) {
+        obj = OBJ_nid2obj(nid);
+    } else if (strspn(name, "0123456789.") == (size_t)len
+        && name[len - 1] != '.' && strstr(name, "..") == NULL) {
+        /* OBJ_txt2obj() also accepts empty arcs and spaces in numeric OIDs. */
+        obj = OBJ_txt2obj(name, 1);
+    }
+    OPENSSL_free(name);
+    if (obj == NULL || OBJ_length(obj) == 0 || !sk_ASN1_OBJECT_push(oids, obj)) {
+        ASN1_OBJECT_free(obj);
+        return 0;
+    }
+    return 1;
+}
+
 int ca_main(int argc, char **argv)
 {
     CONF *conf = NULL;
@@ -332,7 +370,8 @@ int ca_main(int argc, char **argv)
     const char *p;
     size_t outdirlen = 0;
     int create_ser = 0, free_passin = 0, total = 0, total_done = 0;
-    int batch = 0, default_op = 1, doupdatedb = 0, ext_copy = EXT_COPY_NONE;
+    int batch = 0, default_op = 1, doupdatedb = 0;
+    EXT_COPY ext_copy = { EXT_COPY_NONE, NULL };
     int keyformat = FORMAT_UNDEF, multirdn = 1, notext = 0, output_der = 0;
     int ret = 1, email_dn = 1, req = 0, verbose = 0, gencrl = 0, dorevoke = 0;
     int rand_ser = 0, i, j, selfsign = 0, def_ret;
@@ -673,8 +712,11 @@ end_of_options:
     }
 
     f = app_conf_try_string(conf, section, ENV_EXTCOPY);
-    if (f != NULL) {
-        if (!set_ext_copy(&ext_copy, f)) {
+    if (f != NULL && !set_ext_copy(&ext_copy.type, f)) {
+        ext_copy.type = EXT_COPY_ADD;
+        ext_copy.oids = sk_ASN1_OBJECT_new_null();
+        if (ext_copy.oids == NULL
+            || !CONF_parse_list(f, ',', 1, add_copy_extension, ext_copy.oids)) {
             BIO_printf(bio_err, "Invalid extension copy option: \"%s\"\n", f);
             goto end;
         }
@@ -1320,6 +1362,7 @@ end:
     BIO_free_all(out);
     BIO_free_all(in);
     OSSL_STACK_OF_X509_free(cert_sk);
+    sk_ASN1_OBJECT_pop_free(ext_copy.oids, ASN1_OBJECT_free);
 
     cleanse(passin);
     if (free_passin)
@@ -1356,7 +1399,7 @@ static int certify(X509 **xret, const char *infile, int informat,
     const char *enddate,
     long days, int batch, const char *ext_sect, CONF *lconf,
     int verbose, unsigned long certopt, unsigned long nameopt,
-    int default_op, int ext_copy, int selfsign, unsigned long dateopt)
+    int default_op, EXT_COPY ext_copy, int selfsign, unsigned long dateopt)
 {
     X509_REQ *req = NULL;
     EVP_PKEY *pktmp = NULL;
@@ -1413,7 +1456,7 @@ static int certify_cert(X509 **xret, const char *infile, int certformat,
     int multirdn, int email_dn, const char *startdate,
     const char *enddate, long days, int batch, const char *ext_sect,
     CONF *lconf, int verbose, unsigned long certopt,
-    unsigned long nameopt, int default_op, int ext_copy, unsigned long dateopt)
+    unsigned long nameopt, int default_op, EXT_COPY ext_copy, unsigned long dateopt)
 {
     X509 *template_cert = NULL;
     X509_REQ *rreq = NULL;
@@ -1468,7 +1511,7 @@ static int do_body(X509 **xret, EVP_PKEY *pkey, X509 *x509,
     int email_dn, const char *startdate, const char *enddate, long days,
     int batch, int verbose, X509_REQ *req, const char *ext_sect,
     CONF *lconf, unsigned long certopt, unsigned long nameopt,
-    int default_op, int ext_copy, int selfsign, unsigned long dateopt)
+    int default_op, EXT_COPY ext_copy, int selfsign, unsigned long dateopt)
 {
     const X509_NAME *name = NULL;
     X509_NAME *CAname = NULL, *subject = NULL;
@@ -1746,7 +1789,7 @@ static int do_body(X509 **xret, EVP_PKEY *pkey, X509 *x509,
 
     /* Copy extensions from request (if any) */
 
-    if (!copy_extensions(ret, req, ext_copy)) {
+    if (!copy_extensions(ret, req, ext_copy.type, ext_copy.oids)) {
         BIO_puts(bio_err, "ERROR: adding extensions from request\n");
         goto end;
     }
@@ -1974,7 +2017,7 @@ static int certify_spkac(X509 **xret, const char *infile, EVP_PKEY *pkey,
     int multirdn, int email_dn, const char *startdate,
     const char *enddate, long days, const char *ext_sect,
     CONF *lconf, int verbose, unsigned long certopt,
-    unsigned long nameopt, int default_op, int ext_copy, unsigned long dateopt)
+    unsigned long nameopt, int default_op, EXT_COPY ext_copy, unsigned long dateopt)
 {
     STACK_OF(CONF_VALUE) *sk = NULL;
     LHASH_OF(CONF_VALUE) *parms = NULL;
