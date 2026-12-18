@@ -3987,6 +3987,168 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DTLS1_2
+/* What an endpoint writes after it has sent close_notify */
+struct dtls12_after_close_trace {
+    int sent_close;
+    int writes;
+};
+
+static void dtls12_after_close_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct dtls12_after_close_trace *t = arg;
+    const unsigned char *msg = buf;
+
+    if (!write_p || len == 0 || content_type == SSL3_RT_HEADER
+        || content_type == SSL3_RT_INNER_CONTENT_TYPE)
+        return;
+    if (t->sent_close) {
+        t->writes++;
+        return;
+    }
+    if (content_type == SSL3_RT_ALERT && len == 2
+        && msg[1] == SSL_AD_CLOSE_NOTIFY)
+        t->sent_close = 1;
+}
+
+static const struct {
+    int finish_with_shutdown;
+    int server_data;
+    int no_auto_retry;
+    int same_datagram;
+} dtls12_hr_shutdown_tests[] = {
+    { 0, 0, 0, 0 },
+    { 0, 0, 1, 0 },
+    { 1, 0, 0, 0 },
+    { 1, 0, 1, 0 },
+    { 0, 1, 0, 0 },
+    { 0, 0, 1, 1 },
+    { 1, 0, 1, 1 },
+};
+
+/*
+ * Check that a DTLS 1.2 client that has sent close_notify ignores a queued
+ * HelloRequest and reads through to the server's reply close_notify (or any
+ * application data sent ahead of it), matching TLS 1.2 (issue #34065).
+ * Without SSL_MODE_AUTO_RETRY, discarding the HelloRequest reports
+ * SSL_ERROR_WANT_READ when no more record data is buffered and the subsequent
+ * call completes the shutdown; when both records arrive in one datagram
+ * (RFC 6347 section 4.1.1), the close_notify is already buffered (and alerts
+ * are never retransmitted, RFC 6347 section 4.2.7), so shutdown must complete
+ * immediately without returning SSL_ERROR_WANT_READ.
+ */
+static int test_dtls12_hellorequest_after_close(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    struct dtls12_after_close_trace trace = { 0 };
+    static const unsigned char msg[] = { 'G', 'O', 'O', 'D' };
+    unsigned char buf[64];
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Server queues a HelloRequest before the client initiates shutdown */
+    if (!TEST_true(SSL_renegotiate(sssl))
+        || !TEST_int_eq(SSL_do_handshake(sssl), 1))
+        goto end;
+
+    SSL_set_msg_callback(cssl, dtls12_after_close_cb);
+    SSL_set_msg_callback_arg(cssl, &trace);
+    if (!TEST_int_eq(SSL_shutdown(cssl), 0))
+        goto end;
+
+    if (dtls12_hr_shutdown_tests[idx].server_data) {
+        /* Half-close: server sees close_notify, sends data, then closes */
+        ret = SSL_read(sssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_ZERO_RETURN)
+            || !TEST_int_eq(SSL_write(sssl, msg, sizeof(msg)), (int)sizeof(msg))
+            || !TEST_int_eq(SSL_shutdown(sssl), 1))
+            goto end;
+    } else {
+        /* Simultaneous close: server queues close_notify after HelloRequest */
+        if (!TEST_int_eq(SSL_shutdown(sssl), 0))
+            goto end;
+    }
+
+    if (dtls12_hr_shutdown_tests[idx].same_datagram) {
+        /* Pack HelloRequest and close_notify into a single datagram */
+        BIO *rbio = SSL_get_rbio(cssl);
+        unsigned char dg[2][1024], pkt[sizeof(dg)];
+        int dglen[2], i;
+
+        for (i = 0; i < 2; i++)
+            if (!TEST_int_gt(dglen[i] = BIO_read(rbio, dg[i],
+                                 (int)sizeof(dg[i])),
+                    0))
+                goto end;
+        if (!TEST_int_le(BIO_read(rbio, pkt, (int)sizeof(pkt)), 0)
+            || !TEST_int_eq(dg[0][0], SSL3_RT_HANDSHAKE)
+            || !TEST_int_eq(dg[1][0], SSL3_RT_ALERT))
+            goto end;
+        memcpy(pkt, dg[0], dglen[0]);
+        memcpy(pkt + dglen[0], dg[1], dglen[1]);
+        if (!TEST_int_eq(mempacket_test_inject(rbio, (const char *)pkt,
+                             dglen[0] + dglen[1], -1,
+                             INJECT_PACKET_IGNORE_REC_SEQ),
+                dglen[0] + dglen[1]))
+            goto end;
+    }
+
+    if (dtls12_hr_shutdown_tests[idx].no_auto_retry)
+        SSL_clear_mode(cssl, SSL_MODE_AUTO_RETRY);
+
+    if (!dtls12_hr_shutdown_tests[idx].finish_with_shutdown) {
+        if (dtls12_hr_shutdown_tests[idx].server_data) {
+            if (!TEST_int_eq(SSL_read(cssl, buf, sizeof(buf)),
+                    (int)sizeof(msg))
+                || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg)))
+                goto end;
+        }
+        if (dtls12_hr_shutdown_tests[idx].no_auto_retry
+            && !dtls12_hr_shutdown_tests[idx].same_datagram) {
+            ret = SSL_read(cssl, buf, sizeof(buf));
+            if (!TEST_int_le(ret, 0)
+                || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+                goto end;
+        }
+        ret = SSL_read(cssl, buf, sizeof(buf));
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_ZERO_RETURN))
+            goto end;
+    } else if (dtls12_hr_shutdown_tests[idx].no_auto_retry
+        && !dtls12_hr_shutdown_tests[idx].same_datagram) {
+        ret = SSL_shutdown(cssl);
+        if (!TEST_int_eq(ret, -1)
+            || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+
+    if (!TEST_int_eq(SSL_shutdown(cssl), 1)
+        || !TEST_int_eq(SSL_get_shutdown(cssl),
+            SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN)
+        || !TEST_false(SSL_in_init(cssl))
+        || !TEST_true(trace.sent_close)
+        || !TEST_int_eq(trace.writes, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+#endif
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -4056,6 +4218,10 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_connect_state_after_client_hello, 2);
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
+#endif
+#ifndef OPENSSL_NO_DTLS1_2
+    ADD_ALL_TESTS(test_dtls12_hellorequest_after_close,
+        OSSL_NELEM(dtls12_hr_shutdown_tests));
 #endif
 
     return 1;
