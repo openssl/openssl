@@ -25,7 +25,7 @@ static long enc_callback_ctrl(BIO *h, int cmd, BIO_info_cb *fps);
 /*
  * ENC_BLOCK_SIZE has been sized to handle ciphers that do not support streaming.
  * i.e. For AES Key wrapping of larger PQ private keys the buffer needs to be
- * large enough to process the input/output in one EVP_CipherUpdate() call.
+ * large enough to process the input/output in one EVP_CipherUpdate_ex() call.
  */
 #define ENC_BLOCK_SIZE (1024 * 8)
 #define ENC_MIN_CHUNK (256)
@@ -109,6 +109,7 @@ static int enc_free(BIO *a)
 static int enc_read(BIO *b, char *out, int outl)
 {
     int ret = 0, i, blocksize;
+    size_t soutl;
     BIO_ENC_CTX *ctx;
     BIO *next;
 
@@ -167,8 +168,8 @@ static int enc_read(BIO *b, char *out, int outl)
             if (!BIO_should_retry(next)) {
                 ctx->cont = i;
                 ctx->finished = 1;
-                i = EVP_CipherFinal_ex(ctx->cipher,
-                    ctx->buf, &(ctx->buf_len));
+                i = EVP_CipherFinal_ex2(ctx->cipher, ctx->buf, &soutl, BUF_OFFSET);
+                ctx->buf_len = (int)soutl;
                 ctx->ok = i;
                 ctx->buf_off = 0;
             } else {
@@ -184,12 +185,12 @@ static int enc_read(BIO *b, char *out, int outl)
                  */
                 int j = outl - blocksize, buf_len;
 
-                if (!EVP_CipherUpdate(ctx->cipher,
-                        (unsigned char *)out, &buf_len,
-                        ctx->read_start, i > j ? j : i)) {
+                if (!EVP_CipherUpdate_ex(ctx->cipher, (unsigned char *)out, &soutl, (size_t)outl,
+                        ctx->read_start, (size_t)(i > j ? j : i))) {
                     BIO_clear_retry_flags(b);
                     return 0;
                 }
+                buf_len = (int)soutl;
                 ret += buf_len;
                 out += buf_len;
                 outl -= buf_len;
@@ -202,13 +203,14 @@ static int enc_read(BIO *b, char *out, int outl)
             }
             if (i > ENC_MIN_CHUNK)
                 i = ENC_MIN_CHUNK;
-            if (!EVP_CipherUpdate(ctx->cipher,
-                    ctx->buf, &ctx->buf_len,
-                    ctx->read_start, i)) {
+            /* Output must not overwrite the read data at BUF_OFFSET */
+            if (!EVP_CipherUpdate_ex(ctx->cipher, ctx->buf, &soutl,
+                    BUF_OFFSET, ctx->read_start, (size_t)i)) {
                 BIO_clear_retry_flags(b);
                 ctx->ok = 0;
                 return 0;
             }
+            ctx->buf_len = (int)soutl;
             ctx->read_start += i;
             ctx->cont = 1;
             /*
@@ -242,6 +244,7 @@ static int enc_read(BIO *b, char *out, int outl)
 static int enc_write(BIO *b, const char *in, int inl)
 {
     int ret = 0, n, i;
+    size_t soutl;
     BIO_ENC_CTX *ctx;
     BIO *next;
 
@@ -271,13 +274,13 @@ static int enc_write(BIO *b, const char *in, int inl)
     ctx->buf_off = 0;
     while (inl > 0) {
         n = (inl > ENC_BLOCK_SIZE) ? ENC_BLOCK_SIZE : inl;
-        if (!EVP_CipherUpdate(ctx->cipher,
-                ctx->buf, &ctx->buf_len,
-                (const unsigned char *)in, n)) {
+        if (!EVP_CipherUpdate_ex(ctx->cipher, ctx->buf, &soutl,
+                sizeof(ctx->buf), (const unsigned char *)in, (size_t)n)) {
             BIO_clear_retry_flags(b);
             ctx->ok = 0;
             return 0;
         }
+        ctx->buf_len = (int)soutl;
         inl -= n;
         in += n;
 
@@ -308,6 +311,7 @@ static long enc_ctrl(BIO *b, int cmd, long num, void *ptr)
     EVP_CIPHER_CTX **c_ctx;
     BIO *next;
     int pend;
+    size_t soutl;
 
     ctx = BIO_get_data(b);
     next = BIO_next(b);
@@ -369,9 +373,8 @@ static long enc_ctrl(BIO *b, int cmd, long num, void *ptr)
         if (!ctx->finished) {
             ctx->finished = 1;
             ctx->buf_off = 0;
-            ret = EVP_CipherFinal_ex(ctx->cipher,
-                (unsigned char *)ctx->buf,
-                &(ctx->buf_len));
+            ret = EVP_CipherFinal_ex2(ctx->cipher, ctx->buf, &soutl, sizeof(ctx->buf));
+            ctx->buf_len = (int)soutl;
             ctx->ok = (int)ret;
             if (ret <= 0)
                 break;

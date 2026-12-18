@@ -399,7 +399,8 @@ int SRTPKDF(OSSL_LIB_CTX *provctx, const EVP_CIPHER *cipher,
     const uint32_t label, uint8_t *obuffer, const size_t keylen)
 {
     EVP_CIPHER_CTX *ctx = NULL;
-    int outl, i, index_len = 0, o_len = 0, salt_len = 0;
+    size_t outl;
+    int i, index_len = 0, o_len = 0, salt_len = 0;
     uint8_t buf[EVP_MAX_KEY_LENGTH];
     uint8_t iv[KDF_SRTP_IV_LEN];
     uint8_t local_salt[KDF_SRTP_MAX_SALT_LEN];
@@ -478,8 +479,9 @@ int SRTPKDF(OSSL_LIB_CTX *provctx, const EVP_CIPHER *cipher,
     if (!(ctx = EVP_CIPHER_CTX_new())
         || (EVP_EncryptInit_ex(ctx, cipher, NULL, mkey, local_salt) <= 0)
         || (EVP_CIPHER_CTX_set_padding(ctx, 0) <= 0)
-        || (EVP_EncryptUpdate(ctx, (unsigned char *)obuffer, &outl, buf, o_len) <= 0)
-        || (EVP_EncryptFinal_ex(ctx, (unsigned char *)obuffer, &outl) <= 0))
+        || (EVP_EncryptUpdate_ex(ctx, (unsigned char *)obuffer, &outl, keylen, buf, (size_t)o_len)
+            <= 0)
+        || (EVP_EncryptFinal_ex2(ctx, (unsigned char *)obuffer, &outl, keylen) <= 0))
         goto err;
 
     rv = 1;

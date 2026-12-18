@@ -547,12 +547,8 @@ static int ossl_test_aes128cbc_final(void *vprovctx, unsigned char *out, size_t 
     size_t outsize)
 {
     PROV_EVP_AES128_CBC_CTX *ctx = (PROV_EVP_AES128_CBC_CTX *)vprovctx;
-    int soutl;
-    int ret;
 
-    ret = EVP_CipherFinal_ex(ctx->sub_ctx, out, &soutl);
-
-    return ret;
+    return EVP_CipherFinal_ex2(ctx->sub_ctx, out, outl, outsize);
 }
 
 /**
@@ -840,7 +836,7 @@ static int ossl_test_aes128ecb_update(void *vprovctx, char *out, size_t *outl,
     size_t inl)
 {
     PROV_EVP_AES128_ECB_CTX *ctx = (PROV_EVP_AES128_ECB_CTX *)vprovctx;
-    int soutl;
+    size_t soutl;
     uint8_t *inbuf = NULL;
     int ret = 0;
 
@@ -855,7 +851,7 @@ static int ossl_test_aes128ecb_update(void *vprovctx, char *out, size_t *outl,
 
     memcpy(inbuf, in, inl);
 
-    if (!EVP_CipherUpdate(ctx->sub_ctx, (unsigned char *)out, &soutl, in, (int)inl))
+    if (!EVP_CipherUpdate_ex(ctx->sub_ctx, (unsigned char *)out, &soutl, outsize, in, inl))
         goto err;
 
     /*
@@ -884,17 +880,8 @@ static int ossl_test_aes128ecb_final(void *vprovctx, unsigned char *out, size_t 
     size_t outsize)
 {
     PROV_EVP_AES128_ECB_CTX *ctx = (PROV_EVP_AES128_ECB_CTX *)vprovctx;
-    int soutl;
-    int ret;
 
-    ret = EVP_CipherFinal_ex(ctx->sub_ctx, out, &soutl);
-
-    if (ret == 0 || soutl < 0)
-        return 0;
-
-    *outl = (size_t)soutl;
-
-    return ret;
+    return EVP_CipherFinal_ex2(ctx->sub_ctx, out, outl, outsize);
 }
 
 /**
@@ -1176,7 +1163,8 @@ static int ossl_test_aes128gcm_update(void *vprovctx, char *out, size_t *outl,
     size_t inl)
 {
     PROV_EVP_AES128_GCM_CTX *ctx = (PROV_EVP_AES128_GCM_CTX *)vprovctx;
-    int ret = 0, soutl = 0;
+    int ret = 0;
+    size_t soutl = 0;
     uint8_t *inbuf = NULL;
 
     *outl = 0;
@@ -1187,12 +1175,15 @@ static int ossl_test_aes128gcm_update(void *vprovctx, char *out, size_t *outl,
             goto end;
     }
 
-    if (EVP_CIPHER_CTX_is_encrypting(ctx->sub_ctx))
-        ret = EVP_EncryptUpdate(ctx->sub_ctx, (unsigned char *)out,
-            &soutl, in, (int)inl);
-    else
-        ret = EVP_DecryptUpdate(ctx->sub_ctx, (unsigned char *)out,
-            &soutl, in, (int)inl);
+    if (out == NULL) {
+        /* AAD */
+        ret = EVP_CipherUpdateAAD(ctx->sub_ctx, in, inl);
+        soutl = inl;
+    } else if (EVP_CIPHER_CTX_is_encrypting(ctx->sub_ctx)) {
+        ret = EVP_EncryptUpdate_ex(ctx->sub_ctx, (unsigned char *)out, &soutl, outsize, in, inl);
+    } else {
+        ret = EVP_DecryptUpdate_ex(ctx->sub_ctx, (unsigned char *)out, &soutl, outsize, in, inl);
+    }
 
     /*
      * Once the cipher is complete, throw it away and use the

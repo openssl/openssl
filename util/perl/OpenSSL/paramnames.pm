@@ -141,6 +141,7 @@ my %params = (
     'OSSL_CIPHER_PARAM_AEAD_IV_GENERATED' => "iv-generated",   # uint
     'OSSL_CIPHER_PARAM_AEAD_TAGLEN' =>          "taglen",      # size_t
     'OSSL_CIPHER_PARAM_AEAD_MAC_KEY' =>         "mackey",      # octet_string
+    'OSSL_CIPHER_PARAM_AEAD_MSGLEN' =>          "msglen",      # size_t
     'OSSL_CIPHER_PARAM_RANDOM_KEY' =>           "randkey",     # octet_string
     'OSSL_CIPHER_PARAM_RC2_KEYBITS' =>          "keybits",     # size_t
     'OSSL_CIPHER_PARAM_SPEED' =>                "speed",       # uint

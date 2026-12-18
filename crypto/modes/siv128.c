@@ -133,11 +133,14 @@ __owur static ossl_inline int siv128_do_encrypt(EVP_CIPHER_CTX *ctx, unsigned ch
     unsigned char const *in, size_t len,
     SIV_BLOCK *icv)
 {
-    int out_len = (int)len;
+    size_t out_len;
 
     if (!EVP_CipherInit_ex(ctx, NULL, NULL, NULL, icv->byte, 1))
         return 0;
-    return EVP_EncryptUpdate(ctx, out, &out_len, in, out_len);
+    /* Empty message, out can be NULL */
+    if (len == 0)
+        return 1;
+    return EVP_EncryptUpdate_ex(ctx, out, &out_len, len, in, len);
 }
 
 /*

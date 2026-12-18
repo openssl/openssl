@@ -862,15 +862,13 @@ static int qrx_decrypt_pkt_body(OSSL_QRX *qrx, unsigned char *dst,
     unsigned char key_phase_bit,
     uint64_t *rx_key_epoch)
 {
-    int l = 0, l2 = 0, is_old_key, nonce_len;
+    size_t l = 0, l2 = 0, body_len;
+    int is_old_key, nonce_len;
     unsigned char nonce[EVP_MAX_IV_LENGTH];
     size_t i, cctx_idx;
     OSSL_QRL_ENC_LEVEL *el = ossl_qrl_enc_level_set_get(&qrx->el_set,
         enc_level, 1);
     EVP_CIPHER_CTX *cctx;
-
-    if (src_len > INT_MAX || aad_len > INT_MAX)
-        return 0;
 
     /* We should not have been called if we do not have key material. */
     if (!ossl_assert(el != NULL))
@@ -878,6 +876,7 @@ static int qrx_decrypt_pkt_body(OSSL_QRX *qrx, unsigned char *dst,
 
     if (el->tag_len >= src_len)
         return 0;
+    body_len = src_len - el->tag_len;
 
     /*
      * If we have failed to authenticate a certain number of ciphertexts, refuse
@@ -929,11 +928,11 @@ static int qrx_decrypt_pkt_body(OSSL_QRX *qrx, unsigned char *dst,
         return 0;
 
     /* Feed AAD data. */
-    if (EVP_CipherUpdate(cctx, NULL, &l, aad, (int)aad_len) != 1)
+    if (EVP_CipherUpdateAAD(cctx, aad, aad_len) != 1)
         return 0;
 
     /* Feed encrypted packet body. */
-    if (EVP_CipherUpdate(cctx, dst, &l, src, (int)(src_len - el->tag_len)) != 1)
+    if (EVP_CipherUpdate_ex(cctx, dst, &l, body_len, src, body_len) != 1)
         return 0;
 
 #ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
@@ -944,12 +943,12 @@ static int qrx_decrypt_pkt_body(OSSL_QRX *qrx, unsigned char *dst,
     memcpy(dst, src, l);
 
     /* Pretend to authenticate the tag but ignore it */
-    if (EVP_CipherFinal_ex(cctx, NULL, &l2) != 1) {
+    if (EVP_CipherFinal_ex2(cctx, dst + l, &l2, body_len - l) != 1) {
         /* We don't care */
     }
 #else
     /* Ensure authentication succeeded. */
-    if (EVP_CipherFinal_ex(cctx, NULL, &l2) != 1) {
+    if (EVP_CipherFinal_ex2(cctx, dst + l, &l2, body_len - l) != 1) {
         /* Authentication failed, increment failed auth counter. */
         ++qrx->forged_pkt_count;
         return 0;

@@ -477,7 +477,7 @@ static OSSL_PARAM *fuzz_params(OSSL_PARAM *param, const uint8_t **buf, size_t *l
 static int do_evp_cipher(const EVP_CIPHER *evp_cipher, const OSSL_PARAM param[])
 {
     unsigned char outbuf[1024];
-    int outlen, tmplen;
+    size_t outlen, tmplen;
     int key_len = EVP_CIPHER_get_key_length(evp_cipher);
     int iv_len = EVP_CIPHER_get_iv_length(evp_cipher);
     unsigned char *key = NULL, *iv = NULL;
@@ -509,14 +509,15 @@ static int do_evp_cipher(const EVP_CIPHER *evp_cipher, const OSSL_PARAM param[])
     if (!EVP_CIPHER_CTX_set_params(ctx, param))
         goto err;
 
-    if (!EVP_EncryptUpdate(ctx, outbuf, &outlen, (const unsigned char *)intext,
-            (int)strlen(intext)))
+    if (!EVP_EncryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf),
+            (const unsigned char *)intext, strlen(intext)))
         goto err;
     /*
      * Buffer passed to EVP_EncryptFinal() must be after data just
      * encrypted to avoid overwriting it.
      */
-    if (!EVP_EncryptFinal_ex(ctx, outbuf + outlen, &tmplen))
+    if (!EVP_EncryptFinal_ex2(ctx, outbuf + outlen, &tmplen,
+            sizeof(outbuf) - outlen))
         goto err;
     outlen += tmplen;
     EVP_CIPHER_CTX_free(ctx);

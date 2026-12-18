@@ -5073,7 +5073,8 @@ static CON_FUNC_RETURN construct_stateless_ticket(SSL_CONNECTION *s,
     SSL_HMAC hctx, *constructed_hctx = NULL;
     unsigned char *p, *encdata1, *encdata2, *macdata1, *macdata2;
     const unsigned char *const_p;
-    int len, slen_full, slen, lenfinal;
+    int slen_full, slen;
+    size_t len, lenfinal;
     SSL_SESSION *sess;
     size_t hlen;
     SSL_CTX *tctx = s->session_ctx;
@@ -5225,13 +5226,15 @@ static CON_FUNC_RETURN construct_stateless_ticket(SSL_CONNECTION *s,
         || !WPACKET_reserve_bytes(pkt, slen + EVP_MAX_BLOCK_LENGTH,
             &encdata1)
         /* Encrypt session data */
-        || !EVP_EncryptUpdate(ctx, encdata1, &len, senc, slen)
+        || !EVP_EncryptUpdate_ex(ctx, encdata1, &len,
+            (size_t)slen + EVP_MAX_BLOCK_LENGTH, senc, (size_t)slen)
         || !WPACKET_allocate_bytes(pkt, len, &encdata2)
         || encdata1 != encdata2
-        || !EVP_EncryptFinal(ctx, encdata1 + len, &lenfinal)
+        || !EVP_EncryptFinal_ex2(ctx, encdata1 + len, &lenfinal,
+            (size_t)slen + EVP_MAX_BLOCK_LENGTH - len)
         || !WPACKET_allocate_bytes(pkt, lenfinal, &encdata2)
         || encdata1 + len != encdata2
-        || len + lenfinal > slen + EVP_MAX_BLOCK_LENGTH
+        || len + lenfinal > (size_t)slen + EVP_MAX_BLOCK_LENGTH
         || !WPACKET_get_total_written(pkt, &macendoffset)
         || !ssl_hmac_update(&hctx,
             (unsigned char *)s->init_buf->data + macoffset,

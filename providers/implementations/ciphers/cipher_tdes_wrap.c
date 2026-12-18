@@ -136,9 +136,18 @@ static int tdes_wrap_cipher(void *vctx,
     if (!ossl_prov_is_running())
         return 0;
 
-    if (outsize < inl) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
-        return 0;
+    /*
+     * The wrapped output is longer than the input, check the real output
+     * size and not only the input length.
+     */
+    if (out != NULL) {
+        ret = tdes_wrap_cipher_internal(ctx, NULL, in, inl);
+        if (ret <= 0)
+            return 0;
+        if (outsize < (size_t)ret) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+            return 0;
+        }
     }
 
     ret = tdes_wrap_cipher_internal(ctx, out, in, inl);
@@ -156,10 +165,6 @@ static int tdes_wrap_update(void *vctx, unsigned char *out, size_t *outl,
     *outl = 0;
     if (inl == 0)
         return 1;
-    if (outsize < inl) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
-        return 0;
-    }
 
     if (!tdes_wrap_cipher(vctx, out, outl, outsize, in, inl)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);

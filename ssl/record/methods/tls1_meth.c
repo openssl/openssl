@@ -216,7 +216,7 @@ static int tls1_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
     int pad = 0;
     size_t bs, ctr;
     const EVP_CIPHER *enc;
-    int outlen;
+    size_t outlen;
 
     if (n_recs == 0) {
         RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
@@ -383,13 +383,17 @@ static int tls1_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
         return 0;
     }
 
-    if (!EVP_CipherUpdate(ds, recs[0].data, &outlen, recs[0].input,
-            (int)reclen[0]))
+    /*
+     * The record buffer is sized for the maximal output of the cipher
+     * (including the TLS padding), the same as the legacy API assumed.
+     */
+    if (!EVP_CipherUpdate_ex(ds, recs[0].data, &outlen,
+            EVP_CIPHER_CTX_max_update_output(ds, reclen[0]), recs[0].input, reclen[0]))
         return 0;
     recs[0].length = outlen;
 
     /*
-     * The length returned from EVP_CipherUpdate above is the actual
+     * The length returned from EVP_CipherUpdate_ex above is the actual
      * payload length. We need to adjust the data/input ptr to skip over
      * any explicit IV
      */

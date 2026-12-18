@@ -135,18 +135,11 @@ static int gmac_update(void *vmacctx, const unsigned char *data,
 {
     struct gmac_data_st *macctx = vmacctx;
     EVP_CIPHER_CTX *ctx = macctx->ctx;
-    int outlen;
 
     if (datalen == 0)
         return 1;
 
-    while (datalen > INT_MAX) {
-        if (!EVP_EncryptUpdate(ctx, NULL, &outlen, data, INT_MAX))
-            return 0;
-        data += INT_MAX;
-        datalen -= INT_MAX;
-    }
-    return EVP_EncryptUpdate(ctx, NULL, &outlen, data, (int)datalen);
+    return EVP_CipherUpdateAAD(ctx, data, datalen);
 }
 
 static int gmac_final(void *vmacctx, unsigned char *out, size_t *outl,
@@ -154,12 +147,13 @@ static int gmac_final(void *vmacctx, unsigned char *out, size_t *outl,
 {
     OSSL_PARAM params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
     struct gmac_data_st *macctx = vmacctx;
+    size_t flen;
     int hlen = 0;
 
     if (!ossl_prov_is_running())
         return 0;
 
-    if (!EVP_EncryptFinal_ex(macctx->ctx, out, &hlen))
+    if (!EVP_EncryptFinal_ex2(macctx->ctx, out, &flen, outsize))
         return 0;
 
     hlen = (int)gmac_size();

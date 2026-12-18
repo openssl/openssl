@@ -19,6 +19,7 @@
 static int ccm_cipher_internal(PROV_CCM_CTX *ctx, unsigned char *out,
     size_t *padlen, const unsigned char *in,
     size_t len);
+static int ccm_set_iv(PROV_CCM_CTX *ctx, size_t mlen);
 
 static int ccm_tls_init(PROV_CCM_CTX *ctx, unsigned char *aad, size_t alen)
 {
@@ -142,6 +143,27 @@ int ossl_ccm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             return 0;
         }
     }
+
+    /* Total message length, it must be set before AAD is processed */
+    if (p.msglen != NULL) {
+        if (!OSSL_PARAM_get_size_t(p.msglen, &sz)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
+            return 0;
+        }
+        if (!ctx->key_set) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+            return 0;
+        }
+        /* Setting the length again would discard the processed AAD */
+        if (!ctx->iv_set || ctx->aad_set) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER);
+            return 0;
+        }
+        if (!ccm_set_iv(ctx, sz)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DATA);
+            return 0;
+        }
+    }
     return 1;
 }
 
@@ -235,6 +257,9 @@ static int ccm_init(void *vctx, const unsigned char *key, size_t keylen,
         }
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_set = 1;
+        /* A message length set for the previous nonce is not valid anymore */
+        ctx->len_set = 0;
+        ctx->aad_set = 0;
     }
     if (key != NULL) {
         if (keylen != ctx->keylen) {
@@ -339,6 +364,8 @@ static int ccm_set_iv(PROV_CCM_CTX *ctx, size_t mlen)
     if (!hw->setiv(ctx, ctx->iv, ccm_get_ivlen(ctx), mlen))
         return 0;
     ctx->len_set = 1;
+    /* Setting the nonce restarts the CCM state, processed AAD is lost */
+    ctx->aad_set = 0;
     return 1;
 }
 
@@ -413,6 +440,11 @@ static int ccm_cipher_internal(PROV_CCM_CTX *ctx, unsigned char *out,
 
     if (out == NULL) {
         if (in == NULL) {
+            /* Setting the length again would discard the processed AAD */
+            if (ctx->aad_set) {
+                ERR_raise(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER);
+                goto err;
+            }
             if (!ccm_set_iv(ctx, len))
                 goto err;
         } else {
@@ -421,6 +453,8 @@ static int ccm_cipher_internal(PROV_CCM_CTX *ctx, unsigned char *out,
                 goto err;
             if (!hw->setaad(ctx, in, len))
                 goto err;
+            if (len > 0)
+                ctx->aad_set = 1;
         }
     } else {
         /* If not set length yet do it */
@@ -434,6 +468,7 @@ static int ccm_cipher_internal(PROV_CCM_CTX *ctx, unsigned char *out,
             ctx->tag_set = 1;
             ctx->iv_set = 0;
             ctx->len_set = 0;
+            ctx->aad_set = 0;
         } else {
             /* The tag must be set before actually decrypting data */
             if (!ctx->tag_set) {
@@ -447,6 +482,7 @@ static int ccm_cipher_internal(PROV_CCM_CTX *ctx, unsigned char *out,
             ctx->iv_set = 0;
             ctx->tag_set = 0;
             ctx->len_set = 0;
+            ctx->aad_set = 0;
         }
     }
     olen = len;
@@ -464,6 +500,7 @@ void ossl_ccm_initctx(PROV_CCM_CTX *ctx, size_t keybits, const PROV_CCM_HW *hw)
     ctx->iv_set = 0;
     ctx->tag_set = 0;
     ctx->len_set = 0;
+    ctx->aad_set = 0;
     ctx->l = 8;
     ctx->m = 12;
     ctx->tls_aad_len = UNINITIALISED_SIZET;

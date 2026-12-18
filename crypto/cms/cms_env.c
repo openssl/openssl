@@ -943,10 +943,9 @@ static int cms_RecipientInfo_kekri_encrypt(const CMS_ContentInfo *cms,
     CMS_EncryptedContentInfo *ec;
     CMS_KEKRecipientInfo *kekri;
     unsigned char *wkey = NULL;
-    int wkeylen;
+    size_t wkey_alloc_len, wkeylen, outlen = 0;
     int r = 0;
     EVP_CIPHER *cipher = NULL;
-    int outlen = 0;
     EVP_CIPHER_CTX *ctx = NULL;
     const CMS_CTX *cms_ctx = ossl_cms_get0_cmsctx(cms);
 
@@ -968,7 +967,8 @@ static int cms_RecipientInfo_kekri_encrypt(const CMS_ContentInfo *cms,
     }
 
     /* 8 byte prefix for AES wrap ciphers */
-    wkey = OPENSSL_malloc(ec->keylen + 8);
+    wkey_alloc_len = ec->keylen + 8;
+    wkey = OPENSSL_malloc(wkey_alloc_len);
     if (wkey == NULL)
         goto err;
 
@@ -980,18 +980,18 @@ static int cms_RecipientInfo_kekri_encrypt(const CMS_ContentInfo *cms,
 
     EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
     if (!EVP_EncryptInit_ex(ctx, cipher, NULL, kekri->key, NULL)
-        || !EVP_EncryptUpdate(ctx, wkey, &wkeylen, ec->key, (int)ec->keylen)
-        || !EVP_EncryptFinal_ex(ctx, wkey + wkeylen, &outlen)) {
+        || !EVP_EncryptUpdate_ex(ctx, wkey, &wkeylen, wkey_alloc_len, ec->key, ec->keylen)
+        || !EVP_EncryptFinal_ex2(ctx, wkey + wkeylen, &outlen, wkey_alloc_len - wkeylen)) {
         ERR_raise(ERR_LIB_CMS, CMS_R_WRAP_ERROR);
         goto err;
     }
     wkeylen += outlen;
-    if (!ossl_assert((size_t)wkeylen == ec->keylen + 8)) {
+    if (!ossl_assert(wkeylen == ec->keylen + 8)) {
         ERR_raise(ERR_LIB_CMS, CMS_R_WRAP_ERROR);
         goto err;
     }
 
-    ASN1_STRING_set0(kekri->encryptedKey, wkey, wkeylen);
+    ASN1_STRING_set0(kekri->encryptedKey, wkey, (int)wkeylen);
 
     r = 1;
 
@@ -1013,10 +1013,9 @@ static int cms_RecipientInfo_kekri_decrypt(CMS_ContentInfo *cms,
     CMS_KEKRecipientInfo *kekri;
     unsigned char *ukey = NULL;
     size_t ukey_alloc_len = 0;
-    int ukeylen;
+    size_t ukeylen, outlen = 0;
     int r = 0, wrap_nid;
     EVP_CIPHER *cipher = NULL;
-    int outlen = 0;
     EVP_CIPHER_CTX *ctx = NULL;
     const CMS_CTX *cms_ctx = ossl_cms_get0_cmsctx(cms);
 
@@ -1050,7 +1049,12 @@ static int cms_RecipientInfo_kekri_decrypt(CMS_ContentInfo *cms,
         goto err;
     }
 
-    ukey_alloc_len = (size_t)kekri->encryptedKey->length - 8;
+    /*
+     * The unwrapped key is 8 bytes shorter than the input, but key wrap
+     * providers before OpenSSL 4.2 require an output buffer at least as
+     * large as the input.
+     */
+    ukey_alloc_len = (size_t)kekri->encryptedKey->length;
     ukey = OPENSSL_malloc(ukey_alloc_len);
     if (ukey == NULL)
         goto err;
@@ -1062,10 +1066,9 @@ static int cms_RecipientInfo_kekri_decrypt(CMS_ContentInfo *cms,
     }
 
     if (!EVP_DecryptInit_ex(ctx, cipher, NULL, kekri->key, NULL)
-        || !EVP_DecryptUpdate(ctx, ukey, &ukeylen,
-            kekri->encryptedKey->data,
-            kekri->encryptedKey->length)
-        || !EVP_DecryptFinal_ex(ctx, ukey + ukeylen, &outlen)) {
+        || !EVP_DecryptUpdate_ex(ctx, ukey, &ukeylen, ukey_alloc_len, kekri->encryptedKey->data,
+            (size_t)kekri->encryptedKey->length)
+        || !EVP_DecryptFinal_ex2(ctx, ukey + ukeylen, &outlen, ukey_alloc_len - ukeylen)) {
         ERR_raise(ERR_LIB_CMS, CMS_R_UNWRAP_ERROR);
         goto err;
     }
@@ -1303,7 +1306,7 @@ static int cms_AuthEnvelopedData_set_aad(BIO *b,
 {
     EVP_CIPHER_CTX *ctx;
     unsigned char *aad = NULL;
-    int aadlen, outl, ok = 0;
+    int aadlen, ok = 0;
     const ASN1_ITEM *item;
 
     if (!BIO_get_cipher_ctx(b, &ctx))
@@ -1316,7 +1319,7 @@ static int cms_AuthEnvelopedData_set_aad(BIO *b,
         ERR_raise(ERR_LIB_CMS, ERR_R_ASN1_LIB);
         goto err;
     }
-    if (EVP_CipherUpdate(ctx, NULL, &outl, aad, aadlen) <= 0) {
+    if (EVP_CipherUpdateAAD(ctx, aad, (size_t)aadlen) <= 0) {
         ERR_raise(ERR_LIB_CMS, CMS_R_CTRL_FAILURE);
         goto err;
     }

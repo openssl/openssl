@@ -248,6 +248,7 @@ static int aes_wrap_cipher(void *vctx,
     const unsigned char *in, size_t inl)
 {
     PROV_AES_WRAP_CTX *ctx = (PROV_AES_WRAP_CTX *)vctx;
+    PROV_CIPHER_CTX *base = (PROV_CIPHER_CTX *)vctx;
     int len;
 
     if (!ossl_prov_is_running())
@@ -258,9 +259,24 @@ static int aes_wrap_cipher(void *vctx,
         return 1;
     }
 
-    if (outsize < inl) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
-        return 0;
+    /*
+     * The wrapped output is longer than the input, check the real output
+     * size and not only the input length.
+     */
+    if (out != NULL) {
+        len = aes_wrap_cipher_internal(ctx, NULL, in, inl);
+        if (len <= 0)
+            return 0;
+        /*
+         * libcrypto before 4.2 passes inl + 8 as the output size, which is
+         * less than the padded output of AES-WRAP-PAD. Keep accepting it,
+         * so older libcrypto can use this provider.
+         */
+        if (outsize < (size_t)len
+            && !(base->pad && base->enc && inl <= SIZE_MAX - 8 && outsize == inl + 8)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_OUTPUT_BUFFER_TOO_SMALL);
+            return 0;
+        }
     }
 
     len = aes_wrap_cipher_internal(ctx, out, in, inl);

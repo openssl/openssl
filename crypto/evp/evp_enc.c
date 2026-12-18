@@ -8,6 +8,7 @@
  */
 
 #include <stdio.h>
+#include <string.h>
 #include <limits.h>
 #include <assert.h>
 #include <openssl/evp.h>
@@ -24,6 +25,50 @@
 #include "evp_local.h"
 
 #include "crypto/evp/evp_enc.inc"
+
+/*
+ * Providers without the CCM "msglen" parameter ignore it, or reject it as an
+ * unknown parameter. For them the message length is set with an update call
+ * with NULL input and output, which is how the legacy API sets it.
+ */
+static int evp_cipher_ccm_msglen_fallback_needed(EVP_CIPHER_CTX *ctx)
+{
+    const OSSL_PARAM *settable;
+
+    if (EVP_CIPHER_CTX_get_mode(ctx) != EVP_CIPH_CCM_MODE)
+        return 0;
+    settable = EVP_CIPHER_CTX_settable_params(ctx);
+    return OSSL_PARAM_locate_const(settable, OSSL_CIPHER_PARAM_AEAD_MSGLEN) == NULL;
+}
+
+static int evp_cipher_ccm_msglen_fallback(EVP_CIPHER_CTX *ctx, const OSSL_PARAM *p)
+{
+    size_t len, outl = 0;
+
+    if (!OSSL_PARAM_get_size_t(p, &len) || ctx->cipher->cupdate == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+    return ctx->cipher->cupdate(ctx->algctx, NULL, &outl, len, NULL, len);
+}
+
+/* Duplicate params without the "msglen" parameter, it is set by the fallback */
+static OSSL_PARAM *evp_cipher_params_without_msglen(const OSSL_PARAM params[])
+{
+    const OSSL_PARAM *s;
+    OSSL_PARAM *dup, *d;
+    size_t n = 0;
+
+    for (s = params; s->key != NULL; s++)
+        n++;
+    if ((dup = OPENSSL_malloc_array(n + 1, sizeof(*dup))) == NULL)
+        return NULL;
+    for (s = params, d = dup; s->key != NULL; s++)
+        if (strcmp(s->key, OSSL_CIPHER_PARAM_AEAD_MSGLEN) != 0)
+            *d++ = *s;
+    *d = OSSL_PARAM_construct_end();
+    return dup;
+}
 
 OSSL_SAFE_MATH_SIGNED(int, int)
 
@@ -75,6 +120,10 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
     uint8_t is_pipeline,
     const OSSL_PARAM params[])
 {
+    const OSSL_PARAM *msglen = NULL;
+    OSSL_PARAM *params_nomsglen = NULL;
+    int ret = 0;
+
     /*
      * enc == 1 means we are encrypting.
      * enc == 0 means we are decrypting.
@@ -196,11 +245,21 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
                 return 0;
             }
         }
+
+        /* The provider does not know "msglen", pass it after init */
+        if (p.msglen != NULL && evp_cipher_ccm_msglen_fallback_needed(ctx)) {
+            if ((params_nomsglen = evp_cipher_params_without_msglen(params)) == NULL)
+                return 0;
+            params = params_nomsglen;
+            msglen = p.msglen;
+        }
     }
 #endif
 
-    if (is_pipeline)
-        return 1;
+    if (is_pipeline) {
+        ret = 1;
+        goto end;
+    }
 
     if (enc) {
         if (ctx->cipher->einit == NULL) {
@@ -209,24 +268,18 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
              * if the key is not specified and old API is not available
              */
             if (key == NULL && ctx->cipher->einit_skey != NULL) {
-                return ctx->cipher->einit_skey(ctx->algctx, NULL,
-                    iv,
-                    iv == NULL ? 0
-                               : EVP_CIPHER_CTX_get_iv_length(ctx),
-                    params);
+                ret = ctx->cipher->einit_skey(ctx->algctx, NULL, iv,
+                    iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+                goto end;
             }
             ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
-            return 0;
+            goto end;
         }
 
-        return ctx->cipher->einit(ctx->algctx,
-            key,
-            key == NULL ? 0
-                        : EVP_CIPHER_CTX_get_key_length(ctx),
-            iv,
-            iv == NULL ? 0
-                       : EVP_CIPHER_CTX_get_iv_length(ctx),
-            params);
+        ret = ctx->cipher->einit(ctx->algctx, key,
+            key == NULL ? 0 : EVP_CIPHER_CTX_get_key_length(ctx), iv,
+            iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+        goto end;
     }
 
     if (ctx->cipher->dinit == NULL) {
@@ -235,24 +288,23 @@ static int evp_cipher_init_internal(EVP_CIPHER_CTX *ctx,
          * if the key is not specified and old API is not available
          */
         if (key == NULL && ctx->cipher->dinit_skey != NULL) {
-            return ctx->cipher->dinit_skey(ctx->algctx, NULL,
-                iv,
-                iv == NULL ? 0
-                           : EVP_CIPHER_CTX_get_iv_length(ctx),
-                params);
+            ret = ctx->cipher->dinit_skey(ctx->algctx, NULL, iv,
+                iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+            goto end;
         }
         ERR_raise(ERR_LIB_EVP, EVP_R_INITIALIZATION_ERROR);
-        return 0;
+        goto end;
     }
 
-    return ctx->cipher->dinit(ctx->algctx,
-        key,
-        key == NULL ? 0
-                    : EVP_CIPHER_CTX_get_key_length(ctx),
-        iv,
-        iv == NULL ? 0
-                   : EVP_CIPHER_CTX_get_iv_length(ctx),
-        params);
+    ret = ctx->cipher->dinit(ctx->algctx, key,
+        key == NULL ? 0 : EVP_CIPHER_CTX_get_key_length(ctx), iv,
+        iv == NULL ? 0 : EVP_CIPHER_CTX_get_iv_length(ctx), params);
+end:
+    /* The message length needs the key and nonce, set it after init */
+    if (ret > 0 && msglen != NULL && !evp_cipher_ccm_msglen_fallback(ctx, msglen))
+        ret = 0;
+    OPENSSL_free(params_nomsglen);
+    return ret;
 }
 
 #ifndef FIPS_MODULE
@@ -477,6 +529,43 @@ int EVP_CipherPipelineDecryptInit(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
         NULL);
 }
 
+/*
+ * Maximal output size of one update call for input length inl.
+ * Block ciphers can output one buffered block more than the input.
+ * Wrap ciphers prepend an IV and append an integrity check value (RFC 3217)
+ * or prepend an integrity block and pad the input up to one block (RFC 5649).
+ */
+int evp_cipher_max_update_output(const EVP_CIPHER *cipher, size_t inl, size_t *outsize)
+{
+    int blocksize = cipher->block_size;
+    size_t extra;
+
+    if (blocksize < 1)
+        return 0;
+
+    if (blocksize == 1)
+        extra = 0;
+    else if (EVP_CIPHER_get_mode(cipher) == EVP_CIPH_WRAP_MODE)
+        extra = 2 * (size_t)blocksize;
+    else
+        extra = (size_t)blocksize;
+
+    if (inl > SIZE_MAX - extra)
+        return 0;
+
+    *outsize = inl + extra;
+    return 1;
+}
+
+int EVP_CipherUpdate_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl,
+    const unsigned char *in, size_t inl)
+{
+    if (ctx->encrypt)
+        return EVP_EncryptUpdate_ex(ctx, out, outl, max_outl, in, inl);
+    else
+        return EVP_DecryptUpdate_ex(ctx, out, outl, max_outl, in, inl);
+}
+
 int EVP_CipherUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
@@ -484,6 +573,59 @@ int EVP_CipherUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
         return EVP_EncryptUpdate(ctx, out, outl, in, inl);
     else
         return EVP_DecryptUpdate(ctx, out, outl, in, inl);
+}
+
+int EVP_CipherUpdateAAD(EVP_CIPHER_CTX *ctx, const unsigned char *in, size_t inl)
+{
+    size_t soutl = 0;
+    size_t outsize;
+
+    if (ossl_unlikely(in == NULL && inl > 0)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_NO_CIPHER_SET);
+        return 0;
+    }
+
+    /*
+     * Only AEAD ciphers accept AAD. Other ciphers interpret out == NULL
+     * differently (output length query for wrap ciphers) or do not
+     * expect it at all.
+     */
+    if (ossl_unlikely((ctx->cipher->flags & EVP_CIPH_FLAG_AEAD_CIPHER) == 0)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_OPERATION);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    if (ossl_unlikely(!evp_cipher_max_update_output(ctx->cipher, inl, &outsize))) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    /*
+     * Providers interpret in == NULL as a final call (GCM, CCM, SIV).
+     * Nothing to process here, inl is 0.
+     */
+    if (in == NULL)
+        return 1;
+
+    /*
+     * The provider's OSSL_FUNC_cipher_update() distinguishes AAD from
+     * plaintext/ciphertext by out == NULL.
+     * Pass the same outsize as the legacy EVP_EncryptUpdate() AAD path.
+     * AAD calls produce no output. The length reported by providers is
+     * ignored, it is the processed input length and it can differ from inl
+     * for ciphers buffering partial AAD blocks (OCB).
+     */
+    return ctx->cipher->cupdate(ctx->algctx, NULL, &soutl, outsize, in, inl);
 }
 
 int EVP_CipherPipelineUpdate(EVP_CIPHER_CTX *ctx,
@@ -519,6 +661,14 @@ int EVP_CipherPipelineUpdate(EVP_CIPHER_CTX *ctx,
     return ctx->cipher->p_cupdate(ctx->algctx, ctx->numpipes,
         out, outl, outsize,
         in, inl);
+}
+
+int EVP_CipherFinal_ex2(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl)
+{
+    if (ctx->encrypt)
+        return EVP_EncryptFinal_ex2(ctx, out, outl, max_outl);
+    else
+        return EVP_DecryptFinal_ex2(ctx, out, outl, max_outl);
 }
 
 int EVP_CipherFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
@@ -650,12 +800,81 @@ int ossl_is_partially_overlapping(const void *ptr1, const void *ptr2, int len)
     return overlapped;
 }
 
+/*
+ * The AES-WRAP-PAD provider accepts an output size smaller than the real
+ * output for compatibility with libcrypto before 4.2. Query the real output
+ * length of key wrap ciphers first, so a too small buffer is never written.
+ */
+static int evp_cipher_check_wrap_output(EVP_CIPHER_CTX *ctx, size_t max_outl,
+    const unsigned char *in, size_t inl)
+{
+    size_t need = 0;
+
+    if (EVP_CIPHER_CTX_get_mode(ctx) != EVP_CIPH_WRAP_MODE || inl == 0)
+        return 1;
+
+    if (!ctx->cipher->cupdate(ctx->algctx, NULL, &need, max_outl, in, inl))
+        return 0;
+
+    if (need > max_outl) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_BUFFER_TOO_SMALL);
+        return 0;
+    }
+    return 1;
+}
+
+int EVP_EncryptUpdate_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl,
+    const unsigned char *in, size_t inl)
+{
+    if (ossl_unlikely(outl == NULL)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    *outl = 0;
+
+    /*
+     * Setting out == NULL is no longer a way to pass AAD.
+     * Callers must use EVP_CipherUpdateAAD() instead.
+     */
+    if (ossl_unlikely(out == NULL)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    if (ossl_unlikely(in == NULL && inl > 0)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    /* Prevent accidental use of decryption context when encrypting */
+    if (ossl_unlikely(!ctx->encrypt)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_OPERATION);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_NO_CIPHER_SET);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    if (ossl_unlikely(!evp_cipher_check_wrap_output(ctx, max_outl, in, inl)
+            || !ctx->cipher->cupdate(ctx->algctx, out, outl, max_outl, in, inl))) {
+        *outl = 0;
+        return 0;
+    }
+    return 1;
+}
+
 int EVP_EncryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
     int ret;
-    size_t soutl, inl_ = (size_t)inl;
-    int blocksize;
+    size_t soutl, outsize, inl_ = (size_t)inl;
 
     if (inl < 0) {
         ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_LENGTH);
@@ -683,16 +902,17 @@ int EVP_EncryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     if (ossl_unlikely(ctx->cipher->prov == NULL))
         return 0;
 
-    blocksize = ctx->cipher->block_size;
-
-    if (ossl_unlikely(ctx->cipher->cupdate == NULL || blocksize < 1)) {
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
         ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
         return 0;
     }
 
-    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl,
-        inl_ + (size_t)(blocksize == 1 ? 0 : blocksize),
-        in, inl_);
+    if (ossl_unlikely(!evp_cipher_max_update_output(ctx->cipher, inl_, &outsize))) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl, outsize, in, inl_);
 
     if (ossl_likely(ret)) {
         if (ossl_unlikely(soutl > INT_MAX)) {
@@ -705,11 +925,40 @@ int EVP_EncryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     return ret;
 }
 
-int EVP_EncryptFinal(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
+int EVP_EncryptFinal_ex2(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl)
 {
-    int ret;
-    ret = EVP_EncryptFinal_ex(ctx, out, outl);
-    return ret;
+    if (outl == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    *outl = 0;
+
+    if (out == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    /* Prevent accidental use of decryption context when encrypting */
+    if (!ctx->encrypt) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_OPERATION);
+        return 0;
+    }
+
+    if (ctx->cipher == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_NO_CIPHER_SET);
+        return 0;
+    }
+
+    if (ctx->cipher->cfinal == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_FINAL_ERROR);
+        return 0;
+    }
+
+    if (!ctx->cipher->cfinal(ctx->algctx, out, outl, max_outl)) {
+        *outl = 0;
+        return 0;
+    }
+    return 1;
 }
 
 int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
@@ -761,12 +1010,61 @@ int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
     return ret;
 }
 
+int EVP_EncryptFinal(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
+{
+    int ret;
+    ret = EVP_EncryptFinal_ex(ctx, out, outl);
+    return ret;
+}
+
+int EVP_DecryptUpdate_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl,
+    const unsigned char *in, size_t inl)
+{
+    if (ossl_unlikely(outl == NULL)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    *outl = 0;
+
+    if (ossl_unlikely(out == NULL)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    if (ossl_unlikely(in == NULL && inl > 0)) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    /* Prevent accidental use of encryption context when decrypting */
+    if (ossl_unlikely(ctx->encrypt)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_OPERATION);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_NO_CIPHER_SET);
+        return 0;
+    }
+
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+
+    if (ossl_unlikely(!evp_cipher_check_wrap_output(ctx, max_outl, in, inl)
+            || !ctx->cipher->cupdate(ctx->algctx, out, outl, max_outl, in, inl))) {
+        *outl = 0;
+        return 0;
+    }
+    return 1;
+}
+
 int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     const unsigned char *in, int inl)
 {
     int ret;
-    size_t soutl, inl_ = (size_t)inl;
-    int blocksize;
+    size_t soutl, outsize, inl_ = (size_t)inl;
 
     if (inl < 0) {
         ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_LENGTH);
@@ -795,15 +1093,16 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
         return 0;
     }
 
-    blocksize = EVP_CIPHER_CTX_get_block_size(ctx);
-
-    if (ossl_unlikely(ctx->cipher->cupdate == NULL || blocksize < 1)) {
+    if (ossl_unlikely(ctx->cipher->cupdate == NULL)) {
         ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
         return 0;
     }
-    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl,
-        inl_ + (size_t)(blocksize == 1 ? 0 : blocksize),
-        in, inl_);
+
+    if (ossl_unlikely(!evp_cipher_max_update_output(ctx->cipher, inl_, &outsize))) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_UPDATE_ERROR);
+        return 0;
+    }
+    ret = ctx->cipher->cupdate(ctx->algctx, out, &soutl, outsize, in, inl_);
 
     if (ossl_likely(ret)) {
         if (ossl_unlikely(soutl > INT_MAX)) {
@@ -816,11 +1115,40 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl,
     return ret;
 }
 
-int EVP_DecryptFinal(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
+int EVP_DecryptFinal_ex2(EVP_CIPHER_CTX *ctx, unsigned char *out, size_t *outl, size_t max_outl)
 {
-    int ret;
-    ret = EVP_DecryptFinal_ex(ctx, out, outl);
-    return ret;
+    if (outl == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    *outl = 0;
+
+    if (out == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    /* Prevent accidental use of encryption context when decrypting */
+    if (ctx->encrypt) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_INVALID_OPERATION);
+        return 0;
+    }
+
+    if (ctx->cipher == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_NO_CIPHER_SET);
+        return 0;
+    }
+
+    if (ctx->cipher->cfinal == NULL) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_FINAL_ERROR);
+        return 0;
+    }
+
+    if (!ctx->cipher->cfinal(ctx->algctx, out, outl, max_outl)) {
+        *outl = 0;
+        return 0;
+    }
+    return 1;
 }
 
 int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
@@ -873,6 +1201,13 @@ int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
     return ret;
 }
 
+int EVP_DecryptFinal(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
+{
+    int ret;
+    ret = EVP_DecryptFinal_ex(ctx, out, outl);
+    return ret;
+}
+
 int EVP_CIPHER_CTX_set_key_length(EVP_CIPHER_CTX *c, int keylen)
 {
     int ok;
@@ -922,6 +1257,37 @@ int EVP_CIPHER_CTX_set_padding(EVP_CIPHER_CTX *ctx, int pad)
     ok = evp_do_ciph_ctx_setparams(ctx->cipher, ctx->algctx, params);
 
     return ok != 0;
+}
+
+size_t EVP_CIPHER_CTX_max_update_output(const EVP_CIPHER_CTX *ctx, size_t inl)
+{
+    size_t outsize;
+
+    if (ctx == NULL || ctx->cipher == NULL)
+        return 0;
+
+    if (!evp_cipher_max_update_output(ctx->cipher, inl, &outsize))
+        return 0;
+
+    return outsize;
+}
+
+size_t EVP_CIPHER_CTX_max_final_output(const EVP_CIPHER_CTX *ctx)
+{
+    int blocksize;
+
+    if (ctx == NULL || ctx->cipher == NULL)
+        return 0;
+
+    /*
+     * Final call can output at most one (padded) block.
+     * Once the provider API can report specific value, this is a safe way.
+     */
+    blocksize = ctx->cipher->block_size;
+    if (blocksize <= 1)
+        return 0;
+
+    return (size_t)blocksize;
 }
 
 int EVP_CIPHER_CTX_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg, void *ptr)
@@ -1146,11 +1512,21 @@ int EVP_CIPHER_CTX_set_params(EVP_CIPHER_CTX *ctx, const OSSL_PARAM params[])
 {
     int r = 0;
     struct evp_cipher_len_params_st p;
+    OSSL_PARAM *params_nomsglen;
 
     if (ctx->cipher != NULL && ctx->cipher->set_ctx_params != NULL) {
-        r = ctx->cipher->set_ctx_params(ctx->algctx, params);
-        if (r > 0 && !evp_cipher_len_params_decoder(params, &p))
-            r = 0;
+        if (!evp_cipher_len_params_decoder(params, &p))
+            return 0;
+        if (p.msglen != NULL && evp_cipher_ccm_msglen_fallback_needed(ctx)) {
+            if ((params_nomsglen = evp_cipher_params_without_msglen(params)) == NULL)
+                return 0;
+            r = ctx->cipher->set_ctx_params(ctx->algctx, params_nomsglen);
+            OPENSSL_free(params_nomsglen);
+            if (r > 0 && !evp_cipher_ccm_msglen_fallback(ctx, p.msglen))
+                r = 0;
+        } else {
+            r = ctx->cipher->set_ctx_params(ctx->algctx, params);
+        }
         if (r > 0 && p.keylen != NULL
             && !OSSL_PARAM_get_int(p.keylen, &ctx->key_len)) {
             r = 0;

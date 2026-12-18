@@ -79,9 +79,40 @@ err:
 
 int EVP_SealFinal(EVP_CIPHER_CTX *ctx, unsigned char *out, int *outl)
 {
+    unsigned char tmp[EVP_MAX_BLOCK_LENGTH];
+    size_t soutl, maxl;
     int i;
-    i = EVP_EncryptFinal_ex(ctx, out, outl);
-    if (i)
+
+    if (outl == NULL) {
+        ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+    *outl = 0;
+
+    /* The caller buffer size is unknown, assume the maximal final output */
+    maxl = EVP_CIPHER_CTX_max_final_output(ctx);
+
+    /*
+     * The legacy API accepted out == NULL for ciphers without final output,
+     * the size_t API rejects it. Use a local buffer then.
+     */
+    if (out == NULL) {
+        if (maxl > sizeof(tmp)) {
+            ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+            return 0;
+        }
+        i = EVP_EncryptFinal_ex2(ctx, tmp, &soutl, maxl);
+        OPENSSL_cleanse(tmp, sizeof(tmp));
+        if (i && soutl > 0) {
+            ERR_raise(ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER);
+            return 0;
+        }
+    } else {
+        i = EVP_EncryptFinal_ex2(ctx, out, &soutl, maxl);
+    }
+    if (i) {
+        *outl = (int)soutl;
         i = EVP_EncryptInit_ex(ctx, NULL, NULL, NULL, NULL);
+    }
     return i;
 }

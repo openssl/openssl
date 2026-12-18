@@ -33,7 +33,7 @@ static int aes_gcm_siv_initkey(void *vctx)
         uint32_t counter;
         uint8_t block[BLOCK_SIZE];
     } data;
-    int out_len;
+    size_t out_len;
     EVP_CIPHER *ecb = NULL;
     DECLARE_IS_ENDIAN;
 
@@ -71,8 +71,7 @@ static int aes_gcm_siv_initkey(void *vctx)
             data.counter = GSWAP4(counter);
         }
         /* Block size is 16 (128 bits), but only 8 bytes are used */
-        out_len = BLOCK_SIZE;
-        if (!EVP_EncryptUpdate(ctx->ecb_ctx, output, &out_len, data.block, BLOCK_SIZE))
+        if (!EVP_EncryptUpdate_ex(ctx->ecb_ctx, output, &out_len, BLOCK_SIZE, data.block, BLOCK_SIZE))
             goto err;
         memcpy(&ctx->msg_auth_key[i], output, 8);
         counter++;
@@ -86,8 +85,7 @@ static int aes_gcm_siv_initkey(void *vctx)
             data.counter = GSWAP4(counter);
         }
         /* Block size is 16 bytes (128 bits), but only 8 bytes are used */
-        out_len = BLOCK_SIZE;
-        if (!EVP_EncryptUpdate(ctx->ecb_ctx, output, &out_len, data.block, BLOCK_SIZE))
+        if (!EVP_EncryptUpdate_ex(ctx->ecb_ctx, output, &out_len, BLOCK_SIZE, data.block, BLOCK_SIZE))
             goto err;
         memcpy(&ctx->msg_enc_key[i], output, 8);
         counter++;
@@ -142,7 +140,7 @@ static int aes_gcm_siv_encrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     uint8_t padding[BLOCK_SIZE];
     size_t i;
     int64_t len64 = len;
-    int out_len;
+    size_t out_len;
     int error = 0;
     DECLARE_IS_ENDIAN;
 
@@ -179,8 +177,7 @@ static int aes_gcm_siv_encrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
         S_s[i] ^= ctx->nonce[i];
 
     S_s[TAG_SIZE - 1] &= 0x7f;
-    out_len = sizeof(ctx->tag);
-    error |= !EVP_EncryptUpdate(ctx->ecb_ctx, ctx->tag, &out_len, S_s, sizeof(S_s));
+    error |= !EVP_EncryptUpdate_ex(ctx->ecb_ctx, ctx->tag, &out_len, sizeof(ctx->tag), S_s, sizeof(S_s));
     memcpy(counter_block, ctx->tag, TAG_SIZE);
     counter_block[TAG_SIZE - 1] |= 0x80;
 
@@ -201,7 +198,7 @@ static int aes_gcm_siv_decrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
     size_t i;
     uint64_t padding[2];
     int64_t len64 = len;
-    int out_len;
+    size_t out_len;
     int error = 0;
     DECLARE_IS_ENDIAN;
 
@@ -247,8 +244,7 @@ static int aes_gcm_siv_decrypt(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *i
      * In the ctx, user_tag is the one received/set by the user,
      * and tag is generated from the input
      */
-    out_len = sizeof(ctx->tag);
-    error |= !EVP_EncryptUpdate(ctx->ecb_ctx, ctx->tag, &out_len, S_s, sizeof(S_s));
+    error |= !EVP_EncryptUpdate_ex(ctx->ecb_ctx, ctx->tag, &out_len, sizeof(ctx->tag), S_s, sizeof(S_s));
     ctx->generated_tag = !error;
     /* Regardless of error */
     ctx->used_dec = 1;
@@ -360,7 +356,7 @@ static int aes_gcm_siv_ctr32(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *ini
     unsigned char *out, const unsigned char *in, size_t len)
 {
     uint8_t keystream[BLOCK_SIZE];
-    int out_len;
+    size_t out_len;
     size_t i;
     size_t j;
     size_t todo;
@@ -378,8 +374,7 @@ static int aes_gcm_siv_ctr32(PROV_AES_GCM_SIV_CTX *ctx, const unsigned char *ini
     }
 
     for (i = 0; i < len; i += sizeof(block)) {
-        out_len = BLOCK_SIZE;
-        error |= !EVP_EncryptUpdate(ctx->ecb_ctx, keystream, &out_len, (uint8_t *)&block, sizeof(block));
+        error |= !EVP_EncryptUpdate_ex(ctx->ecb_ctx, keystream, &out_len, BLOCK_SIZE, (uint8_t *)&block, sizeof(block));
         if (IS_LITTLE_ENDIAN) {
             block.x32[0]++;
         } else {

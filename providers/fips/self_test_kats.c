@@ -77,7 +77,7 @@ static int cipher_init(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
     const ST_KAT_CIPHER *t, int enc)
 {
     unsigned char *in_tag = NULL;
-    int pad = 0, tmp;
+    int pad = 0;
 
     /* Flag required for Key wrapping */
     EVP_CIPHER_CTX_set_flags(ctx, EVP_CIPHER_CTX_FLAG_WRAP_ALLOW);
@@ -94,19 +94,17 @@ static int cipher_init(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
     return EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, enc)
         && (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, (int)t->iv.len, NULL) > 0)
         && (in_tag == NULL
-            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, (int)t->tag.len,
-                   in_tag)
-                > 0)
+            || EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, (int)t->tag.len, in_tag) > 0)
         && EVP_CipherInit_ex(ctx, NULL, NULL, t->key.buf, t->iv.buf, enc)
-        && EVP_CIPHER_CTX_set_padding(ctx, pad)
-        && EVP_CipherUpdate(ctx, NULL, &tmp, t->aad.buf, (int)t->aad.len);
+        && EVP_CIPHER_CTX_set_padding(ctx, pad) && EVP_CipherUpdateAAD(ctx, t->aad.buf, t->aad.len);
 }
 
 /* Test a single KAT for encrypt/decrypt */
 static int self_test_cipher(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     OSSL_LIB_CTX *libctx)
 {
-    int ret = 0, encrypt = 1, len = 0, ct_len = 0, pt_len = 0;
+    int ret = 0, encrypt = 1;
+    size_t len = 0, ct_len = 0, pt_len = 0;
     EVP_CIPHER_CTX *ctx = NULL;
     EVP_CIPHER *cipher = NULL;
     unsigned char ct_buf[1024] = { 0 };
@@ -129,15 +127,13 @@ static int self_test_cipher(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     /* Encrypt plain text message */
     if ((t->u.cipher.mode & CIPHER_MODE_ENCRYPT) != 0) {
         if (!cipher_init(ctx, cipher, &t->u.cipher, encrypt)
-            || !EVP_CipherUpdate(ctx, ct_buf, &len, t->pt.buf,
-                (int)t->pt.len)
-            || !EVP_CipherFinal_ex(ctx, ct_buf + len, &ct_len))
+            || !EVP_CipherUpdate_ex(ctx, ct_buf, &len, sizeof(ct_buf), t->pt.buf, t->pt.len)
+            || !EVP_CipherFinal_ex2(ctx, ct_buf + len, &ct_len, sizeof(ct_buf) - len))
             goto err;
 
         OSSL_SELF_TEST_oncorrupt_byte(st, ct_buf);
         ct_len += len;
-        if (ct_len != (int)t->expected.len
-            || memcmp(t->expected.buf, ct_buf, ct_len) != 0)
+        if (ct_len != t->expected.len || memcmp(t->expected.buf, ct_buf, ct_len) != 0)
             goto err;
 
         if (t->u.cipher.tag.buf != NULL) {
@@ -154,13 +150,14 @@ static int self_test_cipher(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     /* Decrypt cipher text */
     if ((t->u.cipher.mode & CIPHER_MODE_DECRYPT) != 0) {
         if (!(cipher_init(ctx, cipher, &t->u.cipher, !encrypt)
-                && EVP_CipherUpdate(ctx, pt_buf, &len,
-                    t->expected.buf, (int)t->expected.len)
-                && EVP_CipherFinal_ex(ctx, pt_buf + len, &pt_len)))
+                && EVP_CipherUpdate_ex(ctx, pt_buf, &len, sizeof(pt_buf),
+                    t->expected.buf, t->expected.len)
+                && EVP_CipherFinal_ex2(ctx, pt_buf + len, &pt_len,
+                    sizeof(pt_buf) - len)))
             goto err;
         OSSL_SELF_TEST_oncorrupt_byte(st, pt_buf);
         pt_len += len;
-        if (pt_len != (int)t->pt.len
+        if (pt_len != t->pt.len
             || memcmp(pt_buf, t->pt.buf, pt_len) != 0)
             goto err;
     }
@@ -1176,7 +1173,8 @@ static int stitched_tls(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     unsigned char *in = NULL, *ct = NULL;
     size_t rec_len = s->random.len + s->len, pad = 0, total;
     OSSL_PARAM params[2];
-    int len, ret = 0;
+    size_t len;
+    int ret = 0;
 
     memcpy(aad, s->record.buf, s->record.len);
     aad[EVP_AEAD_TLS1_AAD_LEN - 2] = (unsigned char)(rec_len >> 8);
@@ -1197,8 +1195,7 @@ static int stitched_tls(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     memcpy(in, s->random.buf, s->random.len);
     stitched_pattern(in + s->random.len, s->len);
 
-    ret = EVP_CipherUpdate(ctx, ct, &len, in, (int)total)
-        && (size_t)len == total
+    ret = EVP_CipherUpdate_ex(ctx, ct, &len, total, in, total) && len == total
         && stitched_check_digest(st, libctx, ct, total, &t->expected);
 err:
     OPENSSL_free(in);
@@ -1214,7 +1211,8 @@ static int stitched_etm(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     unsigned char tag[EVP_MAX_MD_SIZE];
     unsigned char *in = NULL, *ct = NULL;
     OSSL_PARAM params[2];
-    int len, ret = 0;
+    size_t len;
+    int ret = 0;
 
     if (!ossl_assert(s->tag.len <= sizeof(tag))) {
         ERR_raise(ERR_LIB_PROV, ERR_R_INTERNAL_ERROR);
@@ -1231,8 +1229,7 @@ static int stitched_etm(const ST_DEFINITION *t, OSSL_SELF_TEST *st,
     params[1] = OSSL_PARAM_construct_end();
     if (!EVP_CipherInit_ex2(ctx, cipher, s->key.buf, s->iv.buf, 1, NULL)
         || !stitched_set_keys(ctx, s, NULL)
-        || !EVP_CipherUpdate(ctx, ct, &len, in, (int)s->len)
-        || (size_t)len != s->len
+        || !EVP_CipherUpdate_ex(ctx, ct, &len, s->len, in, s->len) || len != s->len
         || !stitched_check_digest(st, libctx, ct, s->len, &t->expected)
         || !EVP_CIPHER_CTX_get_params(ctx, params))
         goto err;
