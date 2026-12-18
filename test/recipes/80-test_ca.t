@@ -102,12 +102,23 @@ subtest 'Selective extension copying' => sub {
                 '-addext', 'basicConstraints=CA:TRUE',
                 '-addext', 'extendedKeyUsage=clientAuth',
                 '-addext', '1.2.3.4=DER:05:00',
-                '-addext', '1.2.3.40=DER:05:00'])),
+                '-addext', '1.2.3.40=DER:05:00',
+                '-addext', '1.2.3.5=DER:05:00'])),
        'Request extensions including CA privileges');
 
     copy($cnf, 'copy.cnf') or die "Cannot copy $cnf: $!";
     open my $cfg, '>>', 'copy.cnf' or die "Cannot open copy.cnf: $!";
-    print $cfg "\n[CA_default]\ncopy_extensions = \$ENV::COPY_EXTS\n";
+    print $cfg <<'END_CNF';
+
+[default]
+oid_section = private_oids
+
+[private_oids]
+3GPPtest = 1.2.3.5
+
+[CA_default]
+copy_extensions = $ENV::COPY_EXTS
+END_CNF
     close $cfg or die "Cannot write copy.cnf: $!";
     my @ca = ('openssl', 'ca', '-batch', '-config', 'copy.cnf',
               '-extensions', 'v3_ee', '-in', 'copy-req.pem', '-out', 'copy-cert.pem');
@@ -117,13 +128,14 @@ subtest 'Selective extension copying' => sub {
         ok(!run(app(\@ca)), "Reject invalid copy_extensions value '$bad'");
     }
 
-    local $ENV{COPY_EXTS} = 'subjectAltName, 1.2.3.4, basicConstraints';
+    local $ENV{COPY_EXTS} = 'subjectAltName, 1.2.3.4, 3GPPtest, basicConstraints';
     ok(run(app(\@ca)), 'Sign with a list of extension names and OIDs');
     my $cert = join('', run(app(['openssl', 'x509', '-in', 'copy-cert.pem',
                                  '-noout', '-text']), capture => 1));
     like($cert, qr/DNS:example\.test/, 'Copy the requested subjectAltName');
     like($cert, qr/1\.2\.3\.4:/, 'Copy the listed private extension');
     unlike($cert, qr/1\.2\.3\.40:/, 'Match private OIDs exactly');
+    like($cert, qr/1\.2\.3\.5:/, 'Copy an extension whose name starts with a digit');
     unlike($cert, qr/Extended Key Usage/, 'Ignore unlisted extensions');
     like($cert, qr/CA:FALSE/, 'Keep the CA basic constraints');
     unlike($cert, qr/CA:TRUE/, 'Do not add duplicate basic constraints');

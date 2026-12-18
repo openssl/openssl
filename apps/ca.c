@@ -305,22 +305,31 @@ const OPTIONS ca_options[] = {
     { NULL }
 };
 
+/**
+ * @brief Resolve one copy_extensions entry for CONF_parse_list().
+ *
+ * @param elem Extension name or numeric OID, or NULL for an empty entry.
+ * @param len Length of the entry in bytes.
+ * @param arg Destination STACK_OF(ASN1_OBJECT).
+ * @returns 1 on success, 0 on failure.
+ */
 static int add_copy_extension(const char *elem, int len, void *arg)
 {
     STACK_OF(ASN1_OBJECT) *oids = arg;
-    ASN1_OBJECT *obj;
+    ASN1_OBJECT *obj = NULL;
     char *name;
+    int nid;
 
-    if (elem == NULL || (name = OPENSSL_strndup(elem, len)) == NULL)
+    if (len <= 0 || (name = OPENSSL_strndup(elem, len)) == NULL)
         return 0;
-    /* OBJ_txt2obj() also accepts empty arcs and spaces in numeric OIDs. */
-    if (name[0] >= '0' && name[0] <= '9'
-        && (strspn(name, "0123456789.") != (size_t)len
-            || name[len - 1] == '.' || strstr(name, "..") != NULL)) {
-        OPENSSL_free(name);
-        return 0;
+    if ((nid = OBJ_sn2nid(name)) != NID_undef
+        || (nid = OBJ_ln2nid(name)) != NID_undef) {
+        obj = OBJ_nid2obj(nid);
+    } else if (strspn(name, "0123456789.") == (size_t)len
+        && name[len - 1] != '.' && strstr(name, "..") == NULL) {
+        /* OBJ_txt2obj() also accepts empty arcs and spaces in numeric OIDs. */
+        obj = OBJ_txt2obj(name, 1);
     }
-    obj = OBJ_txt2obj(name, 0);
     OPENSSL_free(name);
     if (obj == NULL || OBJ_length(obj) == 0 || !sk_ASN1_OBJECT_push(oids, obj)) {
         ASN1_OBJECT_free(obj);
