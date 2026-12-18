@@ -836,8 +836,10 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
 
     if ((msg_hdr->frag_off + frag_len) > msg_hdr->msg_len
-        || msg_hdr->msg_len > dtls1_max_handshake_message_len(s))
+        || msg_hdr->msg_len > dtls1_max_handshake_message_len(s)) {
+        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_EXCESSIVE_MESSAGE_SIZE);
         goto err;
+    }
 
     if (frag_len == 0) {
         return DTLS1_HM_FRAGMENT_RETRY;
@@ -848,8 +850,10 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
 
     if (item == NULL) {
         frag = dtls1_hm_fragment_new(msg_hdr->msg_len, 1);
-        if (frag == NULL)
+        if (frag == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_CRYPTO_LIB);
             goto err;
+        }
         memcpy(&(frag->msg_header), msg_hdr, sizeof(*msg_hdr));
         frag->msg_header.frag_len = frag->msg_header.msg_len;
         frag->msg_header.frag_off = 0;
@@ -858,6 +862,7 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
         if (frag->msg_header.msg_len != msg_hdr->msg_len) {
             item = NULL;
             frag = NULL;
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_LENGTH);
             goto err;
         }
     }
@@ -891,8 +896,10 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
     RSMBLY_BITMASK_MARK(frag->reassembly, (long)msg_hdr->frag_off,
         (long)(msg_hdr->frag_off + frag_len));
 
-    if (!ossl_assert(msg_hdr->msg_len > 0))
+    if (!ossl_assert(msg_hdr->msg_len > 0)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
+    }
     RSMBLY_BITMASK_IS_COMPLETE(frag->reassembly, (long)msg_hdr->msg_len,
         is_complete);
 
@@ -901,8 +908,10 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
 
     if (item == NULL) {
         item = pitem_new_u64(msg_hdr->seq, frag);
-        if (item == NULL)
+        if (item == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_CRYPTO_LIB);
             goto err;
+        }
 
         item = pqueue_insert(&s->d1->rcvd_messages, item);
         /*
@@ -911,13 +920,17 @@ static int dtls1_reassemble_fragment(SSL_CONNECTION *s,
          * would have returned it and control would never have reached this
          * branch.
          */
-        if (!ossl_assert(item != NULL))
+        if (!ossl_assert(item != NULL)) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
+        }
     }
 
     if (dtls_msg_needs_ack(!s->server, msg_hdr->type)
-        && !add_record_to_ack_list(s))
+        && !add_record_to_ack_list(s)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
+    }
 
     return DTLS1_HM_FRAGMENT_RETRY;
 
@@ -964,8 +977,10 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
     size_t readbytes;
     SSL *ssl = SSL_CONNECTION_GET_SSL(s);
 
-    if ((msg_hdr->frag_off + frag_len) > msg_hdr->msg_len)
+    if ((msg_hdr->frag_off + frag_len) > msg_hdr->msg_len) {
+        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_EXCESSIVE_MESSAGE_SIZE);
         goto err;
+    }
 
     /* Try to find item in queue, to prevent duplicate entries */
     item = pqueue_find_u64(&s->d1->rcvd_messages, msg_hdr->seq);
@@ -1014,8 +1029,10 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
             && s->s3.tmp.record_epoch >= 2
             && msg_hdr->seq < s->d1->handshake_read_seq
             && dtls_msg_needs_ack(!s->server, msg_hdr->type)) {
-            if (!add_record_to_ack_list(s))
+            if (!add_record_to_ack_list(s)) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                 goto err;
+            }
             s->statem.ack_for_retransmit = 1;
         }
     } else {
@@ -1023,12 +1040,16 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
             return dtls1_reassemble_fragment(s, msg_hdr);
         }
 
-        if (frag_len > dtls1_max_handshake_message_len(s))
+        if (frag_len > dtls1_max_handshake_message_len(s)) {
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_EXCESSIVE_MESSAGE_SIZE);
             goto err;
+        }
 
         frag = dtls1_hm_fragment_new(frag_len, 0);
-        if (frag == NULL)
+        if (frag == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_CRYPTO_LIB);
             goto err;
+        }
 
         memcpy(&(frag->msg_header), msg_hdr, sizeof(*msg_hdr));
 
@@ -1044,13 +1065,16 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
         }
 
         item = pitem_new_u64(msg_hdr->seq, frag);
-        if (item == NULL)
+        if (item == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_CRYPTO_LIB);
             goto err;
+        }
 
         if (dtls_msg_needs_ack(!s->server, msg_hdr->type)
             && !add_record_to_ack_list(s)) {
             pitem_free(item);
             item = NULL;
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
         }
 
@@ -1063,8 +1087,10 @@ int dtls1_process_out_of_seq_message(SSL_CONNECTION *s,
          * have been processed with |dtls1_reassemble_fragment|, above, or
          * the record will have been discarded.
          */
-        if (!ossl_assert(item != NULL))
+        if (!ossl_assert(item != NULL)) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
+        }
     }
 
     return DTLS1_HM_FRAGMENT_RETRY;
