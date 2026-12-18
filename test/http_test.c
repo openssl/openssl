@@ -789,7 +789,7 @@ static int exchange(OSSL_HTTP_REQ_CTX *rctx, BIO *wbio, BIO *rbio,
 
     sent_len = BIO_get_mem_data(wbio, &sent);
     for (i = 0; sent_len > 0 && i + strlen(KEEP_ALIVE_HDR) <= (size_t)sent_len; i++)
-        if (strncmp(sent + i, RESP(KEEP_ALIVE_HDR)) == 0)
+        if (strncmp(sent + i, KEEP_ALIVE_HDR, sizeof(KEEP_ALIVE_HDR) - 1) == 0)
             found_ka = 1;
     if (!TEST_int_eq(found_ka, fixture->keep_alive != 0))
         return 0;
