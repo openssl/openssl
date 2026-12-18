@@ -6228,9 +6228,27 @@ err:
 X509 *SSL_get_certificate(const SSL *s)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
+    const SSL_CREDENTIAL *cred;
+    const CRYPTO_BUFFER *leaf;
+    const uint8_t *der;
 
     if (sc == NULL)
         return NULL;
+
+    /* A credential chosen for the handshake holds the certificate in use. */
+    if ((cred = sc->s3.tmp.credential) != NULL) {
+        if (sc->s3.tmp.credential_x509_from != cred) {
+            X509_free(sc->s3.tmp.credential_x509);
+            sc->s3.tmp.credential_x509 = NULL;
+            sc->s3.tmp.credential_x509_from = cred;
+            if ((leaf = sk_CRYPTO_BUFFER_value(cred->chain, 0)) != NULL) {
+                der = CRYPTO_BUFFER_data(leaf);
+                sc->s3.tmp.credential_x509 = d2i_X509(NULL, &der,
+                    (long)CRYPTO_BUFFER_len(leaf));
+            }
+        }
+        return sc->s3.tmp.credential_x509;
+    }
 
     if (sc->cert != NULL)
         return sc->cert->key->x509;
@@ -6244,6 +6262,10 @@ EVP_PKEY *SSL_get_privatekey(const SSL *s)
 
     if (sc == NULL)
         return NULL;
+
+    /* A credential chosen for the handshake holds the key in use. */
+    if (sc->s3.tmp.credential != NULL)
+        return sc->s3.tmp.credential->pkey;
 
     if (sc->cert != NULL)
         return sc->cert->key->privatekey;
