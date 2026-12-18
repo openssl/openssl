@@ -389,6 +389,48 @@ asn1_bit_string_set1_test(int idx)
     return abs_set1_test(abs_set1_tests, idx);
 }
 
+/*
+ * Clearing a bit that is already clear must not change the encoding,
+ * even when the bit lies beyond the end of the data.
+ */
+static int
+asn1_bit_string_clear_bit_test(void)
+{
+    static const unsigned char der[] = { 0x03, 0x02, 0x04, 0x50 };
+    const unsigned char *p = der;
+    ASN1_BIT_STRING *abs = NULL;
+    unsigned char *out = NULL;
+    int out_len = 0;
+    int success = 0;
+
+    if (!TEST_ptr(abs = d2i_ASN1_BIT_STRING(NULL, &p, sizeof(der))))
+        goto err;
+
+    /* In range */
+    if (!TEST_true(ASN1_BIT_STRING_set_bit(abs, 2, 0)))
+        goto err;
+    if (!TEST_int_eq(out_len = i2d_ASN1_BIT_STRING(abs, &out), sizeof(der))
+        || !TEST_mem_eq(out, out_len, der, sizeof(der)))
+        goto err;
+    OPENSSL_free(out);
+    out = NULL;
+
+    /* Out of range */
+    if (!TEST_true(ASN1_BIT_STRING_set_bit(abs, 100, 0)))
+        goto err;
+    if (!TEST_int_eq(out_len = i2d_ASN1_BIT_STRING(abs, &out), sizeof(der))
+        || !TEST_mem_eq(out, out_len, der, sizeof(der)))
+        goto err;
+
+    success = 1;
+
+err:
+    ASN1_BIT_STRING_free(abs);
+    OPENSSL_free(out);
+
+    return success;
+}
+
 static int
 asn1_string_new_not_owned_test(void)
 {
@@ -660,6 +702,7 @@ int setup_tests(void)
 {
     ADD_ALL_TESTS(asn1_bit_string_get_length_test, OSSL_NELEM(abs_get_length_tests));
     ADD_ALL_TESTS(asn1_bit_string_set1_test, OSSL_NELEM(abs_set1_tests));
+    ADD_TEST(asn1_bit_string_clear_bit_test);
     ADD_TEST(asn1_string_new_not_owned_test);
     ADD_TEST(asn1_string_set_data_test);
     ADD_TEST(asn1_string_set_string_test);
