@@ -666,6 +666,8 @@ static int test_atomic(void)
 {
     int val = 0, ret = 0, testresult = 0;
     uint64_t val64 = 1, ret64 = 0;
+    const uint64_t pattern = UINT64_C(0x8123456789abcdef);
+    void *ptr = &val, *retptr = NULL;
     CRYPTO_RWLOCK *lock = CRYPTO_THREAD_lock_new();
 
     if (!TEST_ptr(lock))
@@ -709,29 +711,69 @@ static int test_atomic(void)
         || !TEST_uint_eq((unsigned int)val64, (unsigned int)ret64))
         goto err;
 
+    val64 = pattern;
     ret64 = 0;
     if (CRYPTO_atomic_load(&val64, &ret64, NULL)) {
         /* This succeeds therefore we're on a platform with lockless atomics */
-        if (!TEST_uint_eq((unsigned int)val64, 3)
-            || !TEST_uint_eq((unsigned int)val64, (unsigned int)ret64))
+        if (!TEST_uint64_t_eq(val64, pattern)
+            || !TEST_uint64_t_eq(ret64, pattern))
             goto err;
     } else {
         /* This failed therefore we're on a platform without lockless atomics */
-        if (!TEST_uint_eq((unsigned int)val64, 3)
-            || !TEST_int_eq((unsigned int)ret64, 0))
+        if (!TEST_uint64_t_eq(val64, pattern)
+            || !TEST_uint64_t_eq(ret64, 0))
             goto err;
     }
 
     ret64 = 0;
-    if (!TEST_true(CRYPTO_atomic_load(&val64, &ret64, lock)))
+    if (!TEST_true(CRYPTO_atomic_load(&val64, &ret64, lock))
+        || !TEST_uint64_t_eq(val64, pattern)
+        || !TEST_uint64_t_eq(ret64, pattern))
         goto err;
 
-    if (!TEST_uint_eq((unsigned int)val64, 3)
-        || !TEST_uint_eq((unsigned int)val64, (unsigned int)ret64))
+    val = -42;
+    ret = 0;
+    if (CRYPTO_atomic_load_int(&val, &ret, NULL)) {
+        /* This succeeds therefore we're on a platform with lockless atomics */
+        if (!TEST_int_eq(val, -42) || !TEST_int_eq(ret, -42))
+            goto err;
+    } else {
+        /* This failed therefore we're on a platform without lockless atomics */
+        if (!TEST_int_eq(val, -42) || !TEST_int_eq(ret, 0))
+            goto err;
+    }
+
+    ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&val, &ret, lock))
+        || !TEST_int_eq(val, -42)
+        || !TEST_int_eq(ret, -42))
         goto err;
 
+    retptr = NULL;
+    if (CRYPTO_atomic_load_ptr(&ptr, &retptr, NULL)) {
+        /* This succeeds therefore we're on a platform with lockless atomics */
+        if (!TEST_ptr_eq(ptr, &val) || !TEST_ptr_eq(retptr, &val))
+            goto err;
+    } else {
+        /* This failed therefore we're on a platform without lockless atomics */
+        if (!TEST_ptr_eq(ptr, &val) || !TEST_ptr_null(retptr))
+            goto err;
+    }
+
+    retptr = NULL;
+    if (!TEST_true(CRYPTO_atomic_load_ptr(&ptr, &retptr, lock))
+        || !TEST_ptr_eq(ptr, &val)
+        || !TEST_ptr_eq(retptr, &val))
+        goto err;
+
+    ptr = NULL;
+    if (!TEST_true(CRYPTO_atomic_load_ptr(&ptr, &retptr, lock))
+        || !TEST_ptr_null(ptr)
+        || !TEST_ptr_null(retptr))
+        goto err;
+
+    val64 = 3;
     ret64 = 0;
-
     if (CRYPTO_atomic_and(&val64, 5, &ret64, NULL)) {
         /* This succeeds therefore we're on a platform with lockless atomics */
         if (!TEST_uint_eq((unsigned int)val64, 1)
