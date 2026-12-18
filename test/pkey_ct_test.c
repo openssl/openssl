@@ -9,7 +9,7 @@
 
 /*
  * End-to-end constant-time tests for private-key operations, run through the
- * EVP API on provider keys.  Covered so far: DH and DHX.
+ * EVP API on provider keys.  Covered so far: DH, DHX and ECDH.
  *
  * Two kinds of secret are marked with CONSTTIME_SECRET: the limbs of the
  * private key, after it has been loaded, and every byte the private DRBG
@@ -29,6 +29,7 @@
 
 #include <openssl/core_names.h>
 #include <openssl/dh.h>
+#include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/provider.h>
 #include <openssl/rand.h>
@@ -60,7 +61,7 @@ static int public_rng(unsigned char *out, size_t outlen,
     return RAND_bytes_ex(NULL, out, outlen, 0) > 0;
 }
 
-#ifndef OPENSSL_NO_DH
+#if !defined(OPENSSL_NO_DH) || !defined(OPENSSL_NO_EC)
 static void bn_secret(const BIGNUM *bn, int on)
 {
     if (on) {
@@ -75,9 +76,15 @@ static void bn_secret(const BIGNUM *bn, int on)
 static const BIGNUM *priv_bn(const EVP_PKEY *pkey)
 {
     switch (EVP_PKEY_get_base_id(pkey)) {
+#ifndef OPENSSL_NO_DH
     case EVP_PKEY_DH:
     case EVP_PKEY_DHX:
         return DH_get0_priv_key(pkey->keydata);
+#endif
+#ifndef OPENSSL_NO_EC
+    case EVP_PKEY_EC:
+        return EC_KEY_get0_private_key(pkey->keydata);
+#endif
     }
     return NULL;
 }
@@ -154,6 +161,7 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_DH
 static const struct {
     const char *alg, *group;
     int kdf;
@@ -203,6 +211,61 @@ static int test_dh(int idx)
 }
 #endif
 
+#ifndef OPENSSL_NO_EC
+/*
+ * The NIST curves and SM2 have their own implementations on some targets.
+ * The rest use the generic ladder: P-192 with plain coordinates when built
+ * without assembly, the others in Montgomery form.  brainpoolP512r1 is
+ * there for its full-width 512-bit modulus.
+ */
+static const struct {
+    const char *curve;
+    int cofactor_mode;
+} ecdh_tests[] = {
+    { "P-192", 0 },
+    { "P-224", 0 },
+    { "P-256", 0 },
+    { "P-384", 0 },
+    { "P-521", 0 },
+    { "secp256k1", 0 },
+    { "brainpoolP256r1", 0 },
+    { "brainpoolP512r1", 0 },
+#ifndef OPENSSL_NO_SM2
+    { "SM2", 0 },
+#endif
+    { "secp128r2", 1 },
+};
+
+static int test_ecdh(int idx)
+{
+    OSSL_PARAM gparams[2];
+    int cofactor_mode = ecdh_tests[idx].cofactor_mode;
+    EVP_PKEY *pkey = NULL, *peer = NULL;
+    int ret = 0;
+
+    gparams[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
+        (char *)ecdh_tests[idx].curve, 0);
+    gparams[1] = OSSL_PARAM_construct_end();
+
+    /* Cofactor mode only has an effect on a curve whose cofactor is not 1 */
+    if (!TEST_ptr(pkey = keygen("EC", gparams))
+        || !TEST_ptr(peer = keygen("EC", gparams))
+        || !TEST_true(EVP_PKEY_set_int_param(pkey,
+            OSSL_PKEY_PARAM_USE_COFACTOR_ECDH, cofactor_mode))
+        || !TEST_true(EVP_PKEY_set_int_param(peer,
+            OSSL_PKEY_PARAM_USE_COFACTOR_ECDH, cofactor_mode))
+        || !TEST_true(derive_check(pkey, peer, NULL)))
+        TEST_info("ECDH %s%s", ecdh_tests[idx].curve,
+            cofactor_mode ? " in cofactor mode" : "");
+    else
+        ret = 1;
+    EVP_PKEY_free(pkey);
+    EVP_PKEY_free(peer);
+    return ret;
+}
+#endif
+#endif
+
 int setup_tests(void)
 {
     if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
@@ -213,6 +276,9 @@ int setup_tests(void)
 
 #ifndef OPENSSL_NO_DH
     ADD_ALL_TESTS(test_dh, (int)OSSL_NELEM(dh_tests));
+#endif
+#ifndef OPENSSL_NO_EC
+    ADD_ALL_TESTS(test_ecdh, (int)OSSL_NELEM(ecdh_tests));
 #endif
     return 1;
 }

@@ -348,7 +348,13 @@ void bn_release(BIGNUM *b, int limbs)
 
     int fixed_top = (b->flags & BN_FLG_FIXED_TOP) != 0;
 
-    bn_set_top(b, limbs);
+    /*
+     * Clear above |limbs| up to the public dmax, rather than up to the old
+     * top: an earlier release may have computed that from secret limbs.
+     */
+    if (b->dmax > limbs)
+        memset(&b->d[limbs], 0, sizeof(BN_ULONG) * (b->dmax - limbs));
+    b->top = limbs;
 
     /* Don't correct top if BN_FLG_FIXED_TOP was set */
     if (fixed_top)
