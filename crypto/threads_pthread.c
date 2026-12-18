@@ -702,8 +702,15 @@ static void init_contention_data_once(void)
      * Create a thread local key here to store our list of stack traces
      * to be printed when we unlock the lock we are holding
      */
-    CRYPTO_THREAD_init_local(&thread_contention_data, destroy_contention_data);
-    return;
+    if (!CRYPTO_THREAD_init_local(&thread_contention_data,
+            destroy_contention_data)) {
+        /*
+         * Without the key thread_contention_data stays 0, which is a valid
+         * key that belongs to someone else, so it must not be used.  This is
+         * a debugging facility, just stop.
+         */
+        abort();
+    }
 }
 
 static struct stack_traces *get_stack_traces(bool init)
@@ -712,7 +719,11 @@ static struct stack_traces *get_stack_traces(bool init)
 
     if (!traces && init) {
         traces = init_contention_data();
-        CRYPTO_THREAD_set_local(&thread_contention_data, traces);
+        if (traces != NULL
+            && !CRYPTO_THREAD_set_local(&thread_contention_data, traces)) {
+            destroy_contention_data(traces);
+            traces = NULL;
+        }
     }
 
     return traces;
@@ -753,7 +764,8 @@ static void print_stack_traces(struct stack_traces *traces)
             iov[0].iov_base = (char *)no_bt;
             iov[0].iov_len = sizeof(no_bt) - 1;
         }
-        writev(traces->fd, iov, iovcnt);
+        if (writev(traces->fd, iov, iovcnt) < 0)
+            perror("lock contention log write failed");
         free(traces->stacks[traces->idx].strings);
     }
 }
