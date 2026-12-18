@@ -422,21 +422,21 @@ static int test_rand_random_provider(void)
         || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "r_prov", &r_init))
         || !TEST_ptr(prov = OSSL_PROVIDER_try_load(ctx, "r_prov", 1))
         || !TEST_true(RAND_set1_random_provider(ctx, prov))
-        || !RAND_bytes_ex(ctx, buf, sizeof(buf), 256)
+        || !TEST_int_eq(RAND_bytes_ex(ctx, buf, sizeof(buf), 256), 1)
         || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data))
-        || !RAND_priv_bytes_ex(ctx, privbuf, sizeof(privbuf), 256)
+        || !TEST_int_eq(RAND_priv_bytes_ex(ctx, privbuf, sizeof(privbuf), 256), 1)
         || !TEST_mem_eq(privbuf, sizeof(privbuf), data, sizeof(data)))
         goto err;
 
     /* Test we can revert to not using the provider based randomness */
     if (!TEST_true(RAND_set1_random_provider(ctx, NULL))
-        || !RAND_bytes_ex(ctx, buf, sizeof(buf), 256)
+        || !TEST_int_eq(RAND_bytes_ex(ctx, buf, sizeof(buf), 256), 1)
         || !TEST_mem_ne(buf, sizeof(buf), data, sizeof(data)))
         goto err;
 
     /* And back to the provided randomness */
     if (!TEST_true(RAND_set1_random_provider(ctx, prov))
-        || !RAND_bytes_ex(ctx, buf, sizeof(buf), 256)
+        || !TEST_int_eq(RAND_bytes_ex(ctx, buf, sizeof(buf), 256), 1)
         || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data)))
         goto err;
 
@@ -889,7 +889,7 @@ static int test_rand_seed_source_async(int idx)
         goto err;
 
     if (idx == 3) {
-        if (!TEST_true(RAND_bytes_ex(ctx, &out, sizeof(out), 0))
+        if (!TEST_int_eq(RAND_bytes_ex(ctx, &out, sizeof(out), 0), 1)
             || !TEST_int_eq(probe.started, 2)
             || !TEST_int_eq(probe.completed, 1)
             || !TEST_int_gt(probe.seed_calls, 0))
