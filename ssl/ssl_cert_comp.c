@@ -264,6 +264,7 @@ static int ssl_compress_certs(SSL *ssl, CERT_PKEY *cpks, int alg_in)
     int count = 0;
 
     if (sc == NULL
+        || sc->cert == NULL
         || cpks == NULL
         || !ossl_comp_has_alg(alg_in))
         return 0;
@@ -278,7 +279,7 @@ static int ssl_compress_certs(SSL *ssl, CERT_PKEY *cpks, int alg_in)
         if ((alg_in == 0 && alg != TLSEXT_comp_cert_none)
             || (alg_in != 0 && alg == alg_in)) {
 
-            for (j = 0; j < SSL_PKEY_NUM; j++) {
+            for (j = 0; j < (int)sc->cert->ssl_pkey_num; j++) {
                 /* No cert, move on */
                 if (cpks[j].x509 == NULL)
                     continue;
