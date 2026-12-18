@@ -181,6 +181,39 @@ finish:
     return ok;
 }
 
+/* The same sequence after a partial read in read write mode */
+static int test_bio_rdwr_rdonly_partial_read(void)
+{
+    int ok = 0;
+    BIO *bio = NULL;
+    char data[16];
+
+    bio = BIO_new(BIO_s_mem());
+    if (!TEST_ptr(bio))
+        goto finish;
+    if (!TEST_int_eq(BIO_puts(bio, "Hello World\n"), 12)
+        || !TEST_int_eq(BIO_read(bio, data, 5), 5))
+        goto finish;
+
+    BIO_set_flags(bio, BIO_FLAGS_MEM_RDONLY);
+    if (!TEST_int_eq(BIO_read(bio, data, 16), 7)
+        || !TEST_mem_eq(data, 7, " World\n", 7)
+        || !TEST_int_gt(BIO_reset(bio), 0))
+        goto finish;
+
+    BIO_clear_flags(bio, BIO_FLAGS_MEM_RDONLY);
+    if (!TEST_int_eq(BIO_puts(bio, "Hi!\n"), 4)
+        || !TEST_int_eq(BIO_read(bio, data, 16), 11)
+        || !TEST_mem_eq(data, 11, " World\nHi!\n", 11))
+        goto finish;
+
+    ok = 1;
+
+finish:
+    BIO_free(bio);
+    return ok;
+}
+
 static int test_bio_nonclear_rst(void)
 {
     int ok = 0;
@@ -285,6 +318,7 @@ int setup_tests(void)
     ADD_TEST(test_bio_new_mem_buf);
     ADD_TEST(test_bio_rdonly_mem_buf);
     ADD_TEST(test_bio_rdwr_rdonly);
+    ADD_TEST(test_bio_rdwr_rdonly_partial_read);
     ADD_TEST(test_bio_nonclear_rst);
     ADD_TEST(test_bio_i2d_ASN1_mime);
     return 1;
