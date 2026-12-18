@@ -39,9 +39,6 @@ int bwrite_conv(BIO *bio, const char *data, size_t datal, size_t *written);
 int bread_conv(BIO *bio, char *data, size_t datal, size_t *read);
 
 /* Changes to these internal BIOs must also update include/openssl/bio.h */
-#define BIO_CTRL_SET_KTLS 72
-#define BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG 74
-#define BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG 75
 #define BIO_CTRL_SET_KTLS_TX_ZEROCOPY_SENDFILE 90
 
 /* Internal BIO flags */
