@@ -152,7 +152,7 @@ static uint32_t ossl_get_max_early_data(SSL_CONNECTION *s)
     return max_early_data;
 }
 
-static int ossl_early_data_count_ok(SSL_CONNECTION *s, size_t length,
+int ossl_early_data_count_ok(SSL_CONNECTION *s, size_t length,
     size_t overhead, int send)
 {
     uint64_t max_early_data;

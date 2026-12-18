@@ -345,6 +345,15 @@ OpenSSL 4.1
 
    *Frederik Wedel-Heinen and Ryan Hooper*
 
+ * Fixed DTLS 1.3 to enforce the early data limit set with
+   SSL_CTX_set_max_early_data() and SSL_CTX_set_recv_max_early_data(). A
+   server now aborts the connection when a client sends more early data than
+   allowed, and a client refuses to send more than its ticket allows, as TLS
+   1.3 already did. Previously the limit was ignored for DTLS 1.3.
+   <!-- https://github.com/openssl/openssl/pull/34372 -->
+
+   *Areg Gasparyan*
+
  * Added support for [RFC 8701] GREASE (Generate Random Extensions And Sustain
    Extensibility).  When `SSL_OP_GREASE` is set, the TLS client injects
    reserved GREASE values into cipher suites, supported versions, supported
