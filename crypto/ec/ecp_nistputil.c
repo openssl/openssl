@@ -55,6 +55,7 @@ int ossl_ec_GFp_nistp_fxn_scalar_bytes(unsigned char *out, size_t len,
     const OSSL_FXN_ULONG *w = ossl_fxn_get_words(scalar);
     size_t dsize = ossl_fxn_get_dsize(scalar);
     size_t i, j;
+    unsigned char over = 0;
 
     memset(out, 0, len);
     for (i = 0; i < dsize; i++) {
@@ -66,11 +67,12 @@ int ossl_ec_GFp_nistp_fxn_scalar_bytes(unsigned char *out, size_t len,
 
             if (off < len)
                 out[off] = b;
-            else if (b != 0)
-                return 0; /* value wider than the field */
+            else
+                over |= b;
         }
     }
-    return 1;
+    /* Only whether the value is wider than the field is public */
+    return (int)constant_time_declassify_u32(constant_time_is_zero(over) & 1);
 }
 
 int ossl_ec_GFp_nistp_set_Jprojective_bytes(EC_POINT *r,
