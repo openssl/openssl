@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include "internal/bytes_to_key.h"
 #include "apps.h"
 #include "progs.h"
 #include <openssl/bio.h>
@@ -655,10 +656,10 @@ int enc_main(int argc, char **argv)
                 BIO_puts(bio_err, "*** WARNING : "
                                   "deprecated key derivation used.\n"
                                   "Using -iter or -pbkdf2 would be better.\n");
-                if (!EVP_BytesToKey(cipher, dgst, sptr,
+                if (!ossl_bytes_to_key(cipher, dgst, sptr,
                         (unsigned char *)str, (int)str_len,
                         1, key, iv)) {
-                    BIO_puts(bio_err, "EVP_BytesToKey failed\n");
+                    BIO_puts(bio_err, "Legacy key derivation failed\n");
                     goto end;
                 }
                 rawkey_set = 1;
