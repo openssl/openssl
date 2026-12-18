@@ -83,6 +83,8 @@ not NULL the handshake digest for the ciphersuite should be the same.
 The ciphersuite can be set via a call to L<SSL_SESSION_set_cipher(3)>.
 The handshake digest of an SSL_CIPHER object can be checked using
 L<SSL_CIPHER_get_handshake_digest(3)>.
+If no ciphersuite is set on the session, the handshake digest defaults to
+SHA-256 and B<TLS_AES_128_GCM_SHA256> is used as the default ciphersuite.
 
 While only the digest matters for the handshake, early data (0-RTT) is protected
 with the exact ciphersuite recorded on the session, and the associated ALPN
