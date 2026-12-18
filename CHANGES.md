@@ -33,21 +33,18 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
- * Added the ML-DSA-44/Ed25519, ML-DSA-65/Ed25519 and ML-DSA-65/P-256
-   composite signature algorithms from RFC 10073, including raw key import
-   and export, PKCS#8 and SubjectPublicKeyInfo encoding. Added RFC 10082
-   CMS digest selection and validation for the supported composites.
-
-   *penghui liu*
-
- * Added 4 composite post-quantum signature algorithms combining ML-DSA with
-   RSA-PSS or ECDSA as defined in
+ * Added seven composite post-quantum signature algorithms combining ML-DSA
+   with RSA-PSS, ECDSA or Ed25519 as defined in
    [RFC 10073](https://datatracker.ietf.org/doc/html/rfc10073):
-   id-MLDSA44-RSA2048-PSS-SHA256, id-MLDSA44-ECDSA-P256-SHA256,
-   id-MLDSA87-ECDSA-P384-SHA512, id-MLDSA87-RSA4096-PSS-SHA512.
-   These algorithms are available in the default provider only.
+   ML-DSA-44-RSA2048-PSS-SHA256, ML-DSA-44-ECDSA-P256-SHA256,
+   ML-DSA-65-ECDSA-P256-SHA512, ML-DSA-44-Ed25519-SHA512,
+   ML-DSA-65-Ed25519-SHA512, ML-DSA-87-ECDSA-P384-SHA512 and
+   ML-DSA-87-RSA4096-PSS-SHA512. Support includes raw key import and export,
+   PKCS#8 and SubjectPublicKeyInfo encoding, and RFC 10082 CMS digest
+   selection and validation. These algorithms are available in the default
+   provider only.
 
-   *Felipe Ventura*
+   *Felipe Ventura and penghui liu*
 
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
