@@ -34,6 +34,7 @@
 #include <string.h>
 #include <openssl/err.h>
 #include "ec_local.h"
+#include "internal/constant_time.h"
 #include "crypto/bn.h" /* bn_get_ossl_fxn() */
 #include "crypto/fxn.h" /* OSSL_FXN_CTX_SIZE_NONE, OSSL_FXN_to_bytes_be() */
 
@@ -1194,6 +1195,8 @@ static void point_add(felem x3, felem y3, felem z3,
      */
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero));
 
+    /* Only whether to double is public; see below for why that is safe */
+    CONSTTIME_DECLASSIFY(&points_equal, sizeof(points_equal));
     if (points_equal) {
         /*
          * This is obviously not constant-time but it will almost-never happen
