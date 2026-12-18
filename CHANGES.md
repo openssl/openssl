@@ -33,6 +33,10 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * TLS signature algorithm lists now accept `DEFAULT` and allow individual
+   algorithms to be removed. For example, `DEFAULT:-rsa_pkcs1_sha256`
+   retains the default preference order without that signature scheme.
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
