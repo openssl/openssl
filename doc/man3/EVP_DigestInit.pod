@@ -456,8 +456,10 @@ caller and is from the passed B<EVP_MD_CTX>.
 =item EVP_MD_get_flags()
 
 Returns the I<md> flags. Note that these are different from the B<EVP_MD_CTX>
-ones. See the "flags" parameter as documented in L<EVP_MD-common(7)> for a
-description of the available flags.
+ones. See the B<EVP_MD_FLAG_*> definitions in F<openssl/evp.h> for a
+description of the available flags. The provider parameters corresponding
+to B<EVP_MD_FLAG_XOF> and B<EVP_MD_FLAG_DIGALGID_ABSENT> are documented in
+L<EVP_MD-common(7)>.
 
 =item EVP_MD_get_pkey_type()
 
