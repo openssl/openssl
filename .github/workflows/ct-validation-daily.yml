@@ -144,7 +144,7 @@ jobs:
         # - SM2/EC: test_ec
         # - OSSL_FXN quick modular helpers and mod_exp_mont: test_fxn_ct
         # - ECDSA and SM2 signing, EC point to bytes: test_ec_ct
-        # - End-to-end private-key operations (DH, ECDH): test_pkey_ct
+        # - End-to-end private-key operations (DH, ECDH, ECDSA): test_pkey_ct
         #
         # Also covered:
         # - test_ct_validation_helpers: The Valgrind-based constant-time

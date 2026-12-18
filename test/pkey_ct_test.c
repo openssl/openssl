@@ -9,7 +9,7 @@
 
 /*
  * End-to-end constant-time tests for private-key operations, run through the
- * EVP API on provider keys.  Covered so far: DH, DHX and ECDH.
+ * EVP API on provider keys.  Covered so far: DH, DHX, ECDH and ECDSA.
  *
  * Two kinds of secret are marked with CONSTTIME_SECRET: the limbs of the
  * private key, after it has been loaded, and every byte the private DRBG
@@ -263,6 +263,78 @@ static int test_ecdh(int idx)
     EVP_PKEY_free(peer);
     return ret;
 }
+
+/*
+ * The curves of the ECDH test, apart from SM2, whose signature scheme is
+ * separate, and the cofactor-mode case.  Each is signed with a random nonce
+ * and with an RFC 6979 deterministic one.
+ */
+static const char *ecdsa_curves[] = {
+    "P-192",
+    "P-224",
+    "P-256",
+    "P-384",
+    "P-521",
+    "secp256k1",
+    "brainpoolP256r1",
+    "brainpoolP512r1",
+};
+
+static int test_ecdsa(int idx)
+{
+    const char *curve = ecdsa_curves[idx / 2];
+    unsigned int nonce_type = idx % 2;
+    static const unsigned char dgst[32] = {
+        0x5e, 0x88, 0x48, 0x98, 0xda, 0x28, 0x04, 0x71,
+        0x51, 0xd0, 0xe5, 0x6f, 0x8d, 0xc6, 0x29, 0x27,
+        0x73, 0x60, 0x3d, 0x0d, 0x6a, 0xab, 0xbd, 0xd6,
+        0x2a, 0x11, 0xef, 0x72, 0x1d, 0x15, 0x42, 0xd8
+    };
+    OSSL_PARAM gparams[2], params[2];
+    unsigned char sig[256];
+    size_t siglen = sizeof(sig);
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = NULL, *vctx = NULL;
+    int ok, ret = 0;
+
+    gparams[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
+        (char *)curve, 0);
+    gparams[1] = OSSL_PARAM_construct_end();
+    params[0] = OSSL_PARAM_construct_uint(OSSL_SIGNATURE_PARAM_NONCE_TYPE,
+        &nonce_type);
+    params[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(pkey = keygen("EC", gparams))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_sign_init(ctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_params(ctx, params), 0))
+        goto err;
+
+    secrets_on(pkey);
+    ok = EVP_PKEY_sign(ctx, sig, &siglen, dgst, sizeof(dgst));
+    secrets_off(pkey);
+    CONSTTIME_DECLASSIFY(&ok, sizeof(ok));
+    CONSTTIME_DECLASSIFY(&siglen, sizeof(siglen));
+    CONSTTIME_DECLASSIFY(sig, siglen);
+
+    if (!TEST_int_gt(ok, 0)
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_verify_init(vctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_signature_md(vctx, EVP_sha256()), 0)
+        || !TEST_int_gt(EVP_PKEY_verify(vctx, sig, siglen, dgst, sizeof(dgst)),
+            0))
+        goto err;
+    ret = 1;
+err:
+    if (!ret)
+        TEST_info("ECDSA %s with %s nonce", curve,
+            nonce_type ? "deterministic" : "random");
+    EVP_PKEY_CTX_free(vctx);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
 #endif
 #endif
 
@@ -279,6 +351,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_EC
     ADD_ALL_TESTS(test_ecdh, (int)OSSL_NELEM(ecdh_tests));
+    ADD_ALL_TESTS(test_ecdsa, 2 * (int)OSSL_NELEM(ecdsa_curves));
 #endif
     return 1;
 }
