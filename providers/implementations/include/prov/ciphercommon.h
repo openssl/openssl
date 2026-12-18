@@ -77,9 +77,12 @@ struct prov_cipher_ctx_st {
 
     unsigned int tlsversion; /* If TLS padding is in use the TLS version number */
     unsigned char *tlsmac; /* tls MAC extracted from the last record */
+#if !defined(__s390__) && !defined(__s390x__)
+    unsigned char tlsmac_buf[EVP_MAX_MD_SIZE]; /* inline buffer for tls MAC */
+#endif
     int alloced; /*
                   * Whether the tlsmac data has been allocated or
-                  * points into the user buffer.
+                  * points into the user buffer / tlsmac_buf.
                   */
     size_t tlsmacsize; /* Size of the TLS MAC */
     int removetlspad; /* Whether TLS padding should be removed or not */
