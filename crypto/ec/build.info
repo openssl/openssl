@@ -123,18 +123,24 @@ IF[{- !$disabled{'ecx'} -}]
 ENDIF
 
 GENERATE[ecp_nistz256-armv4.S]=asm/ecp_nistz256-armv4.pl
+DEPEND[ecp_nistz256-armv4.S]=../perlasm/arm-xlate.pl
 INCLUDE[ecp_nistz256-armv4.o]=..
 GENERATE[ecp_nistz256-armv8.S]=asm/ecp_nistz256-armv8.pl
+DEPEND[ecp_nistz256-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[ecp_nistz256-armv8.o]=..
 GENERATE[ecp_nistz256-ppc64.s]=asm/ecp_nistz256-ppc64.pl
+DEPEND[ecp_nistz256-ppc64.s]=../perlasm/ppc-xlate.pl
 
 GENERATE[ecp_nistp384-ppc64.s]=asm/ecp_nistp384-ppc64.pl
+DEPEND[ecp_nistp384-ppc64.s]=../perlasm/ppc-xlate.pl
 GENERATE[ecp_nistp521-ppc64.s]=asm/ecp_nistp521-ppc64.pl
+DEPEND[ecp_nistp521-ppc64.s]=../perlasm/ppc-xlate.pl
 
 IF[{- !$disabled{'ecx'} -}]
 GENERATE[x25519-x86_64.s]=asm/x25519-x86_64.pl
 DEPEND[x25519-x86_64.s]=../perlasm/x86_64-xlate.pl
 GENERATE[x25519-ppc64.s]=asm/x25519-ppc64.pl
+DEPEND[x25519-ppc64.s]=../perlasm/ppc-xlate.pl
 ENDIF
 
 IF[{- !$disabled{'sm2'} -}]

@@ -31,9 +31,13 @@ IF[{- !$disabled{module} && !$disabled{shared} -}]
 ENDIF
 
 GENERATE[sm4-armv8.S]=asm/sm4-armv8.pl
+DEPEND[sm4-armv8.S]=../perlasm/arm-xlate.pl
 GENERATE[vpsm4-armv8.S]=asm/vpsm4-armv8.pl
+DEPEND[vpsm4-armv8.S]=../perlasm/arm-xlate.pl
 GENERATE[vpsm4_ex-armv8.S]=asm/vpsm4_ex-armv8.pl
+DEPEND[vpsm4_ex-armv8.S]=../perlasm/arm-xlate.pl
 INCLUDE[sm4-armv8.o]=..
 INCLUDE[vpsm4-armv8.o]=..
 INCLUDE[vpsm4_ex-armv8.o]=..
 GENERATE[sm4-riscv64-zvksed.s]=asm/sm4-riscv64-zvksed.pl
+DEPEND[sm4-riscv64-zvksed.s]=../perlasm/riscv.pm
