@@ -191,6 +191,17 @@ int ossl_rsa_fips186_5_gen_prob_primes(RSA *rsa, RSA_ACVP_TEST *test,
 int ossl_rsa_padding_add_PKCS1_type_2_ex(OSSL_LIB_CTX *libctx, unsigned char *to,
     int tlen, const unsigned char *from,
     int flen);
+
+/**
+ * @brief Free the cached per-thread blinding parameters of @p rsa.
+ *
+ * The entries are cleared in place, so the blinding array itself is kept and
+ * nothing is allocated; this cannot fail.  The caller must make sure that no
+ * other thread is using @p rsa at the same time.
+ *
+ * @param rsa the RSA key whose blindings are freed
+ */
+void ossl_rsa_clear_blinding(RSA *rsa);
 void ossl_rsa_free_blinding(RSA *rsa);
 void *ossl_rsa_alloc_blinding(void);
 
