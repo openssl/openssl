@@ -23,9 +23,11 @@
 #include <assert.h>
 #include <string.h>
 #include <openssl/evp.h>
+#include <openssl/err.h>
 #include <openssl/provider.h>
 #include <openssl/dsa.h>
 #include <openssl/dh.h>
+#include <openssl/rsa.h>
 #include <openssl/safestack.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
@@ -786,6 +788,116 @@ done:
 }
 #endif /* OPENSSL_NO_DH */
 
+/*
+ * In FIPS mode, preserving RSA_X931_PADDING across a NULL-pkey re-init must
+ * keep the operation marked unapproved (and still reject X9.31 in strict mode).
+ */
+static int test_rsa_x931_reinit_fips_indicator(void)
+{
+    static const unsigned char msg[] = "message";
+    unsigned char sig[256];
+    size_t siglen;
+    EVP_PKEY *pkey = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    EVP_PKEY_CTX *pctx = NULL;
+    char pkcs1[] = OSSL_PKEY_RSA_PAD_MODE_PKCSV15;
+    int x931_check = 0, strict_x931_check = 1;
+    int approved = -1, pad = 0, ret = 0;
+    OSSL_PARAM tolerant_params[] = {
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_FIPS_SIGN_X931_PAD_CHECK,
+            &x931_check),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM strict_params[] = {
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_FIPS_SIGN_X931_PAD_CHECK,
+            &strict_x931_check),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM pkcs1_params[] = {
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PAD_MODE, pkcs1,
+            sizeof(pkcs1) - 1),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM ind_params[] = {
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR,
+            &approved),
+        OSSL_PARAM_END
+    };
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(libctx, NULL, "RSA", (size_t)2048))
+        || !TEST_ptr(ctx = EVP_MD_CTX_new()))
+        goto err;
+
+    /* Strict mode rejects X9.31 signing */
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", libctx,
+                         NULL, pkey, NULL),
+            1)
+        || !TEST_int_le(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_X931_PADDING),
+            0))
+        goto err;
+    ERR_clear_error();
+
+    /* Tolerant mode permits X9.31 signing but reports unapproved (0) */
+    pctx = NULL;
+    siglen = sizeof(sig);
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", libctx,
+                         NULL, pkey, tolerant_params),
+            1)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_X931_PADDING),
+            0)
+        || !TEST_int_eq(EVP_DigestSign(ctx, sig, &siglen, msg, sizeof(msg)), 1)
+        || !TEST_true(EVP_PKEY_CTX_get_params(pctx, ind_params))
+        || !TEST_int_eq(approved, 0))
+        goto err;
+
+    /* Re-init with NULL pkey keeps X9.31 and must keep indicator unapproved */
+    pctx = NULL;
+    approved = -1;
+    siglen = sizeof(sig);
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", libctx,
+                         NULL, NULL, NULL),
+            1)
+        || !TEST_int_gt(EVP_PKEY_CTX_get_rsa_padding(pctx, &pad), 0)
+        || !TEST_int_eq(pad, RSA_X931_PADDING)
+        || !TEST_int_eq(EVP_DigestSign(ctx, sig, &siglen, msg, sizeof(msg)), 1)
+        || !TEST_true(EVP_PKEY_CTX_get_params(pctx, ind_params))
+        || !TEST_int_eq(approved, 0))
+        goto err;
+
+    /* Switching back to PKCS#1 v1.5 on re-init restores approved (1) */
+    pctx = NULL;
+    approved = -1;
+    pad = 0;
+    siglen = sizeof(sig);
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", libctx,
+                         NULL, NULL, pkcs1_params),
+            1)
+        || !TEST_int_gt(EVP_PKEY_CTX_get_rsa_padding(pctx, &pad), 0)
+        || !TEST_int_eq(pad, RSA_PKCS1_PADDING)
+        || !TEST_int_eq(EVP_DigestSign(ctx, sig, &siglen, msg, sizeof(msg)), 1)
+        || !TEST_true(EVP_PKEY_CTX_get_params(pctx, ind_params))
+        || !TEST_int_eq(approved, 1))
+        goto err;
+
+    /* Re-enabling strict check on NULL-pkey re-init must reject kept X9.31 */
+    pctx = NULL;
+    if (!TEST_int_eq(EVP_DigestSignInit_ex(ctx, &pctx, "SHA256", libctx,
+                         NULL, pkey, tolerant_params),
+            1)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_X931_PADDING),
+            0)
+        || !TEST_false(EVP_DigestSignInit_ex(ctx, NULL, "SHA256", libctx,
+            NULL, NULL, strict_params)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    EVP_MD_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 int setup_tests(void)
 {
     const char *prov_name = "default";
@@ -836,6 +948,8 @@ int setup_tests(void)
         sk_OPENSSL_STRING_num(cipher_names));
     ADD_TEST(kem_rsa_gen_recover);
     ADD_TEST(kem_rsa_params);
+    if (is_fips && fips_provider_version_ge(libctx, 4, 2, 0))
+        ADD_TEST(test_rsa_x931_reinit_fips_indicator);
 #ifndef OPENSSL_NO_DH
     ADD_TEST(kem_invalid_keytype);
 #endif
