@@ -24,7 +24,6 @@
  * QUIC Port Structure
  * ===================
  */
-#define INIT_DCID_LEN 8
 
 static int port_init(QUIC_PORT *port);
 static void port_cleanup(QUIC_PORT *port);
@@ -141,7 +140,7 @@ void ossl_quic_port_free(QUIC_PORT *port)
 
 static int port_init(QUIC_PORT *port)
 {
-    size_t rx_short_dcid_len = (port->is_multi_conn ? INIT_DCID_LEN : 0);
+    size_t rx_short_dcid_len = (port->is_multi_conn ? QUIC_INIT_DCID_LEN : 0);
     int key_len = -1;
     EVP_CIPHER *cipher = NULL;
     unsigned char *token_key = NULL;
@@ -169,12 +168,14 @@ static int port_init(QUIC_PORT *port)
         goto err;
 
     if ((port->lcidm = ossl_quic_lcidm_new(port->engine->libctx,
-             rx_short_dcid_len))
+             rx_short_dcid_len,
+             port->channel_ctx->quic_cid_prefix,
+             port->channel_ctx->quic_cid_prefix_len))
         == NULL)
         goto err;
 
     port->rx_short_dcid_len = (unsigned char)rx_short_dcid_len;
-    port->tx_init_dcid_len = INIT_DCID_LEN;
+    port->tx_init_dcid_len = QUIC_INIT_DCID_LEN;
 
     port->max_idle_timeout = DEFAULT_IDLE_TIMEOUT;
 

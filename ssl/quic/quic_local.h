@@ -28,6 +28,11 @@
 #ifndef OPENSSL_NO_QUIC
 
 /*
+ * the connection id is currently 64-bit
+ */
+#define QUIC_INIT_DCID_LEN 8
+
+/*
  * QUIC stream SSL object (QSSO) type. This implements the API personality layer
  * for QSSO objects, wrapping the QUIC-native QUIC_STREAM object and tracking
  * state required by the libssl API personality.
