@@ -441,6 +441,102 @@ err:
     OPENSSL_free(blob);
     return ret;
 }
+
+/* Raw import and seeded generation must validate the EC private encoding. */
+static int ml_dsa_composite_ec_private_decode_test(int tst_id)
+{
+    static const struct {
+        const char *alg;
+        const char *curve;
+    } cases[] = {
+        { "ML-DSA-44-ECDSA-P256-SHA256", "P-256" },
+        { "ML-DSA-65-ECDSA-P256-SHA512", "P-256" },
+        { "ML-DSA-87-ECDSA-P384-SHA512", "P-384" }
+    };
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY *ec_key = NULL, *imported = NULL, *generated = NULL;
+    OSSL_PARAM params[2];
+    unsigned char seed[32], *ec_priv = NULL, *blob = NULL;
+    size_t ec_priv_len = 0, blob_len = 0;
+    int variant, expected, ret = 0;
+
+    if (!TEST_true(RAND_bytes_ex(lib_ctx, seed, sizeof(seed), 0))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(lib_ctx, "EC", NULL))
+        || !TEST_int_eq(EVP_PKEY_keygen_init(ctx), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_group_name(ctx, cases[tst_id].curve), 1)
+        || !TEST_int_eq(EVP_PKEY_generate(ctx, &ec_key), 1)
+        || !TEST_true(EVP_PKEY_set_int_param(ec_key,
+            OSSL_PKEY_PARAM_EC_INCLUDE_PUBLIC, 0))
+        || !TEST_true(encode_classic_component(ec_key,
+            OSSL_KEYMGMT_SELECT_PRIVATE_KEY, &ec_priv, &ec_priv_len))
+        || !TEST_size_t_gt(ec_priv_len, 0)
+        || !TEST_int_ne(ec_priv[ec_priv_len - 1], 0)
+        || !TEST_ptr(blob = OPENSSL_malloc(sizeof(seed) + ec_priv_len + 1)))
+        goto end;
+    EVP_PKEY_CTX_free(ctx);
+    ctx = NULL;
+
+    for (variant = 0; variant < 3; variant++) {
+        expected = variant == 0;
+        blob_len = sizeof(seed) + ec_priv_len;
+        memcpy(blob, seed, sizeof(seed));
+        memcpy(blob + sizeof(seed), ec_priv, ec_priv_len);
+        if (variant == 1) {
+            /* The named-curve OID is the last field; make it unknown. */
+            blob[blob_len - 1] = 0;
+        } else if (variant == 2) {
+            /* A type-specific private key must consume its entire slice. */
+            blob[blob_len++] = 0;
+        }
+
+        params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY,
+            blob, blob_len);
+        params[1] = OSSL_PARAM_construct_end();
+        if (!TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(lib_ctx,
+                          cases[tst_id].alg, NULL))
+            || !TEST_int_eq(EVP_PKEY_fromdata_init(ctx), 1)
+            || !TEST_int_eq(EVP_PKEY_fromdata(ctx, &imported,
+                                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, params),
+                expected))
+            goto end;
+        if (!expected && !TEST_ptr_null(imported))
+            goto end;
+        EVP_PKEY_CTX_free(ctx);
+        ctx = NULL;
+        ERR_clear_error();
+
+        if (!TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(lib_ctx,
+                          cases[tst_id].alg, NULL))
+            || !TEST_int_eq(EVP_PKEY_keygen_init(ctx), 1)
+            || !TEST_int_eq(EVP_PKEY_CTX_set_params(ctx, params), 1)
+            || !TEST_int_eq(EVP_PKEY_generate(ctx, &generated), expected))
+            goto end;
+        if (expected) {
+            if (!TEST_int_eq(EVP_PKEY_eq(imported, generated), 1))
+                goto end;
+        } else if (!TEST_ptr_null(generated)) {
+            goto end;
+        }
+        EVP_PKEY_CTX_free(ctx);
+        ctx = NULL;
+        EVP_PKEY_free(imported);
+        imported = NULL;
+        EVP_PKEY_free(generated);
+        generated = NULL;
+        ERR_clear_error();
+    }
+    ret = 1;
+end:
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(ec_key);
+    EVP_PKEY_free(imported);
+    EVP_PKEY_free(generated);
+    OPENSSL_clear_free(ec_priv, ec_priv_len);
+    OPENSSL_clear_free(blob, sizeof(seed) + ec_priv_len + 1);
+    OPENSSL_cleanse(seed, sizeof(seed));
+    return ret;
+}
+
 #endif /* OPENSSL_NO_EC */
 
 /*
@@ -955,6 +1051,7 @@ int setup_tests(void)
     ADD_TEST(ml_dsa_composite_rsa_size_downgrade_test);
 #ifndef OPENSSL_NO_EC
     ADD_TEST(ml_dsa_composite_ec_curve_downgrade_test);
+    ADD_ALL_TESTS(ml_dsa_composite_ec_private_decode_test, 3);
 #endif
     ADD_TEST(ml_dsa_composite_mldsa_level_downgrade_test);
     ADD_TEST(ml_dsa_composite_spki_bad_unused_bits_test);

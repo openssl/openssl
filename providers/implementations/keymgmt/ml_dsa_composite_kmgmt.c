@@ -7,6 +7,7 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <limits.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/ec.h>
@@ -497,7 +498,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
         return NULL;
     if (*p & 0x80) {
         int nb = (int)(*p++ & 0x7f);
-        if (nb == 0 || nb > 4 || p + nb > end)
+        if (nb == 0 || nb > 4 || (size_t)(end - p) < (size_t)nb)
             return NULL;
         seq_len = 0;
         while (nb--)
@@ -505,7 +506,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
     } else {
         seq_len = (unsigned char)*p++;
     }
-    if ((size_t)(end - p) < seq_len)
+    if ((size_t)(end - p) != seq_len)
         return NULL;
     end = p + seq_len;
 
@@ -521,7 +522,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
         return NULL;
     if (*p & 0x80) {
         int nb = (int)(*p++ & 0x7f);
-        if (nb == 0 || nb > 2 || p + nb > end)
+        if (nb == 0 || nb > 2 || (size_t)(end - p) < (size_t)nb)
             return NULL;
         key_len = 0;
         while (nb--)
@@ -533,6 +534,71 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
         return NULL;
     *priv_len = key_len;
     return p;
+}
+
+/*
+ * Some decoder chains cannot load ECPrivateKey without a publicKey field.
+ * Re-encoding must reproduce the complete input before accepting a fallback.
+ */
+static EVP_PKEY *ml_dsa_composite_import_ec_privkey(OSSL_LIB_CTX *libctx,
+    const char *ec_curve, const unsigned char *buf, size_t buf_len)
+{
+    const unsigned char *priv_bytes;
+    size_t priv_len, encoded_len = 0;
+    BIGNUM *priv_bn = NULL;
+    OSSL_PARAM_BLD *bld = NULL;
+    OSSL_PARAM *built = NULL;
+    EVP_PKEY_CTX *pctx = NULL;
+    OSSL_ENCODER_CTX *ectx = NULL;
+    EVP_PKEY *pkey = NULL;
+    unsigned char *encoded = NULL;
+    int ok = 0;
+
+    priv_bytes = rfc5915_extract_privkey(buf, buf_len, &priv_len);
+    if (priv_bytes == NULL || priv_len == 0 || priv_len > INT_MAX)
+        goto end;
+    if ((priv_bn = BN_secure_new()) == NULL
+        || BN_bin2bn(priv_bytes, (int)priv_len, priv_bn) == NULL
+        || (bld = OSSL_PARAM_BLD_new()) == NULL
+        || !OSSL_PARAM_BLD_push_utf8_string(bld,
+            OSSL_PKEY_PARAM_GROUP_NAME, ec_curve, 0)
+        || !OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, priv_bn)
+        || (built = OSSL_PARAM_BLD_to_param(bld)) == NULL
+        || (pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL)) == NULL
+        || EVP_PKEY_fromdata_init(pctx) <= 0
+        || EVP_PKEY_fromdata(pctx, &pkey,
+               OSSL_KEYMGMT_SELECT_PRIVATE_KEY
+                   | OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS,
+               built)
+            <= 0)
+        goto end;
+
+    EVP_PKEY_CTX_free(pctx);
+    pctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL);
+    if (pctx == NULL || EVP_PKEY_private_check(pctx) <= 0
+        || !EVP_PKEY_set_int_param(pkey, OSSL_PKEY_PARAM_EC_INCLUDE_PUBLIC, 0)
+        || (ectx = OSSL_ENCODER_CTX_new_for_pkey(pkey,
+                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, "DER", "type-specific",
+                NULL))
+            == NULL
+        || !OSSL_ENCODER_to_data(ectx, &encoded, &encoded_len)
+        || encoded_len != buf_len
+        || CRYPTO_memcmp(encoded, buf, buf_len) != 0)
+        goto end;
+    ok = 1;
+end:
+    OSSL_ENCODER_CTX_free(ectx);
+    EVP_PKEY_CTX_free(pctx);
+    OPENSSL_clear_free(encoded, encoded_len);
+    OSSL_PARAM_clear_free(built);
+    OSSL_PARAM_BLD_free(bld);
+    BN_clear_free(priv_bn);
+    if (!ok) {
+        EVP_PKEY_free(pkey);
+        pkey = NULL;
+        ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+    }
+    return pkey;
 }
 
 static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
@@ -592,51 +658,17 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
                 &pkey, "DER", "type-specific", "EC",
                 OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
             if (dctx != NULL) {
-                if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+                if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen)
+                    || ptrlen != 0) {
+                    EVP_PKEY_free(pkey);
                     pkey = NULL;
+                }
                 OSSL_DECODER_CTX_free(dctx);
             }
             if (pkey == NULL) {
-                const unsigned char *priv_bytes;
-                size_t priv_len;
-                BIGNUM *priv_bn = NULL;
-                OSSL_PARAM_BLD *bld = NULL;
-                OSSL_PARAM *built = NULL;
-
                 ERR_clear_error();
-                priv_bytes = rfc5915_extract_privkey(buf, buf_len, &priv_len);
-                if (priv_bytes == NULL)
-                    return NULL;
-
-                priv_bn = BN_bin2bn(priv_bytes, (int)priv_len, NULL);
-                bld = priv_bn != NULL ? OSSL_PARAM_BLD_new() : NULL;
-                if (bld == NULL
-                    || !OSSL_PARAM_BLD_push_utf8_string(bld,
-                        OSSL_PKEY_PARAM_GROUP_NAME, ec_curve, 0)
-                    || !OSSL_PARAM_BLD_push_BN(bld,
-                        OSSL_PKEY_PARAM_PRIV_KEY, priv_bn)
-                    || (built = OSSL_PARAM_BLD_to_param(bld)) == NULL) {
-                    OSSL_PARAM_BLD_free(bld);
-                    BN_free(priv_bn);
-                    return NULL;
-                }
-                OSSL_PARAM_BLD_free(bld);
-                BN_free(priv_bn);
-
-                pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
-                if (pctx == NULL) {
-                    OSSL_PARAM_free(built);
-                    return NULL;
-                }
-                if (EVP_PKEY_fromdata_init(pctx) <= 0
-                    || EVP_PKEY_fromdata(pctx, &pkey,
-                           OSSL_KEYMGMT_SELECT_PRIVATE_KEY
-                               | OSSL_KEYMGMT_SELECT_DOMAIN_PARAMETERS,
-                           built)
-                        <= 0)
-                    pkey = NULL;
-                EVP_PKEY_CTX_free(pctx);
-                OSSL_PARAM_free(built);
+                pkey = ml_dsa_composite_import_ec_privkey(libctx, ec_curve,
+                    buf, buf_len);
             }
             /* composite draft requires ECPrivateKey without publicKey field */
             if (pkey != NULL)
