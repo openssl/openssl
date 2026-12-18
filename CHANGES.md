@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Deprecated `EVP_BytesToKey()`. New applications should use a modern
+   password-based key derivation function such as PBKDF2. Traditional PEM
+   files and existing `openssl enc` ciphertext remain readable.
+
+   *Vania Chow*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

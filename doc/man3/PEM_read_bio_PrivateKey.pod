@@ -429,7 +429,11 @@ used by EVP_get_cipherbyname() and an initialization vector used by the
 cipher encoded as a set of hexadecimal digits. After those two lines is
 the base64-encoded encrypted data.
 
-The encryption key is derived using EVP_BytesToKey(). The cipher's
+The following description is for compatibility with existing files.
+For new encrypted private keys, use PEM_write_bio_PKCS8PrivateKey().
+
+The encryption key is derived using the algorithm of the deprecated
+L<EVP_BytesToKey(3)> function. The cipher's
 initialization vector is passed to EVP_BytesToKey() as the I<salt>
 parameter. Internally, B<PKCS5_SALT_LEN> bytes of the salt are used
 (regardless of the size of the initialization vector). The user's
