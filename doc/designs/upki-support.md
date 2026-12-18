@@ -30,11 +30,10 @@ OpenSSL doesn't consume such data now.
 
 **UPKI** is the [rustls/upki](https://github.com/rustls/upki) tool suitable for
 resolving this problem.  It's a Rust library having a C interface. It holds the
-revocation data for the Web PKI in one local file, and a tool keeps that file
-current. The data format and the interface of the UPKI library are stable
-enough for the needs of distributions. This is true for release 1.0 and later,
-and on the condition that OpenSSL does not depend on the numeric values in the
-interface. See Version skew.
+revocation data for the Web PKI in one local file, and a tool keeps that data
+up-to-date. The data format and the interface of the UPKI library are stable
+enough for the needs of distributions. This is true for release 1.0 and later.
+Currently there are no plans for release series 2.0.
 
 UPKI support for OneCRL data is tracked in
 [rustls/upki#229](https://github.com/rustls/upki/issues/229), and is not
@@ -54,25 +53,12 @@ contrast, a rebase of OpenSSL to a new version comes with a cost.
 ### Stability of the data format
 
 The format has a specification:
-[upki-revocation](https://c2sp.org/upki-revocation@main) at C2SP. It
-covers version 4 of the filter and version `upkiidx1` of the index.
-Filter versions 0 to 3 and index version `upkiidx0` come before the
-specification, and it does not cover them.
+[upki-revocation](https://c2sp.org/upki-revocation@v1.0.0) at C2SP. It covers
+version 4 (the current one) of the filter and version `upkiidx1` of the index.
 
-The reference points to `@main`. The specification therefore tracks the
-main branch of its repository, and it has no frozen version. It gives no
-commitment of compatibility. A reader in OpenSSL must follow a document
-that can change at any time, and support on these terms looks risky.
-
-The files hold a format version. A reader can therefore refuse a version
-that it does not know. A refusal gives no answer, and the verification
-continues, so a change of the format does not break a release.
-
-But a reader that refuses the data also stops to give answers. Only a
-new release of the reader corrects this. If OpenSSL holds the reader,
-that correction waits for an OpenSSL release. If the UPKI library holds
-the reader, the distribution updates one package, and OpenSSL does not
-change.
+The reference points to `@v1.0.0`. The project gives a commitment in
+traditional semver fashion. There wouldn't be breaking changes in a 1.x of the
+spec
 
 ### Complexity of the validation logic
 
@@ -96,7 +82,7 @@ feed, and OpenSSL must follow each change of the specification.
 Decisions from the design meeting
 ---------------------------------
 
-The meeting agreed these points. This document keeps them.
+The meeting agreed these points.
 
 1. The current scope is TLS only. An extension to all X.509 verification is of
    interest later.
@@ -124,13 +110,12 @@ Current UPKI data covers only web PKI server certificates. Private
 PKI and client certificates need a separate revocation policy and data source.
 There is interest in an extension to all X.509 verification later.
 
-OpenSSL therefore makes the check only when the purpose of the verification is
-`X509_PURPOSE_SSL_SERVER`. A client certificate uses
-`X509_PURPOSE_SSL_CLIENT`, and the data holds no answer for it.
+UPKI database currently doesn't cover client certificates, certificates for
+S/MIME or for code signing.
 
-A check of a certificate for S/MIME or for code signing gives no answer,
-because the revocation data covers the Web PKI. OpenSSL does not make a
-check that cannot give an answer.
+OpenSSL therefore makes the check only when the purpose of the verification is
+`X509_PURPOSE_SSL_SERVER`.
+
 
 How UPKI finds revocation data
 ------------------------------
@@ -139,14 +124,11 @@ OpenSSL gives UPKI the chain, with the end entity certificate first.
 UPKI answers about the end entity certificate. It needs the issuer, so
 the chain must hold a minimum of two certificates.
 
-UPKI reads the SCTs in the end entity certificate. Each SCT names a
-Certificate Transparency log. UPKI uses the log identifier to select the
-filter that can hold an answer.
-
-UPKI then identifies the certificate. It uses the SHA-256 hash of the
-`SubjectPublicKeyInfo` of the issuer to select a block of the filter.
-The block holds serial numbers. UPKI compares the issuer name as raw DER
-bytes.
+The UPKI procedure is described at
+[revocation-check-procedure](https://c2sp.org/upki-revocation@v1.0.0#revocation-check-procedure).
+UPKI reads the SCTs in the end entity certificate. Each SCT names a Certificate
+Transparency log. UPKI uses the log identifier to select the filters that can
+hold an answer and checks if the certificate is covered by any filter.
 
 ### Coverage
 
@@ -164,22 +146,16 @@ verifies.
 
 ### A more general method
 
-A reviewer asked a question. Can OpenSSL use a more general method, and
+A question was asked in #34422: Can OpenSSL use a more general method, and
 reject each certificate whose `SubjectPublicKeyInfo` matches a known bad
 certificate?
 
-This data does not permit that method. The hash of the
+The current data operated by UPKI does not permit that method. The hash of the
 `SubjectPublicKeyInfo` selects the block of the *issuer*. The block then
 holds the serial numbers of the revoked certificates. The data marks one
 certificate. It does not mark one key.
 
-A list of keys to reject is a different set of data, and this feed does
-not supply one. OpenSSL also has a method for such a list already. An
-administrator removes the certificate authority from the trust store, or
-marks the certificate authority as not trusted. A key to reject is a
-trust problem, not a revocation problem.
-
-This design does not prevent a general interface later.
+This design does not prevent a general implementation later.
 
 Where the check runs
 --------------------
@@ -188,9 +164,7 @@ The position in the validation pipeline must satisfy two conditions.
 
 **The chain must be authentic first.** `build_chain()` matches names and
 key identifiers. It does not check signatures. UPKI states that the
-caller verified the chain before the call. If OpenSSL calls UPKI
-earlier, an attacker sends an unsigned certificate that holds false
-SCTs, and OpenSSL then reads files from the disk.
+caller verified the chain before the call.
 
 **The callback must not receive a new event.** An application gives
 OpenSSL a verification callback. The callback receives one event for
@@ -233,18 +207,15 @@ receives them in the same sequence.
 
 ### What this position does not cover
 
-`internal_verify()` has a separate path for a raw public key. That path
-has no chain and no certificate, so OpenSSL makes no UPKI check. A TLS
-connection that uses a raw public key (RFC 7250) gets no revocation
-check from this feature.
+`internal_verify()` has a separate path for a raw public key. That path has no
+chain and no certificate, and UPKI doesn't have API for checking RPK, so
+OpenSSL makes no UPKI check. A TLS connection that uses a raw public key (RFC
+7250) gets no revocation check from this feature.
 
-An application can replace the function that verifies the chain. It uses
-`X509_STORE_set_verify()` for this. Such an application does not get the
-UPKI check, because `internal_verify()` does not run.
-
-The behaviour is correct, because an application that verifies the
-chain itself also selects the checks. The documentation must give this
-rule.
+An application can replace the function that verifies the chain via
+`X509_STORE_set_verify()`. In that case `internal_verify()` does not run and
+application must do UPKI checks itselfm if necessary.  This behavior should be
+documented.
 
 OpenSSL makes the CRL and the OCSP checks before `internal_verify()`. A
 certificate that a CRL holds as revoked therefore fails before the UPKI
@@ -263,17 +234,10 @@ new error code. An application that overrides errors can accept the
 certificate, as it can for a CRL.
 
 **No answer.** OpenSSL does not call the callback, and the verification
-continues. This is not the OCSP behaviour: a missing OCSP response fails
-the verification through the callback. UPKI gives no answer in normal
-conditions, so OpenSSL treats it as an absence of information and not as
-a failure.
-
-The third rule needs a reason. A certificate that gets no answer is not
-a bad certificate. A new installation holds no revocation data. A
-private certificate authority is not in the data. UPKI also refuses to
-parse some certificates that OpenSSL accepts. None of these conditions
-is a fault in the certificate, so none of them changes the result of the
-verification.
+continues. This is not the OCSP behaviour: a missing OCSP response fails the
+verification through the callback. UPKI gives no answer in normal conditions,
+such as private CA, lack of revocation data, so OpenSSL treats it as an absence
+of information and not as a failure.
 
 This rule keeps the public behaviour stable. A build with `enable-upki`
 gives the same callback events as a build without it.
@@ -408,13 +372,8 @@ Version skew
 The UPKI library and OpenSSL release at different times. A distribution
 can hold an older library than the one the developer used.
 
-The numeric values of `enum upki_result` changed between releases. A new
-release can add a result. OpenSSL must therefore name only the results
-that every supported release holds, and it must treat every other value
-as "no answer". OpenSSL must never compare the numbers.
-
-The UPKI configuration file also rejects a setting that the library does
-not know. A file that one release accepts can fail with another.
+The numeric values of `enum upki_result` don't change between stable releases.
+A new release can add a result code.
 
 OpenSSL requires release 1.0 or later. The 1.0.0 pre-releases are not
 suitable.
