@@ -1914,8 +1914,11 @@ void *evp_pkey_export_to_provider(EVP_PKEY *pk, OSSL_LIB_CTX *libctx,
             goto end;
         }
 
-        if (!CRYPTO_THREAD_write_lock(pk->lock))
+        if (!CRYPTO_THREAD_write_lock(pk->lock)) {
+            evp_keymgmt_freedata(tmp_keymgmt, keydata);
+            keydata = NULL;
             goto end;
+        }
 
         if (pk->ameth->dirty_cnt(pk) != pk->dirty_cnt_copy)
             evp_keymgmt_util_clear_operation_cache(pk);
