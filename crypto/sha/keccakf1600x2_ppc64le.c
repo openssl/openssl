@@ -444,7 +444,7 @@ static void keccakf1600x2_ppc64le(uint64_t *state1, uint64_t *state2)
 void shakex2_config_ppc64le(shakex2_ppc64le_ctx_t *ctx, int bits)
 {
     keccak_reset0(ctx);
-    ctx->sponge._block_rate = (_bytes(KECCAK_BITS_TOTAL - (2 * bits)));
+    ctx->sponge._block_rate = _bytes(KECCAK_BITS_TOTAL - (2 * bits));
     ctx->sponge._capacity = 2 * bits;
     ctx->sponge._digestsz = 0;
     ctx->sponge._pad = SHAKE_SUFFIX;
@@ -479,8 +479,8 @@ void shakex2_absorb_ppc64le(shakex2_ppc64le_ctx_t *ctx, const void *data0, size_
         uint64_t *vstate1;
         uint64_t *vstate2;
 
-        untouched = min((ctx->sponge._block_rate - ctx->sponge._threshold), entrysz);
-        nwords = (_bytes(untouched));
+        untouched = min(ctx->sponge._block_rate - ctx->sponge._threshold, entrysz);
+        nwords = _bytes(untouched);
 
         vstate1 = (uint64_t *)&st1[ctx->sponge._threshold];
         vstate2 = (uint64_t *)&st2[ctx->sponge._threshold];
