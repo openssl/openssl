@@ -55,6 +55,10 @@ static void *ml_dsa_composite_newctx(void *provctx, int evp_type, const char *pr
     if (ctx == NULL)
         return NULL;
 
+    if (propq != NULL && (ctx->propq = OPENSSL_strdup(propq)) == NULL) {
+        OPENSSL_free(ctx);
+        return NULL;
+    }
     ctx->libctx = PROV_LIBCTX_OF(provctx);
     return ctx;
 }
@@ -148,12 +152,13 @@ static const ML_DSA_COMPOSITE_ALG_INFO *ml_dsa_composite_find_alg_info(const cha
  * Compute PH(M) for M' construction.  Handles both regular digests and the
  * SHAKE256 XOF used by ML-DSA-87-Ed448-SHAKE256.
  */
-static int ml_dsa_composite_compute_prehash(OSSL_LIB_CTX *libctx,
+static int ml_dsa_composite_compute_prehash(PROV_ML_DSA_COMPOSITE_CTX *ctx,
     const ML_DSA_COMPOSITE_ALG_INFO *info,
     const uint8_t *msg, size_t msg_len,
     uint8_t *out)
 {
-    return EVP_Q_digest(libctx, info->prehash_alg, NULL, msg, msg_len, out, NULL);
+    return EVP_Q_digest(ctx->libctx, info->prehash_alg, ctx->propq,
+        msg, msg_len, out, NULL);
 }
 
 /*
@@ -213,7 +218,7 @@ static int ml_dsa_composite_classic_sign(PROV_ML_DSA_COMPOSITE_CTX *ctx,
     case ML_DSA_COMPOSITE_CLASSIC_EDDSA:
 #endif
         if (!EVP_DigestSignInit_ex(md_ctx, NULL, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         break;
@@ -221,12 +226,12 @@ static int ml_dsa_composite_classic_sign(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 
     case ML_DSA_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestSignInit_ex(md_ctx, &pctx, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         if (EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0
             || EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, info->pss_salt_len) <= 0
-            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, NULL) <= 0)
+            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, ctx->propq) <= 0)
             goto err;
         break;
 
@@ -305,6 +310,7 @@ static int ml_dsa_composite_sign_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
     ret = 1;
 
 err:
+    OPENSSL_cleanse(rnd, sizeof(rnd));
     OPENSSL_clear_free(tbs, tbs_len);
     return ret;
 }
@@ -321,7 +327,8 @@ static int ml_dsa_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_
     if (!ossl_prov_is_running())
         return 0;
 
-    if (ctx->key == NULL || ctx->alg == NULL)
+    if (ctx->key == NULL || ctx->alg == NULL
+        || (sig != NULL && msg == NULL && msg_len != 0))
         return 0;
 
     info = ml_dsa_composite_find_alg_info(ctx->alg);
@@ -336,7 +343,7 @@ static int ml_dsa_composite_sign(void *vctx, uint8_t *sig, size_t *siglen, size_
             ph = msg;
             ph_len = msg_len;
         } else {
-            if (!ml_dsa_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+            if (!ml_dsa_composite_compute_prehash(ctx, info, msg, msg_len, prehash))
                 return 0;
             ph = prehash;
             ph_len = info->prehash_len;
@@ -352,6 +359,7 @@ static void ml_dsa_composite_freectx(void *vctx)
 
     EVP_MD_CTX_free(ctx->prehash_ctx);
     OPENSSL_free(ctx->sig);
+    OPENSSL_free(ctx->propq);
     OPENSSL_cleanse(ctx->test_entropy, sizeof(ctx->test_entropy));
     OPENSSL_free(ctx);
 }
@@ -367,6 +375,9 @@ static void *ml_dsa_composite_dupctx(void *vctx)
 
     dst->prehash_ctx = NULL;
     dst->sig = NULL;
+    dst->propq = NULL;
+    if (src->propq != NULL && (dst->propq = OPENSSL_strdup(src->propq)) == NULL)
+        goto err;
 
     if (src->prehash_ctx != NULL) {
         dst->prehash_ctx = EVP_MD_CTX_dup(src->prehash_ctx);
@@ -382,62 +393,54 @@ static void *ml_dsa_composite_dupctx(void *vctx)
 
     return dst;
 err:
-    EVP_MD_CTX_free(dst->prehash_ctx);
-    OPENSSL_free(dst->sig);
-    OPENSSL_free(dst);
+    ml_dsa_composite_freectx(dst);
     return NULL;
 }
 
 static int ml_dsa_composite_set_ctx_params(void *vctx, const OSSL_PARAM params[]);
 
-static int ml_dsa_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM params[])
+static int ml_dsa_composite_signverify_init(void *vctx, void *vkey,
+    const OSSL_PARAM params[], int operation)
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
+    PROV_ML_DSA_COMPOSITE_CTX *ctx = vctx;
     const ML_DSA_COMPOSITE_ALG_INFO *info;
 
-    if (ctx == NULL || vkey == NULL)
+    if (ctx == NULL || !ossl_prov_is_running())
         return 0;
-
-    ctx->key = (ML_DSA_COMPOSITE_KEY *)vkey;
-    ctx->operation = EVP_PKEY_OP_SIGN;
+    if (vkey == NULL && ctx->key == NULL) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+        return 0;
+    }
+    if (vkey != NULL)
+        ctx->key = vkey;
+    ctx->operation = operation;
+    ctx->have_prehash = 0;
+    EVP_MD_CTX_free(ctx->prehash_ctx);
+    ctx->prehash_ctx = NULL;
+    OPENSSL_free(ctx->sig);
+    ctx->sig = NULL;
+    ctx->siglen = 0;
 
     info = ml_dsa_composite_find_alg_info(ctx->alg);
     if (info == NULL) {
         ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
         return 0;
     }
-
     ctx->oid = info->oid;
     ctx->oid_sz = info->oid_sz;
     ctx->prehash_alg = info->prehash_alg;
     ctx->prehash_len = info->prehash_len;
-
     return ml_dsa_composite_set_ctx_params(ctx, params);
+}
+
+static int ml_dsa_composite_sign_init(void *vctx, void *vkey, const OSSL_PARAM params[])
+{
+    return ml_dsa_composite_signverify_init(vctx, vkey, params, EVP_PKEY_OP_SIGN);
 }
 
 static int ml_dsa_composite_verify_init(void *vctx, void *vkey, const OSSL_PARAM params[])
 {
-    PROV_ML_DSA_COMPOSITE_CTX *ctx = (PROV_ML_DSA_COMPOSITE_CTX *)vctx;
-    const ML_DSA_COMPOSITE_ALG_INFO *info;
-
-    if (ctx == NULL || vkey == NULL)
-        return 0;
-
-    ctx->key = (ML_DSA_COMPOSITE_KEY *)vkey;
-    ctx->operation = EVP_PKEY_OP_VERIFY;
-
-    info = ml_dsa_composite_find_alg_info(ctx->alg);
-    if (info == NULL) {
-        ERR_raise(ERR_LIB_PROV, ERR_R_UNSUPPORTED);
-        return 0;
-    }
-
-    ctx->oid = info->oid;
-    ctx->oid_sz = info->oid_sz;
-    ctx->prehash_alg = info->prehash_alg;
-    ctx->prehash_len = info->prehash_len;
-
-    return ml_dsa_composite_set_ctx_params(ctx, params);
+    return ml_dsa_composite_signverify_init(vctx, vkey, params, EVP_PKEY_OP_VERIFY);
 }
 
 /*
@@ -485,7 +488,7 @@ static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
     case ML_DSA_COMPOSITE_CLASSIC_EDDSA:
 #endif
         if (!EVP_DigestVerifyInit_ex(md_ctx, NULL, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         break;
@@ -493,12 +496,12 @@ static int ml_dsa_composite_verify_ph(PROV_ML_DSA_COMPOSITE_CTX *ctx,
 
     case ML_DSA_COMPOSITE_CLASSIC_RSA_PSS:
         if (!EVP_DigestVerifyInit_ex(md_ctx, &pctx, info->classic_hash,
-                ctx->libctx, NULL,
+                ctx->libctx, ctx->propq,
                 ctx->key->classic_key, NULL))
             goto err;
         if (EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0
             || EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, info->pss_salt_len) <= 0
-            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, NULL) <= 0)
+            || EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, info->classic_hash, ctx->propq) <= 0)
             goto err;
         break;
 
@@ -533,7 +536,8 @@ static int ml_dsa_composite_verify(void *vctx, const uint8_t *sig, size_t siglen
     if (!ossl_prov_is_running())
         return 0;
 
-    if (ctx->key == NULL || ctx->alg == NULL || sig == NULL || msg == NULL)
+    if (ctx->key == NULL || ctx->alg == NULL || sig == NULL
+        || (msg == NULL && msg_len != 0))
         return 0;
 
     info = ml_dsa_composite_find_alg_info(ctx->alg);
@@ -547,7 +551,7 @@ static int ml_dsa_composite_verify(void *vctx, const uint8_t *sig, size_t siglen
         ph = msg;
         ph_len = msg_len;
     } else {
-        if (!ml_dsa_composite_compute_prehash(ctx->libctx, info, msg, msg_len, prehash))
+        if (!ml_dsa_composite_compute_prehash(ctx, info, msg, msg_len, prehash))
             return 0;
         ph = prehash;
         ph_len = info->prehash_len;
@@ -581,7 +585,7 @@ static int ml_dsa_composite_start_prehash(PROV_ML_DSA_COMPOSITE_CTX *ctx)
     if (info == NULL)
         return 0;
 
-    md = EVP_MD_fetch(ctx->libctx, info->prehash_alg, NULL);
+    md = EVP_MD_fetch(ctx->libctx, info->prehash_alg, ctx->propq);
     if (md == NULL)
         return 0;
 
@@ -604,6 +608,10 @@ static int ml_dsa_composite_signverify_msg_update(void *vctx,
 
     if (ctx == NULL || !ossl_prov_is_running())
         return 0;
+    if (ctx->have_prehash) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED);
+        return 0;
+    }
 
     if (!ml_dsa_composite_start_prehash(ctx))
         return 0;
@@ -630,6 +638,10 @@ static int ml_dsa_composite_sign_msg_final(void *vctx, unsigned char *sig,
 
     if (ctx == NULL || !ossl_prov_is_running())
         return 0;
+    if (ctx->have_prehash) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED);
+        return 0;
+    }
 
     info = ml_dsa_composite_ctx_alg_info(ctx);
     if (info == NULL) {
@@ -674,6 +686,10 @@ static int ml_dsa_composite_verify_msg_final(void *vctx)
 
     if (ctx == NULL || !ossl_prov_is_running())
         return 0;
+    if (ctx->have_prehash) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_NOT_SUPPORTED);
+        return 0;
+    }
 
     if (ctx->sig == NULL || ctx->prehash_ctx == NULL)
         return 0; /* msg_init() was never called, or no signature was set */
@@ -793,7 +809,7 @@ static const OSSL_PARAM *ml_dsa_composite_settable_ctx_params(void *vctx, void *
 
 static int ml_dsa_composite_digest_signverify_init(void *vctx, const char *mdname,
     void *vkey,
-    const OSSL_PARAM params[])
+    const OSSL_PARAM params[], int operation)
 {
     if (mdname != NULL && mdname[0] != '\0') {
         ERR_raise_data(ERR_LIB_PROV, PROV_R_INVALID_DIGEST,
@@ -801,7 +817,21 @@ static int ml_dsa_composite_digest_signverify_init(void *vctx, const char *mdnam
             "signature operations");
         return 0;
     }
-    return ml_dsa_composite_sign_init(vctx, vkey, params);
+    return ml_dsa_composite_signverify_init(vctx, vkey, params, operation);
+}
+
+static int ml_dsa_composite_digest_sign_init(void *vctx, const char *mdname,
+    void *vkey, const OSSL_PARAM params[])
+{
+    return ml_dsa_composite_digest_signverify_init(vctx, mdname, vkey, params,
+        EVP_PKEY_OP_SIGN);
+}
+
+static int ml_dsa_composite_digest_verify_init(void *vctx, const char *mdname,
+    void *vkey, const OSSL_PARAM params[])
+{
+    return ml_dsa_composite_digest_signverify_init(vctx, mdname, vkey, params,
+        EVP_PKEY_OP_VERIFY);
 }
 
 static int ml_dsa_composite_digest_sign(void *vctx, uint8_t *sig, size_t *siglen,
@@ -858,11 +888,11 @@ static int ml_dsa_composite_digest_verify(void *vctx, const uint8_t *sig,
         { OSSL_FUNC_SIGNATURE_VERIFY,                                                \
             (void (*)(void))ml_dsa_composite_verify },                               \
         { OSSL_FUNC_SIGNATURE_DIGEST_SIGN_INIT,                                      \
-            (void (*)(void))ml_dsa_composite_digest_signverify_init },               \
+            (void (*)(void))ml_dsa_composite_digest_sign_init },                     \
         { OSSL_FUNC_SIGNATURE_DIGEST_SIGN,                                           \
             (void (*)(void))ml_dsa_composite_digest_sign },                          \
         { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY_INIT,                                    \
-            (void (*)(void))ml_dsa_composite_digest_signverify_init },               \
+            (void (*)(void))ml_dsa_composite_digest_verify_init },                   \
         { OSSL_FUNC_SIGNATURE_DIGEST_VERIFY,                                         \
             (void (*)(void))ml_dsa_composite_digest_verify },                        \
         { OSSL_FUNC_SIGNATURE_GET_CTX_PARAMS,                                        \

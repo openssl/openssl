@@ -179,7 +179,7 @@ IF[{- !$disabled{'slh-dsa'} -}]
 ENDIF
 
 IF[{- !$disabled{'ml-dsa-composite'} -}]
-  $COMMON = $COMMON $DER_ML_DSA_COMPOSITE_GEN
+  $NONFIPS = $NONFIPS $DER_ML_DSA_COMPOSITE_GEN
 ENDIF
 
 SOURCE[../../libcommon.a]= $COMMON

@@ -15,6 +15,9 @@
 #include <openssl/evp.h>
 #include <openssl/params.h>
 #include <openssl/rand.h>
+#include <openssl/x509.h>
+#include "crypto/evp.h"
+#include "prov/ml_dsa_composite.h"
 #include "testutil.h"
 
 typedef enum OPTION_choice {
@@ -70,7 +73,7 @@ static int do_sign_verify(EVP_PKEY *key, const char *alg,
         || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL))
         || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, NULL), 1)
         /* query required buffer size */
-        || !TEST_int_eq(EVP_PKEY_sign(sctx, NULL, &sig_len, msg, msg_len), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, NULL, &sig_len, NULL, msg_len), 1)
         || !TEST_ptr(sig = OPENSSL_zalloc(sig_len)))
         goto err;
 
@@ -1021,6 +1024,345 @@ end:
 }
 #endif
 
+/* NULL/0 is a valid representation of an empty message. */
+static int ml_dsa_composite_empty_message_test(int tst_id)
+{
+    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    EVP_PKEY *key = do_gen_key(alg);
+    int ret = key != NULL && do_sign_verify(key, alg, NULL, 0);
+
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/* Reinitializing without a key must retain the previous signing key. */
+static int ml_dsa_composite_digest_reinit_test(int tst_id)
+{
+    EVP_PKEY *key = NULL;
+    EVP_MD_CTX *sctx = NULL, *vctx = NULL;
+    unsigned char *sig = NULL;
+    size_t siglen, sigsize;
+    int i, ret = 0;
+
+    if (!TEST_ptr(key = do_gen_key(ml_dsa_composite_alg_names[tst_id]))
+        || !TEST_ptr(sctx = EVP_MD_CTX_new())
+        || !TEST_ptr(vctx = EVP_MD_CTX_new())
+        || !TEST_ptr(sig = OPENSSL_malloc(sigsize = EVP_PKEY_get_size(key))))
+        goto end;
+    for (i = 0; i < 2; i++) {
+        siglen = sigsize;
+        if (!TEST_true(EVP_DigestSignInit_ex(sctx, NULL, NULL, lib_ctx, NULL,
+                i == 0 ? key : NULL, NULL))
+            || !TEST_true(EVP_DigestSign(sctx, sig, &siglen, test_msg, i + 1))
+            || !TEST_true(EVP_DigestVerifyInit_ex(vctx, NULL, NULL, lib_ctx, NULL,
+                i == 0 ? key : NULL, NULL))
+            || !TEST_int_eq(EVP_DigestVerify(vctx, sig, siglen, test_msg, i + 1), 1))
+            goto end;
+    }
+    ret = 1;
+end:
+    OPENSSL_free(sig);
+    EVP_MD_CTX_free(sctx);
+    EVP_MD_CTX_free(vctx);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+/* A supplied PH(M) is only supported by the one-shot operations. */
+static int ml_dsa_composite_prehash_stream_test(int tst_id)
+{
+    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_SIGNATURE *sigalg = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
+    unsigned char sig[8192] = { 0 };
+    size_t siglen = sizeof(sig);
+    int ph = 1, ret = 0;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_ML_DSA_COMPOSITE_PREHASH, &ph);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_ptr(sigalg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_true(EVP_PKEY_sign_message_init(sctx, sigalg, params))
+        || !TEST_int_eq(EVP_PKEY_sign_message_update(sctx, test_msg, 32), 0)
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, sig, &siglen), 0)
+        || !TEST_true(EVP_PKEY_verify_message_init(vctx, sigalg, params))
+        || !TEST_true(EVP_PKEY_CTX_set_signature(vctx, sig, sizeof(sig)))
+        || !TEST_int_eq(EVP_PKEY_verify_message_update(vctx, test_msg, 32), 0)
+        || !TEST_int_eq(EVP_PKEY_verify_message_final(vctx), 0))
+        goto end;
+    /* Also reject switching the mode after streaming has started. */
+    if (!TEST_true(EVP_PKEY_sign_message_init(sctx, sigalg, NULL))
+        || !TEST_true(EVP_PKEY_sign_message_update(sctx, test_msg, 32))
+        || !TEST_true(EVP_PKEY_CTX_set_params(sctx, params))
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, sig, &siglen), 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_PKEY_free(key);
+    EVP_SIGNATURE_free(sigalg);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_CTX_free(vctx);
+    return ret;
+}
+
+/* Reduced provider copies must omit the private part of BOTH components. */
+static int ml_dsa_composite_dup_selection_test(int tst_id)
+{
+    static const int selections[] = {
+        OSSL_KEYMGMT_SELECT_ALL_PARAMETERS, OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
+        OSSL_KEYMGMT_SELECT_KEYPAIR
+    };
+    EVP_PKEY *key = NULL;
+    ML_DSA_COMPOSITE_KEY *copy = NULL;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_ptr(key = do_gen_key(ml_dsa_composite_alg_names[tst_id])))
+        goto end;
+    for (i = 0; i < OSSL_NELEM(selections); i++) {
+        if (!TEST_ptr(copy = evp_keymgmt_dup(key->keymgmt, key->keydata, selections[i])))
+            goto end;
+        if ((selections[i] & OSSL_KEYMGMT_SELECT_KEYPAIR) == 0) {
+            if (!TEST_ptr_null(copy->classic_key))
+                goto end;
+            evp_keymgmt_freedata(key->keymgmt, copy);
+            copy = NULL;
+            continue;
+        }
+        if (!TEST_ptr(copy->classic_key)
+            || !TEST_int_eq(evp_keymgmt_has(copy->classic_key->keymgmt,
+                                copy->classic_key->keydata, OSSL_KEYMGMT_SELECT_PRIVATE_KEY),
+                (selections[i] & OSSL_KEYMGMT_SELECT_PRIVATE_KEY) != 0))
+            goto end;
+        evp_keymgmt_freedata(key->keymgmt, copy);
+        copy = NULL;
+    }
+    ret = 1;
+end:
+    if (key != NULL)
+        evp_keymgmt_freedata(key->keymgmt, copy);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+#ifndef OPENSSL_NO_EC
+/* The classic component must be checked for public-only selections too. */
+static int ml_dsa_composite_public_check_test(void)
+{
+    EVP_PKEY *key = NULL, *ec = NULL;
+    EVP_PKEY_CTX *ctx = NULL, *check = NULL;
+    ML_DSA_COMPOSITE_KEY *data;
+    unsigned char infinity = 0, zero[32] = { 0 };
+    char group[] = "P-256";
+    OSSL_PARAM params[3];
+    int ret = 0;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME, group, 0);
+    params[1] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, &infinity, 1);
+    params[2] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(key = do_gen_key("ML-DSA-44-ECDSA-P256-SHA256"))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(lib_ctx, "EC", NULL))
+        || !TEST_true(EVP_PKEY_fromdata_init(ctx))
+        || !TEST_true(EVP_PKEY_fromdata(ctx, &ec, EVP_PKEY_PUBLIC_KEY, params)))
+        goto end;
+    data = key->keydata;
+    EVP_PKEY_free(data->classic_key);
+    data->classic_key = ec;
+    ec = NULL;
+    if (!TEST_ptr(check = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_public_check(check), 0)
+        || !TEST_int_eq(EVP_PKEY_public_check_quick(check), 0))
+        goto end;
+    params[1] = OSSL_PARAM_construct_BN(OSSL_PKEY_PARAM_PRIV_KEY, zero, sizeof(zero));
+    if (!TEST_true(EVP_PKEY_fromdata(ctx, &ec, EVP_PKEY_KEYPAIR, params)))
+        goto end;
+    EVP_PKEY_free(data->classic_key);
+    data->classic_key = ec;
+    ec = NULL;
+    if (!TEST_int_eq(EVP_PKEY_private_check(check), 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_PKEY_free(ec);
+    EVP_PKEY_free(key);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_CTX_free(check);
+    return ret;
+}
+#endif
+
+/* Explicit properties must override conflicting library defaults internally. */
+static int ml_dsa_composite_properties_test(int tst_id)
+{
+    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
+    EVP_SIGNATURE *sigalg = NULL;
+    unsigned char *sig = NULL, *pub = NULL;
+    size_t siglen = 0, publen = 0;
+    EVP_PKEY_CTX *ictx = NULL;
+    EVP_PKEY *imported = NULL;
+    char propq[] = "provider=missing";
+    OSSL_PARAM params[3];
+    int ret = 0;
+
+    if (!TEST_ptr(key = do_gen_key(alg))
+        || !TEST_true(EVP_set_default_properties(lib_ctx, "provider=missing"))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, "provider=default"))
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, "provider=default"))
+        || !TEST_ptr(sigalg = EVP_SIGNATURE_fetch(lib_ctx, alg, "provider=default"))
+        || !TEST_true(EVP_PKEY_sign_message_init(sctx, sigalg, NULL))
+        || !TEST_true(EVP_PKEY_verify_message_init(vctx, sigalg, NULL))
+        || !TEST_true(EVP_set_default_properties(lib_ctx, NULL))
+        || !TEST_true(EVP_PKEY_sign(sctx, NULL, &siglen, test_msg, sizeof(test_msg)))
+        || !TEST_ptr(sig = OPENSSL_malloc(siglen))
+        || !TEST_true(EVP_PKEY_sign(sctx, sig, &siglen, test_msg, sizeof(test_msg)))
+        || !TEST_true(EVP_PKEY_verify_message_init(vctx, sigalg, NULL))
+        || !TEST_int_eq(EVP_PKEY_verify(vctx, sig, siglen, test_msg, sizeof(test_msg)), 1))
+        goto end;
+    if (!TEST_true(EVP_PKEY_get_raw_public_key(key, NULL, &publen))
+        || !TEST_ptr(pub = OPENSSL_malloc(publen))
+        || !TEST_true(EVP_PKEY_get_raw_public_key(key, pub, &publen))
+        || !TEST_ptr(ictx = EVP_PKEY_CTX_new_from_name(lib_ctx, alg, NULL))
+        || !TEST_true(EVP_PKEY_fromdata_init(ictx)))
+        goto end;
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, pub, publen);
+    params[1] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_PROPERTIES, propq, 0);
+    params[2] = OSSL_PARAM_construct_end();
+    if (!TEST_int_eq(EVP_PKEY_fromdata(ictx, &imported, EVP_PKEY_PUBLIC_KEY, params), 0)
+        || !TEST_ptr_null(imported))
+        goto end;
+    params[1] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_PROPERTIES,
+        "provider=default", 0);
+    if (!TEST_true(EVP_PKEY_fromdata(ictx, &imported, EVP_PKEY_PUBLIC_KEY, params))
+        || !TEST_int_eq(EVP_PKEY_eq(key, imported), 1))
+        goto end;
+    ret = 1;
+end:
+    EVP_PKEY_free(imported);
+    EVP_PKEY_CTX_free(ictx);
+    OPENSSL_free(pub);
+    EVP_set_default_properties(lib_ctx, NULL);
+    EVP_SIGNATURE_free(sigalg);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_CTX_free(vctx);
+    EVP_PKEY_free(key);
+    OPENSSL_free(sig);
+    return ret;
+}
+
+/* Exercise the same malformed component through raw import and DER decoding. */
+static int composite_decode_blob(const char *alg, int priv,
+    unsigned char *blob, size_t len, int expected)
+{
+    EVP_PKEY *decoded = NULL;
+    X509_PUBKEY *spki = NULL;
+    PKCS8_PRIV_KEY_INFO *p8 = NULL;
+    ASN1_OBJECT *oid = NULL;
+    OSSL_DECODER_CTX *ctx = NULL;
+    unsigned char *data = NULL, *der = NULL;
+    const unsigned char *ptr;
+    size_t derlen;
+    int n = 0, ret = 0;
+
+    decoded = priv ? EVP_PKEY_new_raw_private_key_ex(lib_ctx, alg, NULL, blob, len)
+                   : EVP_PKEY_new_raw_public_key_ex(lib_ctx, alg, NULL, blob, len);
+    if (!TEST_int_eq(decoded != NULL, expected))
+        goto end;
+    EVP_PKEY_free(decoded);
+    decoded = NULL;
+    ERR_clear_error();
+    if (!TEST_ptr(data = OPENSSL_memdup(blob, len))
+        || !TEST_ptr(oid = OBJ_txt2obj(alg, 0)))
+        goto end;
+    if (priv) {
+        if (!TEST_ptr(p8 = PKCS8_PRIV_KEY_INFO_new())
+            || !TEST_true(PKCS8_pkey_set0(p8, oid, 0, V_ASN1_UNDEF, NULL, data, len)))
+            goto end;
+        oid = NULL;
+        data = NULL;
+        n = i2d_PKCS8_PRIV_KEY_INFO(p8, &der);
+    } else {
+        if (!TEST_ptr(spki = X509_PUBKEY_new())
+            || !TEST_true(X509_PUBKEY_set0_param(spki, oid, V_ASN1_UNDEF, NULL, data, len)))
+            goto end;
+        oid = NULL;
+        data = NULL;
+        n = i2d_X509_PUBKEY(spki, &der);
+    }
+    if (!TEST_int_gt(n, 0))
+        goto end;
+    derlen = n;
+    ptr = der;
+    if (!TEST_ptr(ctx = OSSL_DECODER_CTX_new_for_pkey(&decoded, "DER", NULL, alg,
+                      priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, lib_ctx, NULL))
+        || !TEST_int_eq(OSSL_DECODER_from_data(ctx, &ptr, &derlen), expected))
+        goto end;
+    ret = 1;
+end:
+    ASN1_OBJECT_free(oid);
+    OPENSSL_clear_free(data, len);
+    OPENSSL_clear_free(der, n > 0 ? (size_t)n : 0);
+    X509_PUBKEY_free(spki);
+    PKCS8_PRIV_KEY_INFO_free(p8);
+    EVP_PKEY_free(decoded);
+    OSSL_DECODER_CTX_free(ctx);
+    ERR_clear_error();
+    return ret;
+}
+
+static int ml_dsa_composite_noncanonical_test(int tst_id)
+{
+    const char *alg = ml_dsa_composite_alg_names[tst_id];
+    EVP_PKEY *key = NULL;
+    unsigned char *blob = NULL;
+    size_t len, cap = 0, pq_len, coord;
+    int priv, ret = 0;
+
+    if (strstr(alg, "Ed25519") != NULL)
+        return 1; /* These components have fixed-length raw encodings. */
+    if (!TEST_ptr(key = do_gen_key(alg)))
+        goto end;
+    for (priv = 0; priv < 2; priv++) {
+        len = 0;
+        if (!TEST_true(priv ? EVP_PKEY_get_raw_private_key(key, NULL, &len)
+                            : EVP_PKEY_get_raw_public_key(key, NULL, &len)))
+            goto end;
+        cap = len + 1;
+        if (!TEST_ptr(blob = OPENSSL_malloc(cap))
+            || !TEST_true(priv ? EVP_PKEY_get_raw_private_key(key, blob, &len)
+                               : EVP_PKEY_get_raw_public_key(key, blob, &len))
+            || !composite_decode_blob(alg, priv, blob, len, 1))
+            goto end;
+        blob[len] = 0;
+        if (!composite_decode_blob(alg, priv, blob, len + 1, 0))
+            goto end;
+        if (!priv && strstr(alg, "ECDSA") != NULL) {
+            pq_len = strstr(alg, "44-") != NULL ? 1312
+                : strstr(alg, "65-") != NULL    ? 1952
+                                                : 2592;
+            coord = (len - pq_len - 1) / 2;
+            blob[pq_len] = 6 | (blob[len - 1] & 1);
+            if (!composite_decode_blob(alg, 0, blob, len, 0))
+                goto end;
+            blob[pq_len] = 2 | (blob[len - 1] & 1);
+            if (!composite_decode_blob(alg, 0, blob, pq_len + 1 + coord, 0))
+                goto end;
+        }
+        OPENSSL_clear_free(blob, cap);
+        blob = NULL;
+    }
+    ret = 1;
+end:
+    EVP_PKEY_free(key);
+    OPENSSL_clear_free(blob, cap);
+    return ret;
+}
+
 int setup_tests(void)
 {
     OPTION_CHOICE o;
@@ -1040,6 +1382,16 @@ int setup_tests(void)
     }
     if (!test_get_libctx(&lib_ctx, &null_prov, config_file, &lib_prov, NULL))
         return 0;
+
+    ADD_ALL_TESTS(ml_dsa_composite_empty_message_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(ml_dsa_composite_digest_reinit_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(ml_dsa_composite_prehash_stream_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(ml_dsa_composite_dup_selection_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(ml_dsa_composite_properties_test, NUM_ML_DSA_COMPOSITE_ALGS);
+    ADD_ALL_TESTS(ml_dsa_composite_noncanonical_test, NUM_ML_DSA_COMPOSITE_ALGS);
+#ifndef OPENSSL_NO_EC
+    ADD_TEST(ml_dsa_composite_public_check_test);
+#endif
 
     /* DRBG round-trips for all algorithms */
     ADD_ALL_TESTS(ml_dsa_composite_drbg_sign_verify_test, NUM_ML_DSA_COMPOSITE_ALGS);

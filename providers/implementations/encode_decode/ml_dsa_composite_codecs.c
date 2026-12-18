@@ -310,157 +310,6 @@ int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KEY *key,
     return 1;
 }
 
-/* Compares EC group names, resolving NIST aliases (e.g. "P-256") to their canonical NID. */
-static int ml_dsa_composite_ec_curve_matches(const char *grp, const char *ec_curve)
-{
-    int actual_nid = OBJ_txt2nid(grp);
-    int expected_nid = NID_undef;
-
-#ifndef OPENSSL_NO_EC
-    expected_nid = EC_curve_nist2nid(ec_curve);
-#endif
-    if (expected_nid == NID_undef)
-        expected_nid = OBJ_txt2nid(ec_curve);
-    return actual_nid != NID_undef && actual_nid == expected_nid;
-}
-
-/* Bind the decoded classic component's actual parameters to the composite variant */
-static int ml_dsa_composite_codecs_check_classic_params(EVP_PKEY *pkey,
-    const char *classic_alg, int classic_bits, const char *ec_curve)
-{
-    if (strcmp(classic_alg, "RSA") == 0) {
-        if (EVP_PKEY_get_bits(pkey) != classic_bits) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
-            return 0;
-        }
-    } else if (strcmp(classic_alg, "EC") == 0) {
-        char grp[80];
-        size_t grplen = 0;
-
-        if (!EVP_PKEY_get_utf8_string_param(pkey, OSSL_PKEY_PARAM_GROUP_NAME,
-                grp, sizeof(grp), &grplen)
-            || !ml_dsa_composite_ec_curve_matches(grp, ec_curve)) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_CURVE);
-            return 0;
-        }
-    }
-    return 1;
-}
-
-/*
- * Decode the classic sub-key from its raw wire format.
- * Used by ossl_ml_dsa_composite_d2i_pubkey() and ossl_ml_dsa_composite_d2i_prvkey().
- */
-static EVP_PKEY *ml_dsa_composite_codecs_decode_classic_pub(OSSL_LIB_CTX *libctx,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
-    const unsigned char *buf,
-    size_t buf_len)
-{
-    EVP_PKEY *pkey = NULL;
-    const unsigned char *ptr = buf;
-    size_t ptrlen = buf_len;
-    OSSL_DECODER_CTX *dctx;
-    OSSL_PARAM params[3];
-    EVP_PKEY_CTX *pctx;
-
-#ifndef OPENSSL_NO_ECX
-    if (strcmp(classic_alg, "ED25519") == 0) {
-        if (buf_len != 32) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
-            return NULL;
-        }
-        return EVP_PKEY_new_raw_public_key_ex(libctx, classic_alg, NULL,
-            buf, buf_len);
-    }
-#endif
-
-    if (strcmp(classic_alg, "RSA") == 0) {
-        dctx = OSSL_DECODER_CTX_new_for_pkey(
-            &pkey, "DER", "type-specific", "RSA",
-            OSSL_KEYMGMT_SELECT_PUBLIC_KEY, libctx, NULL);
-        if (dctx == NULL)
-            return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
-            pkey = NULL;
-        OSSL_DECODER_CTX_free(dctx);
-    } else if (strcmp(classic_alg, "EC") == 0) {
-        params[0] = OSSL_PARAM_construct_utf8_string(
-            OSSL_PKEY_PARAM_GROUP_NAME, (char *)ec_curve, 0);
-        params[1] = OSSL_PARAM_construct_octet_string(
-            OSSL_PKEY_PARAM_PUB_KEY, (void *)buf, buf_len);
-        params[2] = OSSL_PARAM_construct_end();
-        pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
-        if (pctx == NULL)
-            return NULL;
-        if (EVP_PKEY_fromdata_init(pctx) <= 0
-            || EVP_PKEY_fromdata(pctx, &pkey,
-                   EVP_PKEY_PUBLIC_KEY, params)
-                <= 0)
-            pkey = NULL;
-        EVP_PKEY_CTX_free(pctx);
-    }
-    if (pkey != NULL
-        && !ml_dsa_composite_codecs_check_classic_params(pkey, classic_alg,
-            classic_bits, ec_curve)) {
-        EVP_PKEY_free(pkey);
-        pkey = NULL;
-    }
-    return pkey;
-}
-
-static EVP_PKEY *ml_dsa_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *libctx,
-    const char *classic_alg,
-    int classic_bits,
-    const char *ec_curve,
-    const unsigned char *buf,
-    size_t buf_len)
-{
-    EVP_PKEY *pkey = NULL;
-    const unsigned char *ptr = buf;
-    size_t ptrlen = buf_len;
-    OSSL_DECODER_CTX *dctx;
-
-#ifndef OPENSSL_NO_ECX
-    if (strcmp(classic_alg, "ED25519") == 0) {
-        if (buf_len != 32) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY_LENGTH);
-            return NULL;
-        }
-        return EVP_PKEY_new_raw_private_key_ex(libctx, classic_alg, NULL,
-            buf, buf_len);
-    }
-#endif
-
-    if (strcmp(classic_alg, "RSA") == 0) {
-        dctx = OSSL_DECODER_CTX_new_for_pkey(
-            &pkey, "DER", "type-specific", "RSA",
-            OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
-        if (dctx == NULL)
-            return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
-            pkey = NULL;
-        OSSL_DECODER_CTX_free(dctx);
-    } else if (strcmp(classic_alg, "EC") == 0) {
-        dctx = OSSL_DECODER_CTX_new_for_pkey(
-            &pkey, "DER", "type-specific", "EC",
-            OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
-        if (dctx == NULL)
-            return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
-            pkey = NULL;
-        OSSL_DECODER_CTX_free(dctx);
-    }
-    if (pkey != NULL
-        && !ml_dsa_composite_codecs_check_classic_params(pkey, classic_alg,
-            classic_bits, ec_curve)) {
-        EVP_PKEY_free(pkey);
-        pkey = NULL;
-    }
-    return pkey;
-}
-
 ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned char *pk,
     int pk_len,
     int ml_dsa_evp_type,
@@ -495,8 +344,8 @@ ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned char *pk,
         goto err;
     }
 
-    key->classic_key = ml_dsa_composite_codecs_decode_classic_pub(
-        libctx, classic_alg, classic_bits, ec_curve,
+    key->classic_key = ossl_ml_dsa_composite_decode_classic_key(
+        libctx, propq, classic_alg, classic_bits, ec_curve, 0,
         pk + ml_dsa_len, (size_t)pk_len - ml_dsa_len);
     if (key->classic_key == NULL)
         goto err;
@@ -538,8 +387,8 @@ ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_prvkey(const unsigned char *priv
         goto err;
     }
 
-    key->classic_key = ml_dsa_composite_codecs_decode_classic_priv(
-        libctx, classic_alg, classic_bits, ec_curve,
+    key->classic_key = ossl_ml_dsa_composite_decode_classic_key(
+        libctx, propq, classic_alg, classic_bits, ec_curve, 1,
         priv + ML_DSA_SEED_BYTES,
         (size_t)priv_len - ML_DSA_SEED_BYTES);
     if (key->classic_key == NULL)

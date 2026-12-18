@@ -121,6 +121,7 @@ nonzero value causes those operations to assume the input passed to
 the one-shot L<EVP_PKEY_sign(3)>/L<EVP_PKEY_verify(3)> calls is already the
 pre-computed B<PH(M)> value (32 bytes for B<SHA-256>, 64 bytes for B<SHA-512>),
 skipping the internal hashing step.
+Streaming update and final operations reject this mode.
 
 =back
 

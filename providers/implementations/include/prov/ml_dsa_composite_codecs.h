@@ -48,6 +48,23 @@ __owur int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KE
     int selection);
 
 /**
+ * @brief Decode a complete traditional component wire encoding.
+ * @param libctx the library context for algorithm fetches
+ * @param propq the property query string, may be NULL
+ * @param classic_alg the traditional algorithm name
+ * @param classic_bits the expected RSA or EC key size in bits
+ * @param ec_curve the EC curve name, NULL for other algorithms
+ * @param include_priv whether the input holds a private key
+ * @param buf the complete encoded traditional component
+ * @param buf_len the length of the encoding in bytes
+ * @returns a newly allocated key, or NULL on error
+ */
+__owur EVP_PKEY *ossl_ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
+    const char *propq, const char *classic_alg, int classic_bits,
+    const char *ec_curve, int include_priv,
+    const unsigned char *buf, size_t buf_len);
+
+/**
  * @brief Decode an ML-DSA composite public key from its wire format
  * (mldsaPK || tradPK).
  * @param pk the raw concatenated public key bytes (the BIT STRING content of
@@ -56,8 +73,7 @@ __owur int ossl_ml_dsa_composite_key_to_text(BIO *out, const ML_DSA_COMPOSITE_KE
  * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
  * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
  * @param classic_alg the classical algorithm: "RSA", "EC" or "ED25519"
- * @param classic_bits the expected classical key size in bits, checked for
- * RSA only
+ * @param classic_bits the expected classical key size in bits
  * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
  * @param provctx the provider context, used for the library context
  * @param propq the property query string, may be NULL
@@ -80,8 +96,7 @@ __owur ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_d2i_pubkey(const unsigned cha
  * @param ml_dsa_evp_type EVP_PKEY_ML_DSA_44, EVP_PKEY_ML_DSA_65 or
  * EVP_PKEY_ML_DSA_87, selecting the ML-DSA variant
  * @param classic_alg the classical algorithm: "RSA", "EC" or "ED25519"
- * @param classic_bits the expected classical key size in bits, checked for
- * RSA only
+ * @param classic_bits the expected classical key size in bits
  * @param ec_curve the curve name for EC (for example "P-256"), NULL otherwise
  * @param provctx the provider context, used for the library context
  * @param propq the property query string, may be NULL

@@ -26,6 +26,7 @@
 #include "prov/provider_ctx.h"
 #include "prov/ml_dsa.h"
 #include "prov/ml_dsa_composite.h"
+#include "prov/ml_dsa_composite_codecs.h"
 #include "providers/implementations/keymgmt/ml_dsa_composite_kmgmt.inc"
 
 /*
@@ -71,8 +72,13 @@ static ML_DSA_COMPOSITE_KEY *ossl_ml_dsa_composite_key_new(OSSL_LIB_CTX *libctx,
 
     if (key == NULL)
         return NULL;
+    if (propq != NULL && (key->propq = OPENSSL_strdup(propq)) == NULL) {
+        OPENSSL_free(key);
+        return NULL;
+    }
     key->ml_dsa_key = ossl_ml_dsa_key_new(libctx, propq, ml_dsa_evp_type);
     if (key->ml_dsa_key == NULL) {
+        OPENSSL_free(key->propq);
         OPENSSL_free(key);
         return NULL;
     }
@@ -85,6 +91,7 @@ void ossl_ml_dsa_composite_key_free(ML_DSA_COMPOSITE_KEY *key)
         return;
     ossl_ml_dsa_key_free(key->ml_dsa_key);
     EVP_PKEY_free(key->classic_key);
+    OPENSSL_free(key->propq);
     OPENSSL_free(key);
 }
 
@@ -159,10 +166,6 @@ static int ml_dsa_composite_ec_curve_matches(const char *grp, const char *ec_cur
 /* Forward declarations for helpers defined later in this file */
 static int ml_dsa_composite_encode_classic_key(const EVP_PKEY *pkey, int include_priv,
     unsigned char **out, size_t *out_len);
-static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
-    const char *classic_alg, int classic_bits, const char *ec_curve,
-    int include_priv, const unsigned char *buf, size_t buf_len);
-
 ML_DSA_COMPOSITE_KEY *ossl_prov_ml_dsa_composite_new(PROV_CTX *ctx, const char *propq,
     int ml_dsa_evp_type)
 {
@@ -288,8 +291,8 @@ static void *ml_dsa_composite_gen(void *genctx, int evp_type,
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GENERATE_KEY);
             goto err;
         }
-        key->classic_key = ml_dsa_composite_decode_classic_key(
-            PROV_LIBCTX_OF(gctx->provctx), classic_alg, classic_bits, ec_curve, 1,
+        key->classic_key = ossl_ml_dsa_composite_decode_classic_key(
+            PROV_LIBCTX_OF(gctx->provctx), gctx->propq, classic_alg, classic_bits, ec_curve, 1,
             gctx->priv_seed + ML_DSA_SEED_BYTES,
             gctx->priv_seed_len - ML_DSA_SEED_BYTES);
         if (key->classic_key == NULL)
@@ -450,7 +453,8 @@ static int ml_dsa_composite_validate(const void *keydata, int selection,
     if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) == OSSL_KEYMGMT_SELECT_KEYPAIR) {
         if (!ossl_ml_dsa_key_pairwise_check(key->ml_dsa_key))
             return 0;
-
+    }
+    if ((selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0) {
         if (key->classic_key == NULL || !evp_pkey_is_provided(key->classic_key))
             return 0;
         return evp_keymgmt_validate(key->classic_key->keymgmt,
@@ -541,7 +545,7 @@ static const unsigned char *rfc5915_extract_privkey(const unsigned char *buf,
  * Re-encoding must reproduce the complete input before accepting a fallback.
  */
 static EVP_PKEY *ml_dsa_composite_import_ec_privkey(OSSL_LIB_CTX *libctx,
-    const char *ec_curve, const unsigned char *buf, size_t buf_len)
+    const char *propq, const char *ec_curve, const unsigned char *buf, size_t buf_len)
 {
     const unsigned char *priv_bytes;
     size_t priv_len, encoded_len = 0;
@@ -564,7 +568,7 @@ static EVP_PKEY *ml_dsa_composite_import_ec_privkey(OSSL_LIB_CTX *libctx,
             OSSL_PKEY_PARAM_GROUP_NAME, ec_curve, 0)
         || !OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY, priv_bn)
         || (built = OSSL_PARAM_BLD_to_param(bld)) == NULL
-        || (pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL)) == NULL
+        || (pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq)) == NULL
         || EVP_PKEY_fromdata_init(pctx) <= 0
         || EVP_PKEY_fromdata(pctx, &pkey,
                OSSL_KEYMGMT_SELECT_PRIVATE_KEY
@@ -574,12 +578,12 @@ static EVP_PKEY *ml_dsa_composite_import_ec_privkey(OSSL_LIB_CTX *libctx,
         goto end;
 
     EVP_PKEY_CTX_free(pctx);
-    pctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL);
+    pctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, propq);
     if (pctx == NULL || EVP_PKEY_private_check(pctx) <= 0
         || !EVP_PKEY_set_int_param(pkey, OSSL_PKEY_PARAM_EC_INCLUDE_PUBLIC, 0)
         || (ectx = OSSL_ENCODER_CTX_new_for_pkey(pkey,
                 OSSL_KEYMGMT_SELECT_PRIVATE_KEY, "DER", "type-specific",
-                NULL))
+                propq))
             == NULL
         || !OSSL_ENCODER_to_data(ectx, &encoded, &encoded_len)
         || encoded_len != buf_len
@@ -601,8 +605,8 @@ end:
     return pkey;
 }
 
-static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
-    const char *classic_alg,
+EVP_PKEY *ossl_ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
+    const char *propq, const char *classic_alg,
     int classic_bits,
     const char *ec_curve,
     int include_priv,
@@ -623,9 +627,9 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             return NULL;
         }
         if (include_priv)
-            return EVP_PKEY_new_raw_private_key_ex(libctx, classic_alg, NULL,
+            return EVP_PKEY_new_raw_private_key_ex(libctx, classic_alg, propq,
                 buf, buf_len);
-        return EVP_PKEY_new_raw_public_key_ex(libctx, classic_alg, NULL,
+        return EVP_PKEY_new_raw_public_key_ex(libctx, classic_alg, propq,
             buf, buf_len);
     }
 #endif
@@ -642,11 +646,14 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             &pkey, "DER", "type-specific", "RSA",
             include_priv ? OSSL_KEYMGMT_SELECT_PRIVATE_KEY
                          : OSSL_KEYMGMT_SELECT_PUBLIC_KEY,
-            libctx, NULL);
+            libctx, propq);
         if (dctx == NULL)
             return NULL;
-        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen))
+        if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen) || ptrlen != 0) {
+            EVP_PKEY_free(pkey);
             pkey = NULL;
+            ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+        }
         OSSL_DECODER_CTX_free(dctx);
     } else if (strcmp(classic_alg, "EC") == 0) {
         if (include_priv) {
@@ -656,7 +663,7 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             ptrlen = buf_len;
             dctx = OSSL_DECODER_CTX_new_for_pkey(
                 &pkey, "DER", "type-specific", "EC",
-                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, NULL);
+                OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, propq);
             if (dctx != NULL) {
                 if (!OSSL_DECODER_from_data(dctx, &ptr, &ptrlen)
                     || ptrlen != 0) {
@@ -667,7 +674,7 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
             }
             if (pkey == NULL) {
                 ERR_clear_error();
-                pkey = ml_dsa_composite_import_ec_privkey(libctx, ec_curve,
+                pkey = ml_dsa_composite_import_ec_privkey(libctx, propq, ec_curve,
                     buf, buf_len);
             }
             /* composite draft requires ECPrivateKey without publicKey field */
@@ -680,13 +687,18 @@ static EVP_PKEY *ml_dsa_composite_decode_classic_key(OSSL_LIB_CTX *libctx,
              * No DER wrapper — import directly via EVP_PKEY_fromdata with
              * the curve name and raw point bytes.
              */
+            if (buf_len != 1 + 2 * (size_t)((classic_bits + 7) / 8)
+                || buf[0] != 0x04) {
+                ERR_raise(ERR_LIB_PROV, PROV_R_BAD_ENCODING);
+                return NULL;
+            }
             params[0] = OSSL_PARAM_construct_utf8_string(
                 OSSL_PKEY_PARAM_GROUP_NAME, (char *)ec_curve, 0);
             params[1] = OSSL_PARAM_construct_octet_string(
                 OSSL_PKEY_PARAM_PUB_KEY, (void *)buf, buf_len);
             params[2] = OSSL_PARAM_construct_end();
 
-            pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", NULL);
+            pctx = EVP_PKEY_CTX_new_from_name(libctx, "EC", propq);
             if (pctx == NULL)
                 return NULL;
             if (EVP_PKEY_fromdata_init(pctx) <= 0
@@ -790,6 +802,18 @@ static int ml_dsa_composite_import_internal(void *keydata, int selection,
     if (buf_len <= ml_dsa_len)
         return 0;
 
+    p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_PROPERTIES);
+    if (p != NULL) {
+        char *propq = NULL;
+
+        if (!OSSL_PARAM_get_utf8_string(p, &propq, 0))
+            return 0;
+        OPENSSL_free(key->propq);
+        key->propq = propq;
+        if (!ossl_ml_dsa_key_fetch_digests(key->ml_dsa_key, key->propq))
+            return 0;
+    }
+
     if (include_priv) {
         /*
          * Load the 32-byte seed and expand it into the full key pair.
@@ -809,8 +833,8 @@ static int ml_dsa_composite_import_internal(void *keydata, int selection,
     }
 
     /* 3. Decode the classic portion from its raw wire format */
-    key->classic_key = ml_dsa_composite_decode_classic_key(libctx,
-        classic_alg, classic_bits, ec_curve,
+    key->classic_key = ossl_ml_dsa_composite_decode_classic_key(libctx,
+        key->propq, classic_alg, classic_bits, ec_curve,
         include_priv,
         buf + ml_dsa_len,
         buf_len - ml_dsa_len);
@@ -992,26 +1016,37 @@ static void *ml_dsa_composite_dup_key(const void *keydata_from, int selection)
 {
     const ML_DSA_COMPOSITE_KEY *src = keydata_from;
     ML_DSA_COMPOSITE_KEY *key;
+    void *classic_data = NULL;
 
     if (!ossl_prov_is_running() || src == NULL)
         return NULL;
-
     key = OPENSSL_zalloc(sizeof(*key));
     if (key == NULL)
         return NULL;
-
+    if (src->propq != NULL && (key->propq = OPENSSL_strdup(src->propq)) == NULL)
+        goto err;
     key->ml_dsa_key = ossl_ml_dsa_key_dup(src->ml_dsa_key, selection);
     if (key->ml_dsa_key == NULL)
         goto err;
-
-    key->classic_key = EVP_PKEY_dup(src->classic_key);
-    if (key->classic_key == NULL)
-        goto err;
-
+    if (src->classic_key != NULL
+        && (selection & OSSL_KEYMGMT_SELECT_KEYPAIR) != 0) {
+        if (!evp_pkey_is_provided(src->classic_key))
+            goto err;
+        classic_data = evp_keymgmt_dup(src->classic_key->keymgmt,
+            src->classic_key->keydata,
+            selection | OSSL_KEYMGMT_SELECT_ALL_PARAMETERS);
+        if (classic_data == NULL)
+            goto err;
+        key->classic_key = evp_keymgmt_util_make_pkey(src->classic_key->keymgmt,
+            classic_data);
+        if (key->classic_key == NULL)
+            goto err;
+    }
     return key;
 err:
-    ossl_ml_dsa_key_free(key->ml_dsa_key);
-    OPENSSL_free(key);
+    if (classic_data != NULL)
+        evp_keymgmt_freedata(src->classic_key->keymgmt, classic_data);
+    ossl_ml_dsa_composite_key_free(key);
     return NULL;
 }
 
@@ -1078,6 +1113,7 @@ static void *ml_dsa_composite_load(const void *reference, size_t reference_sz)
 err:
     ossl_ml_dsa_key_free(key->ml_dsa_key);
     EVP_PKEY_free(key->classic_key);
+    OPENSSL_free(key->propq);
     OPENSSL_free(key);
     return NULL;
 }

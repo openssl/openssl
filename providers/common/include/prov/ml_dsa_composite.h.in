@@ -30,10 +30,12 @@
 typedef struct {
     ML_DSA_KEY *ml_dsa_key;
     EVP_PKEY *classic_key;
+    char *propq;
 } ML_DSA_COMPOSITE_KEY;
 
 typedef struct {
     OSSL_LIB_CTX *libctx;
+    char *propq;
     const char *alg;
     const unsigned char *oid;
     size_t oid_sz;
