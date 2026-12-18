@@ -28,7 +28,6 @@
 #define SHAKE256_DIGEST 256
 #define ROUNDS (2 * KECCAKl) + 12
 #define STATE_SIZE 5 * 5
-#define NUM_OF_STATES 2
 #define KECCAK_BITS_TOTAL 1600
 #define SHAKE_SUFFIX 0x1F
 #define KECCAK_DOM 0x80
@@ -48,7 +47,7 @@ typedef struct {
 
 typedef struct {
     union {
-        uint64_t statex2[NUM_OF_STATES][STATE_SIZE];
+        uint64_t statex2[2][STATE_SIZE];
     } st;
     sponge_components sponge;
 } shakex2_ppc64le_ctx_t;

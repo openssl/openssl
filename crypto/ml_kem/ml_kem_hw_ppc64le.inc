@@ -13,9 +13,8 @@
  * Written by Nimet Ozkan <nimet.ozkan@ibm.com>
  */
 
-#define ML_KEM_NUM_OF_BUFF_SHAKE_X2  2
 #define ML_KEM_SAMPLING_BUFSIZE_X2 (SCALAR_SAMPLING_BUFSIZE * 5)
-#define ML_KEM_RANDOM_BYTES_X2     (ML_KEM_RANDOM_BYTES + ML_KEM_NUM_OF_BUFF_SHAKE_X2)
+#define ML_KEM_RANDOM_BYTES_X2     (ML_KEM_RANDOM_BYTES + 2)
 
 #define PROCESS_LOOP(curr, endout, in, endin, b1, b2, b3, kPrime) \
     do {                                                          \
@@ -39,10 +38,10 @@ static __owur int sample_scalar2x_ppc64le(const uint8_t *seed0, size_t seed0_len
     uint8_t b1, b2, b3;
     shakex2_ppc64le_ctx_t stx;
 
-    uint8_t *endinx2[ML_KEM_NUM_OF_BUFF_SHAKE_X2];
-    uint16_t *endoutx2[ML_KEM_NUM_OF_BUFF_SHAKE_X2];
-    uint16_t *currx2[ML_KEM_NUM_OF_BUFF_SHAKE_X2];
-    uint8_t buffx2[ML_KEM_NUM_OF_BUFF_SHAKE_X2][ML_KEM_SAMPLING_BUFSIZE_X2];
+    uint8_t *endinx2[2];
+    uint16_t *endoutx2[2];
+    uint16_t *currx2[2];
+    uint8_t buffx2[2][ML_KEM_SAMPLING_BUFSIZE_X2];
 
     currx2[0] = out0->c; endoutx2[0] = currx2[0] + DEGREE;
     currx2[1] = out1->c; endoutx2[1] = currx2[1] + DEGREE;
@@ -71,8 +70,8 @@ static __owur int matrix_expand2x_ppc64le(EVP_MD_CTX *mdctx, ML_KEM_KEY *key)
     int rank = key->vinfo->rank;
     int i, j;
 
-    uint8_t inputx2[ML_KEM_NUM_OF_BUFF_SHAKE_X2][ML_KEM_RANDOM_BYTES_X2];
-    
+    uint8_t inputx2[2][ML_KEM_RANDOM_BYTES_X2];
+
     memcpy(inputx2[0], key->rho, ML_KEM_RANDOM_BYTES);
     memcpy(inputx2[1], key->rho, ML_KEM_RANDOM_BYTES);
 
