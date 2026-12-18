@@ -96,6 +96,14 @@ on a client SSL_CTX/SSL object will return an error. Client certificates are
 compressed on-demand as unique context data from the server is compressed along
 with the certificate.
 
+A pre-compressed certificate is a Certificate message built before any
+connection, so no certificate in it carries an extension. A server sends it
+only when the Certificate message of the connection would carry no extension
+either. When the server staples an OCSP response (see
+L<SSL_CTX_set_tlsext_status_cb(3)>), or the client asked for an extension the
+server adds to its certificate (see L<SSL_CTX_use_serverinfo_ex(3)> and
+L<SSL_CTX_add_custom_ext(3)>), it sends the Certificate message uncompressed.
+
 For SSL_CTX_set1_cert_comp_preference() and SSL_set1_cert_comp_preference()
 the B<len> argument is the size of the B<algs> argument in bytes.
 
@@ -142,7 +150,10 @@ return the length of the allocated memory on success and 0 on error.
 =head1 SEE ALSO
 
 L<SSL_CTX_set_options(3)>,
-L<SSL_CTX_use_certificate(3)>
+L<SSL_CTX_use_certificate(3)>,
+L<SSL_CTX_set_tlsext_status_cb(3)>,
+L<SSL_CTX_use_serverinfo_ex(3)>,
+L<SSL_CTX_add_custom_ext(3)>
 
 =head1 HISTORY
 
