@@ -1428,7 +1428,7 @@ sub CALC_AAD_HASH {
   $code .= <<___;
         mov               $A_IN,$T1      # ; T1 = AAD
         mov               $A_LEN,$T2     # ; T2 = aadLen
-        or                $T2,$T2
+        test              $T2,$T2
         jz                .L_CALC_AAD_done_${label_suffix}
 
         xor               $HKEYS_READY,$HKEYS_READY
@@ -1720,7 +1720,7 @@ sub PARTIAL_BLOCK {
   $code .= <<___;
         # ;; if no partial block present then LENGTH/DATA_OFFSET will be set to zero
         mov             ($PBLOCK_LEN),$LENGTH
-        or              $LENGTH,$LENGTH
+        test            $LENGTH,$LENGTH
         je              .L_partial_block_done_${label_suffix}         #  ;Leave Macro if no partial blocks
 ___
 
@@ -2148,7 +2148,7 @@ ___
     if ($NUM_BLOCKS != 16) {
       $code .= <<___;
         # ;; NOTE: for $NUM_BLOCKS = 16, $LENGTH, stored in [PBlockLen] is never zero
-        or                $LENGTH,$LENGTH
+        test              $LENGTH,$LENGTH
         je                .L_after_reduction_${label_suffix}
 ___
     }
@@ -3754,7 +3754,7 @@ sub GCM_ENC_DEC {
   if ($win64) {
     $code .= "cmpq              \$0,$PLAIN_CIPH_LEN\n";
   } else {
-    $code .= "or                $PLAIN_CIPH_LEN,$PLAIN_CIPH_LEN\n";
+    $code .= "test              $PLAIN_CIPH_LEN,$PLAIN_CIPH_LEN\n";
   }
   $code .= "je            .L_enc_dec_done_${label_suffix}\n";
 
