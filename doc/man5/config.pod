@@ -191,6 +191,7 @@ will be allowed but the desired configuration will B<not> be used.
  alg_section = evp_properties
  ssl_conf = ssl_configuration
  random = random
+ upki_section = upki
 
  [oids]
  ... new oids here ...
@@ -206,6 +207,9 @@ will be allowed but the desired configuration will B<not> be used.
 
  [random]
  ... random properties here ...
+
+ [upki]
+ ... UPKI properties here ...
 
 The semantics of each module are described below. The phrase "in the
 initialization section" refers to the section identified by the
@@ -436,6 +440,83 @@ entropy sources.  It defaults to "fips".  If the named provider is not loaded, t
 built-in entropy sources will be used.
 
 =back
+
+=head2 UPKI Configuration
+
+Builds not configured with B<enable-upki> accept the section described
+here and ignore it, so that a configuration file can be shared with
+builds that have UPKI.
+
+In a build configured with B<enable-upki>, certificate revocation is
+checked with the UPKI library for TLS purposes, and the UPKI
+configuration file that the UPKI library finds for itself is loaded the
+first time a verification in a library context needs one.  No OpenSSL
+configuration is needed in order to use UPKI, and a configuration file
+needs this section only to ask for something other than that.  The
+search is skipped for set-user-ID and set-group-ID programs, as the UPKI
+library consults environment variables to find the file, which leaves
+them with no UPKI configuration.
+
+The name B<upki_section> in the initialization section names a section
+holding the settings.  Within it, the following names have meaning:
+
+=over 4
+
+=item B<activate>
+
+Whether to check certificate revocation with the UPKI library.  The
+value is a boolean, written as B<yes> or B<no>, B<true> or B<false>,
+B<on> or B<off>, or B<1> or B<0>.  The default, both when the section
+is absent and when it is present without this name, is on.  For
+example:
+
+ [upki_sect]
+ activate = no
+
+This setting is only a default for the verifications in the library
+context.  An application can ask for the check whatever it says, and
+can turn the check off for a particular verification, with
+X509_VERIFY_PARAM_set_upki_check(); see
+L<X509_VERIFY_PARAM_set_flags(3)>.  It is therefore not a way to
+guarantee that no verification on the system consults UPKI.
+
+A value that is not a boolean makes loading the section fail.
+
+=item B<config>
+
+The path of the UPKI configuration file to use.  For example:
+
+ [upki_sect]
+ config = /etc/upki/config.toml
+
+The file is read and parsed while the OpenSSL configuration is being
+loaded, so that certificate verification does not have to parse it.  If
+it cannot be read or understood, loading the section fails and the
+previously loaded UPKI configuration, if any, is kept.
+
+If this name is absent, the UPKI library searches for a configuration file
+itself; running C<upki show-config-path> reports where it would be found.
+
+A path given together with B<activate> set to off is still loaded, so
+that a verification that asks for the check with
+X509_VERIFY_PARAM_set_upki_check() uses the configuration file named
+here.
+
+=back
+
+An unrecognised name in the section makes loading it fail.
+
+The UPKI library answers from a set of revocation data held in the cache
+directory its own configuration file names.  Nothing in OpenSSL puts that
+data there: keeping it up to date is the job of the UPKI tools, which the
+UPKI documentation describes, and on a packaged system is usually arranged
+by the package.
+
+This matters because a cache holding no data for a certificate is not an
+error.  The certificate is treated as not revoked and the verification
+succeeds, exactly as it would for a certificate the data does not cover.
+A system where the cache is never populated therefore checks nothing,
+silently, while appearing to have revocation checking enabled.
 
 =head1 EXAMPLES
 

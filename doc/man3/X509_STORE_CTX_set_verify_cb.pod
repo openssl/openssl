@@ -68,6 +68,20 @@ is indicated. If it is 1 then no error occurred. If the flag
 B<X509_V_FLAG_NOTIFY_POLICY> is set then B<ok> is set to 2 to indicate the
 policy checking is complete.
 
+A callback is also made with B<ok> set to 1 and an error set, to report
+something that is not in itself a reason to reject the chain: the
+revocation check of a build configured with B<enable-upki> reports
+B<X509_V_ERR_UPKI_CHECK_FAILED> this way when the UPKI library gives no
+answer.  Such a call is made at depth 0 once the signatures of the chain
+have been checked, after the call reporting the end entity certificate
+itself, with the current certificate and the current issuer set to that
+certificate and its issuer.  Returning 1 from it leaves the error of the
+verification as it was; returning 0 makes the reported error the error of
+the verification and fails it.  A callback that takes any B<ok> of 1 for a
+certificate having been verified, that counts the calls it is given, or
+that decides from X509_STORE_CTX_get_error() alone, has to account for
+these calls.
+
 The B<ctx> parameter to the callback is the B<X509_STORE_CTX> structure that
 is performing the verification operation. A callback can examine this
 structure and receive additional information about the error, for example
@@ -229,6 +243,8 @@ X509_STORE_CTX_get_lookup_certs(), X509_STORE_CTX_get_lookup_crls()
 and X509_STORE_CTX_get_cleanup() functions were added in OpenSSL 1.1.0.
 
 X509_STORE_CTX_print_verify_cb() was added in OpenSSL 3.0.
+
+Callbacks with B<ok> set to 1 and an error set were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

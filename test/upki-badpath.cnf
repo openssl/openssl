@@ -1,0 +1,7 @@
+openssl_conf = openssl_init
+
+[openssl_init]
+upki_section = upki_sect
+
+[upki_sect]
+config = /nonexistent/upki/config.toml

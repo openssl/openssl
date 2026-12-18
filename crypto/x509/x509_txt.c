@@ -229,6 +229,8 @@ const char *X509_verify_cert_error_string(long n)
         return "Authority Key Identifier issuer and serial number must be paired";
     case X509_V_ERR_DUPLICATE_EXTENSION:
         return "Certificate includes more than one instance of a particular extension";
+    case X509_V_ERR_UPKI_CHECK_FAILED:
+        return "UPKI gave no revocation status for the certificate";
 
         /*
          * Entries must be kept consistent with include/openssl/x509_vfy.h.in

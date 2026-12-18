@@ -33,6 +33,49 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * SSL_dup() now keeps the verification parameters of the connection it
+   copies.  It merged them with X509_VERIFY_PARAM_inherit(), which fills
+   only the fields the copy was given no value for, and SSL_new() had
+   already filled them from the SSL_CTX; a purpose, trust or
+   authentication security level set on the connection itself was
+   therefore replaced by the one from the SSL_CTX.
+
+   *Dmitry Belyavskiy*
+
+ * Added certificate revocation checking through the UPKI library, enabled
+   by the new `enable-upki` build option, which is off by default.  Such a
+   build checks the revocation status of the chain leaf certificate when
+   the purpose of the verification is `X509_PURPOSE_SSL_CLIENT` or
+   `X509_PURPOSE_SSL_SERVER`, which is what libssl asks for.  The UPKI
+   library answers from a locally cached revocation data set rather than
+   from the network, so the check costs no network access.
+
+   Only a revoked certificate is rejected.  An installation with no UPKI
+   configuration, or whose cache holds no revocation data yet, is not
+   checked.  When the UPKI library cannot answer, because the chain is one
+   it will not parse, because its cache cannot be read or because it
+   failed, the verification callback is told with the new
+   `X509_V_ERR_UPKI_CHECK_FAILED` and its `ok` argument set, which does
+   not fail the verification unless the callback says so.  The new
+   `X509_VERIFY_PARAM_set_upki_check()` asks for the check whatever the
+   purpose, or turns it off; the commands reach the two with
+   `-upki_check` and `-no_upki_check`.  It is a setting of its own rather
+   than a verification flag because flags are merged by OR, which cannot
+   carry an off; `X509_VERIFY_PARAM_inherit()` treats it as it treats the
+   purpose, so a value is inherited whether it is on or off.
+
+   The UPKI library reads the configuration file it finds for itself.  The
+   new `upki_section` of the OpenSSL configuration file names a section
+   whose `config` setting gives the path of another one to use instead,
+   and whose `activate` setting, which defaults to on, decides whether
+   verifications check revocation with UPKI without being asked to.  As
+   `X509_VERIFY_PARAM_set_upki_check()` asks for the check whatever
+   `activate` says,
+   turning it off is a default for the library context rather than a
+   guarantee that nothing consults UPKI.
+
+   *Dmitry Belyavskiy*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

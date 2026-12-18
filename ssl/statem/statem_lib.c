@@ -1072,6 +1072,13 @@ static int ssl_add_cert_chain(SSL_CONNECTION *s, WPACKET *pkt, CERT_PKEY *cpk, i
             return 0;
         }
         /*
+         * This builds our own chain rather than verifying a peer, so the
+         * revocation status of our own certificate is not in question
+         * here and asking the UPKI library about it on every handshake
+         * would be work whose answer is thrown away with the rest.
+         */
+        X509_VERIFY_PARAM_set_upki_check(X509_STORE_CTX_get0_param(xs_ctx), 0);
+        /*
          * It is valid for the chain not to be complete (because normally we
          * don't include the root cert in the chain). Therefore we deliberately
          * ignore the error return from this call. We're not actually verifying
