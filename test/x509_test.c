@@ -1096,6 +1096,68 @@ end:
     return ret;
 }
 
+static X509_NAME *canon_utf8_name(const char *cn)
+{
+    X509_NAME *nm = X509_NAME_new();
+
+    if (nm == NULL
+        || !X509_NAME_add_entry_by_txt(nm, "CN", MBSTRING_UTF8,
+            (const unsigned char *)cn, -1, -1, 0)) {
+        X509_NAME_free(nm);
+        return NULL;
+    }
+    return nm;
+}
+
+/*
+ * RFC 4518 section 2.2 maps U+0085 and every Unicode Separator character
+ * to a space, so names differing only by such a character in place of an
+ * ASCII space must canonicalize (and hash) the same. Otherwise an
+ * excluded directoryName name constraint can be evaded with, e.g., a
+ * no-break space.
+ */
+static int test_x509_name_canon_separators(void)
+{
+    static const char *const variants[] = {
+        "Forbidden\xc2\xa0" "Corp", /* U+00A0 no-break space */
+        "Forbidden\xe3\x80\x80" "Corp", /* U+3000 ideographic space */
+        "Forbidden\xe2\x80\xaf" "Corp", /* U+202F narrow no-break space */
+        /* Leading U+0085, mixed separators collapsed, trailing U+1680 */
+        "\xc2\x85" "Forbidden\xe2\x80\x83 \xe2\x80\xa8" "Corp\xe1\x9a\x80",
+    };
+    X509_NAME *ref = NULL, *other = NULL;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_ptr(ref = canon_utf8_name("Forbidden Corp"))
+        || !TEST_int_gt(i2d_X509_NAME(ref, NULL), 0))
+        goto end;
+
+    for (i = 0; i < OSSL_NELEM(variants); i++) {
+        X509_NAME_free(other);
+        other = NULL;
+        if (!TEST_ptr(other = canon_utf8_name(variants[i]))
+            || !TEST_int_gt(i2d_X509_NAME(other, NULL), 0)
+            || !TEST_int_eq(X509_NAME_cmp(ref, other), 0)
+            || !TEST_uint64_t_eq(other->canon_hash, ref->canon_hash))
+            goto end;
+    }
+
+    /* A non-separator in place of the space still differs */
+    X509_NAME_free(other);
+    other = NULL;
+    if (!TEST_ptr(other = canon_utf8_name("ForbiddenXCorp"))
+        || !TEST_int_gt(i2d_X509_NAME(other, NULL), 0)
+        || !TEST_int_ne(X509_NAME_cmp(ref, other), 0))
+        goto end;
+
+    ret = 1;
+end:
+    X509_NAME_free(ref);
+    X509_NAME_free(other);
+    return ret;
+}
+
 static int test_x509_name_multivalued_rdn_mfail(void)
 {
     X509_NAME *name = NULL;
@@ -1303,6 +1365,7 @@ int setup_tests(void)
     ADD_TEST(test_nc_empty_dirname_permitted);
     ADD_TEST(test_x509_name_canon_failure_cache);
     ADD_TEST(test_x509_name_canon_hash);
+    ADD_TEST(test_x509_name_canon_separators);
     ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
     ADD_MFAIL_TEST(test_x509_attribute_i2d_mfail);
     ADD_MFAIL_TEST(test_pkcs7_digest_set_i2d_mfail);

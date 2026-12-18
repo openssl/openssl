@@ -404,6 +404,30 @@ err:
         | B_ASN1_PRINTABLESTRING | B_ASN1_T61STRING | B_ASN1_IA5STRING \
         | B_ASN1_VISIBLESTRING)
 
+/*
+ * Length in bytes of the UTF-8 encoding of a character that RFC 4518
+ * section 2.2 maps to a space (U+0020): U+0085 and every character with
+ * the Unicode Separator category (U+00A0, U+1680, U+2000 to U+200A,
+ * U+2028, U+2029, U+202F, U+205F and U+3000). Returns 0 if the bytes at
+ * |p| do not start such a character. |len| is the number of bytes
+ * available at |p|.
+ */
+static int utf8_separator_len(const unsigned char *p, int len)
+{
+    if (len >= 2 && p[0] == 0xc2 && (p[1] == 0x85 || p[1] == 0xa0))
+        return 2;
+    if (len < 3)
+        return 0;
+    if ((p[0] == 0xe1 && p[1] == 0x9a && p[2] == 0x80)
+        || (p[0] == 0xe2 && p[1] == 0x80
+            && ((p[2] >= 0x80 && p[2] <= 0x8a) || p[2] == 0xa8
+                || p[2] == 0xa9 || p[2] == 0xaf))
+        || (p[0] == 0xe2 && p[1] == 0x81 && p[2] == 0x9f)
+        || (p[0] == 0xe3 && p[1] == 0x80 && p[2] == 0x80))
+        return 3;
+    return 0;
+}
+
 static int asn1_string_canon(ASN1_STRING *out, const ASN1_STRING *in)
 {
     unsigned char *to, *from;
@@ -429,48 +453,54 @@ static int asn1_string_canon(ASN1_STRING *out, const ASN1_STRING *in)
     len = out->length;
 
     /*
-     * Convert string in place to canonical form. Ultimately we may need to
-     * handle a wider range of characters but for now ignore anything with
-     * MSB set and rely on the ossl_isspace() to fail on bad characters without
-     * needing isascii or range checks as well.
+     * Convert string in place to canonical form. ASCII white space and
+     * the non-ASCII characters that RFC 4518 section 2.2 maps to a space
+     * are collapsed to a single space and stripped from both ends; other
+     * characters with MSB set are copied across unchanged for now, and
+     * ASCII case folding is the only case mapping applied.
      */
 
     /* Ignore leading spaces */
-    while (len > 0 && ossl_isspace(*from)) {
-        from++;
-        len--;
-    }
+    while (len > 0) {
+        int seplen = utf8_separator_len(from, len);
 
-    to = from + len;
-
-    /* Ignore trailing spaces */
-    while (len > 0 && ossl_isspace(to[-1])) {
-        to--;
-        len--;
+        if (seplen > 0) {
+            from += seplen;
+            len -= seplen;
+        } else if (ossl_isspace(*from)) {
+            from++;
+            len--;
+        } else {
+            break;
+        }
     }
 
     to = out->data;
 
     i = 0;
     while (i < len) {
-        /* If not ASCII set just copy across */
-        if (!ossl_isascii(*from)) {
-            *to++ = *from++;
-            i++;
-        }
+        int seplen = utf8_separator_len(from, len - i);
+
         /* Collapse multiple spaces */
-        else if (ossl_isspace(*from)) {
+        if (seplen > 0 || ossl_isspace(*from)) {
             /* Copy one space across */
             *to++ = ' ';
-            /*
-             * Ignore subsequent spaces. Note: don't need to check len here
-             * because we know the last character is a non-space so we can't
-             * overflow.
-             */
+            /* Ignore subsequent spaces */
             do {
-                from++;
-                i++;
-            } while (ossl_isspace(*from));
+                if (seplen > 0) {
+                    from += seplen;
+                    i += seplen;
+                } else {
+                    from++;
+                    i++;
+                }
+                seplen = i < len ? utf8_separator_len(from, len - i) : 0;
+            } while (i < len && (seplen > 0 || ossl_isspace(*from)));
+        }
+        /* If not ASCII set just copy across */
+        else if (!ossl_isascii(*from)) {
+            *to++ = *from++;
+            i++;
         } else {
             *to++ = ossl_tolower(*from);
             from++;
@@ -479,6 +509,10 @@ static int asn1_string_canon(ASN1_STRING *out, const ASN1_STRING *in)
     }
 
     out->length = (int)(to - out->data);
+
+    /* Ignore a trailing space, collapsed above to at most one */
+    if (out->length > 0 && out->data[out->length - 1] == ' ')
+        out->length--;
 
     return 1;
 }
