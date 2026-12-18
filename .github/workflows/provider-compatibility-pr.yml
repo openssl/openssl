@@ -11,16 +11,29 @@
 name: Provider compatibility for PRs
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - 'doc/**'
-      - '*.md'
-      - '*.pod'
-      - 'README*'
-      - 'funding.json'
-      - 'LICENSE.txt'
-      - 'VERSION.dat'
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 'Pull request number'
+        required: true
+        type: string
+      head_sha:
+        description: 'Pull request head commit SHA'
+        required: true
+        type: string
+      check_run_id:
+        description: 'openssl-ci-bot check-run ID'
+        required: true
+        type: string
+
+# Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
+# collector that attributes CI load by parsing this same string. Both break silently.
+run-name: >-
+  ci-dispatch pr=${{ inputs.pr }} head=${{ inputs.head_sha }} check_run_id=${{ inputs.check_run_id }}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.pr }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -29,8 +42,15 @@ env:
   opts: enable-rc5 enable-md2 enable-weak-ssl-ciphers enable-zlib
 
 jobs:
+  validate-dispatch-inputs:
+    uses: ./.github/workflows/validate-dispatch-inputs.yml
+    with:
+      pr: ${{ inputs.pr }}
+      head_sha: ${{ inputs.head_sha }}
+      check_run_id: ${{ inputs.check_run_id }}
+
   fips-releases:
-    if: ${{ contains(github.event.pull_request.labels.*.name,'extended tests') }}
+    needs: [validate-dispatch-inputs]
     strategy:
       matrix:
         release: [
@@ -96,7 +116,7 @@ jobs:
           retention-days: 7
 
   development-branches:
-    if: ${{ contains(github.event.pull_request.labels.*.name,'extended tests') }}
+    needs: [validate-dispatch-inputs]
     strategy:
       matrix:
         branch: [
@@ -139,7 +159,7 @@ jobs:
         with:
           path: ${{ matrix.branch.dir }}
           repository: openssl/openssl
-          ref: ${{ matrix.branch.name }}
+          ref: ${{ matrix.branch.name || inputs.head_sha }}
           persist-credentials: false
       - name: localegen
         run: sudo locale-gen tr_TR.UTF-8
@@ -183,8 +203,10 @@ jobs:
           retention-days: 7
 
   cross-testing:
-    if: ${{ contains(github.event.pull_request.labels.*.name,'extended tests') }}
     needs: [fips-releases, development-branches]
+    permissions:
+      contents: read
+      pull-requests: read
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -212,8 +234,10 @@ jobs:
         id: early_exit
         env:
           B_BRANCH: ${{ matrix.tree_b }}
-          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
+          PR: ${{ inputs.pr }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          PR_LABELS=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name')
           b_ver=${B_BRANCH#branch-}
           b_label="branch: $b_ver"
           if [[ "$PR_LABELS" == *"$b_label"* ]]; then
