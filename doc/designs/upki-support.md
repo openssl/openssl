@@ -116,7 +116,6 @@ S/MIME or for code signing.
 OpenSSL therefore makes the check only when the purpose of the verification is
 `X509_PURPOSE_SSL_SERVER`.
 
-
 How UPKI finds revocation data
 ------------------------------
 
