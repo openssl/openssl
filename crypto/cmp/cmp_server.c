@@ -570,9 +570,8 @@ static int unprotected_exception(const OSSL_CMP_CTX *ctx,
     return 0;
 }
 
-static int assuming_new_transaction(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req)
+static int assuming_new_transaction(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req, int is_initial_req_type)
 {
-    int body_type = OSSL_CMP_MSG_get_bodytype(req);
     ASN1_OCTET_STRING *tid;
 
     if (ctx->transactionID == NULL) /* no currently active transaction */
@@ -591,19 +590,10 @@ static int assuming_new_transaction(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req)
         return 1;
     }
 
-    switch (body_type) {
-    case OSSL_CMP_PKIBODY_IR:
-    case OSSL_CMP_PKIBODY_CR:
-    case OSSL_CMP_PKIBODY_P10CR:
-    case OSSL_CMP_PKIBODY_KUR:
-    case OSSL_CMP_PKIBODY_RR:
-    case OSSL_CMP_PKIBODY_GENM:
+    if (is_initial_req_type)
         ossl_cmp_log1(WARN, ctx, "Assuming new transaction due to received body type %s",
-            ossl_cmp_bodytype_to_string(body_type));
-        return 1;
-    default:
-        return 0;
-    }
+            ossl_cmp_bodytype_to_string(OSSL_CMP_MSG_get_bodytype(req)));
+    return is_initial_req_type;
 }
 
 /* Prepare for next transaction */
@@ -634,6 +624,7 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     ASN1_OCTET_STRING *backup_secret;
     OSSL_CMP_PKIHEADER *hdr;
     int req_type, rsp_type;
+    int is_initial_req_type = 0, req_type_reject_reason = 0;
     int req_verified = 0;
     OSSL_CMP_MSG *rsp = NULL;
 
@@ -660,7 +651,33 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     if (!OSSL_CMP_CTX_set1_recipient(ctx, hdr->sender->d.directoryName))
         goto err;
 
-    if (assuming_new_transaction(ctx, req)) {
+    switch (req_type) {
+    case OSSL_CMP_PKIBODY_IR:
+    case OSSL_CMP_PKIBODY_CR:
+    case OSSL_CMP_PKIBODY_P10CR:
+    case OSSL_CMP_PKIBODY_KUR:
+    case OSSL_CMP_PKIBODY_RR:
+    case OSSL_CMP_PKIBODY_GENM:
+        is_initial_req_type = 1;
+        /* fall through */
+    case OSSL_CMP_PKIBODY_ERROR:
+    case OSSL_CMP_PKIBODY_CERTCONF:
+    case OSSL_CMP_PKIBODY_POLLREQ:
+        break;
+    case OSSL_CMP_PKIBODY_POPDECR:
+    case OSSL_CMP_PKIBODY_KRR:
+    case OSSL_CMP_PKIBODY_CCR:
+    case OSSL_CMP_PKIBODY_NESTED:
+        /* request types not supported by this server */
+        req_type_reject_reason = CMP_R_UNSUPPORTED_PKIBODY;
+        break;
+    default:
+        /* response, announcement, confirmation, or invalid types */
+        req_type_reject_reason = CMP_R_UNEXPECTED_PKIBODY;
+        break;
+    }
+
+    if (assuming_new_transaction(ctx, req, is_initial_req_type)) {
         /*
          * Start of a new transaction, resetting transactionID and senderNonce.
          * Must in this case reset transactionID beforehand such that the clean()
@@ -684,6 +701,19 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
             ERR_raise(ERR_LIB_CMP, CMP_R_EXPECTED_POLLREQ);
             goto err;
         }
+    }
+
+    /*
+     * Reject unsupported or unexpected message types before validating the request,
+     * yet after any reset of the transactionID such that the error response
+     * carries the transactionID of the incoming message.
+     * This avoids needless processing and unwanted side effects of validation,
+     * such as adding certs from the caPubs field of a PBM-protected response
+     * to the trust store, which does not make sense on the server side.
+     */
+    if (req_type_reject_reason != 0) {
+        ERR_raise(ERR_LIB_CMP, req_type_reject_reason);
+        goto err;
     }
 
     req_verified = ossl_cmp_msg_check_update(ctx, req, unprotected_exception,
