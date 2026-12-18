@@ -55,6 +55,7 @@ static int init_etm(SSL_CONNECTION *s, unsigned int context);
 static int init_ems(SSL_CONNECTION *s, unsigned int context);
 static int final_ems(SSL_CONNECTION *s, unsigned int context, int sent);
 static int init_psk_kex_modes(SSL_CONNECTION *s, unsigned int context);
+static int init_psk(SSL_CONNECTION *s, unsigned int context);
 static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent);
 #ifndef OPENSSL_NO_SRTP
 static int init_srtp(SSL_CONNECTION *s, unsigned int context);
@@ -378,8 +379,8 @@ static const EXTENSION_DEFINITION ext_defs[] = {
         TLSEXT_TYPE_psk,
         SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_SERVER_HELLO
             | SSL_EXT_TLS_IMPLEMENTATION_ONLY | SSL_EXT_TLS1_3_ONLY,
-        NULL, tls_parse_ctos_psk, tls_parse_stoc_psk, tls_construct_stoc_psk,
-        tls_construct_ctos_psk, final_psk }
+        init_psk, tls_parse_ctos_psk, tls_parse_stoc_psk,
+        tls_construct_stoc_psk, tls_construct_ctos_psk, final_psk }
 };
 
 /* Returns a TLSEXT_TYPE for the given index */
@@ -1462,6 +1463,17 @@ static int init_psk_kex_modes(SSL_CONNECTION *s, unsigned int context)
     return 1;
 }
 
+/*
+ * Forget that the previous ClientHello offered no PSK identity known to the
+ * server.  The ClientHello sent in response to a HelloRetryRequest may have no
+ * pre_shared_key extension, and tls_parse_ctos_psk() is then not called.
+ */
+static int init_psk(SSL_CONNECTION *s, unsigned int context)
+{
+    s->ext.psk_unknown_identity = 0;
+    return 1;
+}
+
 int tls_psk_do_binder(SSL_CONNECTION *s, const EVP_MD *md,
     const unsigned char *msgstart,
     size_t binderoffset, const unsigned char *binderin,
@@ -1493,8 +1505,7 @@ int tls_psk_do_binder(SSL_CONNECTION *s, const EVP_MD *md,
 
     if (external
         && s->early_data_state == SSL_EARLY_DATA_CONNECTING
-        && s->session->ext.max_early_data == 0
-        && sess->ext.max_early_data > 0)
+        && sess == s->ext.early_data_session)
         usepskfored = 1;
 
     if (external) {
@@ -1523,6 +1534,16 @@ int tls_psk_do_binder(SSL_CONNECTION *s, const EVP_MD *md,
         /* SSLfatal() already called */
         goto err;
     }
+
+    /*
+     * Client-only: record that this flight's first-offered PSK has derived
+     * s->early_secret, so the early-write key install can refuse to key 0-RTT
+     * off an underived (zero) secret. early_secret aliases s->early_secret
+     * exactly for the identity that 0-RTT is keyed on (the resumption PSK, or
+     * an external PSK selected for early data via usepskfored).
+     */
+    if (!s->server && early_secret == (unsigned char *)s->early_secret)
+        s->ext.early_secret_derived = 1;
 
     /*
      * Create the handshake hash for the binder key...the messages so far are

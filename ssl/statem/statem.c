@@ -244,6 +244,26 @@ int ossl_statem_skip_early_data(SSL_CONNECTION *s)
  */
 int ossl_statem_check_finish_init(SSL_CONNECTION *s, int sending)
 {
+    /*
+     * A client that suppressed 0-RTT keeps SSL_write_early_data() reporting
+     * success while the application streams early data. An ordinary write or
+     * handshake call ends that sequence: clear the suppressed flag, after
+     * which a further SSL_write_early_data() returns the normal error instead
+     * of masking a state-machine mistake.
+     *
+     * Reads do not end the sequence, since the application may interleave
+     * SSL_read_ex() with SSL_write_early_data() calls.
+     *
+     * The internal SSL_connect() calls made by SSL_write_early_data() either
+     * run in the CONNECTING state, and so are excluded, or set the flag again
+     * afterwards.
+     */
+    if (!s->server
+        && sending != 0
+        && s->ext.early_data_suppressed
+        && s->early_data_state == SSL_EARLY_DATA_NONE)
+        s->ext.early_data_suppressed = 0;
+
     if (sending == -1) {
         if (s->statem.hand_state == TLS_ST_PENDING_EARLY_DATA_END
             || s->statem.hand_state == TLS_ST_EARLY_DATA) {
@@ -1007,11 +1027,5 @@ int ossl_statem_export_allowed(SSL_CONNECTION *s)
  */
 int ossl_statem_export_early_allowed(SSL_CONNECTION *s)
 {
-    /*
-     * The early exporter secret is only present on the server if we
-     * have accepted early_data. It is present on the client as long
-     * as we have sent early_data.
-     */
-    return s->ext.early_data == SSL_EARLY_DATA_ACCEPTED
-        || (!s->server && s->ext.early_data != SSL_EARLY_DATA_NOT_SENT);
+    return s->ext.early_exporter_ready;
 }
