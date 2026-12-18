@@ -163,6 +163,11 @@ contain more information on the error. For socket I/O on Unix systems, consult
 B<errno> for details. If this error occurs then no further I/O operations should
 be performed on the connection and SSL_shutdown() must not be called.
 
+For DTLS, this value is also returned when a read from or a write to the
+underlying BIO fails, for example with B<ECONNREFUSED> or B<EMSGSIZE> on a UDP
+socket. Such a failure does not end the connection, and the TLS/SSL I/O
+function can be called again.
+
 This value can also be returned for other errors, check the error queue for
 details.
 
