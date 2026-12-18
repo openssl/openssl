@@ -627,9 +627,9 @@ static int KECCAK_Deserialize(KECCAK1600_CTX *c, int impl_id,
     p = OPENSSL_load_u64_le(&val, p);
     if (val != c->block_size)
         return 0;
-    /* check that bufsz does not exceed block_size */
+    /* bufsz < block_size: a full block is always absorbed */
     p = OPENSSL_load_u64_le(&val, p);
-    if (val > c->block_size)
+    if (val >= c->block_size)
         return 0;
     c->bufsz = (size_t)val;
     p = OPENSSL_load_u64_le(&val, p);
