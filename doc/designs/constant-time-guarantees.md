@@ -113,7 +113,9 @@ Limits of the method:
   is reported once, at the branch, and then looks public.  Absence of later
   reports does not mean the value was not derived from a secret.
 - Assembly is checked as executed, so a secret branch in assembly is
-  reported like any other.
+  reported like any other.  Reports accepted as safe are suppressed in
+  `util/valgrind-ct.supp`, each with its reason, and listed in the
+  operation's section.
 
 DH
 --
@@ -153,10 +155,12 @@ the shared point to the bytes of its x-coordinate.
 The scalar multiplication goes through `EC_POINT_mul_fxn()`, which uses the
 curve's own implementation where there is one:
 
-| Curve                  | Implementation                                      |
-|------------------------|-----------------------------------------------------|
-| SM2 (AArch64, RISC-V)  | `ecp_sm2p256` (assembly)                            |
-| all other GF(p) curves | generic Montgomery ladder, with coordinate blinding |
+| Curve                      | Implementation                                      |
+|----------------------------|-----------------------------------------------------|
+| P-256                      | `ecp_nistz256` (assembly, on most 64-bit targets)   |
+| P-224, P-256, P-384, P-521 | `ecp_nistp*`, with `enable-ec_nistp_64_gcc_128`     |
+| SM2 (AArch64, RISC-V)      | `ecp_sm2p256` (assembly)                            |
+| all other GF(p) curves     | generic Montgomery ladder, with coordinate blinding |
 
 The generic ladder draws its blinding values from the private DRBG.  In
 builds without assembly it uses plain coordinates for NIST primes with no
@@ -167,16 +171,27 @@ secret.
 
 **Declassified:**
 
-- whether the scalar has more bits than the group's cardinality.  A
-  private key is below the order, so it never is.
+- whether the scalar has more bits than the group's cardinality, and with
+  `ecp_nistp*` whether it is wider than the field.  A private key is below
+  the order, so it never is.
 - which candidate blinding values are rejected, and how often the range is
   subtracted from a candidate.  Neither depends on the value kept.
 - whether either of the ladder's points ends at infinity, which happens only
   for a scalar of 0 or n - 1
 - whether the shared point is the point at infinity.  Only an invalid peer
   key gives that result, and the operation then fails.
+- with `ecp_nistz256` and `ecp_nistp*`, whether the result's projective Z
+  is one, which happens only by negligible chance
+- with `ecp_nistp*`, whether `point_add` is given the same point twice, in
+  which case it doubles instead.  In the fixed-window multiplication that
+  happens only for a scalar within a few windows of the group order.
 - whether the affine coordinates fit in the output length.  They are
   reduced, so they always do.
+
+**Accepted reports in assembly:** `ecp_nistz256_point_add` branches to
+point doubling when its two inputs are the same point.  In the fixed-window
+multiplication that happens only for a scalar within a few dozen of the
+group order.
 
 **Out of scope:**
 
@@ -188,8 +203,6 @@ Known gaps
 ----------
 
 - DSA, ECDSA, SM2 and RSA
-- ECDH on P-224, P-256, P-384 and P-521 where they use `ecp_nistz256` or
-  `ecp_nistp*`
 - key generation for every algorithm
 - the FIPS provider
 - a variant of `test_pkey_ct` that also marks the private key's length
