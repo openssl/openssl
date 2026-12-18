@@ -48,10 +48,16 @@ int RSA_set_method(RSA *rsa, const RSA_METHOD *meth)
      * to deal with which ENGINE it comes from.
      */
     const RSA_METHOD *mtmp;
+
     mtmp = rsa->meth;
     if (mtmp->finish)
         mtmp->finish(rsa);
     rsa->meth = meth;
+    /*
+     * The cached blinding parameters were set up with the old method's
+     * bn_mod_exp and its Montgomery context, so they must not be reused.
+     */
+    ossl_rsa_clear_blinding(rsa);
     if (meth->init)
         meth->init(rsa);
     return 1;

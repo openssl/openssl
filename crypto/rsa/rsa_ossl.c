@@ -245,14 +245,24 @@ static uintptr_t get_unique_thread_id(void)
 static void free_bn_blinding(ossl_uintmax_t idx, BN_BLINDING *b, void *arg)
 {
     BN_BLINDING_free(b);
+    /*
+     * The entry exists, so this only clears it: it cannot fail, allocates
+     * nothing and leaves the nodes being walked by doall_arg in place.
+     */
+    ossl_sa_BN_BLINDING_set(arg, idx, NULL);
+}
+
+void ossl_rsa_clear_blinding(RSA *rsa)
+{
+    SPARSE_ARRAY_OF(BN_BLINDING) *blindings = rsa->blindings_sa;
+
+    ossl_sa_BN_BLINDING_doall_arg(blindings, free_bn_blinding, blindings);
 }
 
 void ossl_rsa_free_blinding(RSA *rsa)
 {
-    SPARSE_ARRAY_OF(BN_BLINDING) *blindings = rsa->blindings_sa;
-
-    ossl_sa_BN_BLINDING_doall_arg(blindings, free_bn_blinding, NULL);
-    ossl_sa_BN_BLINDING_free(blindings);
+    ossl_rsa_clear_blinding(rsa);
+    ossl_sa_BN_BLINDING_free(rsa->blindings_sa);
 }
 
 void *ossl_rsa_alloc_blinding(void)
@@ -1185,12 +1195,16 @@ static int rsa_ossl_finish(RSA *rsa)
     for (i = 0; i < sk_RSA_PRIME_INFO_num(rsa->prime_infos); i++) {
         pinfo = sk_RSA_PRIME_INFO_value(rsa->prime_infos, i);
         BN_MONT_CTX_free(pinfo->m);
+        pinfo->m = NULL;
     }
 #endif
 
     BN_MONT_CTX_free(rsa->_method_mod_n);
+    rsa->_method_mod_n = NULL;
     BN_MONT_CTX_free(rsa->_method_mod_p);
+    rsa->_method_mod_p = NULL;
     BN_MONT_CTX_free(rsa->_method_mod_q);
+    rsa->_method_mod_q = NULL;
     return 1;
 }
 
