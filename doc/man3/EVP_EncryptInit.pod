@@ -1604,7 +1604,15 @@ few additional requirements and different I<ctrl> values.
 For CCM mode, the total plaintext or ciphertext length B<MUST> be passed to
 EVP_CipherUpdate(), EVP_EncryptUpdate() or EVP_DecryptUpdate() with the output
 and input parameters (I<in> and I<out>) set to NULL and the length passed in
-the I<inl> parameter.
+the I<inl> parameter before processing any nonempty additional authenticated
+data (AAD).
+
+When no AAD is supplied, OpenSSL's built-in CCM implementations allow this
+length-setting call to be omitted. In that case, the total length is taken
+from the I<inl> parameter of the single update call that processes the
+plaintext or ciphertext. Explicitly setting the total length is also valid
+when no AAD is supplied and is recommended for portability to other
+providers.
 
 The following I<ctrl>s are supported in CCM mode.
 
