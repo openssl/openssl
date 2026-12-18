@@ -5325,7 +5325,7 @@ static int test_ssl_set_bio(int idx)
             goto end;
     if (nwbio != NULL
         && nwbio != nrbio
-        && (nwbio != iwbio || (nwbio == iwbio && irbio == iwbio)))
+        && nwbio != iwbio)
         if (!TEST_true(BIO_up_ref(nwbio))) {
             if (nrbio != irbio
                 && (nwbio != iwbio || nrbio != nwbio))
