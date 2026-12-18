@@ -32,6 +32,7 @@
 #include <openssl/e_os2.h>
 
 #include <string.h>
+#include <openssl/byteorder.h>
 #include <openssl/err.h>
 #include "ec_local.h"
 
@@ -103,7 +104,6 @@ static const felem_bytearray nistp384_curve_params[5] = {
 
 typedef uint64_t limb;
 typedef uint128_t widelimb;
-typedef limb limb_aX __attribute((__aligned__(1)));
 typedef limb felem[NLIMBS];
 typedef widelimb widefelem[2 * NLIMBS - 1];
 
@@ -112,26 +112,29 @@ static const limb bottom56bits = 0xffffffffffffff;
 /* Helper functions (de)serialising reduced field elements in little endian */
 static void bin48_to_felem(felem out, const uint8_t in[48])
 {
-    memset(out, 0, 56);
-    out[0] = (*((limb *)&in[0])) & bottom56bits;
-    out[1] = (*((limb_aX *)&in[7])) & bottom56bits;
-    out[2] = (*((limb_aX *)&in[14])) & bottom56bits;
-    out[3] = (*((limb_aX *)&in[21])) & bottom56bits;
-    out[4] = (*((limb_aX *)&in[28])) & bottom56bits;
-    out[5] = (*((limb_aX *)&in[35])) & bottom56bits;
-    memmove(&out[6], &in[42], 6);
+    int i;
+
+    for (i = 0; i < NLIMBS - 1; i++) {
+        OPENSSL_load_u64_le(&out[i], in + 7 * i);
+        out[i] &= bottom56bits;
+    }
+    /*
+     * The last limb is in[42..47]. Load in[40..47] to stay within |in|, and
+     * shift out the two bytes that belong to the previous limb.
+     */
+    OPENSSL_load_u64_le(&out[6], in + 40);
+    out[6] >>= 16;
 }
 
 static void felem_to_bin48(uint8_t out[48], const felem in)
 {
-    memset(out, 0, 48);
-    (*((limb *)&out[0])) |= (in[0] & bottom56bits);
-    (*((limb_aX *)&out[7])) |= (in[1] & bottom56bits);
-    (*((limb_aX *)&out[14])) |= (in[2] & bottom56bits);
-    (*((limb_aX *)&out[21])) |= (in[3] & bottom56bits);
-    (*((limb_aX *)&out[28])) |= (in[4] & bottom56bits);
-    (*((limb_aX *)&out[35])) |= (in[5] & bottom56bits);
-    memmove(&out[42], &in[6], 6);
+    int i;
+
+    /* Each store overwrites the zero top byte of the previous one */
+    for (i = 0; i < NLIMBS - 1; i++)
+        OPENSSL_store_u64_le(out + 7 * i, in[i] & bottom56bits);
+    /* The last limb has 48 bits, don't write past the end of |out| */
+    OPENSSL_store_u64_le(out + 40, ((in[5] & bottom56bits) >> 40) | (in[6] << 16));
 }
 
 /* BN_to_felem converts an OpenSSL BIGNUM into an felem */

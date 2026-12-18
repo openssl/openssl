@@ -41,6 +41,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <openssl/byteorder.h>
 #include <openssl/err.h>
 #include "ec_local.h"
 
@@ -121,26 +122,29 @@ static const uint64_t bottom63bits = 0x7ffffffffffffffful;
 
 /*
  * bin32_to_felem takes a little-endian byte array and converts it into felem
- * form. This assumes that the CPU is little-endian.
+ * form.
  */
 static void bin32_to_felem(felem out, const uint8_t in[32])
 {
-    out[0] = *((uint64_t *)&in[0]);
-    out[1] = *((uint64_t *)&in[8]);
-    out[2] = *((uint64_t *)&in[16]);
-    out[3] = *((uint64_t *)&in[24]);
+    uint64_t t;
+    int i;
+
+    for (i = 0; i < NLIMBS; i++) {
+        in = OPENSSL_load_u64_le(&t, in);
+        out[i] = t;
+    }
 }
 
 /*
  * smallfelem_to_bin32 takes a smallfelem and serializes into a little
- * endian, 32 byte array. This assumes that the CPU is little-endian.
+ * endian, 32 byte array.
  */
 static void smallfelem_to_bin32(uint8_t out[32], const smallfelem in)
 {
-    *((uint64_t *)&out[0]) = in[0];
-    *((uint64_t *)&out[8]) = in[1];
-    *((uint64_t *)&out[16]) = in[2];
-    *((uint64_t *)&out[24]) = in[3];
+    int i;
+
+    for (i = 0; i < NLIMBS; i++)
+        out = OPENSSL_store_u64_le(out, in[i]);
 }
 
 /* BN_to_felem converts an OpenSSL BIGNUM into an felem */
