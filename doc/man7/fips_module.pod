@@ -603,6 +603,11 @@ internally for non security purposes.
 The other hybrid ML-KEM algorithms supplied by the FIPS provider are approved,
 including X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024.
 
+=item ML-KEM-1024-X448-SHA3-256 Key Generation and Key Encapsulation
+
+The other composite ML-KEM algorithms supplied by the FIPS provider are
+approved.
+
 =back
 
 The unapproved (non FIPS validated) algorithms have a property query value of

@@ -34,6 +34,7 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
+#include "prov/ml_kem_composite_codecs.h"
 
 DEFINE_SPECIAL_STACK_OF_CONST(BIGNUM_const, BIGNUM)
 
@@ -630,6 +631,13 @@ static int lms_to_text(BIO *out, const void *key, int selection)
 }
 #endif /* OPENSSL_NO_LMS */
 
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+static int ml_kem_composite_to_text(BIO *out, const void *key, int selection)
+{
+    return ossl_ml_kem_composite_key_to_text(out, key, selection);
+}
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
+
 /* ---------------------------------------------------------------------- */
 
 static void *key2text_newctx(void *provctx)
@@ -756,3 +764,22 @@ MAKE_TEXT_ENCODER(slh_dsa_shake_256f, slh_dsa);
 #ifndef OPENSSL_NO_LMS
 MAKE_TEXT_ENCODER(lms, lms);
 #endif
+
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+MAKE_TEXT_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite);
+#if !defined(OPENSSL_NO_ECX)
+MAKE_TEXT_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite);
+#endif /* !defined(OPENSSL_NO_ECX) */
+MAKE_TEXT_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite);
+MAKE_TEXT_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite);
+#if !defined(OPENSSL_NO_ECX)
+MAKE_TEXT_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite);
+#endif /* !defined(OPENSSL_NO_ECX) */
+MAKE_TEXT_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite);
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
