@@ -624,8 +624,8 @@ static int bio_zlib_flush(BIO *b)
 static long bio_zlib_ctrl(BIO *b, int cmd, long num, void *ptr)
 {
     BIO_ZLIB_CTX *ctx;
-    int ret, *ip;
-    int ibs, obs;
+    unsigned char *tmp;
+    int ret, *ip, set_in, set_out, new_size;
     BIO *next = BIO_next(b);
 
     if (next == NULL)
@@ -648,29 +648,45 @@ static long bio_zlib_ctrl(BIO *b, int cmd, long num, void *ptr)
         break;
 
     case BIO_C_SET_BUFF_SIZE:
-        ibs = -1;
-        obs = -1;
-        if (ptr != NULL) {
-            ip = ptr;
-            if (*ip == 0)
-                ibs = (int)num;
-            else
-                obs = (int)num;
-        } else {
-            ibs = (int)num;
-            obs = ibs;
+        if (num <= 0 || num > INT_MAX)
+            return 0;
+        new_size = (int)num;
+        ip = ptr;
+        set_in = (ip == NULL || *ip == 0);
+        set_out = (ip == NULL || *ip != 0);
+
+        if ((set_in && ctx->ibuf != NULL && (uInt)new_size < ctx->zin.avail_in)
+            || (set_out && ctx->obuf != NULL && new_size < ctx->ocount))
+            return 0;
+
+        if (set_in && new_size != ctx->ibufsize) {
+            if (ctx->ibuf != NULL) {
+                if (ctx->zin.avail_in > 0 && ctx->zin.next_in != ctx->ibuf)
+                    memmove(ctx->ibuf, ctx->zin.next_in, ctx->zin.avail_in);
+                ctx->zin.next_in = ctx->ibuf;
+                tmp = OPENSSL_realloc(ctx->ibuf, (size_t)new_size);
+                if (tmp == NULL)
+                    return 0;
+                ctx->ibuf = tmp;
+                ctx->zin.next_in = tmp;
+            }
+            ctx->ibufsize = new_size;
         }
 
-        if (ibs != -1) {
-            OPENSSL_free(ctx->ibuf);
-            ctx->ibuf = NULL;
-            ctx->ibufsize = ibs;
-        }
-
-        if (obs != -1) {
-            OPENSSL_free(ctx->obuf);
-            ctx->obuf = NULL;
-            ctx->obufsize = obs;
+        if (set_out && new_size != ctx->obufsize) {
+            if (ctx->obuf != NULL) {
+                if (ctx->ocount > 0 && ctx->optr != ctx->obuf)
+                    memmove(ctx->obuf, ctx->optr, ctx->ocount);
+                ctx->optr = ctx->obuf;
+                tmp = OPENSSL_realloc(ctx->obuf, (size_t)new_size);
+                if (tmp == NULL)
+                    return 0;
+                ctx->obuf = tmp;
+                ctx->optr = tmp;
+                ctx->zout.next_out = tmp;
+                ctx->zout.avail_out = (uInt)new_size;
+            }
+            ctx->obufsize = new_size;
         }
         ret = 1;
         break;

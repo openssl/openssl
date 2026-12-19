@@ -708,10 +708,7 @@ static int bio_zstd_flush(BIO *b)
         return 1;
 
     BIO_clear_retry_flags(b);
-    /* No more input data */
-    ctx->compress.outbuf.pos = 0;
-    ctx->compress.outbuf.size = ctx->compress.bufsize;
-    ctx->compress.write_pos = 0;
+    /* Drain any pending compressed output before flushing the stream */
     for (;;) {
         /* If data in output buffer write it first */
         while (ctx->compress.write_pos < ctx->compress.outbuf.pos) {
@@ -743,8 +740,8 @@ static int bio_zstd_flush(BIO *b)
 static long bio_zstd_ctrl(BIO *b, int cmd, long num, void *ptr)
 {
     BIO_ZSTD_CTX *ctx;
-    int ret = 0, *ip;
-    size_t ibs, obs;
+    int ret = 0, *ip, set_in, set_out;
+    size_t new_size, unread, unwritten;
     unsigned char *tmp;
     BIO *next = BIO_next(b);
 
@@ -779,38 +776,53 @@ static long bio_zstd_ctrl(BIO *b, int cmd, long num, void *ptr)
         break;
 
     case BIO_C_SET_BUFF_SIZE:
-        ibs = ctx->decompress.bufsize;
-        obs = ctx->compress.bufsize;
-        if (ptr != NULL) {
-            ip = ptr;
-            if (*ip == 0)
-                ibs = (size_t)num;
-            else
-                obs = (size_t)num;
-        } else {
-            obs = ibs = (size_t)num;
-        }
+        if (num <= 0 || num > INT_MAX)
+            return 0;
+        new_size = (size_t)num;
+        ip = ptr;
+        set_in = (ip == NULL || *ip == 0);
+        set_out = (ip == NULL || *ip != 0);
+        unread = ctx->decompress.inbuf.size - ctx->decompress.inbuf.pos;
+        unwritten = ctx->compress.outbuf.pos - ctx->compress.write_pos;
 
-        if (ibs > 0 && ibs != ctx->decompress.bufsize) {
+        if ((set_in && ctx->decompress.buffer != NULL && new_size < unread)
+            || (set_out && ctx->compress.outbuf.dst != NULL && new_size < unwritten))
+            return 0;
+
+        if (set_in && new_size != ctx->decompress.bufsize) {
             if (ctx->decompress.buffer != NULL) {
-                tmp = OPENSSL_realloc(ctx->decompress.buffer, ibs);
+                if (unread > 0 && ctx->decompress.inbuf.pos > 0)
+                    memmove(ctx->decompress.buffer,
+                        (unsigned char *)ctx->decompress.buffer
+                            + ctx->decompress.inbuf.pos,
+                        unread);
+                ctx->decompress.inbuf.pos = 0;
+                ctx->decompress.inbuf.size = unread;
+                tmp = OPENSSL_realloc(ctx->decompress.buffer, new_size);
                 if (tmp == NULL)
                     return 0;
-                if (ctx->decompress.inbuf.src == ctx->decompress.buffer)
-                    ctx->decompress.inbuf.src = tmp;
                 ctx->decompress.buffer = tmp;
+                ctx->decompress.inbuf.src = tmp;
             }
-            ctx->decompress.bufsize = ibs;
+            ctx->decompress.bufsize = new_size;
         }
 
-        if (obs > 0 && obs != ctx->compress.bufsize) {
+        if (set_out && new_size != ctx->compress.bufsize) {
             if (ctx->compress.outbuf.dst != NULL) {
-                tmp = OPENSSL_realloc(ctx->compress.outbuf.dst, obs);
+                if (unwritten > 0 && ctx->compress.write_pos > 0)
+                    memmove(ctx->compress.outbuf.dst,
+                        (unsigned char *)ctx->compress.outbuf.dst
+                            + ctx->compress.write_pos,
+                        unwritten);
+                ctx->compress.write_pos = 0;
+                ctx->compress.outbuf.pos = unwritten;
+                tmp = OPENSSL_realloc(ctx->compress.outbuf.dst, new_size);
                 if (tmp == NULL)
                     return 0;
                 ctx->compress.outbuf.dst = tmp;
+                ctx->compress.outbuf.size = new_size;
             }
-            ctx->compress.bufsize = obs;
+            ctx->compress.bufsize = new_size;
         }
         ret = 1;
         break;
