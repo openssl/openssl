@@ -96,7 +96,7 @@ int ASN1_parse_dump(BIO *bp, const unsigned char *pp, long len, int indent,
 static int asn1_parse2(BIO *bp, const unsigned char **pp, long length,
     int offset, int depth, int indent, int dump)
 {
-    const unsigned char *p, *ep, *tot, *op, *opp;
+    const unsigned char *p, *op, *opp;
     long len;
     int tag, xclass, ret = 0;
     int nl, hl, j, r;
@@ -114,56 +114,43 @@ static int asn1_parse2(BIO *bp, const unsigned char **pp, long length,
 
     dump_indent = 6; /* Because we know BIO_dump_indent() */
     p = *pp;
-    tot = p + length;
     while (length > 0) {
         op = p;
         j = ASN1_get_object(&p, &len, &tag, &xclass, length);
-        if (j & 0x80) {
-            BIO_puts(bp, "Error in encoding\n");
-            goto end;
-        }
+        if (j & 0x80)
+            goto err;
         hl = (int)(p - op);
         length -= hl;
-        /*
-         * if j == 0x21 it is a constructed indefinite length object
-         */
         if (!asn1_print_info(bp, (long)offset + (long)(op - *pp), depth,
                 hl, len, tag, xclass, j, (indent) ? depth : 0))
             goto end;
         if (j & V_ASN1_CONSTRUCTED) {
             const unsigned char *sp = p;
+            int inf = j & 1;
 
-            ep = p + len;
             if (BIO_write(bp, "\n", 1) <= 0)
                 goto end;
             if (len > length) {
                 BIO_printf(bp, "length is greater than %ld\n", length);
                 goto end;
             }
-            if ((j == 0x21) && (len == 0)) {
-                for (;;) {
-                    r = asn1_parse2(bp, &p, (long)(tot - p),
-                        offset + (int)(p - *pp), depth + 1,
-                        indent, dump);
-                    if (r == 0)
-                        goto end;
-                    if ((r == 2) || (p >= tot)) {
-                        len = (long)(p - sp);
-                        break;
-                    }
-                }
-            } else {
-                long tmp = len;
+            if (!inf && len == 0)
+                continue;
 
-                while (p < ep) {
-                    sp = p;
-                    r = asn1_parse2(bp, &p, tmp,
-                        offset + (int)(p - *pp), depth + 1,
-                        indent, dump);
-                    if (r == 0)
-                        goto end;
-                    tmp -= (long)(p - sp);
+            /* Recursion stops at the length limit (1) or an EOC (2). */
+            r = asn1_parse2(bp, &p, inf ? length : len,
+                offset + (int)(p - *pp), depth + 1, indent, dump);
+            if (r == 0)
+                goto end;
+            if (inf) {
+                if (r != 2) {
+                    ERR_raise(ERR_LIB_ASN1, ASN1_R_MISSING_EOC);
+                    goto err;
                 }
+                len = (long)(p - sp);
+            } else if (r == 2) {
+                ERR_raise(ERR_LIB_ASN1, ASN1_R_UNEXPECTED_EOC);
+                goto err;
             }
         } else if (xclass != 0) {
             p += len;
@@ -340,6 +327,9 @@ static int asn1_parse2(BIO *bp, const unsigned char **pp, long length,
         length -= len;
     }
     ret = 1;
+    goto end;
+err:
+    BIO_puts(bp, "Error in encoding\n");
 end:
     ASN1_OBJECT_free(o);
     ASN1_OCTET_STRING_free(os);
