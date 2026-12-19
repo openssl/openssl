@@ -2589,11 +2589,18 @@ static int sstream_ensure_spare(QUIC_SSTREAM *sstream, uint64_t spare)
     size_t spare_ = (spare > SIZE_MAX) ? SIZE_MAX : (size_t)spare;
     size_t new_sz, growth;
 
-    if (spare_ <= avail || cur_sz == MAX_WRITE_BUF_SIZE)
+    if (spare_ <= avail || cur_sz >= MAX_WRITE_BUF_SIZE)
         return 1;
 
+    /*
+     * Growing the buffer copies everything in it that the peer has not yet
+     * acknowledged. Grow by at least the current size, so that a stream
+     * written in small pieces is not copied again on every write.
+     */
     growth = spare_ - avail;
-    if (cur_sz + growth > MAX_WRITE_BUF_SIZE)
+    if (growth < cur_sz)
+        growth = cur_sz;
+    if (growth > MAX_WRITE_BUF_SIZE - cur_sz)
         new_sz = MAX_WRITE_BUF_SIZE;
     else
         new_sz = cur_sz + growth;
