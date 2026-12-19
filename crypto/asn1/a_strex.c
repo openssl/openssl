@@ -286,6 +286,10 @@ static int do_dump(unsigned long lflags, char_io *io_ch, void *arg,
             return -1;
         return outlen + 1;
     }
+    if ((str->type < 0 && str->type != V_ASN1_OTHER)
+        || str->type == V_ASN1_BOOLEAN || str->type == V_ASN1_NULL
+        || str->type == V_ASN1_OBJECT)
+        return -1;
     t.type = str->type;
     t.value.ptr = (char *)str;
     der_len = i2d_ASN1_TYPE(&t, NULL);
