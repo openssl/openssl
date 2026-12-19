@@ -126,20 +126,38 @@ static int composite_key_has(const RFC10073_COMPOSITE_KEY *key, int selection)
 }
 
 /**
- * @brief Get the approximate combined public key length in bytes.
- * ML-DSA pk_len plus ceil(classic bits / 8).  Not the exact DER/point-encoded
- * size — only valid for reporting OSSL_PKEY_PARAM_BITS, never for buffer sizing.
+ * @brief Check that both components of a composite key exist.
  * @param key the composite key
- * @returns the approximate length in bytes; the ML-DSA pk_len alone if the
- * classic component is NULL
+ * @returns 1 if the ML-DSA component has its parameters and the classic
+ * component is present, 0 otherwise
  */
-static size_t composite_key_get_pub_len(const RFC10073_COMPOSITE_KEY *key)
+static int composite_key_has_components(const RFC10073_COMPOSITE_KEY *key)
 {
-    size_t ml_dsa_len = ossl_ml_dsa_key_get_pub_len(key->ml_dsa_key);
+    return key->ml_dsa_key != NULL
+        && ossl_ml_dsa_key_params(key->ml_dsa_key) != NULL
+        && key->classic_key != NULL;
+}
 
-    if (key->classic_key == NULL)
-        return ml_dsa_len; /* no classic key: the composite is malformed */
-    return ml_dsa_len + (size_t)((EVP_PKEY_get_bits(key->classic_key) + 7) / 8);
+/**
+ * @brief Get the size of a composite key in bits.
+ * The ML-DSA public key size in bits plus the classical key's size in bits, as
+ * reported by EVP_PKEY_get_bits(). This is not the encoded size of the key.
+ * @param key the composite key
+ * @param bits receives the size in bits
+ * @returns 1 on success, 0 if a component is missing or the classic component
+ * reports no positive size
+ */
+static int composite_key_get_bits(const RFC10073_COMPOSITE_KEY *key, int *bits)
+{
+    int classic_bits;
+
+    if (!composite_key_has_components(key))
+        return 0;
+    classic_bits = EVP_PKEY_get_bits(key->classic_key);
+    if (classic_bits <= 0)
+        return 0;
+    *bits = (int)(8 * ossl_ml_dsa_key_get_pub_len(key->ml_dsa_key)) + classic_bits;
+    return 1;
 }
 
 /**
@@ -147,36 +165,46 @@ static size_t composite_key_get_pub_len(const RFC10073_COMPOSITE_KEY *key)
  * Security bits of the composite = minimum of ML-DSA collision strength and
  * the classic component's security bits.
  * @param key the composite key
- * @returns the security bits; the ML-DSA collision strength alone if the
- * classic component is NULL or reports no positive strength
+ * @param bits receives the security bits
+ * @returns 1 on success, 0 if a component is missing or the classic component
+ * reports no positive strength
  */
-static int composite_key_get_security_bits(const RFC10073_COMPOSITE_KEY *key)
+static int composite_key_get_security_bits(const RFC10073_COMPOSITE_KEY *key,
+    int *bits)
 {
-    size_t ml_dsa_sec = ossl_ml_dsa_key_get_collision_strength_bits(key->ml_dsa_key);
-    int classic_sec = (key->classic_key != NULL)
-        ? EVP_PKEY_get_security_bits(key->classic_key)
-        : 0;
+    int ml_dsa_sec;
+    int classic_sec;
 
+    if (!composite_key_has_components(key))
+        return 0;
+    ml_dsa_sec = (int)ossl_ml_dsa_key_get_collision_strength_bits(key->ml_dsa_key);
+    classic_sec = EVP_PKEY_get_security_bits(key->classic_key);
     if (classic_sec <= 0)
-        return (int)ml_dsa_sec;
-    return (int)ml_dsa_sec < classic_sec ? (int)ml_dsa_sec : classic_sec;
+        return 0;
+    *bits = ml_dsa_sec < classic_sec ? ml_dsa_sec : classic_sec;
+    return 1;
 }
 
 /**
  * @brief Get the maximum composite signature size.
  * ML-DSA fixed sig_len plus the classic component's maximum signature size.
  * @param key the composite key
- * @returns the maximum size in bytes; the classic part counts as 0 if the
- * classic component is NULL or reports no positive size
+ * @param size receives the maximum size in bytes
+ * @returns 1 on success, 0 if a component is missing or the classic component
+ * reports no positive size
  */
-static int composite_key_get_max_size(const RFC10073_COMPOSITE_KEY *key)
+static int composite_key_get_max_size(const RFC10073_COMPOSITE_KEY *key,
+    int *size)
 {
-    size_t ml_dsa_sig = ossl_ml_dsa_key_get_sig_len(key->ml_dsa_key);
-    int classic_sig = (key->classic_key != NULL)
-        ? EVP_PKEY_get_size(key->classic_key)
-        : 0;
+    int classic_sig;
 
-    return (int)ml_dsa_sig + (classic_sig > 0 ? classic_sig : 0);
+    if (!composite_key_has_components(key))
+        return 0;
+    classic_sig = EVP_PKEY_get_size(key->classic_key);
+    if (classic_sig <= 0)
+        return 0;
+    *size = (int)ossl_ml_dsa_key_get_sig_len(key->ml_dsa_key) + classic_sig;
+    return 1;
 }
 
 RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const char *propq,
@@ -427,7 +455,8 @@ static const OSSL_PARAM *rfc10073_composite_gettable_params(void *provctx)
 
 /**
  * @brief OSSL_FUNC_keymgmt_get_params: get key parameters.
- * OSSL_PKEY_PARAM_BITS is 8 times the approximate combined public key length.
+ * OSSL_PKEY_PARAM_BITS is the ML-DSA public key size plus the classical key's
+ * size, in bits.
  * OSSL_PKEY_PARAM_MANDATORY_DIGEST is the empty string: the signature takes no
  * explicit digest.
  * OSSL_PKEY_PARAM_PRIV_KEY is mldsaSeed(32) || tradSK and
@@ -436,7 +465,8 @@ static const OSSL_PARAM *rfc10073_composite_gettable_params(void *provctx)
  * @param params the parameters to fill in, absent entries are skipped
  * @returns 1 on success, 0 if keydata is NULL, params cannot be decoded, a
  * value cannot be set, or the requested key material is unavailable (no
- * ML-DSA seed for the private key, no classic key, or classic encoding failure)
+ * ML-DSA seed for the private key, a missing component or one with no positive
+ * bits, security bits or size, or classic encoding failure)
  */
 static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
 {
@@ -446,14 +476,29 @@ static int rfc10073_composite_get_params(void *keydata, OSSL_PARAM params[])
     if (key == NULL || !rfc10073_composite_get_params_decoder(params, &p))
         return 0;
 
-    if (p.bits != NULL && !OSSL_PARAM_set_int(p.bits, (int)(8 * composite_key_get_pub_len(key))))
-        return 0;
+    if (p.bits != NULL) {
+        int bits;
 
-    if (p.secbits != NULL && !OSSL_PARAM_set_int(p.secbits, composite_key_get_security_bits(key)))
-        return 0;
+        if (!composite_key_get_bits(key, &bits)
+            || !OSSL_PARAM_set_int(p.bits, bits))
+            return 0;
+    }
 
-    if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, composite_key_get_max_size(key)))
-        return 0;
+    if (p.secbits != NULL) {
+        int secbits;
+
+        if (!composite_key_get_security_bits(key, &secbits)
+            || !OSSL_PARAM_set_int(p.secbits, secbits))
+            return 0;
+    }
+
+    if (p.maxsize != NULL) {
+        int maxsize;
+
+        if (!composite_key_get_max_size(key, &maxsize)
+            || !OSSL_PARAM_set_int(p.maxsize, maxsize))
+            return 0;
+    }
 
     /*
      * The signature takes no explicit digest; an empty mandatory digest lets
