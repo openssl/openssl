@@ -121,21 +121,27 @@ https://csrc.nist.gov/csrc/media/Projects/post-quantum-cryptography/documents/fa
 
 To generate external 'mu' given an existing ML-DSA key and a large message:
 
-    calculate_mu(EVP_PKEY *pkey, const unsigned char *msg, size_t msglen,
-                 const unsigned char *ctx, size_t ctxlen, unsigned char mu[64])
+    int calculate_mu(OSSL_LIB_CTX *libctx, EVP_PKEY *pkey,
+                     const unsigned char *msg, size_t msglen,
+                     const unsigned char *ctx, size_t ctxlen, unsigned char mu[64])
     {
+        EVP_MD *md;
+        EVP_MD_CTX *mdctx;
+        int ret = 0;
         unsigned char pub[2592];
         size_t publen = 0, chunk;
         OSSL_PARAM params[4], *p = params;
 
         /* Retrieve the ML-DSA encoded public key */
-        EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
-                                        pub, sizeof(pub), &publen);
+        if (!EVP_PKEY_get_octet_string_param(pkey, OSSL_PKEY_PARAM_PUB_KEY,
+                                             pub, sizeof(pub), &publen))
+            return 0;
 
         *p++ = OSSL_PARAM_construct_octet_string(OSSL_DIGEST_PARAM_MU_PUB_KEY, pub, publen);
         /* This is an optional parameter */
         if (ctx != NULL && ctxlen != 0)
-            *p++ = OSSL_PARAM_construct_octet_string(OSSL_DIGEST_PARAM_MU_CONTEXT_STRING, ctx, ctxlen);
+            *p++ = OSSL_PARAM_construct_octet_string(OSSL_DIGEST_PARAM_MU_CONTEXT_STRING,
+                                                     (void *)ctx, ctxlen);
         /*
          * Optionally we could also set the digest name for HASH-ML-DSA
          * *p++ = OSSL_PARAM_construct_utf8_string(OSSL_DIGEST_PARAM_MU_DIGEST, "SHA-512", 0);
@@ -144,16 +150,22 @@ To generate external 'mu' given an existing ML-DSA key and a large message:
 
         mdctx = EVP_MD_CTX_new();
         md = EVP_MD_fetch(libctx, "ML-DSA-MU", NULL);
-        EVP_DigestInit_ex2(mdctx, md, params);
+        if (mdctx == NULL || md == NULL || !EVP_DigestInit_ex2(mdctx, md, params))
+            goto end;
         /* Call EVP_DigestUpdate() multiple times to stream the message */
         while (msglen != 0) {
             /* Account for the last chunk being less than 64 */
             chunk = (msglen >= 64) ? 64 : msglen;
-            EVP_DigestUpdate(mdctx, msg, chunk);
+            if (!EVP_DigestUpdate(mdctx, msg, chunk))
+                goto end;
             msg += chunk;
             msglen -= chunk;
         }
-        EVP_DigestFinalXOF(mdctx, mu, sizeof(mu))
+        ret = EVP_DigestFinalXOF(mdctx, mu, 64);
+     end:
+        EVP_MD_free(md);
+        EVP_MD_CTX_free(mdctx);
+        return ret;
     }
 
 =head1 SEE ALSO
