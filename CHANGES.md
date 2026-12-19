@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added X509_get1_uris() to extract URI subject alternative names from
+   an X.509 certificate and X509_uris_free() to free the returned stack
+   and its strings.
+
+   *Ravikanth Reddy Gudipati*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

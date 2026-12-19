@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include <openssl/e_os2.h>
+#include <openssl/err.h>
 #include <openssl/macros.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
@@ -803,6 +804,106 @@ err:
 }
 #endif
 
+/* DER subjectAltName values, including bytes that cannot occur in C strings. */
+static const struct {
+    const unsigned char der[32];
+    int len;
+    int duplicate;
+    int expected; /* -1 for failure */
+} uri_tests[] = {
+    { { 0 }, 0, 0, 0 }, /* No extension */
+    { { 0x30, 3, 0x82, 1, 'a' }, 5, 0, 0 }, /* DNS only */
+    { { 0x30, 18, 0x86, 3, 'z', ':', '~', 0x82, 1, 'a',
+          0x86, 3, 'a', ' ', 'b', 0x86, 3, 'z', ':', '~' },
+        20, 0, 3 },
+    { { 0x30, 3, 0x86, 1, 'a' }, 5, 1, -1 }, /* Duplicate extension */
+    { { 0x30, 3, 0x86, 1 }, 4, 0, -1 }, /* Truncated */
+    { { 0x30, 2, 0x86, 0 }, 4, 0, -1 },
+    { { 0x30, 8, 0x86, 1, 'a', 0x86, 3, 'b', 0, 'c' }, 10, 0, -1 },
+    { { 0x30, 3, 0x86, 1, 0x1f }, 5, 0, -1 },
+    { { 0x30, 3, 0x86, 1, 0x7f }, 5, 0, -1 },
+    { { 0x30, 3, 0x86, 1, 0x80 }, 5, 0, -1 },
+};
+
+static int test_get1_uris(int idx)
+{
+    X509 *x = X509_new();
+    ASN1_OCTET_STRING *data = NULL;
+    X509_EXTENSION *ext = NULL;
+    STACK_OF(OPENSSL_STRING) *uris = NULL;
+    int expected = uri_tests[idx].expected;
+    int ret = 0;
+
+    if (!TEST_ptr(x))
+        goto end;
+    if (uri_tests[idx].len != 0) {
+        if (!TEST_ptr(data = ASN1_OCTET_STRING_new())
+            || !TEST_true(ASN1_OCTET_STRING_set(data, uri_tests[idx].der,
+                uri_tests[idx].len))
+            || !TEST_ptr(ext = X509_EXTENSION_create_by_NID(NULL,
+                NID_subject_alt_name, 0, data))
+            || !TEST_true(X509_add_ext(x, ext, -1))
+            || (uri_tests[idx].duplicate && !TEST_true(X509_add_ext(x, ext, -1))))
+            goto end;
+    }
+
+    ERR_clear_error();
+    if (expected < 0) {
+        ret = TEST_int_eq(X509_get1_uris(x, &uris), 0)
+            && TEST_ptr_null(uris)
+            && TEST_ulong_ne(ERR_peek_error(), 0);
+        ERR_clear_error();
+        goto end;
+    }
+    if (!TEST_int_eq(X509_get1_uris(x, &uris), 1)
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_ptr(uris)
+        || !TEST_int_eq(sk_OPENSSL_STRING_num(uris), expected))
+        goto end;
+    ret = expected == 0
+        || (TEST_str_eq(sk_OPENSSL_STRING_value(uris, 0), "z:~")
+            && TEST_str_eq(sk_OPENSSL_STRING_value(uris, 1), "a b")
+            && TEST_str_eq(sk_OPENSSL_STRING_value(uris, 2), "z:~"));
+
+end:
+    X509_uris_free(uris);
+    X509_EXTENSION_free(ext);
+    ASN1_OCTET_STRING_free(data);
+    X509_free(x);
+    return ret;
+}
+
+static int test_get1_uris_mfail(void)
+{
+    X509 *x = X509_new();
+    X509_EXTENSION *ext = NULL;
+    STACK_OF(OPENSSL_STRING) *uris = NULL;
+    int ret = -1;
+
+    /* Include enough URIs to exercise stack growth. */
+    if (!TEST_ptr(x)
+        || !TEST_ptr(ext = X509V3_EXT_nconf_nid(NULL, NULL, NID_subject_alt_name,
+            "URI:urn:a,URI:urn:b,URI:urn:c,URI:urn:d,URI:urn:e"))
+        || !TEST_true(X509_add_ext(x, ext, -1)))
+        goto end;
+
+    MFAIL_start();
+    ret = X509_get1_uris(x, &uris);
+    MFAIL_end();
+    if (ret == 0) {
+        if (!TEST_ptr_null(uris) || !TEST_ulong_ne(ERR_peek_error(), 0))
+            ret = -1;
+    } else if (!TEST_int_eq(sk_OPENSSL_STRING_num(uris), 5)) {
+        ret = -1;
+    }
+
+end:
+    X509_uris_free(uris);
+    X509_EXTENSION_free(ext);
+    X509_free(x);
+    return ret;
+}
+
 int setup_tests(void)
 {
 #if !defined(OPENSSL_NO_DEPRECATED_4_1)
@@ -811,6 +912,8 @@ int setup_tests(void)
     ADD_TEST(test_check_subject_flags);
 #endif /* !defined(OPENSSL_NO_DEPRECATED_4_1) */
     ADD_TEST(test_GENERAL_NAME_cmp);
+    ADD_ALL_TESTS(test_get1_uris, OSSL_NELEM(uri_tests));
+    ADD_MFAIL_TEST(test_get1_uris_mfail);
 
 #if !defined(OPENSSL_NO_RFC3779)
     ADD_TEST(test_x509v3_addr_get_safi);

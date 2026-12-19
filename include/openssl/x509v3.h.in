@@ -791,6 +791,19 @@ int X509_PURPOSE_set(int *p, int purpose);
 STACK_OF(OPENSSL_STRING) *X509_get1_email(const X509 *x);
 STACK_OF(OPENSSL_STRING) *X509_REQ_get1_email(const X509_REQ *x);
 void X509_email_free(STACK_OF(OPENSSL_STRING) *sk);
+
+/**
+ * @brief Extract URI subject alternative names from a certificate.
+ * @see X509_get1_uris(3), X509_uris_free(3)
+ */
+int X509_get1_uris(const X509 *x, STACK_OF(OPENSSL_STRING) **uris);
+
+/**
+ * @brief Free the stack and strings returned by X509_get1_uris().
+ * @see X509_uris_free(3), X509_get1_uris(3)
+ */
+void X509_uris_free(STACK_OF(OPENSSL_STRING) *uris);
+
 STACK_OF(OPENSSL_STRING) *X509_get1_ocsp(const X509 *x);
 
 /* Flags for X509_check_* functions */
