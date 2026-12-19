@@ -33,6 +33,14 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added 12 composite post-quantum KEM algorithms combining ML-KEM with
+   RSA-OAEP, ECDH, X25519 or X448 as defined in
+   [draft-ietf-lamps-pq-composite-kem](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/).
+   These algorithms are available in the default and FIPS providers, except
+   for the brainpool variants, which are in the default provider only.
+
+   *Jacob Maynard*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
