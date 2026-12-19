@@ -702,7 +702,7 @@ EVP_PKEY *OSSL_CRMF_ENCRYPTEDKEY_get1_pkey(const OSSL_CRMF_ENCRYPTEDKEY *encrypt
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_DECRYPTING_ENCRYPTEDKEY);
         goto end;
     }
-    sd = ASN1_item_d2i_bio(ASN1_ITEM_rptr(CMS_SignedData), bio, NULL);
+    sd = ASN1_item_d2i_bio_ex(ASN1_ITEM_rptr(CMS_SignedData), bio, NULL, libctx, propq);
     if (sd == NULL)
         goto end;
 
