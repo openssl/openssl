@@ -226,18 +226,17 @@ STACK_OF(SCT) *o2i_SCT_LIST(STACK_OF(SCT) **a, const unsigned char **pp,
     size_t len)
 {
     STACK_OF(SCT) *sk = NULL;
-    size_t list_len, sct_len;
+    PACKET list;
+    unsigned int list_len;
 
-    if (len < 2 || len > MAX_SCT_LIST_SIZE) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
-        return NULL;
-    }
+    if (len < 2 || len > MAX_SCT_LIST_SIZE || !PACKET_buf_init(&list, *pp, len)
+        || !PACKET_get_net_2(&list, &list_len))
+        goto invalid;
 
-    n2s(*pp, list_len);
-    if (list_len != len - 2) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
-        return NULL;
-    }
+    /* Publish the cursor after each complete length and decoded SCT. */
+    *pp = PACKET_data(&list);
+    if (list_len != PACKET_remaining(&list))
+        goto invalid;
 
     if (a == NULL || *a == NULL) {
         sk = sk_SCT_new_null();
@@ -252,24 +251,20 @@ STACK_OF(SCT) *o2i_SCT_LIST(STACK_OF(SCT) **a, const unsigned char **pp,
             SCT_free(sct);
     }
 
-    while (list_len > 0) {
+    while (PACKET_remaining(&list) > 0) {
+        PACKET entry;
+        unsigned int sct_len;
         SCT *sct;
 
-        if (list_len < 2) {
-            ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
-            goto err;
-        }
-        n2s(*pp, sct_len);
-        list_len -= 2;
+        if (!PACKET_get_net_2(&list, &sct_len))
+            goto invalid;
+        *pp = PACKET_data(&list);
+        if (sct_len == 0 || !PACKET_get_sub_packet(&list, &entry, sct_len))
+            goto invalid;
 
-        if (sct_len == 0 || sct_len > list_len) {
-            ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
+        if ((sct = sct_from_packet(&entry)) == NULL)
             goto err;
-        }
-        list_len -= sct_len;
-
-        if ((sct = o2i_SCT(NULL, pp, sct_len)) == NULL)
-            goto err;
+        *pp = PACKET_data(&list);
         if (!sk_SCT_push(sk, sct)) {
             SCT_free(sct);
             goto err;
@@ -280,6 +275,8 @@ STACK_OF(SCT) *o2i_SCT_LIST(STACK_OF(SCT) **a, const unsigned char **pp,
         *a = sk;
     return sk;
 
+invalid:
+    ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
 err:
     if (a == NULL || *a == NULL)
         SCT_LIST_free(sk);
