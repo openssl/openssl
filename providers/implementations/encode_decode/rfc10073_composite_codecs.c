@@ -196,7 +196,7 @@ static int rfc10073_composite_encode_classic_priv(const EVP_PKEY *pkey,
     } else if (keytype == EVP_PKEY_EC) {
         /*
          * ECPrivateKey DER (RFC5915) with NamedCurve but WITHOUT publicKey,
-         * per composite draft section 4:
+         * per RFC 10073 section 4:
          *   "The private key MUST be encoded as ECPrivateKey specified in
          *    [RFC5915] with the 'NamedCurve' parameter set to the OID of
          *    the curve, but without the 'publicKey' field."

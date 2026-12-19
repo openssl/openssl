@@ -26,25 +26,25 @@ plan skip_all => 'ML DSA Composite signatures are not supported in this build'
 
 my @rfc10073_composite_pems = (
     [ "ML-DSA-44-RSA2048-PSS-SHA256", "testrfc10073composite44-rsa2048pss",
-      "draft-mldsa44-rsa2048pss" ],
+      "rfc10073-mldsa44-rsa2048pss" ],
     [ "ML-DSA-65-ECDSA-P384-SHA512",  "testrfc10073composite65-ecdsa-p384",
-      "draft-mldsa65-ecdsa-p384" ],
+      "rfc10073-mldsa65-ecdsa-p384" ],
     [ "ML-DSA-87-ECDSA-P384-SHA512",  "testrfc10073composite87-ecdsa-p384",
-      "draft-mldsa87-ecdsa-p384" ],
+      "rfc10073-mldsa87-ecdsa-p384" ],
     [ "ML-DSA-87-RSA4096-PSS-SHA512", "testrfc10073composite87-rsa4096pss",
-      "draft-mldsa87-rsa4096pss" ],
+      "rfc10073-mldsa87-rsa4096pss" ],
     [ "ML-DSA-87-ECDSA-P521-SHA512",  "testrfc10073composite87-ecdsa-p521",
-      "draft-mldsa87-ecdsa-p521" ],
+      "rfc10073-mldsa87-ecdsa-p521" ],
 );
 
 # 1 require_ok
-# + N x (2 tconversion subtests + 2 text checks x 2 tests + 2 draft checks x 2 tests
+# + N x (2 tconversion subtests + 2 text checks x 2 tests + 2 test vector checks x 2 tests
 #        + 2 strict DER subtests)
 plan tests => 1 + @rfc10073_composite_pems * 12;
 
 require_ok(srctop_file('test','recipes','tconversion.pl'));
 
-# Helpers to rebuild the draft vectors with non-canonical encodings.
+# Helpers to rebuild the RFC 10073 test vectors with non-canonical encodings.
 sub pem2der {
     my $text = do { local (@ARGV, $/) = ($_[0]); <> };
     $text =~ s/-----[^-]+-----//g;
@@ -123,7 +123,7 @@ sub nonminimal_seq {
 }
 
 foreach my $entry (@rfc10073_composite_pems) {
-    my ($alg, $base, $draft) = @$entry;
+    my ($alg, $base, $vector) = @$entry;
     my $is_ec = $alg =~ /ECDSA/;
     my %mldsa_pk_lens = ("ML-DSA-44" => 1312, "ML-DSA-65" => 1952,
                          "ML-DSA-87" => 2592);
@@ -145,39 +145,39 @@ foreach my $entry (@rfc10073_composite_pems) {
                     -prefix => "${base}-pub");
     };
 
-    # Check text encoding of the draft keys
+    # Check text encoding of the RFC 10073 test vector keys
     foreach my $form (["private", "priv"], ["public", "pub"]) {
         my ($kind, $suffix) = @$form;
-        my $out = "${draft}-${suffix}.out.txt";
+        my $out = "${vector}-${suffix}.out.txt";
         my @pubin = $suffix eq "pub" ? ("-pubin") : ();
 
         ok(run(app(['openssl', 'pkey', @pubin,
-                    '-in', data_file("${draft}-${suffix}.pem"),
+                    '-in', data_file("${vector}-${suffix}.pem"),
                     '-noout', '-text', '-out', $out])),
            "text form $kind key: $alg");
-        ok(!compare_text(data_file("${draft}-${suffix}.txt"), $out),
+        ok(!compare_text(data_file("${vector}-${suffix}.txt"), $out),
            "text form $kind key matches reference: $alg");
     }
 
-    # The draft's own PKCS#8 and SPKI encodings, from its test vectors.
-    my $derived_pub = "${draft}-derived-pub.pem";
-    ok(run(app(['openssl', 'pkey', '-in', data_file("${draft}-priv.pem"),
+    # The PKCS#8 and SPKI encodings from the RFC 10073 test vectors.
+    my $derived_pub = "${vector}-derived-pub.pem";
+    ok(run(app(['openssl', 'pkey', '-in', data_file("${vector}-priv.pem"),
                 '-pubout', '-out', $derived_pub])),
-       "draft private key loads and yields a public key: $alg");
-    ok(!compare_text(data_file("${draft}-pub.pem"), $derived_pub),
-       "draft public key matches the one derived from its private key: $alg");
+       "RFC 10073 test vector private key loads and yields a public key: $alg");
+    ok(!compare_text(data_file("${vector}-pub.pem"), $derived_pub),
+       "RFC 10073 test vector public key matches the one derived from its private key: $alg");
 
-    my $reenc_priv = "${draft}-reenc-priv.pem";
-    ok(run(app(['openssl', 'pkey', '-in', data_file("${draft}-priv.pem"),
+    my $reenc_priv = "${vector}-reenc-priv.pem";
+    ok(run(app(['openssl', 'pkey', '-in', data_file("${vector}-priv.pem"),
                 '-out', $reenc_priv])),
-       "draft private key re-encodes: $alg");
-    ok(!compare_text(data_file("${draft}-priv.pem"), $reenc_priv),
-       "draft private key re-encodes to identical PKCS#8: $alg");
+       "RFC 10073 test vector private key re-encodes: $alg");
+    ok(!compare_text(data_file("${vector}-priv.pem"), $reenc_priv),
+       "RFC 10073 test vector private key re-encodes to identical PKCS#8: $alg");
 
     # Only the canonical DER encoding is accepted. Each subtest first checks
     # that a rebuilt but unmodified vector loads, then that variants fail.
     subtest "$alg strict DER -- public key" => sub {
-        my ($algid, $key) = split_spki(pem2der(data_file("${draft}-pub.pem")));
+        my ($algid, $key) = split_spki(pem2der(data_file("${vector}-pub.pem")));
         my $classic = substr($key, $mldsa_pk_len);
         my %cases = (
             "unmodified (control)" => $key,
@@ -193,7 +193,7 @@ foreach my $entry (@rfc10073_composite_pems) {
         plan tests => scalar keys %cases;
         my $i = 0;
         foreach my $name (sort keys %cases) {
-            my $f = write_file("${draft}-strict-pub-" . $i++ . ".der",
+            my $f = write_file("${vector}-strict-pub-" . $i++ . ".der",
                                build_spki($algid, $cases{$name}));
             my $ok = run(app(['openssl', 'pkey', '-pubin', '-inform', 'DER',
                               '-in', $f, '-noout']));
@@ -203,7 +203,7 @@ foreach my $entry (@rfc10073_composite_pems) {
 
     subtest "$alg strict DER -- private key" => sub {
         my ($algid, $priv) =
-            split_pkcs8(pem2der(data_file("${draft}-priv.pem")));
+            split_pkcs8(pem2der(data_file("${vector}-priv.pem")));
         my $seed = substr($priv, 0, $mldsa_seed_len);
         my $classic = substr($priv, $mldsa_seed_len);
         my %cases = (
@@ -216,7 +216,7 @@ foreach my $entry (@rfc10073_composite_pems) {
         plan tests => scalar keys %cases;
         my $i = 0;
         foreach my $name (sort keys %cases) {
-            my $f = write_file("${draft}-strict-priv-" . $i++ . ".der",
+            my $f = write_file("${vector}-strict-priv-" . $i++ . ".der",
                                $cases{$name});
             my $ok = run(app(['openssl', 'pkey', '-inform', 'DER',
                               '-in', $f, '-noout']));
