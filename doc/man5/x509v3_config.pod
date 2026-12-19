@@ -501,6 +501,11 @@ value with B<UTF8>, B<BMP>, or B<VISIBLE> followed by colon. For example:
  [notice]
  explicitText = "UTF8:Explicit Text Here"
 
+If no encoding prefix is given, the text is encoded as VisibleString when
+all of its characters are in the VisibleString repertoire (0x20..0x7e).
+Text containing characters outside that repertoire is automatically
+encoded as UTF8String instead, so that valid DER is produced.
+
 =head2 Policy Constraints
 
 This is a multi-valued extension which consisting of the names
