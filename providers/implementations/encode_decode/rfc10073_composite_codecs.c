@@ -723,10 +723,13 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
         OSSL_DECODER_CTX_free(dctx);
     } else if (variant->classic_type == RFC10073_COMPOSITE_CLASSIC_ECDSA) {
         /*
-         * The stock decoder derives a missing public key through the default
-         * library context, which fails when only libctx has providers
-         * loaded. In that case import the scalar through libctx instead.
+         * RFC 10073 forbids the publicKey field. The d2i_ECPrivateKey() derives
+         * the public key, using the default library context for its random
+         * blinding. That fails when the default context has no DRBG (for
+         * example, only libctx has providers loaded), so the fallback below
+         * (rfc10073_composite_ec_priv_from_der()) imports the scalar through libctx instead.
          */
+        ERR_set_mark();
         dctx = OSSL_DECODER_CTX_new_for_pkey(
             &pkey, "DER", "type-specific", "EC",
             OSSL_KEYMGMT_SELECT_PRIVATE_KEY, libctx, propq);
@@ -737,11 +740,19 @@ static EVP_PKEY *rfc10073_composite_codecs_decode_classic_priv(OSSL_LIB_CTX *lib
             }
             OSSL_DECODER_CTX_free(dctx);
         }
-        if (pkey == NULL) {
-            ERR_clear_error();
+        /*
+         * TODO: d2i_ECPrivateKey() should use the provider's library context.
+         * Once that is fixed in EC, remove this fallback along with
+         * rfc10073_composite_ec_priv_from_der(), rfc5915_extract_privkey() and
+         * rfc10073_composite_der_len().
+         */
+        if (pkey == NULL)
             pkey = rfc10073_composite_ec_priv_from_der(libctx, propq,
                 variant->ec_curve, buf, buf_len);
-        }
+        if (pkey != NULL)
+            ERR_pop_to_mark();
+        else
+            ERR_clear_last_mark();
     }
     if (pkey != NULL
         && (!rfc10073_composite_codecs_check_classic_params(pkey, variant)
