@@ -6,7 +6,7 @@
 # https://www.openssl.org/source/license.html
 
 # ML DSA Composite signature verification test vectors.
-# Source: https://github.com/lamps-wg/draft-composite-sigs/blob/main/src/testvectors.json
+# Source: RFC 10073 Appendix E, https://www.rfc-editor.org/rfc/rfc10073.html#appendix-E
 # Message: "The quick brown fox jumps over the lazy dog."
 # Context: empty, except where a hexcontext-string control is given
 #          (context "The lethargic, colorless dog sat beneath the energetic, stationary fox.")

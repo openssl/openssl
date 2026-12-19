@@ -240,7 +240,7 @@ static void *rfc10073_composite_gen_init_for(void *provctx, int selection,
         gctx->variant = variant;
         gctx->provctx = provctx;
         if (!rfc10073_composite_gen_set_params(gctx, params)) {
-            OPENSSL_free(gctx);
+            rfc10073_composite_gen_cleanup(gctx);
             gctx = NULL;
         }
     }
@@ -417,7 +417,8 @@ err:
  * @param provctx the provider context; unused
  * @returns the OSSL_PARAM descriptor array: OSSL_PKEY_PARAM_BITS,
  * OSSL_PKEY_PARAM_SECURITY_BITS, OSSL_PKEY_PARAM_MAX_SIZE,
- * OSSL_PKEY_PARAM_PUB_KEY and OSSL_PKEY_PARAM_PRIV_KEY
+ * OSSL_PKEY_PARAM_MANDATORY_DIGEST, OSSL_PKEY_PARAM_PUB_KEY and
+ * OSSL_PKEY_PARAM_PRIV_KEY
  */
 static const OSSL_PARAM *rfc10073_composite_gettable_params(void *provctx)
 {
@@ -427,6 +428,8 @@ static const OSSL_PARAM *rfc10073_composite_gettable_params(void *provctx)
 /**
  * @brief OSSL_FUNC_keymgmt_get_params: get key parameters.
  * OSSL_PKEY_PARAM_BITS is 8 times the approximate combined public key length.
+ * OSSL_PKEY_PARAM_MANDATORY_DIGEST is the empty string: the signature takes no
+ * explicit digest.
  * OSSL_PKEY_PARAM_PRIV_KEY is mldsaSeed(32) || tradSK and
  * OSSL_PKEY_PARAM_PUB_KEY is mldsaPK || tradPK, per RFC 10073.
  * @param keydata the RFC10073_COMPOSITE_KEY
@@ -897,9 +900,7 @@ static void *rfc10073_composite_load(const void *reference, size_t reference_sz)
     }
 
 err:
-    ossl_ml_dsa_key_free(key->ml_dsa_key);
-    EVP_PKEY_free(key->classic_key);
-    OPENSSL_free(key);
+    ossl_rfc10073_composite_key_free(key);
     return NULL;
 }
 

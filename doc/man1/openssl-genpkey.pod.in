@@ -258,6 +258,19 @@ implementations of the RSA or EC component. For example:
 
   $ openssl genpkey -algorithm ML-DSA-65-ECDSA-P384-SHA512 -pkeyopt properties:provider=default -out key.pem
 
+=item B<hexpriv>:I<key>
+
+This specifies the private key in hexadecimal form, to generate the key
+deterministically instead of from random values. I<key> is the 32-byte
+ML-DSA seed followed by the encoded classical private key (the RSAPrivateKey or
+ECPrivateKey, in DER), as described under "Wire Format" in
+L<EVP_PKEY-RFC10073-COMPOSITE(7)>. The classical key is imported as given, not
+generated, and must match the algorithm, for example the curve for an ECDSA
+variant. The same value always gives the same key.
+If other users can see the command-line arguments of the running process, this
+option may compromise the secret key. It is meant for tests and is best avoided
+otherwise.
+
 =back
 
 The ML-DSA composite algorithms have no other key generation options. In
