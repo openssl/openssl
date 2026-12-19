@@ -80,12 +80,11 @@ static int do_create(const char *value, const char *name)
             ostr++;
         while (ossl_isspace(*ln))
             ln++;
+        if (ln == p)
+            return 0;
         p--;
-        while (ossl_isspace(*p)) {
-            if (p == ln)
-                return 0;
+        while ((p > ln) && ossl_isspace(*p))
             p--;
-        }
         p++;
         if ((lntmp = OPENSSL_malloc((p - ln) + 1)) == NULL)
             return 0;
