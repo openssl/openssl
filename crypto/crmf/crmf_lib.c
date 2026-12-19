@@ -906,7 +906,7 @@ X509 *OSSL_CRMF_ENCRYPTEDKEY_get1_encCert(const OSSL_CRMF_ENCRYPTEDKEY *ecert,
         libctx, propq);
     if (bio == NULL)
         return NULL;
-    cert = d2i_X509_bio(bio, NULL);
+    cert = ASN1_item_d2i_bio_ex(ASN1_ITEM_rptr(X509), bio, NULL, libctx, propq);
     if (cert == NULL)
         ERR_raise(ERR_LIB_CRMF, CRMF_R_ERROR_DECODING_CERTIFICATE);
     BIO_free(bio);
