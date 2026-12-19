@@ -132,9 +132,11 @@ component), private key export operations fail.
 
 =item "bits" (B<OSSL_PKEY_PARAM_BITS>) <integer>
 
-An approximation of the combined public key size in bits, useful only for
-reporting; it is not the exact DER/point-encoded size and must not be used
-for buffer sizing.
+The size of the composite key in bits: the size of the B<ML-DSA> public key
+plus the size of the classical key, as reported by L<EVP_PKEY_get_bits(3)> for
+that key (the modulus size for B<RSA>, the field size for B<EC>).
+This is not the encoded size of the key. To get that, encode the key with
+L<OSSL_ENCODER_to_data(3)>.
 
 =item "security-bits" (B<OSSL_PKEY_PARAM_SECURITY_BITS>) <integer>
 
