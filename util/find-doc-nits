@@ -21,7 +21,7 @@ use Getopt::Std;
 use FindBin;
 use lib "$FindBin::Bin/perl";
 
-use OpenSSL::Util::Pod;
+use OpenSSL::Util::Pod qw(extract_pod_info man3_section_order_errors);
 
 use lib '.';
 use configdata;
@@ -483,19 +483,6 @@ sub name_synopsis {
     }
 }
 
-# Check if SECTION ($3) is located before BEFORE ($4)
-sub check_section_location {
-    my $id = shift;
-    my $contents = shift;
-    my $section = shift;
-    my $before = shift;
-
-    return unless $contents =~ /=head1 $section/
-        and $contents =~ /=head1 $before/;
-    err($id, "$section should appear before $before section")
-        if $contents =~ /=head1 $before.*=head1 $section/ms;
-}
-
 # Check if HISTORY section is present and functionname ($2) is present in it
 # or a generic "(f)unction* added" term hints at several new functions in
 # the documentation (yes, this is an approximation only but it works :)
@@ -808,11 +795,8 @@ sub check {
     my $id = "${filename}:1:";
     check_head_style($id, $contents);
 
-    # Check ordering of some sections in man3
     if ( $mansect == 3 ) {
-        check_section_location($id, $contents, "RETURN VALUES", "EXAMPLES");
-        check_section_location($id, $contents, "SEE ALSO", "HISTORY");
-        check_section_location($id, $contents, "EXAMPLES", "SEE ALSO");
+        err($id, $_) for man3_section_order_errors($contents);
     }
 
     # Make sure every link has a man section number.
