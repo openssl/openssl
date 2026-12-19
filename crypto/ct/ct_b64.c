@@ -65,7 +65,7 @@ SCT *SCT_new_from_base64(unsigned char version, const char *logid_base64,
 {
     SCT *sct = SCT_new();
     unsigned char *dec = NULL;
-    const unsigned char *p = NULL;
+    PACKET pkt;
     int declen;
 
     if (sct == NULL) {
@@ -105,8 +105,7 @@ SCT *SCT_new_from_base64(unsigned char version, const char *logid_base64,
         goto err;
     }
 
-    p = dec;
-    if (o2i_SCT_signature(sct, &p, declen) <= 0)
+    if (!PACKET_buf_init(&pkt, dec, declen) || !ossl_sct_parse_signature(sct, &pkt))
         goto err;
     OPENSSL_free(dec);
     dec = NULL;

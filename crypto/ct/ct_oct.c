@@ -21,133 +21,103 @@
 
 #include "ct_local.h"
 
-int o2i_SCT_signature(SCT *sct, const unsigned char **in, size_t len)
+int ossl_sct_parse_signature(SCT *sct, PACKET *pkt)
 {
-    size_t siglen;
-    size_t len_remaining = len;
-    const unsigned char *p;
+    unsigned int hash_alg, sig_alg;
+    PACKET fields = *pkt, signature;
 
     if (sct->version != SCT_VERSION_V1) {
         ERR_raise(ERR_LIB_CT, CT_R_UNSUPPORTED_VERSION);
-        return -1;
-    }
-    /*
-     * digitally-signed struct header: (1 byte) Hash algorithm (1 byte)
-     * Signature algorithm (2 bytes + ?) Signature
-     *
-     * This explicitly rejects empty signatures: they're invalid for
-     * all supported algorithms.
-     */
-    if (len <= 4) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
-        return -1;
+        return 0;
     }
 
-    p = *in;
-    /* Get hash and signature algorithm */
-    sct->hash_alg = *p++;
-    sct->sig_alg = *p++;
-    if (SCT_get_signature_nid(sct) == NID_undef) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
-        return -1;
-    }
-    /* Retrieve signature and check it is consistent with the buffer length */
-    n2s(p, siglen);
-    len_remaining -= (p - *in);
-    if (siglen > len_remaining) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
-        return -1;
-    }
+    /* Require space for the four-byte header and at least one more byte. */
+    if (PACKET_remaining(&fields) <= 4 || !PACKET_get_1(&fields, &hash_alg)
+        || !PACKET_get_1(&fields, &sig_alg))
+        goto invalid;
 
-    if (SCT_set1_signature(sct, p, siglen) != 1)
-        return -1;
-    len_remaining -= siglen;
-    *in = p + siglen;
+    sct->hash_alg = hash_alg;
+    sct->sig_alg = sig_alg;
+    if (SCT_get_signature_nid(sct) == NID_undef)
+        goto invalid;
+    if (!PACKET_get_length_prefixed_2(&fields, &signature))
+        goto invalid;
 
-    return (int)(len - len_remaining);
+    if (!SCT_set1_signature(sct, PACKET_data(&signature), PACKET_remaining(&signature)))
+        return 0;
+
+    *pkt = fields;
+    return 1;
+
+invalid:
+    ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
+    return 0;
 }
 
-SCT *o2i_SCT(SCT **psct, const unsigned char **in, size_t len)
+static SCT *sct_from_packet(const PACKET *pkt)
 {
+    PACKET fields = *pkt;
     SCT *sct = NULL;
-    const unsigned char *p;
+    unsigned int version;
 
-    if (len == 0 || len > MAX_SCT_SIZE) {
-        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
-        goto err;
-    }
+    if (!PACKET_get_1(&fields, &version))
+        goto invalid;
 
     if ((sct = SCT_new()) == NULL)
         goto err;
 
-    p = *in;
-
-    sct->version = *p;
+    sct->version = version;
     if (sct->version == SCT_VERSION_V1) {
-        int sig_len;
-        size_t len2;
-        /*-
-         * Fixed-length header:
-         *   struct {
-         *     Version sct_version;     (1 byte)
-         *     log_id id;               (32 bytes)
-         *     uint64 timestamp;        (8 bytes)
-         *     CtExtensions extensions; (2 bytes + ?)
-         *   }
-         */
-        if (len < 43) {
-            ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
-            goto err;
-        }
-        len -= 43;
-        p++;
-        sct->log_id = OPENSSL_memdup(p, CT_V1_HASHLEN);
-        if (sct->log_id == NULL)
-            goto err;
-        sct->log_id_len = CT_V1_HASHLEN;
-        p += CT_V1_HASHLEN;
+        unsigned int ext_len;
+        PACKET log_id, extensions;
 
-        n2l8(p, sct->timestamp);
+        if (!PACKET_get_sub_packet(&fields, &log_id, CT_V1_HASHLEN)
+            || !PACKET_get_net_8(&fields, &sct->timestamp)
+            || !PACKET_get_net_2(&fields, &ext_len))
+            goto invalid;
 
-        n2s(p, len2);
-        if (len < len2) {
-            ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
+        if (!PACKET_memdup(&log_id, &sct->log_id, &sct->log_id_len))
             goto err;
-        }
-        if (len2 > 0) {
-            sct->ext = OPENSSL_memdup(p, len2);
-            if (sct->ext == NULL)
-                goto err;
-        }
-        sct->ext_len = len2;
-        p += len2;
-        len -= len2;
+        if (!PACKET_get_sub_packet(&fields, &extensions, ext_len))
+            goto invalid;
+        if (!PACKET_memdup(&extensions, &sct->ext, &sct->ext_len))
+            goto err;
 
-        sig_len = o2i_SCT_signature(sct, &p, len);
-        if (sig_len <= 0) {
-            ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
-            goto err;
-        }
-        len -= sig_len;
-        *in = p + len;
-    } else {
-        /* If not V1 just cache encoding */
-        sct->sct = OPENSSL_memdup(p, len);
-        if (sct->sct == NULL)
-            goto err;
-        sct->sct_len = len;
-        *in = p + len;
+        if (!ossl_sct_parse_signature(sct, &fields))
+            goto invalid;
+    } else if (!PACKET_memdup(pkt, &sct->sct, &sct->sct_len)) {
+        goto err;
     }
 
+    return sct;
+
+invalid:
+    ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
+err:
+    SCT_free(sct);
+    return NULL;
+}
+
+SCT *o2i_SCT(SCT **psct, const unsigned char **in, size_t len)
+{
+    PACKET pkt;
+    SCT *sct;
+
+    if (len == 0 || len > MAX_SCT_SIZE || !PACKET_buf_init(&pkt, *in, len)) {
+        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
+        return NULL;
+    }
+
+    if ((sct = sct_from_packet(&pkt)) == NULL)
+        return NULL;
+
+    *in = PACKET_end(&pkt);
     if (psct != NULL) {
         SCT_free(*psct);
         *psct = sct;
     }
 
     return sct;
-err:
-    SCT_free(sct);
-    return NULL;
 }
 
 int i2o_SCT_signature(const SCT *sct, unsigned char **out)
