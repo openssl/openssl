@@ -470,6 +470,95 @@ static int test_encode_tls_sct(void)
     return result;
 }
 
+static int test_decode_tls_sct_fields(void)
+{
+    static const unsigned char encoded[] = {
+        0, /* version */
+        0xa5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x5a, /* log ID */
+        0, 0, 1, 2, 3, 4, 5, 6, /* timestamp */
+        0, 1, 0x12, /* extensions */
+        4, 3, 0, 1, 0x34, /* signature */
+        0xff /* trailing byte */
+    };
+    const unsigned char *p = encoded;
+    unsigned char *out = NULL;
+    SCT *sct = NULL;
+    int ret;
+
+    ret = TEST_ptr(sct = o2i_SCT(NULL, &p, sizeof(encoded)))
+        && TEST_ptr_eq(p, encoded + sizeof(encoded))
+        && TEST_int_eq(i2o_SCT(sct, &out), sizeof(encoded) - 1)
+        && TEST_mem_eq(out, sizeof(encoded) - 1, encoded, sizeof(encoded) - 1);
+
+    p = encoded;
+    ret = ret && TEST_ptr_null(o2i_SCT(&sct, &p, sizeof(encoded) - 2))
+        && TEST_ptr_eq(p, encoded)
+        && TEST_int_eq(ERR_GET_REASON(ERR_get_error()), CT_R_SCT_INVALID_SIGNATURE)
+        && TEST_int_eq(ERR_GET_REASON(ERR_get_error()), CT_R_SCT_INVALID);
+    ERR_clear_error();
+
+    OPENSSL_free(out);
+    SCT_free(sct);
+    return ret;
+}
+
+static const struct {
+    unsigned char encoded[7];
+    size_t len;
+    size_t consumed;
+    int count;
+} tls_sct_lists[] = {
+    { { 0, 0 }, 2, 2, 0 },
+    { { 0, 5, 0, 3, 1, 0x12, 0x34 }, 7, 7, 1 }, /* unknown version */
+    { { 0, 0, 0xff }, 3, 2, -1 }, /* trailing byte outside list */
+    { { 0, 1, 0 }, 3, 2, -1 }, /* truncated entry length */
+    { { 0, 2, 0, 0 }, 4, 4, -1 }, /* empty entry */
+    { { 0, 3, 0, 2, 1 }, 5, 4, -1 }, /* truncated entry */
+};
+
+static int test_decode_tls_sct_list(int idx)
+{
+    const unsigned char *p = tls_sct_lists[idx].encoded;
+    size_t len = tls_sct_lists[idx].len;
+    int count = tls_sct_lists[idx].count;
+    STACK_OF(SCT) *scts = o2i_SCT_LIST(NULL, &p, len);
+    int ret;
+
+    if (count < 0) {
+        ret = TEST_ptr_null(scts)
+            && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_LIST_INVALID);
+        ERR_clear_error();
+    } else {
+        ret = TEST_ptr(scts) && TEST_int_eq(sk_SCT_num(scts), count);
+    }
+
+    SCT_LIST_free(scts);
+    return ret && TEST_ptr_eq(p, tls_sct_lists[idx].encoded + tls_sct_lists[idx].consumed);
+}
+
+static int test_decode_tls_sct_list_partial(void)
+{
+    static const unsigned char encoded[] = {
+        0, 6, /* list length */
+        0, 1, 1, /* unknown version */
+        0, 1, 0 /* truncated v1 SCT */
+    };
+    const unsigned char *p = encoded;
+    STACK_OF(SCT) *scts = sk_SCT_new_null();
+    int ret;
+
+    ret = TEST_ptr(scts)
+        && TEST_ptr_null(o2i_SCT_LIST(&scts, &p, sizeof(encoded)))
+        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID)
+        && TEST_ptr_eq(p, encoded + sizeof(encoded) - 1)
+        && TEST_int_eq(sk_SCT_num(scts), 1);
+
+    ERR_clear_error();
+    SCT_LIST_free(scts);
+    return ret;
+}
+
 /*
  * Tests that the CT_POLICY_EVAL_CTX default time is approximately now.
  * Allow +-10 minutes, as it may compensate for clock skew.
@@ -674,6 +763,9 @@ int setup_tests(void)
     ADD_TEST(test_verify_fails_for_future_sct);
     ADD_TEST(test_decode_tls_sct);
     ADD_TEST(test_encode_tls_sct);
+    ADD_TEST(test_decode_tls_sct_fields);
+    ADD_ALL_TESTS(test_decode_tls_sct_list, OSSL_NELEM(tls_sct_lists));
+    ADD_TEST(test_decode_tls_sct_list_partial);
     ADD_TEST(test_default_ct_policy_eval_ctx_time_is_now);
     ADD_TEST(test_ctlog_from_base64);
     ADD_MFAIL_NO_CHECK_TEST(test_ctlog_store_load_file_mfail);
