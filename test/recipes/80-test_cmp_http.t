@@ -326,10 +326,13 @@ sub load_tests {
             if $aspect ne "commands" || $line =~ m/,\s*-cmd\s*,\s*(ir|cr|p10cr|kur)\s*,/;
         $line =~ s{-section,,}{-config,../$test_config,-section,$server_name $aspect,};
 
-        my @fields = grep /\S/, split ",", $line;
+        # Single-quoted fields such as -sans lists may contain commas.
+        # Pass each value as one argument without relying on shell quoting.
+        my @fields = grep /\S/, $line =~ /(\s*'[^']*'\s*|[^,]+)(?:,|$)/g;
         s/^<EMPTY>$// for (@fields); # used for proxy=""
         s/^\s+// for (@fields); # remove leading whitespace from elements
         s/\s+$// for (@fields); # remove trailing whitespace from elements
+        s/^'([^']*)'$/$1/ for (@fields);
         s/^\"(\".*?\")\"$/$1/ for (@fields); # remove escaping from quotation marks from elements
         my $expected_result = $fields[$column];
         my $description = 1;

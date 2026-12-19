@@ -1,5 +1,5 @@
 #! /usr/bin/env perl
-# Copyright 2018-2023 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2018-2026 The OpenSSL Project Authors. All Rights Reserved.
 #
 # Licensed under the Apache License 2.0 (the "License").  You may not use
 # this file except in compliance with the License.  You can obtain a copy
@@ -147,9 +147,14 @@ I<This must never ever be done on VMS.>
 
 sub fixup_cmd_elements {
     # A formatter for the command arguments, defaulting to the Unix setup
-    my $arg_formatter =
-        sub { $_ = shift;
-              ($_ eq '' || /\s|[\{\}\\\$\[\]\*\?\|\&:;<>]/) ? "'$_'" : $_ };
+    my $arg_formatter = sub {
+        my $arg = shift;
+        return $arg unless $arg eq '' || $arg =~ /\s|['\{\}\\\$\[\]\*\?\|\&:;<>]/;
+
+        # A literal apostrophe must be escaped outside the single quotes.
+        $arg =~ s/'/'\\''/g;
+        return "'$arg'";
+    };
 
     if ( $^O eq "VMS") {        # VMS setup
         $arg_formatter = sub {
