@@ -1256,6 +1256,40 @@ end:
 
 OPT_TEST_DECLARE_USAGE("<pss-self-signed-cert.pem>\n")
 
+/*
+ * The alias is unsigned side data; X509_aux_print() must escape control
+ * characters so a crafted alias cannot inject lines (e.g. a PEM block)
+ * into "openssl x509 -text" output. See issue #34552.
+ */
+static int test_x509_aux_print_alias_escape(void)
+{
+    X509 *x = NULL;
+    BIO *out = NULL;
+    char *data = NULL;
+    long len;
+    int ret = 0;
+    static const char alias[] =
+        "evil\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+
+    if (!TEST_ptr(x = X509_new())
+        || !TEST_true(X509_alias_set1(x, (const unsigned char *)alias, -1))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_true(X509_aux_print(out, x, 0))
+        || !TEST_int_eq(BIO_write(out, "", 1), 1)
+        || !TEST_long_gt(len = BIO_get_mem_data(out, &data), 0))
+        goto err;
+
+    /* No raw newline may appear inside the printed alias. */
+    if (!TEST_ptr_null(strstr(data, "\n-----BEGIN CERTIFICATE-----"))
+        || !TEST_ptr(strstr(data, "Alias: evil\\0A-----BEGIN CERTIFICATE-----")))
+        goto err;
+    ret = 1;
+ err:
+    BIO_free(out);
+    X509_free(x);
+    return ret;
+}
+
 int setup_tests(void)
 {
     const unsigned char *p;
@@ -1286,6 +1320,7 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_x509_tbs_cache);
+    ADD_TEST(test_x509_aux_print_alias_escape);
     ADD_TEST(test_x509_set_signature);
     ADD_TEST(test_x509_crl_tbs_cache);
     ADD_ALL_TESTS(test_x509_store_duplicates, 6);

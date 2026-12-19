@@ -1124,11 +1124,23 @@ cert_loop:
                 BIO_printf(out, "%s\n", sk_OPENSSL_STRING_value(emlst, j));
             X509_email_free(emlst);
         } else if (i == aliasout) {
-            const unsigned char *alstr = X509_alias_get0(x, NULL);
+            int alen;
+            const unsigned char *alstr = X509_alias_get0(x, &alen);
 
-            if (alstr)
-                BIO_printf(out, "%s\n", alstr);
-            else
+            if (alstr) {
+                int k;
+
+                /* Escape control characters: see X509_aux_print(). */
+                for (k = 0; k < alen; k++) {
+                    unsigned char c = alstr[k];
+
+                    if (c < 0x20 || c == 0x7f || c == '\\')
+                        BIO_printf(out, "\\%02X", c);
+                    else
+                        BIO_write(out, &c, 1);
+                }
+                BIO_write(out, "\n", 1);
+            } else
                 BIO_puts(out, "<No Alias>\n");
         } else if (i == subject_hash) {
             BIO_printf(out, "%08lx\n", X509_subject_name_hash(x));
