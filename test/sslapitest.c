@@ -6317,6 +6317,106 @@ end:
     return testresult;
 }
 
+/*
+ * Regression test for #34551: SSL_clear() must not carry an aborted
+ * early-data attempt's bookkeeping into the next connection on a reused
+ * SSL object. A stale WRITE_RETRY/ACCEPTED state could otherwise make
+ * the record layer send or accept application data in clear.
+ */
+static int test_early_data_ssl_clear(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    SSL_CONNECTION *clientsc, *serversc;
+    unsigned char buf[20];
+    size_t readbytes, written;
+    int testresult = 0;
+
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    return TEST_skip("No usable TLSv1.3");
+#endif
+
+    /* idx == 2: early data with an external PSK */
+    if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl, &serverssl,
+            &sess, 2, SHA384_DIGEST_LENGTH, 0)))
+        goto end;
+
+    if (!TEST_true(SSL_write_early_data(clientssl, MSG1, strlen(MSG1),
+            &written))
+        || !TEST_size_t_eq(written, strlen(MSG1))
+        || !TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
+                &readbytes),
+            SSL_READ_EARLY_DATA_SUCCESS)
+        || !TEST_mem_eq(buf, readbytes, MSG1, strlen(MSG1))
+        || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+            SSL_EARLY_DATA_ACCEPTED))
+        goto end;
+
+    /* Abandon this connection and reuse both SSL objects */
+    if (!TEST_true(SSL_clear(clientssl))
+        || !TEST_true(SSL_clear(serverssl)))
+        goto end;
+
+    if (!TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_int_eq(SSL_get_early_data_status(clientssl),
+            SSL_EARLY_DATA_NOT_SENT)
+        || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+            SSL_EARLY_DATA_NOT_SENT)
+        || !TEST_int_eq(clientsc->early_data_state, SSL_EARLY_DATA_NONE)
+        || !TEST_int_eq(serversc->early_data_state, SSL_EARLY_DATA_NONE)
+        || !TEST_false(clientsc->ext.early_data_ok)
+        || !TEST_false(serversc->ext.early_data_ok)
+        || !TEST_uint_eq(clientsc->early_data_count, 0)
+        || !TEST_uint_eq(serversc->early_data_count, 0))
+        goto end;
+
+    /*
+     * Flush any buffered output from the aborted connection into the old
+     * BIOs, then use fresh BIOs so no unread records remain.
+     */
+    BIO_flush(clientsc->wbio);
+    BIO_flush(serversc->wbio);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    ERR_clear_error();
+
+    /*
+     * A plain (no early data) connection on the reused objects must
+     * succeed and must not report the previous attempt's status.
+     */
+    SSL_set_connect_state(clientssl);
+    SSL_set_accept_state(serverssl);
+    /* The PSK callbacks only allow a limited number of calls per connection */
+    use_session_cb_cnt = 0;
+    find_session_cb_cnt = 0;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_get_early_data_status(clientssl),
+            SSL_EARLY_DATA_NOT_SENT)
+        || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+            SSL_EARLY_DATA_NOT_SENT)
+        || !TEST_true(SSL_write_ex(clientssl, MSG2, strlen(MSG2), &written))
+        || !TEST_size_t_eq(written, strlen(MSG2))
+        || !TEST_true(SSL_read_ex(serverssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, MSG2, strlen(MSG2)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 static int allow_ed_cb_called = 0;
 
 static int allow_early_data_cb(SSL *s, void *arg)
@@ -21768,6 +21868,7 @@ int setup_tests(void)
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_ALL_TESTS(test_early_data_read_write, 12);
+    ADD_TEST(test_early_data_ssl_clear);
     ADD_ALL_TESTS(test_early_data_ticket_age, 16);
     /*
      * We don't do replay tests for external PSK. Replay protection isn't used
