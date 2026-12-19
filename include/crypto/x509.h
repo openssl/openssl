@@ -347,6 +347,8 @@ struct x509_object_st {
 
 int ossl_a2i_ipadd(unsigned char *ipout, const char *ipasc);
 int ossl_x509_set1_time(int *modified, ASN1_TIME **ptm, const ASN1_TIME *tm);
+/* name printing flags as used by ossl_x509_print_ex_brief(): no spaces around '=' */
+#define XN_FLAG_ONELINE_BRIEF (XN_FLAG_ONELINE & ~XN_FLAG_SPC_EQ)
 int ossl_x509_print_ex_brief(BIO *bio, const X509 *cert, unsigned long neg_cflags);
 int ossl_x509v3_cache_extensions(const X509 *x);
 
@@ -551,6 +553,83 @@ int ossl_print_attribute_value(BIO *out,
     int indent);
 
 int ossl_serial_number_print(BIO *out, const ASN1_INTEGER *bs, int indent);
+/**
+ * @brief Print a validity period as done by X509_print_ex().
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the "Validity" line,
+ *            where the time lines are indented by 4 more
+ * @param[in] notBefore the start of the validity period, or NULL to omit it
+ * @param[in] notAfter the end of the validity period, or NULL to omit it
+ * @param[in] strict if nonzero, fail on a time that cannot be parsed,
+ *            as traditionally done by X509_ACERT_print_ex(); otherwise just
+ *            print "Bad time value" for it, as traditionally done by X509_print_ex()
+ * @returns 1 on success, 0 on BIO write error or (if strict) unparsable time
+ */
+int ossl_x509_print_validity(BIO *bp, int indent, const ASN1_TIME *notBefore, const ASN1_TIME *notAfter, int strict);
+/**
+ * @brief Print subject public key info as done by X509_print_ex().
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the header line,
+ *            where the algorithm line is indented by 4 more
+ *            and the key details by 8 more
+ * @param[in] xpkey the public key to print
+ * @param[in] brief if nonzero, print any algorithm parameter OID such as EC curve,
+ *            the key size, and the key value abbreviated as with
+ *            ossl_x509_print_bytes_brief(), instead of the full key details
+ * @param[in] strict if zero, ignore failure of EVP_PKEY_print_public(),
+ *            as traditionally done by X509_print_ex()
+ * @returns 1 on success (also if the key cannot be decoded, which is noted
+ *          in the output, followed by any errors unless brief), 0 on error
+ */
+int ossl_x509_print_pubkey(BIO *bp, int indent, const X509_PUBKEY *xpkey, int brief, int strict);
+/**
+ * @brief Print a title and a blob such as a key or signature value in hex,
+ * abbreviated to its first and last four bytes followed by its length.
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the output
+ * @param[in] title the title to print before the value
+ * @param[in] data the bytes to print
+ * @param[in] len the number of bytes
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_bytes_brief(BIO *bp, int indent, const char *title, const unsigned char *data, size_t len);
+/**
+ * @brief Print any signature algorithm and the abbreviated signature value.
+ * @param[in] bp the BIO to print to
+ * @param[in] indent the number of spaces to indent the output
+ * @param[in] alg the signature algorithm to print, or NULL
+ * @param[in] sig the signature value to print, or NULL
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_signature_brief(BIO *bp, int indent, const X509_ALGOR *alg, const ASN1_BIT_STRING *sig);
+/**
+ * @brief Print a distinguished name on one line, without spaces around '=',
+ * as done by ossl_x509_print_ex_brief().
+ * @param[in] bp the BIO to print to
+ * @param[in] name the name to print
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_name_brief(BIO *bp, const X509_NAME *name);
+/**
+ * @brief Print a general name on one line, where a directory name is
+ * printed using ossl_x509_print_name_brief() without "DirName:" prefix.
+ * @param[in] bp the BIO to print to
+ * @param[in] gen the general name to print
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_print_general_name_brief(BIO *bp, const GENERAL_NAME *gen);
+/**
+ * @brief Print a PKCS#10 certificate request as done by X509_REQ_print_ex(),
+ * optionally with abbreviated public key and signature values.
+ * @param[in] bp the BIO to print to
+ * @param[in] x the certificate request to print
+ * @param[in] nmflags the name printing flags as for X509_REQ_print_ex()
+ * @param[in] cflag the X509_FLAG_* flags as for X509_REQ_print_ex()
+ * @param[in] brief if nonzero, print the public key and signature values
+ *            abbreviated as with ossl_x509_print_bytes_brief()
+ * @returns 1 on success, 0 on error
+ */
+int ossl_x509_req_print_ex(BIO *bp, const X509_REQ *x, unsigned long nmflags, unsigned long cflag, int brief);
 int ossl_bio_print_hex(BIO *out, unsigned char *buf, int len);
 int ossl_x509_compare_asn1_time(const X509_VERIFY_PARAM *vpm,
     const ASN1_TIME *time, int *comparison);

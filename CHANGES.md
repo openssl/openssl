@@ -253,6 +253,17 @@ OpenSSL 4.2
 
    *Nihal Kotte*
 
+ * The CMP client now outputs the contents of request messages sent
+   and response messages received, including any certificate requests,
+   in human-readable form via the CMP log callback
+   when the log verbosity is `OSSL_CMP_LOG_TRACE` (e.g., `-verbosity 8`).
+   The new `-text` option of the `openssl cmp` app prints these messages
+   in addition to the output according to the selected level of verbosity.
+   The new function `OSSL_CMP_MSG_log()` provides the same output
+   for any given CMP message.
+
+   *David von Oheimb*
+
  * Added AVX-512 and VAES optimizations for AES-CTR mode. Performance for
    large inputs (1024 bytes or more) improved by 2.9x to 3.9x.
    <!-- https://github.com/openssl/openssl/pull/30755 -->

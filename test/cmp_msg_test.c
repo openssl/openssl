@@ -1,5 +1,5 @@
 /*
- * Copyright 2007-2023 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2007-2026 The OpenSSL Project Authors. All Rights Reserved.
  * Copyright Nokia 2007-2019
  * Copyright Siemens AG 2015-2019
  *
@@ -261,6 +261,218 @@ static int test_cmp_create_kur(void)
     }
     EXECUTE_TEST(execute_certreq_create_test, tear_down);
     return result;
+}
+
+static int msg_logged = 0;
+static const char *expected_msg_log = NULL;
+
+static int msg_log_cb(const char *func, const char *file, int line, OSSL_CMP_severity level, const char *msg)
+{
+    if (level == OSSL_CMP_LOG_TRACE
+        && strstr(msg, " message test:\n    Header:\n") != NULL
+        && strstr(msg, expected_msg_log) != NULL
+        /* keys and signatures are abbreviated, not dumped in full */
+        && strstr(msg, "Modulus:") == NULL && strstr(msg, "pub:") == NULL
+        && strstr(msg, "Signature Value:\n") == NULL)
+        msg_logged++;
+    return 1;
+}
+
+static int failing_log_cb(const char *func, const char *file, int line, OSSL_CMP_severity level, const char *msg)
+{
+    return 0;
+}
+
+/* message types to log and text expected in the log; each case is run at two verbosity levels */
+static const struct {
+    int type;
+    const char *expected;
+} msg_log_cases[] = {
+    { OSSL_CMP_PKIBODY_IR, "Body: IR\n        Certificate Request Message:" },
+    { OSSL_CMP_PKIBODY_CR, "                    Public Key (" },
+    { OSSL_CMP_PKIBODY_KUR, "id-regCtrl-oldCertID\n" },
+    { OSSL_CMP_PKIBODY_P10CR, "Body: P10CR\n        Certificate Request:\n" },
+    { OSSL_CMP_PKIBODY_P10CR, "            Signature Value: " },
+    { OSSL_CMP_PKIBODY_RR, "Body: RR\n        RevDetails:\n" },
+    { OSSL_CMP_PKIBODY_GENM, "Body: GENM\n        InfoTypeAndValue:\n"
+                             "            id-it-certProfile\n"
+                             "                profiles:\n"
+                             "                    \"profile1\"\n"
+                             "            id-it-rootCaCert\n"
+                             "                certificate\n" },
+    { OSSL_CMP_PKIBODY_ERROR, "pKIStatusInfo: PKIStatus: rejection" },
+    { OSSL_CMP_PKIBODY_POLLREQ, "Body: POLLREQ\n        certReqId: 4711" }
+};
+
+/*
+ * check that CMP messages are printed and logged only at verbosity TRACE
+ * and that failure of the log callback is reported
+ */
+static int test_cmp_msg_log(int idx)
+{
+    int type = msg_log_cases[idx / 2].type;
+    int verbosity = idx % 2 == 0 ? OSSL_CMP_LOG_DEBUG : OSSL_CMP_LOG_TRACE;
+    OSSL_CMP_CTX *ctx = NULL;
+    OSSL_CMP_MSG *msg = NULL;
+    OSSL_CMP_PKISI *si = NULL;
+    OSSL_CMP_ITAV *itav = NULL;
+    STACK_OF(ASN1_UTF8STRING) *profiles = NULL;
+    ASN1_UTF8STRING *profile = NULL;
+    X509_REQ *p10cr = NULL;
+    int res = 0;
+
+    msg_logged = 0;
+    expected_msg_log = msg_log_cases[idx / 2].expected;
+    if (!TEST_ptr(ctx = OSSL_CMP_CTX_new(libctx, NULL))
+        || !TEST_true(SET_OPT_UNPROTECTED_SEND(ctx, 1))
+        || !TEST_true(OSSL_CMP_CTX_set_log_cb(ctx, msg_log_cb))
+        || !TEST_true(OSSL_CMP_CTX_set_log_verbosity(ctx, verbosity))
+        || !TEST_true(OSSL_CMP_CTX_set1_referenceValue(ctx, ref, sizeof(ref)))
+        || !TEST_true(set1_newPkey(ctx, newkey)))
+        goto end;
+
+    switch (type) {
+    case OSSL_CMP_PKIBODY_P10CR:
+        if (!TEST_ptr(p10cr = load_csr_der(pkcs10_f, libctx))
+            || !TEST_true(OSSL_CMP_CTX_set1_p10CSR(ctx, p10cr)))
+            goto end;
+        /* fall through */
+    case OSSL_CMP_PKIBODY_IR:
+    case OSSL_CMP_PKIBODY_CR:
+    case OSSL_CMP_PKIBODY_KUR:
+        if ((type == OSSL_CMP_PKIBODY_KUR
+                && !TEST_true(OSSL_CMP_CTX_set1_oldCert(ctx, cert)))
+            || !TEST_ptr(msg = ossl_cmp_certreq_new(ctx, type, NULL)))
+            goto end;
+        break;
+    case OSSL_CMP_PKIBODY_RR:
+        if (!TEST_true(OSSL_CMP_CTX_set1_oldCert(ctx, cert))
+            || !TEST_ptr(msg = ossl_cmp_rr_new(ctx)))
+            goto end;
+        break;
+    case OSSL_CMP_PKIBODY_GENM:
+        if (!TEST_ptr(profiles = sk_ASN1_UTF8STRING_new_null())
+            || !TEST_ptr(profile = ASN1_UTF8STRING_new())
+            || !TEST_true(ASN1_STRING_set1_string(profile, "profile1"))
+            || !TEST_true(sk_ASN1_UTF8STRING_push(profiles, profile)))
+            goto end;
+        profile = NULL;
+        if (!TEST_ptr(itav = OSSL_CMP_ITAV_new0_certProfile(profiles)))
+            goto end;
+        profiles = NULL;
+        if (!TEST_true(OSSL_CMP_CTX_push0_genm_ITAV(ctx, itav))
+            || !TEST_ptr(itav = OSSL_CMP_ITAV_new_rootCaCert(cert))
+            || !TEST_true(OSSL_CMP_CTX_push0_genm_ITAV(ctx, itav)))
+            goto end;
+        itav = NULL;
+        if (!TEST_ptr(msg = ossl_cmp_genm_new(ctx)))
+            goto end;
+        break;
+    case OSSL_CMP_PKIBODY_ERROR:
+        if (!TEST_ptr(si = OSSL_CMP_STATUSINFO_new(OSSL_CMP_PKISTATUS_rejection,
+                          OSSL_CMP_PKIFAILUREINFO_systemFailure, NULL))
+            || !TEST_ptr(msg = ossl_cmp_error_new(ctx, si, -1, "details", 0)))
+            goto end;
+        break;
+    default: /* OSSL_CMP_PKIBODY_POLLREQ */
+        if (!TEST_ptr(msg = ossl_cmp_pollReq_new(ctx, 4711)))
+            goto end;
+        break;
+    }
+
+    res = TEST_true(OSSL_CMP_MSG_log(ctx, "test", msg))
+        && TEST_int_eq(msg_logged, verbosity == OSSL_CMP_LOG_TRACE)
+        && TEST_true(OSSL_CMP_CTX_set_log_cb(ctx, failing_log_cb))
+        && TEST_int_eq(OSSL_CMP_MSG_log(ctx, "test", msg), verbosity != OSSL_CMP_LOG_TRACE);
+
+end:
+    OSSL_CMP_MSG_free(msg);
+    OSSL_CMP_PKISI_free(si);
+    OSSL_CMP_ITAV_free(itav);
+    sk_ASN1_UTF8STRING_pop_free(profiles, ASN1_UTF8STRING_free);
+    ASN1_UTF8STRING_free(profile);
+    X509_REQ_free(p10cr);
+    OSSL_CMP_CTX_free(ctx);
+    return res;
+}
+
+static char *escaped_log = NULL;
+
+static int escaped_log_cb(const char *func, const char *file, int line, OSSL_CMP_severity level, const char *msg)
+{
+    OPENSSL_free(escaped_log);
+    escaped_log = OPENSSL_strdup(msg);
+    return escaped_log != NULL;
+}
+
+/*
+ * check that text from a message cannot inject line breaks or other control chars into the log,
+ * that printing a too large INTEGER does not leave an error in the queue,
+ * and that fields that cannot be rendered do not prevent logging the message
+ */
+static int test_cmp_msg_log_escaped(void)
+{
+    static const uint8_t details[] = "ok\0\033[2J\\\xC2\x85\xC2\x9B\xE2\x80\xA8";
+    OSSL_CMP_CTX *ctx = NULL;
+    OSSL_CMP_PKISI *si = NULL;
+    OSSL_CMP_MSG *msg = NULL;
+    OSSL_CMP_ERRORMSGCONTENT *emc;
+    ASN1_UTF8STRING *str = NULL;
+    int res = 0;
+
+    if (!TEST_ptr(ctx = OSSL_CMP_CTX_new(libctx, NULL))
+        || !TEST_true(SET_OPT_UNPROTECTED_SEND(ctx, 1))
+        || !TEST_true(OSSL_CMP_CTX_set_log_cb(ctx, escaped_log_cb))
+        || !TEST_true(OSSL_CMP_CTX_set_log_verbosity(ctx, OSSL_CMP_LOG_TRACE))
+        || !TEST_true(OSSL_CMP_CTX_set1_referenceValue(ctx, ref, sizeof(ref)))
+        || !TEST_ptr(si = OSSL_CMP_STATUSINFO_new(OSSL_CMP_PKISTATUS_rejection, 0,
+                         "ok\nCMP info: approved"))
+        || !TEST_ptr(msg = ossl_cmp_error_new(ctx, si, -1, NULL, 0)))
+        goto end;
+    emc = msg->body->value.error;
+    sk_ASN1_UTF8STRING_pop_free(emc->errorDetails, ASN1_UTF8STRING_free);
+    if (!TEST_ptr(emc->errorDetails = sk_ASN1_UTF8STRING_new_null())
+        || !TEST_ptr(str = ASN1_UTF8STRING_new())
+        || !TEST_true(ASN1_STRING_set1_data(str, details, sizeof(details) - 1))
+        || !TEST_true(sk_ASN1_UTF8STRING_push(emc->errorDetails, str)))
+        goto end;
+    str = NULL;
+    if (!TEST_true(ASN1_INTEGER_set_uint64(emc->errorCode, UINT64_MAX)))
+        goto end;
+    /* BMPString with odd length cannot be printed */
+    if (!TEST_ptr(str = ASN1_STRING_type_new(V_ASN1_BMPSTRING))
+        || !TEST_true(ASN1_STRING_set1_data(str, (const uint8_t *)"abc", 3))
+        || !TEST_true(sk_ASN1_UTF8STRING_push(emc->errorDetails, str)))
+        goto end;
+    str = NULL;
+    ASN1_GENERALIZEDTIME_free(msg->header->messageTime);
+    if (!TEST_ptr(msg->header->messageTime = ASN1_GENERALIZEDTIME_new())
+        || !TEST_true(ASN1_STRING_set1_string(msg->header->messageTime, "bogus")))
+        goto end;
+
+    ERR_clear_error();
+    res = TEST_true(OSSL_CMP_MSG_log(ctx, "test", msg))
+        && TEST_ulong_eq(ERR_peek_error(), 0)
+        && TEST_ptr(escaped_log)
+        && TEST_ptr(strstr(escaped_log, "errorCode: 0xFFFFFFFFFFFFFFFF\n"))
+        && TEST_ptr(strstr(escaped_log, "messageTime: Bad time value\n"))
+        && TEST_ptr(strstr(escaped_log, "\"(cannot print string)\""))
+        && TEST_ptr_null(strstr(escaped_log, "cannot print the CMP message"))
+        && TEST_ptr(strstr(escaped_log, "StatusString: \"ok\\0ACMP info: approved\""))
+        && TEST_ptr(strstr(escaped_log, "\"ok\\00\\1B[2J\\\\\\C2\\85\\C2\\9B\\E2\\80\\A8\""))
+        && TEST_ptr_null(strstr(escaped_log, "\nCMP info"))
+        && TEST_ptr_null(strchr(escaped_log, '\r'))
+        && TEST_ptr_null(strchr(escaped_log, '\033'))
+        && TEST_ptr_null(strpbrk(escaped_log, "\xC2\xE2"));
+
+end:
+    OPENSSL_free(escaped_log);
+    escaped_log = NULL;
+    ASN1_UTF8STRING_free(str);
+    OSSL_CMP_MSG_free(msg);
+    OSSL_CMP_PKISI_free(si);
+    OSSL_CMP_CTX_free(ctx);
+    return res;
 }
 
 static int test_cmp_create_kur_without_oldcert(void)
@@ -576,6 +788,8 @@ int setup_tests(void)
     ADD_TEST(test_cmp_create_cr_without_key);
     ADD_TEST(test_cmp_create_p10cr);
     ADD_TEST(test_cmp_create_p10cr_null);
+    ADD_ALL_TESTS(test_cmp_msg_log, 2 * OSSL_NELEM(msg_log_cases));
+    ADD_TEST(test_cmp_msg_log_escaped);
     ADD_TEST(test_cmp_create_pollreq);
     ADD_TEST(test_cmp_create_rr);
     ADD_TEST(test_cmp_create_rp);

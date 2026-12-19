@@ -10,6 +10,7 @@ OSSL_CMP_MSG_update_recipNonce,
 OSSL_CMP_CTX_setup_CRM,
 OSSL_CMP_MSG_read,
 OSSL_CMP_MSG_write,
+OSSL_CMP_MSG_log,
 d2i_OSSL_CMP_MSG_bio,
 i2d_OSSL_CMP_MSG_bio
 - function(s) manipulating CMP messages
@@ -26,6 +27,7 @@ i2d_OSSL_CMP_MSG_bio
   OSSL_CRMF_MSG *OSSL_CMP_CTX_setup_CRM(OSSL_CMP_CTX *ctx, int for_KUR, int rid);
   OSSL_CMP_MSG *OSSL_CMP_MSG_read(const char *file, OSSL_LIB_CTX *libctx, const char *propq);
   int OSSL_CMP_MSG_write(const char *file, const OSSL_CMP_MSG *msg);
+  int OSSL_CMP_MSG_log(const OSSL_CMP_CTX *ctx, const char *intro, const OSSL_CMP_MSG *msg);
   OSSL_CMP_MSG *d2i_OSSL_CMP_MSG_bio(BIO *bio, OSSL_CMP_MSG **msg);
   int i2d_OSSL_CMP_MSG_bio(BIO *bio, const OSSL_CMP_MSG *msg);
 
@@ -106,6 +108,21 @@ OSSL_CMP_MSG_read() loads a DER-encoded OSSL_CMP_MSG from I<file>.
 
 OSSL_CMP_MSG_write() stores the given OSSL_CMP_MSG to I<file> in DER encoding.
 
+OSSL_CMP_MSG_log() outputs the contents of the given CMP message I<msg>
+in human-readable form via the log callback of I<ctx>
+(see L<OSSL_CMP_CTX_set_log_cb(3)>), using the severity B<OSSL_CMP_LOG_TRACE>.
+The first line of the output gives the message type followed by I<intro>,
+which typically describes the role of the message, such as C<"to be sent">.
+If I<intro> is NULL, this first line is omitted.
+Nothing is output if no log callback is set in I<ctx> or
+its log verbosity is less than B<OSSL_CMP_LOG_TRACE>.
+Values that may be sensitive are not printed,
+such as encrypted revocation passphrases and private keys,
+the values of CRMF controls other than oldCertID and of CRMF regInfo,
+and the attributes of PKCS#10 requests, which may contain a challengePassword.
+The CMP client uses the same kind of output for each request message
+to be sent and for each response message received.
+
 d2i_OSSL_CMP_MSG_bio() parses an ASN.1-encoded OSSL_CMP_MSG from the BIO I<bio>.
 It assigns a pointer to the new structure to I<*msg> if I<msg> is not NULL.
 
@@ -140,12 +157,16 @@ i2d_OSSL_CMP_MSG_bio(), OSSL_CMP_MSG_update_transactionID(),
 and OSSL_CMP_MSG_update_recipNonce()
 return 1 on success, 0 on error.
 
+OSSL_CMP_MSG_log() returns 1 on success or if there is nothing to output,
+0 on error, including when the log callback indicates failure by returning 0.
+
 =head1 SEE ALSO
 
 L<OSSL_CMP_CTX_set1_subjectName(3)>, L<OSSL_CMP_CTX_set1_p10CSR(3)>,
 L<OSSL_CMP_CTX_set1_oldCert(3)>, L<OSSL_CMP_CTX_set0_newPkey(3)>,
 L<OSSL_CMP_CTX_set1_pkey(3)>, L<OSSL_CMP_CTX_set0_reqExtensions(3)>,
-L<OSSL_CMP_CTX_push1_subjectAltName(3)>, L<OSSL_CMP_CTX_push0_policy(3)>
+L<OSSL_CMP_CTX_push1_subjectAltName(3)>, L<OSSL_CMP_CTX_push0_policy(3)>,
+L<OSSL_CMP_CTX_set_log_cb(3)>
 
 =head1 HISTORY
 
@@ -155,9 +176,11 @@ OSSL_CMP_MSG_update_recipNonce() was added in OpenSSL 3.0.9.
 
 OSSL_CMP_MSG_get0_certreq_publickey() was added in OpenSSL 3.3.
 
+OSSL_CMP_MSG_log() was added in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
-Copyright 2007-2024 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2007-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
