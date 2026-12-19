@@ -183,6 +183,10 @@ int ossl_tdes_dinit(void *vctx, const unsigned char *key, size_t keylen,
 
 static int tdes_generatekey(PROV_CIPHER_CTX *ctx, void *ptr)
 {
+#if defined(FIPS_MODULE)
+    return 0;
+#else
+
     DES_cblock *deskey = ptr;
     size_t kl = ctx->keylen;
 
@@ -195,6 +199,7 @@ static int tdes_generatekey(PROV_CIPHER_CTX *ctx, void *ptr)
             DES_set_odd_parity(deskey + 2);
     }
     return 1;
+#endif
 }
 
 const OSSL_PARAM *ossl_tdes_gettable_ctx_params(ossl_unused void *cctx,
