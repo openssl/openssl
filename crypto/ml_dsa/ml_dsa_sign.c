@@ -266,7 +266,7 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
         VECTOR *y_ntt = &cs1;
         VECTOR *r0 = &w1;
         VECTOR *ct0 = &w1;
-        uint32_t z_max, r0_max, ct0_max, h_ones;
+        uint32_t z_bad, r0_bad, ct0_bad, h_ones;
 
         sample_ops->vector_expand_mask(&y, rho_prime,
             (uint32_t)kappa, gamma1, md_ctx, priv->shake256_md);
@@ -306,23 +306,20 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
          * Declassify the bound-check output so that Valgrind does not flag
          * these intentional leaks.
          */
-        z_max = vector_max(&sig.z);
-        r0_max = vector_max_signed(r0);
-        if (constant_time_declassify_u32(
-                constant_time_ge(z_max, gamma1 - params->beta)
-                | constant_time_ge(r0_max, gamma2 - params->beta)))
+        z_bad = vector_chknorm(&sig.z, gamma1 - params->beta);
+        r0_bad = vector_chknorm_signed(r0, gamma2 - params->beta);
+        if (constant_time_declassify_u32(z_bad | r0_bad))
             continue;
 
         vector_mult_scalar(&t0_ntt, c_ntt, ct0);
         vector_ntt_inverse(ct0);
         vector_make_hint(ct0, &cs2, &w, gamma2, &sig.hint);
 
-        ct0_max = vector_max(ct0);
+        ct0_bad = vector_chknorm(ct0, gamma2);
         h_ones = (uint32_t)vector_count_ones(&sig.hint);
         /* Same reasoning applies to the leak as above */
         if (constant_time_declassify_u32(
-                constant_time_ge(ct0_max, gamma2)
-                | constant_time_lt(params->omega, h_ones)))
+                ct0_bad | constant_time_lt(params->omega, h_ones)))
             continue;
 
         /*
@@ -415,7 +412,7 @@ static int ml_dsa_verify_internal(const ML_DSA_KEY *pub,
     uint8_t c_tilde_sig[ML_DSA_MAX_LAMBDA / 4];
     EVP_MD_CTX *md_ctx = NULL;
     size_t c_tilde_len = params->bit_strength >> 2;
-    uint32_t z_max;
+    uint32_t z_bad;
 
     /* FIPS 204 compliance: Also validate signature length before decoding */
     if (mu_len != ML_DSA_MU_BYTES || sig_enc_len != params->sig_len) {
@@ -463,8 +460,8 @@ static int ml_dsa_verify_internal(const ML_DSA_KEY *pub,
     vector_scale_power2_round_ntt(&pub->t1, &ct1_ntt);
     vector_mult_scalar(&ct1_ntt, c_ntt, &ct1_ntt);
 
-    /* compute z_max early in order to reuse sig.z */
-    z_max = vector_max(&sig.z);
+    /* check the norm of z early in order to reuse sig.z */
+    z_bad = vector_chknorm(&sig.z, params->gamma1 - params->beta);
 
     /* w_approx = NTT_inverse(A * NTT(z) - ct1_ntt) */
     z_ntt = &sig.z;
@@ -483,7 +480,7 @@ static int ml_dsa_verify_internal(const ML_DSA_KEY *pub,
             w1_encoded, w1_encoded_len, NULL, 0, c_tilde, c_tilde_len))
         goto err;
 
-    ret = (z_max < (uint32_t)(params->gamma1 - params->beta))
+    ret = !z_bad
         && memcmp(c_tilde, sig.c_tilde, c_tilde_len) == 0;
 err:
     if (alloc_freeptr != NULL)

@@ -6,7 +6,7 @@ $COMMON=ml_dsa_encoders.c ml_dsa_key_compress.c ml_dsa_key.c \
 
 $ML_DSA_ASM=
 IF[{- !$disabled{asm} -}]
-  $ML_DSA_ASM_x86_64=ml_dsa_ntt-x86_64.s
+  $ML_DSA_ASM_x86_64=ml_dsa_ntt-x86_64.s ml_dsa_poly-x86_64.s
   $ML_DSA_ASM_aarch64=ml_dsa_ntt-armv8.S
   $ML_DSA_DEF_aarch64=OPENSSL_ML_DSA_AARCH64
 
@@ -45,6 +45,8 @@ ENDIF
 GENERATE[ml_dsa_ntt-x86_64.s]=asm/ml_dsa_ntt-x86_64.pl
 DEPEND[ml_dsa_ntt-x86_64.s]=../perlasm/x86_64-xlate.pl
 GENERATE[ml_dsa_ntt-armv8.S]=asm/ml_dsa_ntt-armv8.pl
+GENERATE[ml_dsa_poly-x86_64.s]=asm/ml_dsa_poly-x86_64.pl
+DEPEND[ml_dsa_poly-x86_64.s]=../perlasm/x86_64-xlate.pl
 
 DEFINE[../../libcrypto]=$ML_DSA_DEF
 DEFINE[../../providers/libdefault.a]=$ML_DSA_DEF

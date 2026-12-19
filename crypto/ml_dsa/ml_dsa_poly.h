@@ -1,5 +1,6 @@
 /*
  * Copyright 2024-2026 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright (c) 2026 Intel Corporation. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -41,6 +42,199 @@ struct poly_st {
     uint32_t coeff[ML_DSA_NUM_POLY_COEFFICIENTS];
 #endif
 };
+
+/*
+ * AVX2 polynomial kernels (asm/ml_dsa_poly-x86_64.pl). They are emitted
+ * under the same assembler check as the AVX2 NTT, so the NTT capability
+ * check also guards them.
+ */
+#if !defined(OPENSSL_NO_ASM) && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64))
+#define ML_DSA_X86_ASM
+
+/**
+ * @brief Report whether the AVX2 NTT and polynomial kernels are available.
+ *
+ * @returns Nonzero if the kernels were built and the CPU supports AVX2,
+ *          or 0 otherwise.
+ */
+int ossl_ml_dsa_x86_avx2_capable(void);
+
+/**
+ * @brief Check the infinity norm of a canonical polynomial using AVX2.
+ *
+ * Magnitudes follow abs_mod_prime(), including its historical mapping of
+ * (ML_DSA_Q - 1)/2 to (ML_DSA_Q + 1)/2.
+ * All 256 coefficients are scanned, regardless of the result.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param p Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param bound Exclusive upper bound on the computed magnitudes.
+ * @returns 1 if any magnitude is greater than or equal to bound, or 0 otherwise.
+ */
+uint32_t ossl_ml_dsa_poly_chknorm_avx2(const uint32_t *p, uint32_t bound);
+
+/**
+ * @brief Check the infinity norm of a signed polynomial using AVX2.
+ *
+ * All 256 coefficients are scanned, regardless of the result.
+ * The magnitude of INT32_MIN is handled as the unsigned value 2^31.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param p Input buffer of 256 signed 32-bit coefficients, stored as
+ *          two's-complement bit patterns in uint32_t elements.
+ * @param bound Exclusive upper bound on the absolute coefficient values.
+ * @returns 1 if any absolute value is greater than or equal to bound,
+ *          or 0 otherwise.
+ */
+uint32_t ossl_ml_dsa_poly_chknorm_signed_avx2(const uint32_t *p, uint32_t bound);
+
+/**
+ * @brief Compute HighBits with gamma2 = (ML_DSA_Q - 1)/32 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 37, coefficient-wise.
+ * out may equal in for in-place use; partial overlap is not supported.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t high parts in [0, 15].
+ */
+void ossl_ml_dsa_poly_high_bits_32_avx2(const uint32_t *in, uint32_t *out);
+
+/**
+ * @brief Compute HighBits with gamma2 = (ML_DSA_Q - 1)/88 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 37, coefficient-wise.
+ * out may equal in for in-place use; partial overlap is not supported.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t high parts in [0, 43].
+ */
+void ossl_ml_dsa_poly_high_bits_88_avx2(const uint32_t *in, uint32_t *out);
+
+/**
+ * @brief Compute LowBits with gamma2 = (ML_DSA_Q - 1)/32 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 38, coefficient-wise.
+ * out may equal in for in-place use; partial overlap is not supported.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 signed low parts in [-gamma2, gamma2],
+ *            stored as two's-complement bit patterns in uint32_t elements.
+ */
+void ossl_ml_dsa_poly_low_bits_32_avx2(const uint32_t *in, uint32_t *out);
+
+/**
+ * @brief Compute LowBits with gamma2 = (ML_DSA_Q - 1)/88 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 38, coefficient-wise.
+ * out may equal in for in-place use; partial overlap is not supported.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 signed low parts in [-gamma2, gamma2],
+ *            stored as two's-complement bit patterns in uint32_t elements.
+ */
+void ossl_ml_dsa_poly_low_bits_88_avx2(const uint32_t *in, uint32_t *out);
+
+/**
+ * @brief Compute MakeHint with gamma2 = (ML_DSA_Q - 1)/32 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 39, as the coefficient-wise comparison
+ * HighBits(w - cs2) != HighBits(w - cs2 + ct0), with arithmetic modulo ML_DSA_Q.
+ * out may equal any input buffer, but must not partially overlap an input.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param ct0 Input c*t0 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param cs2 Input c*s2 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param w Input w buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t hints, each either 0 or 1.
+ */
+void ossl_ml_dsa_poly_make_hint_32_avx2(const uint32_t *ct0, const uint32_t *cs2,
+    const uint32_t *w, uint32_t *out);
+
+/**
+ * @brief Compute MakeHint with gamma2 = (ML_DSA_Q - 1)/88 using AVX2.
+ *
+ * Implements FIPS 204, Algorithm 39, as the coefficient-wise comparison
+ * HighBits(w - cs2) != HighBits(w - cs2 + ct0), with arithmetic modulo ML_DSA_Q.
+ * out may equal any input buffer, but must not partially overlap an input.
+ *
+ * @pre ossl_ml_dsa_x86_avx2_capable() must return nonzero.
+ * @param ct0 Input c*t0 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param cs2 Input c*s2 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param w Input w buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t hints, each either 0 or 1.
+ */
+void ossl_ml_dsa_poly_make_hint_88_avx2(const uint32_t *ct0, const uint32_t *cs2,
+    const uint32_t *w, uint32_t *out);
+#endif
+
+/**
+ * @brief Compute HighBits of each polynomial coefficient.
+ *
+ * Implements FIPS 204, Algorithm 37, coefficient-wise, dispatching to the
+ * fastest available implementation for the given gamma2.
+ *
+ * @param in Input polynomial with coefficients in [0, ML_DSA_Q).
+ * @param gamma2 Either (ML_DSA_Q - 1)/32 or (ML_DSA_Q - 1)/88.
+ * @param out Output polynomial of high parts. May equal in.
+ */
+void ossl_ml_dsa_poly_high_bits(const POLY *in, uint32_t gamma2, POLY *out);
+
+/**
+ * @brief Compute LowBits of each polynomial coefficient.
+ *
+ * Implements FIPS 204, Algorithm 38, coefficient-wise, dispatching to the
+ * fastest available implementation for the given gamma2.
+ *
+ * @param in Input polynomial with coefficients in [0, ML_DSA_Q).
+ * @param gamma2 Either (ML_DSA_Q - 1)/32 or (ML_DSA_Q - 1)/88.
+ * @param out Output polynomial of signed low parts in [-gamma2, gamma2],
+ *            stored as two's-complement bit patterns. May equal in.
+ */
+void ossl_ml_dsa_poly_low_bits(const POLY *in, uint32_t gamma2, POLY *out);
+
+/**
+ * @brief Compute MakeHint for each polynomial coefficient.
+ *
+ * Implements FIPS 204, Algorithm 39, as the coefficient-wise comparison
+ * HighBits(w - cs2) != HighBits(w - cs2 + ct0), dispatching to the fastest
+ * available implementation for the given gamma2.
+ *
+ * @param ct0 Input c*t0 polynomial with coefficients in [0, ML_DSA_Q).
+ * @param cs2 Input c*s2 polynomial with coefficients in [0, ML_DSA_Q).
+ * @param w Input w polynomial with coefficients in [0, ML_DSA_Q).
+ * @param gamma2 Either (ML_DSA_Q - 1)/32 or (ML_DSA_Q - 1)/88.
+ * @param out Output polynomial of hints, each either 0 or 1.
+ */
+void ossl_ml_dsa_poly_make_hint(const POLY *ct0, const POLY *cs2,
+    const POLY *w, uint32_t gamma2, POLY *out);
+
+/**
+ * @brief Check the infinity norm of a canonical polynomial.
+ *
+ * Magnitudes follow abs_mod_prime(). All coefficients are scanned,
+ * regardless of the result.
+ *
+ * @param p Input polynomial with coefficients in [0, ML_DSA_Q).
+ * @param bound Exclusive upper bound on the computed magnitudes.
+ * @returns 1 if any magnitude is greater than or equal to bound, or 0 otherwise.
+ */
+uint32_t ossl_ml_dsa_poly_chknorm(const POLY *p, uint32_t bound);
+
+/**
+ * @brief Check the infinity norm of a signed polynomial.
+ *
+ * All coefficients are scanned, regardless of the result.
+ *
+ * @param p Input polynomial of signed coefficients, stored as
+ *          two's-complement bit patterns.
+ * @param bound Exclusive norm bound; the magnitude of INT32_MIN is 2^31.
+ * @returns 1 if any magnitude is greater than or equal to bound, or 0 otherwise.
+ */
+uint32_t ossl_ml_dsa_poly_chknorm_signed(const POLY *p, uint32_t bound);
 
 static ossl_inline void
 poly_zero(POLY *p)
@@ -144,34 +338,170 @@ poly_scale_power2_round(POLY *in, POLY *out)
         out->coeff[i] = (in->coeff[i] << ML_DSA_D_BITS);
 }
 
+/**
+ * @brief Scalar HighBits with gamma2 = (ML_DSA_Q - 1)/32.
+ *
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t high parts in [0, 15].
+ *            May equal in; partial overlap is not supported.
+ */
 static ossl_inline void
-poly_high_bits(const POLY *in, uint32_t gamma2, POLY *out)
+ml_dsa_poly_high_bits_32_scalar(const uint32_t *in, uint32_t *out)
 {
     int i;
 
     for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
-        out->coeff[i] = ossl_ml_dsa_key_compress_high_bits(in->coeff[i], gamma2);
+        out[i] = ossl_ml_dsa_key_compress_high_bits(in[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV32);
+}
+
+/**
+ * @brief Scalar HighBits with gamma2 = (ML_DSA_Q - 1)/88.
+ *
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t high parts in [0, 43].
+ *            May equal in; partial overlap is not supported.
+ */
+static ossl_inline void
+ml_dsa_poly_high_bits_88_scalar(const uint32_t *in, uint32_t *out)
+{
+    int i;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        out[i] = ossl_ml_dsa_key_compress_high_bits(in[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV88);
+}
+
+/**
+ * @brief Scalar LowBits with gamma2 = (ML_DSA_Q - 1)/32.
+ *
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 signed low parts in [-gamma2, gamma2],
+ *            stored as two's-complement bit patterns in uint32_t elements.
+ *            May equal in; partial overlap is not supported.
+ */
+static ossl_inline void
+ml_dsa_poly_low_bits_32_scalar(const uint32_t *in, uint32_t *out)
+{
+    int i;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        out[i] = ossl_ml_dsa_key_compress_low_bits(in[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV32);
+}
+
+/**
+ * @brief Scalar LowBits with gamma2 = (ML_DSA_Q - 1)/88.
+ *
+ * @param in Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 signed low parts in [-gamma2, gamma2],
+ *            stored as two's-complement bit patterns in uint32_t elements.
+ *            May equal in; partial overlap is not supported.
+ */
+static ossl_inline void
+ml_dsa_poly_low_bits_88_scalar(const uint32_t *in, uint32_t *out)
+{
+    int i;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        out[i] = ossl_ml_dsa_key_compress_low_bits(in[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV88);
+}
+
+/**
+ * @brief Scalar MakeHint with gamma2 = (ML_DSA_Q - 1)/32.
+ *
+ * @param ct0 Input c*t0 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param cs2 Input c*s2 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param w Input w buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t hints, each either 0 or 1.
+ *            May equal any input, but must not partially overlap an input.
+ */
+static ossl_inline void
+ml_dsa_poly_make_hint_32_scalar(const uint32_t *ct0,
+    const uint32_t *cs2, const uint32_t *w, uint32_t *out)
+{
+    int i;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        out[i] = ossl_ml_dsa_key_compress_make_hint(ct0[i], cs2[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV32, w[i]);
+}
+
+/**
+ * @brief Scalar MakeHint with gamma2 = (ML_DSA_Q - 1)/88.
+ *
+ * @param ct0 Input c*t0 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param cs2 Input c*s2 buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param w Input w buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param out Output buffer of 256 uint32_t hints, each either 0 or 1.
+ *            May equal any input, but must not partially overlap an input.
+ */
+static ossl_inline void
+ml_dsa_poly_make_hint_88_scalar(const uint32_t *ct0,
+    const uint32_t *cs2, const uint32_t *w, uint32_t *out)
+{
+    int i;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        out[i] = ossl_ml_dsa_key_compress_make_hint(ct0[i], cs2[i],
+            ML_DSA_GAMMA2_Q_MINUS1_DIV88, w[i]);
+}
+
+/**
+ * @brief Scalar infinity norm check using abs_mod_prime() magnitudes.
+ *
+ * @param p Input buffer of 256 uint32_t coefficients in [0, ML_DSA_Q).
+ * @param bound Exclusive norm bound.
+ * @returns 1 if any magnitude is greater than or equal to bound, or 0 otherwise.
+ */
+static ossl_inline uint32_t
+ml_dsa_poly_chknorm_scalar(const uint32_t *p, uint32_t bound)
+{
+    int i;
+    uint32_t bad = 0;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        bad |= constant_time_ge(abs_mod_prime(p[i]), bound);
+    return bad & 1;
+}
+
+/**
+ * @brief Scalar infinity norm check of signed coefficients.
+ *
+ * @param p Input buffer of 256 signed 32-bit coefficients, stored as
+ *          two's-complement bit patterns in uint32_t elements.
+ * @param bound Exclusive norm bound; the magnitude of INT32_MIN is 2^31.
+ * @returns 1 if any magnitude is greater than or equal to bound, or 0 otherwise.
+ */
+static ossl_inline uint32_t
+ml_dsa_poly_chknorm_signed_scalar(const uint32_t *p, uint32_t bound)
+{
+    int i;
+    uint32_t bad = 0;
+
+    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
+        bad |= constant_time_ge(abs_signed(p[i]), bound);
+    return bad & 1;
+}
+
+static ossl_inline void
+poly_high_bits(const POLY *in, uint32_t gamma2, POLY *out)
+{
+    ossl_ml_dsa_poly_high_bits(in, gamma2, out);
 }
 
 static ossl_inline void
 poly_low_bits(const POLY *in, uint32_t gamma2, POLY *out)
 {
-    int i;
-
-    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
-        out->coeff[i] = ossl_ml_dsa_key_compress_low_bits(in->coeff[i], gamma2);
+    ossl_ml_dsa_poly_low_bits(in, gamma2, out);
 }
 
 static ossl_inline void
 poly_make_hint(const POLY *ct0, const POLY *cs2, const POLY *w, uint32_t gamma2,
     POLY *out)
 {
-    int i;
-
-    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
-        out->coeff[i] = ossl_ml_dsa_key_compress_make_hint(ct0->coeff[i],
-            cs2->coeff[i],
-            gamma2, w->coeff[i]);
+    ossl_ml_dsa_poly_make_hint(ct0, cs2, w, gamma2, out);
 }
 
 static ossl_inline void
@@ -184,30 +514,32 @@ poly_use_hint(const POLY *h, const POLY *r, uint32_t gamma2, POLY *out)
             r->coeff[i], gamma2);
 }
 
-static ossl_inline void
-poly_max(const POLY *p, uint32_t *mx)
+/**
+ * @brief Infinity norm check of a polynomial (FIPS 204, Algorithm 7).
+ * The whole polynomial is always scanned.
+ *
+ * @param p A polynomial with coefficients in the range 0..q-1
+ * @param bound The norm bound
+ * @returns 1 if any |coeff| mod q >= bound, or 0 otherwise
+ */
+static ossl_inline uint32_t
+poly_chknorm(const POLY *p, uint32_t bound)
 {
-    int i;
-
-    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++) {
-        uint32_t c = p->coeff[i];
-        uint32_t abs = abs_mod_prime(c);
-
-        *mx = maximum(*mx, abs);
-    }
+    return ossl_ml_dsa_poly_chknorm(p, bound);
 }
 
-static ossl_inline void
-poly_max_signed(const POLY *p, uint32_t *mx)
+/**
+ * @brief Infinity norm check of a polynomial with signed coefficients.
+ * The whole polynomial is always scanned.
+ *
+ * @param p A polynomial with signed 32-bit coefficients
+ * @param bound The norm bound
+ * @returns 1 if any |coeff| >= bound, or 0 otherwise
+ */
+static ossl_inline uint32_t
+poly_chknorm_signed(const POLY *p, uint32_t bound)
 {
-    int i;
-
-    for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++) {
-        uint32_t c = p->coeff[i];
-        uint32_t abs = abs_signed(c);
-
-        *mx = maximum(*mx, abs);
-    }
+    return ossl_ml_dsa_poly_chknorm_signed(p, bound);
 }
 
 #endif /* !defined(OSSL_LIBCRYPTO_ML_DSA_ML_DSA_POLY_H) */
