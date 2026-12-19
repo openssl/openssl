@@ -1230,12 +1230,16 @@ The `lms` algorithm support is currently limited to verification only as per
         des|dh|dsa|
         ec|ec2m|ecdh|ecdsa|hmac-drbg-kdf|idea|ikev2kdf|kbkdf|krb5kdf|kt|
         md4|mdc2|
-        ml-dsa|ml-kem|
+        ml-dsa|ml-kem|ml-kem-composite|
         ocb|poly1305|pvkkdf|rc2|rc4|rmd160|scrypt|
         seed|siphash|siv|slh-dsa|sm2|sm3|sm4|snmpkdf|srtpkdf|sshkdf|sskdf|
         turboshake|x942kdf|x963kdf|whirlpool}
 
 Build without support for the specified algorithm.
+
+The `ml-kem-composite` algorithms (composite post-quantum/classical KEMs
+combining `ml-kem` with `rsa`, `ec` or `ecx`) are automatically disabled when
+any of `ml-kem`, `ec` or `sskdf` is disabled.
 
 Disabling `turboshake` also disables `kt`, which depends on the TurboSHAKE
 implementation. Disabling `kt` does not disable TurboSHAKE.

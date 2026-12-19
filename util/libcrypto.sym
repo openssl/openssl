@@ -5970,6 +5970,7 @@ OSSL_KDF_PARAM_srtpkdf_label                                                    
 OSSL_KDF_PARAM_sshkdf_session_id                                                                type=VARIABLE
 OSSL_KDF_PARAM_sshkdf_type                                                                      type=VARIABLE
 OSSL_KDF_PARAM_sshkdf_xcghash                                                                   type=VARIABLE
+OSSL_KDF_PARAM_sskdf_use_counter                                                                type=VARIABLE
 OSSL_KDF_PARAM_threads                                                                          type=VARIABLE
 OSSL_KDF_PARAM_ukm                                                                              type=VARIABLE
 OSSL_KDF_PARAM_x942_acvpinfo                                                                    type=VARIABLE

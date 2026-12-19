@@ -20,6 +20,7 @@ use OpenSSL::paramnames qw(produce_param_decoder);
                           ['OSSL_KDF_PARAM_MAC',            'mac',    'utf8_string'],
                           ['OSSL_KDF_PARAM_SALT',           'salt',   'octet_string'],
                           ['OSSL_KDF_PARAM_MAC_SIZE',       'size',   'size_t'],
+                          ['OSSL_KDF_PARAM_SSKDF_USE_COUNTER', 'use_ctr', 'int'],
                           ['OSSL_KDF_PARAM_FIPS_KEY_CHECK', 'ind_k',  'int', 'fips'],
                          )); -}
 

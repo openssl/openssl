@@ -45,6 +45,7 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
+#include "prov/ml_kem_composite_codecs.h"
 #include "providers/implementations/encode_decode/decode_der2key.inc"
 
 #ifndef OPENSSL_NO_SLH_DSA
@@ -1043,6 +1044,239 @@ static ossl_inline void *ml_dsa_d2i_PUBKEY(const uint8_t **der, long der_len,
 
 /* ---------------------------------------------------------------------- */
 
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+/**
+ * @brief Decode a SubjectPublicKeyInfo holding a composite ML-KEM public key.
+ *
+ * Only strict DER is accepted, with the OID of the variant, absent
+ * parameters and a BIT STRING with no unused bits.
+ * @param der in/out cursor, advanced past the structure on success
+ * @param der_len the number of bytes at *der
+ * @param ctx the decoder context
+ * @returns a newly allocated key, or NULL on failure
+ */
+static void *ml_kem_composite_d2i_PUBKEY(const unsigned char **der, long der_len,
+    struct der2key_ctx_st *ctx)
+{
+    const ML_KEM_COMPOSITE_VARIANT *variant
+        = ossl_ml_kem_composite_variant_by_nid(ctx->desc->evp_type);
+    ML_KEM_COMPOSITE_KEY *key = NULL;
+    const unsigned char *derp = *der, *pk = NULL;
+    unsigned char *reenc = NULL;
+    X509_PUBKEY *xpub;
+    X509_ALGOR *alg = NULL;
+    ASN1_OBJECT *oid = NULL;
+    int ptype = 0, pk_len = 0;
+
+    xpub = ossl_d2i_X509_PUBKEY_INTERNAL(&derp, der_len,
+        PROV_LIBCTX_OF(ctx->provctx), ctx->propq);
+    if (xpub == NULL)
+        return NULL;
+    if (!X509_PUBKEY_get0_param(&oid, &pk, &pk_len, &alg, xpub))
+        goto end;
+    X509_ALGOR_get0(NULL, &ptype, NULL, alg);
+    if (OBJ_obj2nid(oid) != variant->nid || ptype != V_ASN1_UNDEF)
+        goto end;
+
+    /* Re-encoding gives the input only if that was strict DER */
+    if (i2d_X509_PUBKEY(xpub, &reenc) != der_len
+        || memcmp(reenc, *der, der_len) != 0)
+        goto end;
+    /* The unused bits octet precedes the BIT STRING payload */
+    if (pk_len >= der_len || (*der)[der_len - pk_len - 1] != 0)
+        goto end;
+
+    key = ossl_ml_kem_composite_key_new(PROV_LIBCTX_OF(ctx->provctx),
+        ctx->propq, variant);
+    if (key != NULL && !ossl_ml_kem_composite_set_pubkey(key, pk, pk_len)) {
+        ossl_ml_kem_composite_key_free(key);
+        key = NULL;
+    }
+    if (key != NULL)
+        *der += der_len;
+end:
+    OPENSSL_free(reenc);
+    ossl_X509_PUBKEY_INTERNAL_free(xpub);
+    return key;
+}
+
+/**
+ * @brief Decode a PrivateKeyInfo holding a composite ML-KEM private key.
+ *
+ * Only strict DER is accepted, with the OID of the variant and absent
+ * parameters.
+ * @param der in/out cursor, advanced past the structure on success
+ * @param der_len the number of bytes at *der
+ * @param ctx the decoder context
+ * @returns a newly allocated key, or NULL on failure
+ */
+static void *ml_kem_composite_d2i_PKCS8(const unsigned char **der, long der_len,
+    struct der2key_ctx_st *ctx)
+{
+    const ML_KEM_COMPOSITE_VARIANT *variant
+        = ossl_ml_kem_composite_variant_by_nid(ctx->desc->evp_type);
+    ML_KEM_COMPOSITE_KEY *key = NULL;
+    const unsigned char *derp = *der, *priv;
+    unsigned char *reenc = NULL;
+    PKCS8_PRIV_KEY_INFO *p8inf;
+    const X509_ALGOR *alg = NULL;
+    int ptype = 0, priv_len, reenc_len = 0;
+
+    if ((p8inf = d2i_PKCS8_PRIV_KEY_INFO(NULL, &derp, der_len)) == NULL)
+        return NULL;
+    if (!PKCS8_pkey_get0(NULL, &priv, &priv_len, &alg, p8inf))
+        goto end;
+    X509_ALGOR_get0(NULL, &ptype, NULL, alg);
+    if (OBJ_obj2nid(alg->algorithm) != variant->nid || ptype != V_ASN1_UNDEF)
+        goto end;
+
+    /* Re-encoding gives the input only if that was strict DER */
+    reenc_len = i2d_PKCS8_PRIV_KEY_INFO(p8inf, &reenc);
+    if (reenc_len != der_len || CRYPTO_memcmp(reenc, *der, der_len) != 0)
+        goto end;
+
+    key = ossl_ml_kem_composite_key_new(PROV_LIBCTX_OF(ctx->provctx),
+        ctx->propq, variant);
+    if (key != NULL && !ossl_ml_kem_composite_set_prvkey(key, priv, priv_len)) {
+        ossl_ml_kem_composite_key_free(key);
+        key = NULL;
+    }
+    if (key != NULL)
+        *der += der_len;
+end:
+    OPENSSL_clear_free(reenc, reenc_len > 0 ? reenc_len : 0);
+    PKCS8_PRIV_KEY_INFO_free(p8inf);
+    return key;
+}
+
+static void ml_kem_composite_free_key(void *key)
+{
+    ossl_ml_kem_composite_key_free(key);
+}
+
+#define mlkem768_rsa2048_sha3_256_evp_type NID_ML_KEM_768_RSA2048_SHA3_256
+#define mlkem768_rsa2048_sha3_256_d2i_private_key NULL
+#define mlkem768_rsa2048_sha3_256_d2i_public_key NULL
+#define mlkem768_rsa2048_sha3_256_d2i_key_params NULL
+#define mlkem768_rsa2048_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_rsa2048_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_rsa2048_sha3_256_check NULL
+#define mlkem768_rsa2048_sha3_256_adjust NULL
+#define mlkem768_rsa2048_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_rsa3072_sha3_256_evp_type NID_ML_KEM_768_RSA3072_SHA3_256
+#define mlkem768_rsa3072_sha3_256_d2i_private_key NULL
+#define mlkem768_rsa3072_sha3_256_d2i_public_key NULL
+#define mlkem768_rsa3072_sha3_256_d2i_key_params NULL
+#define mlkem768_rsa3072_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_rsa3072_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_rsa3072_sha3_256_check NULL
+#define mlkem768_rsa3072_sha3_256_adjust NULL
+#define mlkem768_rsa3072_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_rsa4096_sha3_256_evp_type NID_ML_KEM_768_RSA4096_SHA3_256
+#define mlkem768_rsa4096_sha3_256_d2i_private_key NULL
+#define mlkem768_rsa4096_sha3_256_d2i_public_key NULL
+#define mlkem768_rsa4096_sha3_256_d2i_key_params NULL
+#define mlkem768_rsa4096_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_rsa4096_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_rsa4096_sha3_256_check NULL
+#define mlkem768_rsa4096_sha3_256_adjust NULL
+#define mlkem768_rsa4096_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_x25519_sha3_256_evp_type NID_ML_KEM_768_X25519_SHA3_256
+#define mlkem768_x25519_sha3_256_d2i_private_key NULL
+#define mlkem768_x25519_sha3_256_d2i_public_key NULL
+#define mlkem768_x25519_sha3_256_d2i_key_params NULL
+#define mlkem768_x25519_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_x25519_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_x25519_sha3_256_check NULL
+#define mlkem768_x25519_sha3_256_adjust NULL
+#define mlkem768_x25519_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_ecdh_p256_sha3_256_evp_type NID_ML_KEM_768_ECDH_P256_SHA3_256
+#define mlkem768_ecdh_p256_sha3_256_d2i_private_key NULL
+#define mlkem768_ecdh_p256_sha3_256_d2i_public_key NULL
+#define mlkem768_ecdh_p256_sha3_256_d2i_key_params NULL
+#define mlkem768_ecdh_p256_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_ecdh_p256_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_ecdh_p256_sha3_256_check NULL
+#define mlkem768_ecdh_p256_sha3_256_adjust NULL
+#define mlkem768_ecdh_p256_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_ecdh_p384_sha3_256_evp_type NID_ML_KEM_768_ECDH_P384_SHA3_256
+#define mlkem768_ecdh_p384_sha3_256_d2i_private_key NULL
+#define mlkem768_ecdh_p384_sha3_256_d2i_public_key NULL
+#define mlkem768_ecdh_p384_sha3_256_d2i_key_params NULL
+#define mlkem768_ecdh_p384_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_ecdh_p384_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_ecdh_p384_sha3_256_check NULL
+#define mlkem768_ecdh_p384_sha3_256_adjust NULL
+#define mlkem768_ecdh_p384_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_evp_type NID_ML_KEM_768_ECDH_brainpoolP256r1_SHA3_256
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_d2i_private_key NULL
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_d2i_public_key NULL
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_d2i_key_params NULL
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_check NULL
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_adjust NULL
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem1024_rsa3072_sha3_256_evp_type NID_ML_KEM_1024_RSA3072_SHA3_256
+#define mlkem1024_rsa3072_sha3_256_d2i_private_key NULL
+#define mlkem1024_rsa3072_sha3_256_d2i_public_key NULL
+#define mlkem1024_rsa3072_sha3_256_d2i_key_params NULL
+#define mlkem1024_rsa3072_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem1024_rsa3072_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem1024_rsa3072_sha3_256_check NULL
+#define mlkem1024_rsa3072_sha3_256_adjust NULL
+#define mlkem1024_rsa3072_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem1024_ecdh_p384_sha3_256_evp_type NID_ML_KEM_1024_ECDH_P384_SHA3_256
+#define mlkem1024_ecdh_p384_sha3_256_d2i_private_key NULL
+#define mlkem1024_ecdh_p384_sha3_256_d2i_public_key NULL
+#define mlkem1024_ecdh_p384_sha3_256_d2i_key_params NULL
+#define mlkem1024_ecdh_p384_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem1024_ecdh_p384_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem1024_ecdh_p384_sha3_256_check NULL
+#define mlkem1024_ecdh_p384_sha3_256_adjust NULL
+#define mlkem1024_ecdh_p384_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_evp_type NID_ML_KEM_1024_ECDH_brainpoolP384r1_SHA3_256
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_d2i_private_key NULL
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_d2i_public_key NULL
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_d2i_key_params NULL
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_check NULL
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_adjust NULL
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem1024_x448_sha3_256_evp_type NID_ML_KEM_1024_X448_SHA3_256
+#define mlkem1024_x448_sha3_256_d2i_private_key NULL
+#define mlkem1024_x448_sha3_256_d2i_public_key NULL
+#define mlkem1024_x448_sha3_256_d2i_key_params NULL
+#define mlkem1024_x448_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem1024_x448_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem1024_x448_sha3_256_check NULL
+#define mlkem1024_x448_sha3_256_adjust NULL
+#define mlkem1024_x448_sha3_256_free ml_kem_composite_free_key
+
+#define mlkem1024_ecdh_p521_sha3_256_evp_type NID_ML_KEM_1024_ECDH_P521_SHA3_256
+#define mlkem1024_ecdh_p521_sha3_256_d2i_private_key NULL
+#define mlkem1024_ecdh_p521_sha3_256_d2i_public_key NULL
+#define mlkem1024_ecdh_p521_sha3_256_d2i_key_params NULL
+#define mlkem1024_ecdh_p521_sha3_256_d2i_PUBKEY ml_kem_composite_d2i_PUBKEY
+#define mlkem1024_ecdh_p521_sha3_256_d2i_PKCS8 ml_kem_composite_d2i_PKCS8
+#define mlkem1024_ecdh_p521_sha3_256_check NULL
+#define mlkem1024_ecdh_p521_sha3_256_adjust NULL
+#define mlkem1024_ecdh_p521_sha3_256_free ml_kem_composite_free_key
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
+
+/* ---------------------------------------------------------------------- */
+
 #ifndef OPENSSL_NO_LMS
 static void lms_free_key(void *key)
 {
@@ -1369,6 +1603,37 @@ MAKE_DECODER("ML-DSA-65", ml_dsa_65, ml_dsa_65, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, SubjectPublicKeyInfo);
 #endif
+
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+MAKE_DECODER("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, mlkem768_rsa2048_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, mlkem768_rsa2048_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, mlkem768_rsa3072_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, mlkem768_rsa3072_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, mlkem768_rsa4096_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, mlkem768_rsa4096_sha3_256, SubjectPublicKeyInfo);
+#if !defined(OPENSSL_NO_ECX)
+MAKE_DECODER("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, mlkem768_x25519_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, mlkem768_x25519_sha3_256, SubjectPublicKeyInfo);
+#endif /* !defined(OPENSSL_NO_ECX) */
+MAKE_DECODER("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, mlkem768_ecdh_p256_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, mlkem768_ecdh_p256_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, mlkem768_ecdh_p384_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, mlkem768_ecdh_p384_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, mlkem768_ecdh_brainpoolp256r1_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, mlkem768_ecdh_brainpoolp256r1_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, mlkem1024_rsa3072_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, mlkem1024_rsa3072_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, mlkem1024_ecdh_p384_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, mlkem1024_ecdh_p384_sha3_256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, mlkem1024_ecdh_brainpoolp384r1_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, mlkem1024_ecdh_brainpoolp384r1_sha3_256, SubjectPublicKeyInfo);
+#if !defined(OPENSSL_NO_ECX)
+MAKE_DECODER("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, mlkem1024_x448_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, mlkem1024_x448_sha3_256, SubjectPublicKeyInfo);
+#endif /* !defined(OPENSSL_NO_ECX) */
+MAKE_DECODER("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, mlkem1024_ecdh_p521_sha3_256, PrivateKeyInfo);
+MAKE_DECODER("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, mlkem1024_ecdh_p521_sha3_256, SubjectPublicKeyInfo);
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
 
 #ifndef OPENSSL_NO_LMS
 MAKE_DECODER("LMS", lms, lms, SubjectPublicKeyInfo);

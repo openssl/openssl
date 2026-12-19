@@ -34,6 +34,7 @@ my $no_siv = disabled("siv");
 my $no_argon2 = disabled("argon2");
 my $no_ascon128 = disabled("ascon128");
 my $no_ml_dsa = disabled("ml-dsa");
+my $no_ml_kem_composite = disabled("ml-kem-composite");
 my $no_ml_kem = disabled("ml-kem");
 my $no_lms = disabled("lms");
 my $no_sskdf = disabled("sskdf");
@@ -146,6 +147,16 @@ push @files, qw(
 push @files, qw(evppkey_mlx_kem_ecx.txt) unless ($no_ml_kem || $no_ecx);
 push @files, qw(evppkey_mlx_kem_ec.txt) unless ($no_ml_kem || $no_ec);
 push @files, qw(
+                evppkey_ml_kem_composite_keygen_rsa.txt
+                evppkey_ml_kem_composite_decap_rsa.txt
+                evppkey_ml_kem_composite_keygen_ec.txt
+                evppkey_ml_kem_composite_decap_ec.txt
+               ) unless $no_ml_kem_composite;
+push @files, qw(
+                evppkey_ml_kem_composite_keygen_ecx.txt
+                evppkey_ml_kem_composite_decap_ecx.txt
+               ) unless ($no_ml_kem_composite || $no_ecx);
+push @files, qw(
                 evppkey_lms_sigver.txt
                ) unless $no_lms;
 push @files, qw(
@@ -192,6 +203,10 @@ my @defltfiles = qw(
                     );
 push @defltfiles, qw(evpkdf_krb5.txt) unless $no_krb5kdf;
 push @defltfiles, qw(evppkey_brainpool.txt) unless $no_ec;
+push @defltfiles, qw(
+                     evppkey_ml_kem_composite_keygen_brainpool.txt
+                     evppkey_ml_kem_composite_decap_brainpool.txt
+                    ) unless $no_ml_kem_composite;
 push @defltfiles, qw(evppkey_ecx_kem.txt) unless $no_ecx;
 push @defltfiles, qw(evppkey_dsa_rfc6979.txt) unless ($no_dsa || $no_determinstic_nonce);
 push @defltfiles, qw(evppkey_sm2.txt) unless $no_sm2;

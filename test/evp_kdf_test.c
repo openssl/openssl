@@ -2486,6 +2486,65 @@ static int test_kdf_ss_hash(void)
     EVP_KDF_CTX_free(kctx);
     return ret;
 }
+
+/* The variation of FIPS 140-3 IG D.P: SHA3-256(z || "label") */
+static int test_kdf_ss_no_counter(void)
+{
+    int ret = 0, use_counter = 0;
+    EVP_KDF_CTX *kctx = NULL, *copy = NULL;
+    OSSL_PARAM params[5], *p = params;
+    unsigned char out[32], longer[33];
+    unsigned char z[32];
+    static const unsigned char expected[] = {
+        0xeb, 0xd3, 0x5d, 0x65, 0xed, 0x5e, 0xde, 0xd8, 0x2f, 0x9e, 0x51, 0x4b, 0xfb, 0xad,
+        0x86, 0x00, 0xdb, 0xc5, 0xe0, 0xfe, 0x96, 0x15, 0x4d, 0x28, 0xf0, 0xcc, 0x72, 0x5c,
+        0x46, 0x36, 0xf6, 0x03
+    };
+    static const unsigned char expected_counter[] = {
+        0x72, 0x3a, 0x48, 0x88, 0xc6, 0x80, 0xbf, 0xab, 0x55, 0x61, 0xa0, 0x56, 0x18, 0xdc,
+        0xa0, 0x25, 0x2c, 0xb9, 0xbc, 0xb4, 0xcd, 0x09, 0x28, 0x91, 0x99, 0xb1, 0x7b, 0xf3,
+        0x3e, 0x18, 0xa1, 0xb9
+    };
+    size_t i;
+
+    if (fips_provider_version_lt(NULL, 4, 2, 0))
+        return TEST_skip("SSKDF without a counter is not supported");
+
+    for (i = 0; i < sizeof(z); i++)
+        z[i] = (unsigned char)i;
+
+    *p++ = OSSL_PARAM_construct_int(OSSL_KDF_PARAM_SSKDF_USE_COUNTER, &use_counter);
+    *p++ = OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST,
+        (char *)"SHA3-256", 0);
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, z, sizeof(z));
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO,
+        (char *)"label", 5);
+    *p = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(kctx = get_kdfbyname(OSSL_KDF_NAME_SSKDF))
+        || !TEST_int_gt(EVP_KDF_derive(kctx, out, sizeof(out), params), 0)
+        || !TEST_mem_eq(out, sizeof(out), expected, sizeof(expected))
+        || !TEST_int_le(EVP_KDF_derive(kctx, out, 0, NULL), 0)
+        || !TEST_int_le(EVP_KDF_derive(kctx, longer, sizeof(longer), NULL), 0))
+        goto err;
+
+    /* A copy keeps the setting */
+    if (!TEST_ptr(copy = EVP_KDF_CTX_dup(kctx))
+        || !TEST_int_gt(EVP_KDF_derive(copy, out, sizeof(out), NULL), 0)
+        || !TEST_mem_eq(out, sizeof(out), expected, sizeof(expected)))
+        goto err;
+
+    /* A reset restores the default, so skip the first parameter */
+    EVP_KDF_CTX_reset(kctx);
+    if (!TEST_int_gt(EVP_KDF_derive(kctx, out, sizeof(out), params + 1), 0)
+        || !TEST_mem_eq(out, sizeof(out), expected_counter, sizeof(expected_counter)))
+        goto err;
+    ret = 1;
+err:
+    EVP_KDF_CTX_free(copy);
+    EVP_KDF_CTX_free(kctx);
+    return ret;
+}
 #endif /* OPENSSL_NO_SSKDF */
 
 #ifndef OPENSSL_NO_X963KDF
@@ -3926,6 +3985,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_SSKDF
     ADD_TEST(test_kdf_ss_hash);
+    ADD_TEST(test_kdf_ss_no_counter);
     ADD_TEST(test_kdf_ss_hmac);
     ADD_TEST(test_kdf_ss_kmac);
 #endif
