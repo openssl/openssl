@@ -5934,6 +5934,74 @@ end:
 }
 
 /*
+ * A client with a (D)TLSv1.3 ticket may fall back to (D)TLSv1.2 only
+ * if it did not attempt to send early data (RFC 8446, Appendix D.3).
+ */
+static int test_early_data_fallback(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    int testdtls = idx >= 2;
+    int version = testdtls ? DTLS1_2_VERSION : TLS1_2_VERSION;
+    int ret, testresult = 0;
+    size_t written;
+
+#if defined(OSSL_NO_USABLE_TLS1_3) || defined(OPENSSL_NO_TLS1_2)
+    if (!testdtls)
+        return TEST_skip("TLSv1.3 or TLSv1.2 is not usable");
+#endif
+#if defined(OSSL_NO_USABLE_DTLS1_3) || defined(OPENSSL_NO_DTLS1_2)
+    if (testdtls)
+        return TEST_skip("DTLSv1.3 or DTLSv1.2 is not usable");
+#endif
+
+    if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl,
+            &serverssl, &sess, 0, SHA384_DIGEST_LENGTH, testdtls))
+        || !TEST_true(SSL_set_max_proto_version(serverssl, version)))
+        goto end;
+
+    if (idx % 2 == 0) {
+        /* The ticket alone must not prevent a normal 1.2 handshake. */
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(SSL_version(clientssl), version))
+            goto end;
+    } else {
+        if (!TEST_true(SSL_write_early_data(clientssl, MSG1, strlen(MSG1),
+                &written))
+            || !TEST_size_t_eq(written, strlen(MSG1)))
+            goto end;
+
+        /*
+         * Both servers send their 1.2 flight. TLS then fails on the early
+         * data record, while DTLS discards it and waits for more data.
+         */
+        if (!TEST_int_le(SSL_accept(serverssl), 0))
+            goto end;
+
+        /* Check the client's error independently of the server's. */
+        ERR_clear_error();
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                SSL_R_WRONG_SSL_VERSION))
+            goto end;
+        ERR_clear_error();
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * Test that a server that doesn't try to read early data can handle a
  * client sending some.
  */
@@ -6088,109 +6156,6 @@ end:
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_TLS1_2)
-/*
- * RFC 8446 Appendix D.3 requires a client that attempted 0-RTT to abort the
- * current connection if the ServerHello selects TLS 1.2 or older.
- */
-#if !defined(OSSL_NO_USABLE_DTLS1_3) && !defined(OPENSSL_NO_DTLS1_2)
-static int test_early_data_dtls1_2_fallback(void)
-{
-    SSL_CTX *cctx = NULL;
-    SSL *clientssl = NULL;
-    SSL_CONNECTION *clientsc = NULL;
-    RAW_EXTENSION extensions[TLSEXT_IDX_num_builtins] = { 0 };
-    const unsigned char dtls13ver[] = { DTLS1_3_VERSION >> 8,
-                                         DTLS1_3_VERSION & 0xff };
-    int testresult = 0;
-
-    if (!TEST_ptr(cctx = SSL_CTX_new_ex(libctx, NULL, DTLS_client_method()))
-        || !TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl)))
-        goto end;
-
-    if (!TEST_true(ssl_choose_client_version(clientsc, DTLS1_2_VERSION,
-            extensions))
-        || !TEST_int_eq(clientsc->version, DTLS1_2_VERSION))
-        goto end;
-
-    SSL_free(clientssl);
-    clientssl = NULL;
-    if (!TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
-        || !TEST_ptr(clientsc->ext.early_data_session = SSL_SESSION_new()))
-        goto end;
-
-    ERR_clear_error();
-    if (!TEST_false(ssl_choose_client_version(clientsc, DTLS1_2_VERSION,
-            extensions))
-        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
-            SSL_R_WRONG_SSL_VERSION))
-        goto end;
-
-    /* A valid DTLS 1.3 selection must still work after attempting 0-RTT. */
-    SSL_free(clientssl);
-    clientssl = NULL;
-    if (!TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
-        || !TEST_ptr(clientsc->ext.early_data_session = SSL_SESSION_new())
-        || !TEST_true(PACKET_buf_init(
-               &extensions[TLSEXT_IDX_supported_versions].data,
-               dtls13ver, sizeof(dtls13ver))))
-        goto end;
-    extensions[TLSEXT_IDX_supported_versions].present = 1;
-    if (!TEST_true(ssl_choose_client_version(clientsc, DTLS1_2_VERSION,
-            extensions))
-        || !TEST_int_eq(clientsc->version, DTLS1_3_VERSION))
-        goto end;
-
-    testresult = 1;
-end:
-    SSL_free(clientssl);
-    SSL_CTX_free(cctx);
-    return testresult;
-}
-#endif
-
-static int test_early_data_tls1_2_fallback(void)
-{
-    SSL_CTX *cctx = NULL;
-    SSL *clientssl = NULL;
-    SSL_CONNECTION *clientsc = NULL;
-    RAW_EXTENSION extensions[TLSEXT_IDX_num_builtins] = { 0 };
-    int testresult = 0;
-
-    if (!TEST_ptr(cctx = SSL_CTX_new_ex(libctx, NULL, TLS_client_method()))
-        || !TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl)))
-        goto end;
-
-    /* TLS 1.2 fallback remains valid when 0-RTT was not attempted. */
-    if (!TEST_true(ssl_choose_client_version(clientsc, TLS1_2_VERSION,
-            extensions))
-        || !TEST_int_eq(clientsc->version, TLS1_2_VERSION))
-        goto end;
-
-    SSL_free(clientssl);
-    clientssl = NULL;
-    if (!TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
-        || !TEST_ptr(clientsc->ext.early_data_session = SSL_SESSION_new()))
-        goto end;
-
-    ERR_clear_error();
-    if (!TEST_false(ssl_choose_client_version(clientsc, TLS1_2_VERSION,
-            extensions))
-        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
-            SSL_R_WRONG_SSL_VERSION))
-        goto end;
-
-    testresult = 1;
-end:
-    SSL_free(clientssl);
-    SSL_CTX_free(cctx);
-    return testresult;
-}
-
 /*
  * Test that a server attempting to read early data can handle a connection
  * from a TLSv1.2 client.
@@ -17116,16 +17081,13 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_early_data_not_sent, 6);
     ADD_ALL_TESTS(test_early_data_psk, 16);
     ADD_ALL_TESTS(test_early_data_psk_with_all_ciphers, 14);
+    ADD_ALL_TESTS(test_early_data_fallback, 4);
     ADD_ALL_TESTS(test_early_data_not_expected, 6);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_early_data_psk_cipher_mismatch);
 #endif
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3) */
 #if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_TLS1_2)
-    ADD_TEST(test_early_data_tls1_2_fallback);
-#if !defined(OSSL_NO_USABLE_DTLS1_3) && !defined(OPENSSL_NO_DTLS1_2)
-    ADD_TEST(test_early_data_dtls1_2_fallback);
-#endif
     ADD_ALL_TESTS(test_early_data_tls1_2, 3);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
