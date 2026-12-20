@@ -407,7 +407,7 @@ static int nomasterkey_psk_use_cb(SSL *ssl, const EVP_MD *md,
 
 /*
  * A client psk_use_session callback that returns a TLS 1.3 session without a
- * ciphersuite. RFC 9846 4.2.11 says the handshake digest defaults to SHA-256.
+ * ciphersuite. RFC 9846 4.3.11 says the handshake digest defaults to SHA-256.
  */
 static int nocipher_psk_use_cb(SSL *ssl, const EVP_MD *md,
     const unsigned char **id, size_t *idlen, SSL_SESSION **sess)

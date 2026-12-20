@@ -63,8 +63,8 @@ The memory pointed to by B<*id> remains owned by the application and should
 be freed by it as required at any point after the handshake is complete.
 
 Additionally the callback should store a pointer to an SSL_SESSION object in
-B<*sess>. This is used as the basis for the PSK, and should, at a minimum, have
-the following fields set:
+B<*sess>. This session provides the master key and protocol version for the
+PSK. The application may also specify a ciphersuite.
 
 =over 4
 
@@ -74,7 +74,7 @@ This can be set via a call to L<SSL_SESSION_set1_master_key(3)>.
 The master key must not be empty: a session whose master key has zero length is
 rejected with B<SSL_R_BAD_PSK>.
 
-=item A ciphersuite
+=item A ciphersuite (optional)
 
 Only the handshake digest associated with the ciphersuite is relevant for the
 PSK (the server may go on to negotiate any ciphersuite which is compatible with

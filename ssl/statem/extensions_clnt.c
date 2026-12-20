@@ -1314,7 +1314,7 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
             tls13_aes128gcmsha256_id);
 
         /*
-         * RFC 9846 4.2.11: externally established PSKs with no hash
+         * RFC 9846 4.3.11: externally established PSKs with no hash
          * algorithm defined default to SHA-256.
          */
         if (cipher == NULL || !SSL_SESSION_set_cipher(psksess, cipher)) {
