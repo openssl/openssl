@@ -7494,6 +7494,97 @@ end:
 
 #if !defined(OSSL_NO_USABLE_TLS1_3)
 /*
+ * A client that resumes while the server has early data disabled gets a
+ * NewSessionTicket without an early_data extension. The new session must not
+ * keep the max_early_data of the session it replaces, and a server must
+ * reject (not abort on) early data sent under such a ticket.
+ */
+static int test_early_data_ticket_without_early_data(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    SSL_SESSION *sess = NULL, *sess2 = NULL;
+    unsigned char buf[20];
+    size_t readbytes, written;
+
+    /*
+     * Use stateless tickets, as servers that turn early data off and on do:
+     * with anti-replay protection a server only looks up the tickets in its
+     * cache while early data is enabled.
+     */
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_NO_ANTI_REPLAY);
+
+    if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl,
+            &serverssl, &sess, 0,
+            SHA384_DIGEST_LENGTH, 0))
+        || !TEST_uint_eq(SSL_SESSION_get_max_early_data(sess),
+            SSL3_RT_MAX_PLAIN_LENGTH))
+        goto end;
+
+    /* Resume while the server does not allow early data */
+    if (!TEST_true(SSL_set_max_early_data(serverssl, 0))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(clientssl)))
+        goto end;
+
+    sess2 = SSL_get1_session(clientssl);
+    if (!TEST_ptr(sess2)
+        || !TEST_ptr_ne(sess2, sess)
+        || !TEST_uint_eq(SSL_SESSION_get_max_early_data(sess2), 0))
+        goto end;
+
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    /*
+     * The server allows early data again. A client that still sends early
+     * data under the new ticket must get a normal handshake.
+     */
+    if (!TEST_true(SSL_SESSION_set_max_early_data(sess2,
+            SSL3_RT_MAX_PLAIN_LENGTH))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, sess2))
+        || !TEST_true(SSL_write_early_data(clientssl, MSG1, strlen(MSG1),
+            &written))
+        || !TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
+                            &readbytes),
+            SSL_READ_EARLY_DATA_FINISH)
+        || !TEST_size_t_eq(readbytes, 0)
+        || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+            SSL_EARLY_DATA_REJECTED))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(clientssl, MSG2, strlen(MSG2), &written))
+        || !TEST_int_eq(SSL_get_early_data_status(clientssl),
+            SSL_EARLY_DATA_REJECTED)
+        || !TEST_true(SSL_session_reused(clientssl))
+        || !TEST_true(SSL_read_ex(serverssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, MSG2, strlen(MSG2)))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_SESSION_free(sess);
+    SSL_SESSION_free(sess2);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * Locks in the requirement that a resumed PSK's exact ciphersuite, not
  * merely a shared digest, must match the negotiated one before 0-RTT data
  * is accepted: the client encrypts its early data with the AEAD bound to
@@ -21783,6 +21874,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_early_data_psk_with_all_ciphers, 14);
     ADD_ALL_TESTS(test_early_data_not_expected, 6);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
+    ADD_TEST(test_early_data_ticket_without_early_data);
     ADD_TEST(test_early_data_psk_cipher_mismatch);
 #if !defined(OPENSSL_NO_CHACHA) && !defined(OPENSSL_NO_POLY1305)
     ADD_TEST(test_early_data_psk_cipher_off_wire);

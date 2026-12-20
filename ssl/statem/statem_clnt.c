@@ -3458,6 +3458,12 @@ MSG_PROCESS_RETURN tls_process_new_session_ticket(SSL_CONNECTION *s,
             goto err;
         }
 
+        /*
+         * The new ticket allows early data only if it has an early_data
+         * extension. Don't keep the limit of the session that it replaces.
+         */
+        s->session->ext.max_early_data = 0;
+
         if (!tls_collect_extensions(s, &extpkt,
                 SSL_EXT_TLS1_3_NEW_SESSION_TICKET, &exts,
                 NULL, 1)
