@@ -122,6 +122,7 @@ jobs:
           no-makedepend,
           enable-md2,
           no-md4,
+          no-md5,
           no-mdc2,
           no-msan,
           no-multiblock,

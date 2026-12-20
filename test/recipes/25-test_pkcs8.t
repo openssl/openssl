@@ -81,6 +81,7 @@ SKIP: {
 SKIP: {
     skip "legacy provider is not supported by this OpenSSL build", 4
         if disabled('legacy') || disabled("des");
+    skip "PBE-MD5-DES requires MD5", 4 if disabled("md5");
 
     ok(run(app(([ 'openssl', 'pkcs8', '-topk8',
                   '-in', $pc5_key,
