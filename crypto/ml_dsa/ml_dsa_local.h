@@ -138,6 +138,9 @@ int ossl_ml_dsa_poly_decode_expand_mask(POLY *out,
  * avoiding the "clangover" attack.  See |constish_time_true| for a discussion
  * on why the value barrier is by default omitted.
  *
+ * The NTT uses a differently written variant, |reduce_once_ntt|, see
+ * ml_dsa_ntt.c and "Conditional reduction mod q" in doc/designs/ml-dsa.md.
+ *
  * @returns the difference in the range 0..q-1
  */
 static ossl_inline __owur uint32_t reduce_once(uint32_t x)
@@ -149,19 +152,26 @@ static ossl_inline __owur uint32_t reduce_once(uint32_t x)
 }
 
 /*
- * @brief Calculates the positive value of (a-b) mod q in constant time.
+ * @brief Calculates (a - b) mod q in constant time.
  *
- * a - b mod q gives a value in the range -(q-1)..(q-1)
- * By adding q we get a range of 1..(2q-1).
- * Reducing this once then gives the range 0..q-1
+ * Computes a - b, and adds q if the result is negative.
  *
- * @param a The minuend assumed to be in the range 0..q-1
- * @param b The subtracthend assumed to be in the range 0..q-1.
- * @returns The value (q + a - b) mod q
+ * Unlike in |reduce_once|, the mask here goes through a value barrier.  Some
+ * callers (e.g. the decoder of the signing mask y) pass a constant |a| and a
+ * small |b|.  Knowing this, some compilers turn the choice of whether to add q
+ * into a branch, however the code is written.  The barrier prevents that, and
+ * costs little, see "Conditional reduction mod q" in doc/designs/ml-dsa.md.
+ *
+ * @param a a value in the range 0..q-1
+ * @param b a value in the range 0..q-1
+ * @returns (a - b) mod q, in the range 0..q-1
  */
 static ossl_inline uint32_t mod_sub(uint32_t a, uint32_t b)
 {
-    return reduce_once(ML_DSA_Q + a - b);
+    uint32_t r = a - b;
+    uint32_t mask = value_barrier_32(constish_time_true(r >> 31));
+
+    return r + (mask & ML_DSA_Q);
 }
 
 /*

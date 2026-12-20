@@ -127,6 +127,59 @@ detect constant time issues.
 There are many places that do hashing in the code, and these are capable (although
 it is not likely) of returning errors. There is not attempt to deal with these cases.
 
+### Conditional reduction mod q
+
+Coefficients are kept in the range 0..q-1.  After an addition, or after the
+Montgomery reduction, a value in the range 0..2q-1 is reduced by subtracting q
+when it is at least q.  The choice is made with a mask derived from the sign
+bit of `x - q`, via `constish_time_true()`, which deliberately has no value
+barrier, because a barrier stops the compiler from vectorising the loops that
+use it (see the comment in `include/internal/constant_time.h`).
+
+Without a barrier it is up to the compiler whether the selection stays
+branch-free, and how the C is written matters.  Two equivalent forms are used:
+
+- `reduce_once()` in `ml_dsa_local.h` selects bitwise:
+  `(mask & x) | (~mask & (x - q))`.
+- `reduce_once_ntt()` in `ml_dsa_ntt.c` adds q back:
+  `(x - q) + (mask & q)`.
+
+Testing with Valgrind (`enable-ct-validation`) and with inspection of the
+generated code found:
+
+- In the scalar NTT butterflies and the Montgomery reduction inlined into them,
+  clang 14 to 23 on x86_64 turn the bitwise form into a branch at `-O1`, and
+  at `-O2` and `-O3` with `-fno-vectorize`.  clang 14 does so also at the
+  default `-O2`, `-O3` and `-Os`.  The add-back form stays branch-free there
+  with all compilers tested (gcc 7 to 16, clang 14 to 23 and Apple clang 21,
+  at `-O0` to `-O3`, `-Os` and `-Oz`).
+- In the pointwise multiply, the bitwise form is vectorised (e.g. with NEON on
+  aarch64), while clang treats the add-back form as a select and does not
+  vectorise the loop.  The add-back form there costs about 4% in signing on
+  aarch64, where this loop is not covered by assembly.
+
+So the NTT butterflies use `reduce_once_ntt()`, and the pointwise multiply and
+all other callers use `reduce_once()`.
+
+`mod_sub()` is the exception that does use a value barrier.  Some callers
+subtract a small value from a constant.  For example, the decoder of the
+signing mask y computes `2^19 - x`, where `x` has only 20 bits.  Knowing this,
+clang 15 to 21 at `-O1` on x86_64 replace the sign test with a comparison and
+use a branch, whichever of the above forms is used.  With the barrier, and the
+add-back form, no branch was seen with any compiler tested.  Together with the
+NTT changes above, signing is under 1% slower on x86_64, and about 2.5% slower
+on aarch64.
+
+A value barrier in `reduce_once()` itself also removes all the branches, but
+costs 27% to 34% in signing on aarch64, and up to about 45% on x86_64 when the
+AVX2 assembly is not used.
+
+Changes to these helpers, or to the loops that call them, should be checked
+again with `enable-ct-validation` builds under Valgrind, with several compilers
+and optimisation levels, including `-O1` and `-fno-vectorize`.  Use `no-asm`
+builds, since the assembly NTT code otherwise replaces the C code being
+checked.
+
 Changes from BoringSSL
 ----------------------
 
