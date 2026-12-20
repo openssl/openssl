@@ -119,6 +119,13 @@ OpenSSL 4.2
 
    *Dominic Cunningham, Billy Bob Brumley*
 
+ * `SSL_get_extms_support()` now returns 1 (previously 0) after a successful
+   TLS 1.3 or DTLS 1.3 handshake.  Both protocols provide equivalent transcript
+   binding without negotiating the extended master secret extension.
+   <!-- https://github.com/openssl/openssl/pull/33388 -->
+
+   *Isaac Lewis*
+
  * The TLS 1.3 server now enforces the RFC 8446 section 9.2 requirement that
    a ClientHello containing a supported_groups extension also contains a
    key_share extension and vice versa, aborting the handshake with a
