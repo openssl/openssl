@@ -437,6 +437,49 @@ err:
     return ret;
 }
 
+/*
+ * Key generation must ask the DRBG for the security strength that the
+ * parameter set needs, and fail if the DRBG has less.
+ */
+static const struct {
+    const char *alg;
+    const char *drbg_cipher;
+    int expected;
+} slh_dsa_keygen_strength_tests[] = {
+    { "SLH-DSA-SHA2-128f", "AES-128-CTR", 1 },
+    { "SLH-DSA-SHAKE-192f", "AES-128-CTR", 0 },
+    { "SLH-DSA-SHAKE-192f", "AES-192-CTR", 1 },
+    { "SLH-DSA-SHA2-256f", "AES-192-CTR", 0 },
+    { "SLH-DSA-SHA2-256f", "AES-256-CTR", 1 },
+};
+
+static int slh_dsa_keygen_drbg_strength_test(int tst_id)
+{
+    int ret = 0;
+    OSSL_LIB_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    const char *alg = slh_dsa_keygen_strength_tests[tst_id].alg;
+    const char *cipher = slh_dsa_keygen_strength_tests[tst_id].drbg_cipher;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(RAND_set_DRBG_type(ctx, "CTR-DRBG", NULL, cipher, NULL)))
+        goto err;
+
+    pkey = EVP_PKEY_Q_keygen(ctx, NULL, alg);
+    if (slh_dsa_keygen_strength_tests[tst_id].expected) {
+        if (!TEST_ptr(pkey))
+            goto err;
+    } else {
+        if (!TEST_ptr_null(pkey))
+            goto err;
+    }
+    ret = 1;
+err:
+    EVP_PKEY_free(pkey);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
 static int slh_dsa_usage_test(void)
 {
     int ret = 0;
@@ -745,6 +788,8 @@ int setup_tests(void)
     ADD_TEST(slh_dsa_deterministic_usage_test);
     ADD_ALL_TESTS(slh_dsa_sign_verify_test, OSSL_NELEM(slh_dsa_sig_testdata));
     ADD_ALL_TESTS(slh_dsa_keygen_test, OSSL_NELEM(slh_dsa_keygen_testdata));
+    ADD_ALL_TESTS(slh_dsa_keygen_drbg_strength_test,
+        OSSL_NELEM(slh_dsa_keygen_strength_tests));
     ADD_TEST(slh_dsa_digest_sign_verify_test);
     ADD_TEST(slh_dsa_keygen_invalid_test);
     return 1;
