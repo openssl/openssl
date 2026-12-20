@@ -33,6 +33,14 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * RSA private key parsing now validates the RSAPrivateKey version field
+   against RFC 8017 Appendix A.1.2: version 0 keys must not carry
+   otherPrimeInfos, version 1 keys must carry it, and any other version
+   is rejected.  Malformed keys that were previously accepted are now
+   rejected during parsing.
+
+   *gofur triad*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
