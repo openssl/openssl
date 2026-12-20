@@ -65,6 +65,38 @@ int ossl_sha3_squeeze(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen);
 size_t ossl_sha3_absorb_default(KECCAK1600_CTX *ctx, const unsigned char *inp, size_t len);
 int ossl_sha3_final_default(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen);
 int ossl_shake_squeeze_default(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen);
+#if defined(__aarch64__) && defined(KECCAK1600_ASM)
+/**
+ * @brief ARMv8.2 SHA3 extension version of ossl_sha3_absorb_default().
+ *
+ * @param ctx sponge context with the block size set
+ * @param inp input buffer containing len bytes
+ * @param len number of available input bytes
+ * @returns number of unabsorbed input bytes, less than the block size
+ */
+size_t ossl_sha3_absorb_arm(KECCAK1600_CTX *ctx, const unsigned char *inp,
+    size_t len);
+/**
+ * @brief ARMv8.2 SHA3 extension version of ossl_sha3_final_default().
+ *
+ * @param ctx sponge context with the block size and padding set
+ * @param out output buffer for outlen bytes
+ * @param outlen number of bytes to produce
+ * @returns 1
+ */
+int ossl_sha3_final_arm(KECCAK1600_CTX *ctx, unsigned char *out,
+    size_t outlen);
+/**
+ * @brief ARMv8.2 SHA3 extension version of ossl_shake_squeeze_default().
+ *
+ * @param ctx sponge context with the block size and padding set
+ * @param out output buffer for outlen bytes
+ * @param outlen number of bytes to produce
+ * @returns 1
+ */
+int ossl_shake_squeeze_arm(KECCAK1600_CTX *ctx, unsigned char *out,
+    size_t outlen);
+#endif /* defined(__aarch64__) && defined(KECCAK1600_ASM) */
 /**
  * @brief Squeeze bytes using block-oriented Keccak callbacks.
  *

@@ -694,7 +694,6 @@ err:
     return ret;
 }
 
-#if !defined(OPENSSL_NO_TURBOSHAKE) || !defined(OPENSSL_NO_KT)
 static void fill_ptn(unsigned char *buf, size_t len)
 {
     size_t i;
@@ -702,7 +701,123 @@ static void fill_ptn(unsigned char *buf, size_t len)
     for (i = 0; i < len; i++)
         buf[i] = (unsigned char)(i % 251);
 }
-#endif
+
+/*
+ * The last 32 bytes of the first 4 blocks of output for an input of
+ * rate - 1 bytes from fill_ptn().
+ */
+static const uint8_t shake128_rate_tail[] = {
+    0x24, 0x9a, 0x9a, 0x58, 0xcf, 0x72, 0x18, 0x74,
+    0x22, 0x57, 0xc7, 0xed, 0x22, 0x60, 0x2a, 0x60,
+    0x17, 0xd8, 0x6c, 0xbf, 0xf2, 0x1d, 0xf9, 0x68,
+    0x52, 0x08, 0xe1, 0x3f, 0xd6, 0x9e, 0x5e, 0xa8
+};
+
+static const uint8_t cshake128_rate_tail[] = {
+    0xf5, 0xbf, 0xd0, 0x20, 0x1e, 0xa5, 0x2a, 0x84,
+    0xa9, 0x6d, 0x29, 0x1e, 0x27, 0xb9, 0x44, 0xde,
+    0xd9, 0xd5, 0xbf, 0x3c, 0x8b, 0x2e, 0x42, 0xa4,
+    0x66, 0xaf, 0x85, 0x4a, 0x20, 0x1b, 0x70, 0x9b
+};
+
+static const uint8_t cshake256_rate_tail[] = {
+    0x60, 0x8b, 0x2d, 0xa0, 0x2a, 0xc9, 0x6b, 0x60,
+    0xca, 0xc1, 0x58, 0xd3, 0xd5, 0x66, 0x5a, 0x86,
+    0x37, 0x5a, 0xd7, 0x0e, 0xdc, 0xa7, 0x1e, 0x52,
+    0xea, 0x13, 0x47, 0x1f, 0x3d, 0x28, 0x99, 0x44
+};
+
+#define XOF_MAX_RATE 168
+
+/* The input length is rate - 1 and the input comes from fill_ptn() */
+static const TEST_DATA xof_rate_test_data[] = {
+    { "SHAKE128", NULL, 168 - 1,
+        shake128_rate_tail, sizeof(shake128_rate_tail) },
+    { "CSHAKE128", NULL, 168 - 1,
+        cshake128_rate_tail, sizeof(cshake128_rate_tail),
+        32, "KMAC", "Custom" },
+    { "CSHAKE256", NULL, 136 - 1,
+        cshake256_rate_tail, sizeof(cshake256_rate_tail),
+        64, "KMAC", "Custom" },
+};
+
+typedef int(xof_output_fn)(EVP_MD_CTX *ctx, unsigned char *out, size_t outlen);
+
+/*
+ * Produce output in segments of the given lengths and compare it with the
+ * expected stream, which must be at least one byte longer than their sum.
+ * The byte after each segment is set to the complement of the next byte of
+ * the stream, so writing past the requested length always changes it.
+ */
+static int do_xof_segments_test(const TEST_DATA *td, const unsigned char *msg,
+    const unsigned char *expected, xof_output_fn *output,
+    const size_t *segs, size_t nsegs)
+{
+    unsigned char out[4 * XOF_MAX_RATE], guard;
+    size_t i = 0, off = 0;
+    EVP_MD_CTX *ctx = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(ctx = xof_digest_setup(td))
+        || !TEST_true(EVP_DigestUpdate(ctx, msg, td->inlen)))
+        goto err;
+
+    for (i = 0; i < nsegs; i++) {
+        if (!TEST_size_t_lt(off + segs[i], sizeof(out)))
+            goto err;
+        guard = (unsigned char)~expected[off + segs[i]];
+        out[off + segs[i]] = guard;
+        if (!TEST_true(output(ctx, out + off, segs[i]))
+            || !TEST_uchar_eq(out[off + segs[i]], guard)
+            || !TEST_mem_eq(out + off, segs[i], expected + off, segs[i]))
+            goto err;
+        off += segs[i];
+    }
+    ret = 1;
+err:
+    if (!ret)
+        TEST_info("%s: segment %zu at offset %zu", td->alg, i, off);
+    EVP_MD_CTX_free(ctx);
+    return ret;
+}
+
+/* Test output lengths around the rate, in one call and after other squeezes */
+static int xof_rate_boundary_test(int tstid)
+{
+    const TEST_DATA *td = xof_rate_test_data + tstid;
+    const size_t r = td->inlen + 1;
+    const size_t lens[] = { 1, 2, 3, 4, 5, 6, 7, r - 1, r, r + 1 };
+    size_t segs[] = { 0, 1, r - 1, 0, r, 7, 0 };
+    unsigned char msg[XOF_MAX_RATE - 1], expected[4 * XOF_MAX_RATE];
+    size_t i, len;
+    EVP_MD_CTX *ctx = NULL;
+    int ret = 0;
+
+    fill_ptn(msg, td->inlen);
+    if (!TEST_ptr(ctx = xof_digest_setup(td))
+        || !TEST_int_eq(EVP_MD_CTX_get_block_size(ctx), (int)r)
+        || !TEST_true(EVP_DigestUpdate(ctx, msg, td->inlen))
+        || !TEST_true(EVP_DigestFinalXOF(ctx, expected, 4 * r))
+        || !TEST_mem_eq(expected + 4 * r - td->outlen, td->outlen,
+            td->out, td->outlen))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(lens); i++) {
+        segs[OSSL_NELEM(segs) - 1] = lens[i];
+        len = r + lens[i];
+        if (!do_xof_segments_test(td, msg, expected, EVP_DigestFinalXOF,
+                &lens[i], 1)
+            || !do_xof_segments_test(td, msg, expected, EVP_DigestFinalXOF,
+                &len, 1)
+            || !do_xof_segments_test(td, msg, expected, EVP_DigestSqueeze,
+                segs, OSSL_NELEM(segs)))
+            goto err;
+    }
+    ret = 1;
+err:
+    EVP_MD_CTX_free(ctx);
+    return ret;
+}
 
 #ifndef OPENSSL_NO_TURBOSHAKE
 typedef struct turboshake_squeeze_data_st {
@@ -1832,6 +1947,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(xof_squeeze_kat_test, OSSL_NELEM(stride_test_data));
     ADD_ALL_TESTS(xof_squeeze_large_test, OSSL_NELEM(stride_test_data));
     ADD_ALL_TESTS(xof_squeeze_dup_test, OSSL_NELEM(dupoffset_test_data));
+    ADD_ALL_TESTS(xof_rate_boundary_test, OSSL_NELEM(xof_rate_test_data));
     ADD_ALL_TESTS(xof_customization_boundary_test, OSSL_NELEM(customization_boundary_test_data));
 #ifndef OPENSSL_NO_TURBOSHAKE
     ADD_ALL_TESTS(turboshake_segmented_squeeze_test,

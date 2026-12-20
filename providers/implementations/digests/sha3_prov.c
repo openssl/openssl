@@ -364,27 +364,15 @@ static PROV_SHA3_METHOD cshake_keccak_s390x_md = {
 #elif defined(__aarch64__) && defined(KECCAK1600_ASM)
 #include "arch/arm_arch.h"
 
-static sha3_absorb_fn armsha3_sha3_absorb;
-
-size_t SHA3_absorb_cext(uint64_t A[5][5], const unsigned char *inp, size_t len,
-    size_t r);
-/*-
- * Hardware-assisted ARMv8.2 SHA3 extension version of the absorb()
- */
-static size_t armsha3_sha3_absorb(KECCAK1600_CTX *ctx, const unsigned char *inp, size_t len)
-{
-    return SHA3_absorb_cext(ctx->A, inp, len, ctx->block_size);
-}
-
 static PROV_SHA3_METHOD sha3_ARMSHA3_md = {
-    armsha3_sha3_absorb,
-    ossl_sha3_final_default,
+    ossl_sha3_absorb_arm,
+    ossl_sha3_final_arm,
     NULL
 };
 static PROV_SHA3_METHOD shake_ARMSHA3_md = {
-    armsha3_sha3_absorb,
-    ossl_sha3_final_default,
-    ossl_shake_squeeze_default
+    ossl_sha3_absorb_arm,
+    ossl_sha3_final_arm,
+    ossl_shake_squeeze_arm
 };
 #define SHAKE_SET_MD(uname, typ)                              \
     if (OPENSSL_armcap_P & ARMV8_HAVE_SHA3_AND_WORTH_USING) { \
