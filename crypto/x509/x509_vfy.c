@@ -975,6 +975,37 @@ static int check_ips(X509 *x, X509_VERIFY_PARAM *vpm)
     return n <= 0;
 }
 
+/*
+ * True if |vpm| carries any peer identity (host, IP or email) that
+ * check_id() would verify against the peer certificate.
+ */
+int ossl_x509_verify_param_has_identity(const X509_VERIFY_PARAM *vpm)
+{
+    return sk_X509_BUFFER_num(vpm->hosts) > 0
+        || sk_X509_BUFFER_num(vpm->ips) > 0
+        || sk_X509_BUFFER_num(vpm->rfc822s) > 0
+        || sk_X509_BUFFER_num(vpm->smtputf8s) > 0;
+}
+
+/*
+ * True if every peer identity configured in |vpm| matches certificate |x|,
+ * using the same checks as check_id() but without reporting errors or
+ * disturbing the peername recorded by an earlier verification.
+ */
+int ossl_x509_check_identity(X509 *x, X509_VERIFY_PARAM *vpm)
+{
+    char *peername = vpm->peername;
+    int ret;
+
+    vpm->peername = NULL;
+    ret = check_hosts(x, vpm) > 0
+        && check_email(x, vpm)
+        && check_ips(x, vpm) > 0;
+    OPENSSL_free(vpm->peername);
+    vpm->peername = peername;
+    return ret;
+}
+
 static int check_id(X509_STORE_CTX *ctx)
 {
     X509_VERIFY_PARAM *vpm = ctx->param;

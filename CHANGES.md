@@ -33,6 +33,17 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * A client no longer resumes a session when the identity configured for
+   the new connection does not match the certificate from the original
+   session, or when a changed SNI value is not valid for that
+   certificate. Previously such a resumption presented no certificate
+   and inherited the original verify result, bypassing hostname
+   verification for the new name. The client now falls back to a full
+   handshake instead, which verifies the certificate presented for the
+   new name.
+
+   *yiyunyao1102*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
