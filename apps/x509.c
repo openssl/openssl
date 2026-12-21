@@ -27,6 +27,7 @@
 #include <openssl/dsa.h>
 #endif
 #include "internal/e_os.h" /* For isatty() */
+#include "internal/x509.h" /* ossl_x509_aux_print_alias() */
 
 #undef POSTFIX
 #define POSTFIX ".srl"
@@ -1128,17 +1129,8 @@ cert_loop:
             const unsigned char *alstr = X509_alias_get0(x, &alen);
 
             if (alstr) {
-                int k;
-
-                /* Escape control characters: see X509_aux_print(). */
-                for (k = 0; k < alen; k++) {
-                    unsigned char c = alstr[k];
-
-                    if (c < 0x20 || c == 0x7f || c == '\\')
-                        BIO_printf(out, "\\%02X", c);
-                    else
-                        BIO_write(out, &c, 1);
-                }
+                if (!ossl_x509_aux_print_alias(out, alstr, alen))
+                    goto err;
                 BIO_write(out, "\n", 1);
             } else
                 BIO_puts(out, "<No Alias>\n");

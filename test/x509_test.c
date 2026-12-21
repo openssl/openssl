@@ -1268,8 +1268,7 @@ static int test_x509_aux_print_alias_escape(void)
     char *data = NULL;
     long len;
     int ret = 0;
-    static const char alias[] =
-        "evil\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
+    static const char alias[] = "evil\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----";
 
     if (!TEST_ptr(x = X509_new())
         || !TEST_true(X509_alias_set1(x, (const unsigned char *)alias, -1))
@@ -1284,7 +1283,7 @@ static int test_x509_aux_print_alias_escape(void)
         || !TEST_ptr(strstr(data, "Alias: evil\\0A-----BEGIN CERTIFICATE-----")))
         goto err;
     ret = 1;
- err:
+err:
     BIO_free(out);
     X509_free(x);
     return ret;

@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include "internal/cryptlib.h"
+#include "internal/x509.h"
 #include <openssl/buffer.h>
 #include <openssl/bn.h>
 #include <openssl/objects.h>
@@ -319,29 +320,6 @@ int X509_signature_print(BIO *bp, const X509_ALGOR *sigalg,
     return 1;
 }
 
-/*
- * Print a certificate alias with control characters escaped. The alias
- * is unsigned side data read from the input file; printing it raw would
- * let a crafted alias inject extra lines (e.g. a whole PEM block) into
- * the output of "openssl x509 -text".
- */
-static int aux_print_alias(BIO *out, const unsigned char *alias, int len)
-{
-    int i;
-
-    for (i = 0; i < len; i++) {
-        unsigned char c = alias[i];
-
-        if (c < 0x20 || c == 0x7f || c == '\\') {
-            if (BIO_printf(out, "\\%02X", c) <= 0)
-                return 0;
-        } else if (BIO_write(out, &c, 1) != 1) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
 int X509_aux_print(BIO *out, const X509 *x, int indent)
 {
     char oidstr[80], first;
@@ -386,7 +364,8 @@ int X509_aux_print(BIO *out, const X509 *x, int indent)
     alias = X509_alias_get0(x, &i);
     if (alias) {
         BIO_printf(out, "%*sAlias: ", indent, "");
-        aux_print_alias(out, alias, i);
+        if (!ossl_x509_aux_print_alias(out, alias, i))
+            return 0;
         BIO_write(out, "\n", 1);
     }
     keyid = X509_keyid_get0(x, &keyidlen);
