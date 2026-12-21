@@ -1093,10 +1093,6 @@ rfc10073_composite_parse_spki(const unsigned char *der, long der_len,
     if (xpub == NULL)
         return NULL;
 
-    /* Nothing may follow the SubjectPublicKeyInfo */
-    if (derp != der + der_len)
-        goto err;
-
     /* The OID of this variant, with no parameters */
     if (!X509_PUBKEY_get0_param(&oid, pk, pk_len, &algor, xpub))
         goto err;
