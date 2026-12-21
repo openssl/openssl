@@ -7593,6 +7593,8 @@ struct failing_send_data {
     int fails_remaining; /* sends still to be rejected */
     int sends; /* sends attempted through the filter */
     int fatal_errno; /* if non-zero, rejected sends fail with this errno */
+    struct failing_send_data *arm_on_reject; /* made to fail once a send is rejected */
+    SSL *tick_on_reject; /* listener to tick, as another thread would, once a send is rejected */
     int capture; /* if set, accepted sends stop here instead of being forwarded */
     int sent_ok; /* sends accepted while capturing */
     size_t sent_len; /* length of the last send accepted while capturing */
@@ -7633,6 +7635,19 @@ static int failing_send_sendmmsg(BIO *bio, BIO_MSG *msg, size_t stride,
     } else if (data->fails_remaining > 0) {
         data->fails_remaining--;
         *msgs_processed = 0;
+        if (data->arm_on_reject != NULL)
+            data->arm_on_reject->fails_remaining = 1;
+        if (data->tick_on_reject != NULL) {
+            /*
+             * Another thread ticking the listener meanwhile. A write waits only
+             * for the socket to become writable, so nothing in the wait itself
+             * receives. The tick finds the failure the receive filter was just
+             * armed with. Its diagnostic is not the caller's.
+             */
+            SSL_free(SSL_accept_connection(data->tick_on_reject,
+                SSL_ACCEPT_CONNECTION_NO_BLOCK));
+            ERR_clear_error();
+        }
         if (data->fatal_errno != 0) {
             /* A system error BIO_err_is_non_fatal() does not accept. */
             ERR_raise(ERR_LIB_SYS, data->fatal_errno);
@@ -8705,6 +8720,38 @@ end:
 #endif /* OPENSSL_NO_DTLS1_2 */
 
 /*
+ * Fail the listener's receive permanently with EIO. Accepting ticks the
+ * listener, which receives from the socket and so finds the failure. The
+ * diagnostic is left for the connection, not the caller.
+ */
+static int fail_listener_receive(SSL *listener, struct failing_send_data *recv_data)
+{
+    recv_data->fatal_errno = EIO;
+    recv_data->fails_remaining = 1;
+    if (!TEST_ptr_null(SSL_accept_connection(listener,
+            SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_int_eq(recv_data->fails_remaining, 0))
+        return 0;
+    ERR_clear_error();
+    return 1;
+}
+
+/*
+ * The write of a connection whose listener has failed must report a permanent
+ * failure with the listener's error. The error is a system one, so
+ * SSL_get_error() reports SSL_ERROR_SYSCALL.
+ */
+static int listener_failed_write_is_syscall(int ret, int err)
+{
+    unsigned long error = ERR_peek_last_error();
+
+    return TEST_int_eq(ret, 0)
+        && TEST_int_eq(err, SSL_ERROR_SYSCALL)
+        && TEST_int_eq(ERR_GET_LIB(error), ERR_LIB_SYS)
+        && TEST_int_eq(ERR_GET_REASON(error), EIO);
+}
+
+/*
  * Test that a write on a blocking listener connection is not reported as
  * SSL_ERROR_WANT_WRITE when the wait for the socket cannot be performed because
  * the listener has failed.
@@ -8715,10 +8762,14 @@ end:
  * listener is gone, so retrying would never succeed.
  *
  * Blocking mode needs a network BIO with a socket descriptor, so this test
- * uses a real UDP socket, but it never waits on it: the listener's receive is
- * made to fail first, so the wait fails at once.
+ * uses a real UDP socket, but it never waits on it.
+ *
+ * idx 0: the listener's receive is made to fail once the send has been
+ *        rejected, so the wait fails at once
+ * idx 1: the listener has already failed when the write starts, so the write
+ *        fails before it sends and the filter is never reached
  */
-static int test_dtls_blocking_write_listener_failed(void)
+static int test_dtls_blocking_write_listener_failed(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
@@ -8768,28 +8819,43 @@ static int test_dtls_blocking_write_listener_failed(void)
         || !TEST_int_eq(SSL_get_blocking_mode(serverssl), 1))
         goto end;
 
-    /*
-     * Fail the listener's receive permanently. Accepting ticks the listener,
-     * which receives from the socket and so finds the failure.
-     */
-    recv_data.fatal_errno = EIO;
-    recv_data.fails_remaining = 1;
-    if (!TEST_ptr_null(SSL_accept_connection(listener,
-            SSL_ACCEPT_CONNECTION_NO_BLOCK))
-        || !TEST_int_eq(recv_data.fails_remaining, 0))
-        goto end;
-    ERR_clear_error();
+    if (idx == 1) {
+        /*
+         * The listener has failed before the write starts, so the write fails
+         * at once. The send which would be rejected is never made.
+         */
+        if (!TEST_true(fail_listener_receive(listener, &recv_data)))
+            goto end;
+        send_data.fails_remaining = 1;
 
-    /* Now reject one send as transient. A working listener would resend. */
-    send_data.fails_remaining = 1;
+        ret = SSL_write_ex(serverssl, "msg", 3, &written);
+        err = SSL_get_error(serverssl, ret);
+        if (!listener_failed_write_is_syscall(ret, err)
+            || !TEST_int_eq(send_data.fails_remaining, 1))
+            goto end;
+    } else {
+        /*
+         * Reject one send as transient, and fail the listener's receive for
+         * good once it has been. The connection is sound when the write starts,
+         * so the write sends. The send is rejected, and the filter then ticks
+         * the listener, as another thread would, so that the failure is found
+         * while the connection waits for the socket.
+         */
+        recv_data.fatal_errno = EIO;
+        send_data.arm_on_reject = &recv_data;
+        send_data.tick_on_reject = listener;
+        send_data.fails_remaining = 1;
+        ERR_clear_error();
 
-    ret = SSL_write_ex(serverssl, "msg", 3, &written);
-    err = SSL_get_error(serverssl, ret);
-    if (!TEST_int_eq(ret, 0)
-        || !TEST_int_ne(err, SSL_ERROR_WANT_WRITE)
-        || !TEST_int_ne(err, SSL_ERROR_WANT_READ)
-        || !TEST_int_eq(send_data.fails_remaining, 0))
-        goto end;
+        ret = SSL_write_ex(serverssl, "msg", 3, &written);
+        err = SSL_get_error(serverssl, ret);
+        if (!TEST_int_eq(ret, 0)
+            || !TEST_int_ne(err, SSL_ERROR_WANT_WRITE)
+            || !TEST_int_ne(err, SSL_ERROR_WANT_READ)
+            || !TEST_int_eq(send_data.fails_remaining, 0)
+            || !TEST_int_eq(recv_data.fails_remaining, 0))
+            goto end;
+    }
 
     testresult = 1;
 end:
@@ -8827,9 +8893,14 @@ static int set_ticket_appdata_cb(SSL *ssl, void *arg)
  * Additional tickets are DTLS 1.3 only, so the version is pinned.
  *
  * idx 0: a normal ticket, smaller than the buffering BIO, which the state
- *        machine flushes
+ *        machine flushes. The listener fails once the first send has been
+ *        rejected, so the wait for the socket fails
  * idx 1: a ticket with 5200 bytes of application data, larger than the
- *        buffering BIO, which is sent directly by the record layer
+ *        buffering BIO, which is sent directly by the record layer. The
+ *        listener fails as for idx 0
+ * idx 2: as idx 0, but the listener has failed before the write starts, so
+ *        the write fails before it sends
+ * idx 3: as idx 1, but the listener has failed before the write starts
  */
 static int test_dtls_blocking_ticket_listener_failed(int idx)
 {
@@ -8841,7 +8912,8 @@ static int test_dtls_blocking_ticket_listener_failed(int idx)
     int server_fd = -1, client_fd = -1;
     int testresult = 0;
     size_t written = 0;
-    size_t ticket_appdata_len = idx == 0 ? 0 : sizeof(ticket_appdata);
+    size_t ticket_appdata_len = (idx & 1) == 0 ? 0 : sizeof(ticket_appdata);
+    int prefail = (idx & 2) != 0;
     int ret, err;
 
     memset(&send_data, 0, sizeof(send_data));
@@ -8883,15 +8955,6 @@ static int test_dtls_blocking_ticket_listener_failed(int idx)
         || !TEST_int_eq(SSL_get_blocking_mode(serverssl), 1))
         goto end;
 
-    /* Fail the listener's receive permanently. */
-    recv_data.fatal_errno = EIO;
-    recv_data.fails_remaining = 1;
-    if (!TEST_ptr_null(SSL_accept_connection(listener,
-            SSL_ACCEPT_CONNECTION_NO_BLOCK))
-        || !TEST_int_eq(recv_data.fails_remaining, 0))
-        goto end;
-    ERR_clear_error();
-
     /*
      * Put the connection back into initialization to send a ticket. The MTU is
      * set above the size of the large ticket so that it is not fragmented.
@@ -8904,16 +8967,38 @@ static int test_dtls_blocking_ticket_listener_failed(int idx)
         || !TEST_true(SSL_in_init(serverssl)))
         goto end;
 
-    /* Now reject one send as transient. A working listener would resend. */
-    send_data.fails_remaining = 1;
+    if (prefail) {
+        /* The send which would be rejected is never made. */
+        if (!TEST_true(fail_listener_receive(listener, &recv_data)))
+            goto end;
+        send_data.fails_remaining = 1;
 
-    ret = SSL_write_ex(serverssl, "msg", 3, &written);
-    err = SSL_get_error(serverssl, ret);
-    if (!TEST_int_eq(ret, 0)
-        || !TEST_int_ne(err, SSL_ERROR_WANT_WRITE)
-        || !TEST_int_ne(err, SSL_ERROR_WANT_READ)
-        || !TEST_int_eq(send_data.fails_remaining, 0))
-        goto end;
+        ret = SSL_write_ex(serverssl, "msg", 3, &written);
+        err = SSL_get_error(serverssl, ret);
+        if (!listener_failed_write_is_syscall(ret, err)
+            || !TEST_int_eq(send_data.fails_remaining, 1))
+            goto end;
+    } else {
+        /*
+         * Reject one send as transient, and fail the listener's receive for
+         * good once it has been, by a tick of the listener during the wait for
+         * the socket.
+         */
+        recv_data.fatal_errno = EIO;
+        send_data.arm_on_reject = &recv_data;
+        send_data.tick_on_reject = listener;
+        send_data.fails_remaining = 1;
+        ERR_clear_error();
+
+        ret = SSL_write_ex(serverssl, "msg", 3, &written);
+        err = SSL_get_error(serverssl, ret);
+        if (!TEST_int_eq(ret, 0)
+            || !TEST_int_ne(err, SSL_ERROR_WANT_WRITE)
+            || !TEST_int_ne(err, SSL_ERROR_WANT_READ)
+            || !TEST_int_eq(send_data.fails_remaining, 0)
+            || !TEST_int_eq(recv_data.fails_remaining, 0))
+            goto end;
+    }
 
     testresult = 1;
 end:
@@ -10412,9 +10497,146 @@ static int tiny_retransmit_timer_pending_cb(SSL_CTX *ctx, SSL *newssl, void *arg
 }
 
 /*
+ * Polling items of one listener must read the transport once for the whole
+ * call, and every item must be told what that one read found.
+ *
+ * Two items belong to the listener here: its connection and the listener
+ * itself. Both are polled with the default flags, so each would tick the
+ * listener on its own if ticking were done per item. A tick cannot be counted
+ * directly, so the receives it makes are counted by a filter on the listener's
+ * BIO, as test_dtls_poll_ticks_listener_once() does for the part of the poll
+ * which waits.
+ *
+ * First, polling both items must make no more receives than polling the
+ * connection alone.
+ *
+ * Then the first receive delivers application data and every later one fails
+ * for good. A poll of the connection and then the listener must not report the
+ * connection as readable or writable while reporting the listener as failed:
+ * either both see the failure or neither does, and the connection, when it has
+ * failed, is not readable or writable.
+ */
+static int test_dtls_poll_readout_ticks_once(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    BIO_METHOD *method = NULL;
+    BIO *filter = NULL, *rbio;
+    struct failing_recv_data data = { 0 };
+    SSL_POLL_ITEM items[2];
+    struct timeval timeout = { 0, 0 };
+    size_t result_count = 0, written = 0;
+    int i, receive_calls, calls_one, calls_two, conn_failed = 0;
+    int listener_failed = 0, testresult = 0;
+
+    /* The filter only counts: no receive is made to fail yet. */
+    data.transient_only = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_mem_listener_conn(sctx, cctx, NULL, &listener,
+            &clientssl, &serverssl, &client_addr)))
+        goto end;
+
+    if (!TEST_ptr(method = BIO_meth_new(0x84 | BIO_TYPE_FILTER,
+                      "Poll readout counting filter"))
+        || !TEST_true(BIO_meth_set_ctrl(method, failing_recv_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(method, failing_recv_recvmmsg))
+        || !TEST_ptr(filter = BIO_new(method)))
+        goto end;
+
+    BIO_set_data(filter, &data);
+    BIO_set_init(filter, 1);
+    if (!TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+
+    memset(items, 0, sizeof(items));
+    items[0].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    items[0].desc.value.ssl = serverssl;
+    items[0].events = SSL_POLL_EVENT_R;
+    items[1].desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    items[1].desc.value.ssl = listener;
+    items[1].events = SSL_POLL_EVENT_IC;
+
+    receive_calls = data.receive_calls;
+    if (!TEST_true(SSL_poll(items, 1, sizeof(items[0]), &timeout, 0,
+            &result_count)))
+        goto end;
+    calls_one = data.receive_calls - receive_calls;
+
+    receive_calls = data.receive_calls;
+    if (!TEST_true(SSL_poll(items, 2, sizeof(items[0]), &timeout, 0,
+            &result_count)))
+        goto end;
+    calls_two = data.receive_calls - receive_calls;
+
+    /* The tick must have received something, or the comparison proves nothing. */
+    if (!TEST_int_gt(calls_one, 0)
+        || !TEST_int_eq(calls_two, calls_one))
+        goto end;
+
+    /* Application data for the connection, then a failure of the next receive. */
+    if (!TEST_true(SSL_write_ex(clientssl, "hello", 5, &written))
+        || !TEST_size_t_eq(written, 5))
+        goto end;
+
+    data.transient_only = 0;
+    data.receive_calls = 0;
+    data.pass_calls = 1;
+
+    items[0].events = SSL_POLL_EVENT_R | SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC;
+    items[1].events = SSL_POLL_EVENT_EL;
+
+    for (i = 0; i < 2; i++) {
+        items[0].revents = items[1].revents = 0;
+        if (!TEST_true(SSL_poll(items, 2, sizeof(items[0]), &timeout, 0,
+                &result_count)))
+            goto end;
+
+        conn_failed = (items[0].revents & SSL_POLL_EVENT_EC) != 0;
+        listener_failed = (items[1].revents & SSL_POLL_EVENT_EL) != 0;
+
+        /* One snapshot of the transport: both items see it, or neither does. */
+        if (!TEST_int_eq(conn_failed, listener_failed)
+            || (conn_failed
+                && !TEST_uint64_t_eq(items[0].revents, SSL_POLL_EVENT_EC)))
+            goto end;
+    }
+
+    /* A later receive has failed by now, whichever poll first found it. */
+    if (!TEST_true(listener_failed))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(filter);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
  * A child which has failed on its own, with the listener healthy, is neither
  * readable nor writable: SSL_poll() must report SSL_POLL_EVENT_EC alone, and
  * must not leave an error on the caller's queue.
+ *
+ * That holds with and without SSL_POLL_FLAG_NO_HANDLE_EVENTS, which must agree.
+ * It also holds while the peer's datagram is queued for the child: the first
+ * poll ticks the listener, which queues it, and the second poll, which does not
+ * tick, must not report it as readable.
  *
  * The failure is made by a timeout which is always expired, so the child
  * exhausts its retransmissions in one call and nothing here waits for a timer.
@@ -10463,11 +10685,48 @@ static int test_dtls_poll_failed_conn(void)
     item.desc.value.ssl = serverssl;
     item.events = SSL_POLL_EVENT_R | SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC;
 
+    /*
+     * The peer answers the flight, so that a datagram is queued for the child.
+     * It either has finished, or is waiting for the child.
+     */
+    ret = SSL_connect(clientssl);
+    if (!TEST_true(ret == 1
+            || SSL_get_error(clientssl, ret) == SSL_ERROR_WANT_READ))
+        goto end;
     ERR_clear_error();
     if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout, 0, &result_count))
         || !TEST_uint64_t_eq(item.revents, SSL_POLL_EVENT_EC)
         || !TEST_size_t_eq(result_count, 1)
         || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    /* Without handling events, the same child is just as terminal. */
+    item.revents = 0;
+    result_count = 0;
+    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout,
+            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count))
+        || !TEST_uint64_t_eq(item.revents, SSL_POLL_EVENT_EC)
+        || !TEST_size_t_eq(result_count, 1)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    /* Nor is it writable, or readable, when polled for those alone. */
+    item.events = SSL_POLL_EVENT_W;
+    item.revents = 0;
+    result_count = 0;
+    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout,
+            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count))
+        || !TEST_uint64_t_eq(item.revents, 0)
+        || !TEST_size_t_eq(result_count, 0))
+        goto end;
+
+    item.events = SSL_POLL_EVENT_R;
+    item.revents = 0;
+    result_count = 0;
+    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout,
+            SSL_POLL_FLAG_NO_HANDLE_EVENTS, &result_count))
+        || !TEST_uint64_t_eq(item.revents, 0)
+        || !TEST_size_t_eq(result_count, 0))
         goto end;
 
     testresult = 1;
@@ -10478,6 +10737,90 @@ end:
     BIO_ADDR_free(client_addr);
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * A retransmission which meets a transient send failure is not a failure of the
+ * child. SSL_handle_events() reports it as not handled, but the connection is
+ * not in an error state, so a datagram already queued for it is still readable.
+ *
+ * The timeout is always expired, so polling retransmits at once, and the send
+ * filter rejects every send as transient.
+ */
+static int test_dtls_poll_transient_retransmit_keeps_read(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    BIO *filter = NULL;
+    struct failing_send_data send_data;
+    SSL_POLL_ITEM item;
+    struct timeval timeout = { 0, 0 };
+    size_t result_count = 0;
+    int ret, testresult = 0;
+
+    memset(&send_data, 0, sizeof(send_data));
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_VERSION, 0, &sctx, &cctx, cert,
+            privkey)))
+        goto end;
+
+    SSL_CTX_set_new_pending_conn_cb(sctx, tiny_retransmit_timer_pending_cb, NULL);
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK)))
+        goto end;
+
+    /* The server's flight goes out, and the peer answers it. */
+    ret = SSL_accept(serverssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_connect(clientssl);
+    if (!TEST_true(ret == 1
+            || SSL_get_error(clientssl, ret) == SSL_ERROR_WANT_READ))
+        goto end;
+    ERR_clear_error();
+
+    /* From here on every send is rejected as transient. */
+    if (!TEST_ptr(filter = push_failing_filter(SSL_get_wbio(serverssl),
+                      &send_data)))
+        goto end;
+    SSL_set0_wbio(serverssl, filter);
+    filter = NULL;
+    send_data.fails_remaining = 1000;
+
+    memset(&item, 0, sizeof(item));
+    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+    item.desc.value.ssl = serverssl;
+    item.events = SSL_POLL_EVENT_R | SSL_POLL_EVENT_W | SSL_POLL_EVENT_EC;
+
+    ERR_clear_error();
+    if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout, 0, &result_count))
+        /* The retransmission was tried, or the poll proves nothing. */
+        || !TEST_int_gt(send_data.sends, 0)
+        || !TEST_uint64_t_eq(item.revents & SSL_POLL_EVENT_EC, 0)
+        || !TEST_uint64_t_eq(item.revents & SSL_POLL_EVENT_R, SSL_POLL_EVENT_R))
+        goto end;
+
+    testresult = 1;
+end:
+    BIO_free_all(filter);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_meth_free(method_failing_send);
+    method_failing_send = NULL;
     ERR_clear_error();
     return testresult;
 }
@@ -10721,11 +11064,19 @@ end:
 }
 
 /*
- * A malformed ClientHello fails the handshake of the peer which sent it, and
- * nothing else. The listener is healthy, so accepting must not leave that
- * peer's handshake error on the caller's error queue.
+ * A peer whose handshake fails is not a connection to accept. The listener is
+ * healthy, so accepting must not hand it back, nor leave the peer's handshake
+ * error on the caller's error queue.
+ *
+ * idx 0: a malformed ClientHello, sent to a listener which validates cookies,
+ *        and which therefore refuses it before the cookie
+ * idx 1: the same ClientHello, sent to a listener which does not validate, so
+ *        the connection is created and its first handshake call fails
+ * idx 2: a listener which validates cookies, and a peer which returns a valid
+ *        cookie but shares no cipher with it, so the handshake fails after the
+ *        cookie has been verified
  */
-static int test_dtls_listener_bad_peer_leaves_no_error(void)
+static int test_dtls_listener_bad_peer_leaves_no_error(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *listener = NULL, *clientssl = NULL, *accepted = NULL;
@@ -10733,7 +11084,8 @@ static int test_dtls_listener_bad_peer_leaves_no_error(void)
     struct in_addr ina;
     BIO_MSG msg;
     size_t sent = 0;
-    int testresult = 0;
+    uint64_t flags = SSL_LISTENER_FLAG_SINGLE_THREAD;
+    int i, testresult = 0;
     /* A DTLS 1.2 ClientHello whose body is shorter than its fields need. */
     unsigned char bad_clienthello[] = {
         /* Record: handshake, DTLS 1.0, epoch 0, sequence 0, length 16 */
@@ -10744,13 +11096,47 @@ static int test_dtls_listener_bad_peer_leaves_no_error(void)
         0xfe, 0xfd, 0x00, 0x00
     };
 
+    if (idx == 1)
+        flags |= SSL_LISTENER_FLAG_NO_VALIDATE;
+
     if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
             DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
-            &sctx, &cctx, cert, privkey))
-        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
-            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /* The two sides have no cipher in common, whatever the certificate. */
+    if (idx == 2
+        && (!TEST_true(SSL_CTX_set_cipher_list(sctx,
+                "ECDHE-ECDSA-AES128-GCM-SHA256"))
+            || !TEST_true(SSL_CTX_set_cipher_list(cctx,
+                "ECDHE-RSA-AES128-GCM-SHA256"))))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx, flags,
             &listener, &clientssl, &client_addr)))
         goto end;
+
+    if (idx == 2) {
+        /*
+         * The client answers the cookie request, then the listener's handshake
+         * with it fails. Nothing may ever be accepted.
+         */
+        for (i = 0; i < 20; i++) {
+            /* The handshake can never complete. */
+            if (!TEST_int_le(SSL_connect(clientssl), 0))
+                goto end;
+            ERR_clear_error();
+            accepted = SSL_accept_connection(listener,
+                SSL_ACCEPT_CONNECTION_NO_BLOCK);
+            if (!TEST_ptr_null(accepted)
+                || !TEST_ulong_eq(ERR_peek_error(), 0)
+                || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener),
+                    0))
+                goto end;
+        }
+        testresult = 1;
+        goto end;
+    }
 
     /* Send the datagram to the listener's address, from the client's BIO. */
     ina.s_addr = htonl(INADDR_LOOPBACK);
@@ -10771,7 +11157,8 @@ static int test_dtls_listener_bad_peer_leaves_no_error(void)
     ERR_clear_error();
     accepted = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
     if (!TEST_ptr_null(accepted)
-        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 0))
         goto end;
 
     testresult = 1;
@@ -12826,9 +13213,11 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_poll_failure_leaves_error_queue,
         POLL_ERR_NUM_SCENARIOS);
     ADD_TEST(test_dtls_poll_failed_conn);
+    ADD_TEST(test_dtls_poll_transient_retransmit_keeps_read);
     ADD_TEST(test_dtls_poll_ticks_listener_once);
+    ADD_TEST(test_dtls_poll_readout_ticks_once);
     ADD_TEST(test_dtls_poll_ec_only_watches_listener_socket);
-    ADD_TEST(test_dtls_listener_bad_peer_leaves_no_error);
+    ADD_ALL_TESTS(test_dtls_listener_bad_peer_leaves_no_error, 3);
     ADD_TEST(test_dtls_listener_failure_keeps_original_error);
     ADD_ALL_TESTS(test_dtls_listener_failure_stops_timer, 2);
 #endif
@@ -12899,9 +13288,9 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_dtls_nonblocking_write_dgram_pair_full, 4);
     ADD_TEST(test_dtls_nonblocking_read_retry);
-    ADD_TEST(test_dtls_blocking_write_listener_failed);
+    ADD_ALL_TESTS(test_dtls_blocking_write_listener_failed, 2);
 #ifndef OPENSSL_NO_DTLS1_3
-    ADD_ALL_TESTS(test_dtls_blocking_ticket_listener_failed, 2);
+    ADD_ALL_TESTS(test_dtls_blocking_ticket_listener_failed, 4);
 #endif
     ADD_ALL_TESTS(test_dtls_nonblocking_write_retry_two_conns, 2);
 

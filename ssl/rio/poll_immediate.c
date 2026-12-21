@@ -225,6 +225,29 @@ static int poll_dtls_has_failed(SSL *ssl)
     return 0;
 }
 
+/*
+ * A connection which has failed for itself is neither readable nor writable, and
+ * has no retransmission to wait for, so nothing is left to wait on: its socket
+ * is the listener's and is always writable, and it would only wake a wait
+ * which could never make progress.
+ *
+ * This is for a wait on behalf of the application, SSL_poll(). The connection's
+ * own wait for its socket, to write an alert it has just failed with, is not
+ * such a wait, and is not skipped: the alert is not yet marked as pending while
+ * it is being written.
+ */
+static int poll_dtls_conn_terminal(SSL *ssl)
+{
+    SSL_CONNECTION *sc;
+
+    if (ssl->type != SSL_TYPE_SSL_CONNECTION || !SSL_is_dtls(ssl))
+        return 0;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+    return sc != NULL && sc->d1 != NULL && sc->d1->listener != NULL
+        && ossl_dtls_conn_poll_terminal(sc);
+}
+
 static int poll_translate_ssl_dtls_listener(SSL *ssl,
     POLL_WAIT_CTX *wctx,
     RIO_POLL_BUILDER *rpb,
@@ -289,8 +312,7 @@ static int poll_translate_ssl_dtls_listener(SSL *ssl,
              * Therefore it is possible the listener became ready after the
              * readout which decided we needed to block. Re-check now.
              */
-            if (!ossl_dtls_listener_poll_events(ssl, events, /*do_tick=*/0,
-                    &revents))
+            if (!ossl_dtls_listener_poll_events(ssl, events, &revents))
                 return 0;
 
             if (revents != 0 || ossl_dtls_listener_has_failed(dl)
@@ -462,17 +484,26 @@ static int poll_translate_ssl_dtls_conn(SSL *ssl,
     return 1;
 }
 
-/* The listener of an item polled for reads, if it has one. Takes no lock. */
-static DTLS_LISTENER *poll_dtls_item_listener(SSL_POLL_ITEM *item)
+/*
+ * The listener of an item, if it has one. Takes no lock.
+ *
+ * Only an item polled for reads has one, unless any_events is set: a readout
+ * ticks for an item whatever it is polled for, and the listener itself is the
+ * listener of its own item.
+ */
+static DTLS_LISTENER *poll_dtls_item_listener(SSL_POLL_ITEM *item,
+    int any_events)
 {
     SSL_CONNECTION *sc;
     SSL *ssl;
 
     if (item->desc.type != BIO_POLL_DESCRIPTOR_TYPE_SSL
-        || (item->events & SSL_POLL_EVENT_R) == 0)
+        || (!any_events && (item->events & SSL_POLL_EVENT_R) == 0))
         return NULL;
 
     ssl = item->desc.value.ssl;
+    if (any_events && ssl != NULL && IS_DTLS_LISTENER(ssl))
+        return (DTLS_LISTENER *)ssl;
     if (ssl == NULL || ssl->type != SSL_TYPE_SSL_CONNECTION
         || !SSL_is_dtls(ssl) || SSL_get_rbio(ssl) != NULL)
         return NULL;
@@ -486,7 +517,11 @@ static DTLS_LISTENER *poll_dtls_item_listener(SSL_POLL_ITEM *item)
 
 /*
  * Pump the demux of every listener whose connections are polled for reads, once
- * per listener however many of its connections are polled.
+ * per listener however many of its connections are polled. With any_events, of
+ * every listener with an item in the poll, whatever the item is polled for.
+ *
+ * Ticking once for the whole call also means every item is then read out
+ * against the same state of the transport, whatever the tick found.
  *
  * This must complete before translation registers with any listener. A tick can
  * run application callbacks, such as the pending connection callback, which may
@@ -495,13 +530,13 @@ static DTLS_LISTENER *poll_dtls_item_listener(SSL_POLL_ITEM *item)
  * release.
  */
 static void poll_dtls_tick_listeners(SSL_POLL_ITEM *items, size_t num_items,
-    size_t stride)
+    size_t stride, int any_events)
 {
     DTLS_LISTENER *dl;
     size_t i, j;
 
     for (i = 0; i < num_items; ++i) {
-        dl = poll_dtls_item_listener(&ITEM_N(items, stride, i));
+        dl = poll_dtls_item_listener(&ITEM_N(items, stride, i), any_events);
         if (dl == NULL || ossl_dtls_listener_has_failed(dl))
             continue;
 
@@ -512,7 +547,8 @@ static void poll_dtls_tick_listeners(SSL_POLL_ITEM *items, size_t num_items,
          * which is first for its listener scans the whole prefix.
          */
         for (j = 0; j < i; ++j)
-            if (poll_dtls_item_listener(&ITEM_N(items, stride, j)) == dl)
+            if (poll_dtls_item_listener(&ITEM_N(items, stride, j), any_events)
+                == dl)
                 break;
         if (j < i)
             continue;
@@ -605,6 +641,7 @@ static int poll_translate(SSL_POLL_ITEM *items,
     OSSL_TIME *p_earliest_wakeup_deadline,
     int *abort_blocking,
     int bound_by_event_timeout,
+    ossl_unused int own_wait,
     size_t *p_result_count)
 {
     int ok = 1;
@@ -620,7 +657,7 @@ static int poll_translate(SSL_POLL_ITEM *items,
 
 #ifndef OPENSSL_NO_DTLS
     /* No registration may be held while a tick runs application callbacks. */
-    poll_dtls_tick_listeners(items, num_items, stride);
+    poll_dtls_tick_listeners(items, num_items, stride, /*any_events=*/0);
 #endif
 
     for (i = 0; i < num_items; ++i) {
@@ -644,7 +681,8 @@ static int poll_translate(SSL_POLL_ITEM *items,
              * Failed shared transports contribute neither descriptors nor
              * retransmission deadlines.
              */
-            if (poll_dtls_has_failed(ssl)) {
+            if (poll_dtls_has_failed(ssl)
+                || (!own_wait && poll_dtls_conn_terminal(ssl))) {
                 uint64_t error_event = IS_DTLS_LISTENER(ssl)
                     ? SSL_POLL_EVENT_EL
                     : SSL_POLL_EVENT_EC;
@@ -774,6 +812,7 @@ static int poll_block(SSL_POLL_ITEM *items,
     size_t stride,
     OSSL_TIME user_deadline,
     int bound_by_event_timeout,
+    int own_wait,
     size_t *p_result_count)
 {
     int ok = 0, abort_blocking = 0;
@@ -813,7 +852,7 @@ static int poll_block(SSL_POLL_ITEM *items,
     if (!poll_translate(items, num_items, stride, &wctx, &rpb,
             &earliest_wakeup_deadline,
             &abort_blocking,
-            bound_by_event_timeout,
+            bound_by_event_timeout, own_wait,
             p_result_count))
         goto out;
 
@@ -892,7 +931,7 @@ int ossl_dtls_block_until_ready(SSL *ssl, uint64_t events, OSSL_TIME deadline,
 
     ERR_set_mark();
     ret = poll_block(&item, 1, sizeof(item), deadline, bound_by_event_timeout,
-        &result_count);
+        /*own_wait=*/1, &result_count);
 
     /*
      * Translating the poll can discover that the shared transport has failed.
@@ -926,6 +965,12 @@ static int poll_readout(SSL_POLL_ITEM *items,
 #endif
     uint64_t revents;
 
+#ifndef OPENSSL_NO_DTLS
+    /* Tick each listener once, for all its items, before any is read out. */
+    if (do_tick)
+        poll_dtls_tick_listeners(items, num_items, stride, /*any_events=*/1);
+#endif
+
     for (i = 0; i < num_items; ++i) {
         item = &ITEM_N(items, stride, i);
 #if !defined(OPENSSL_NO_QUIC) || !defined(OPENSSL_NO_DTLS)
@@ -957,7 +1002,7 @@ static int poll_readout(SSL_POLL_ITEM *items,
 
 #ifndef OPENSSL_NO_DTLS
             case SSL_TYPE_DTLS_LISTENER:
-                if (!ossl_dtls_listener_poll_events(ssl, events, do_tick, &revents))
+                if (!ossl_dtls_listener_poll_events(ssl, events, &revents))
                     /* above call raises ERR */
                     FAIL_ITEM(i);
 
@@ -1063,7 +1108,7 @@ int SSL_poll(SSL_POLL_ITEM *items,
         do_tick = 1;
 #if !defined(OPENSSL_NO_QUIC) || !defined(OPENSSL_NO_DTLS)
         if (!poll_block(items, num_items, stride, deadline,
-                /*bound_by_event_timeout=*/1, &result_count)) {
+                /*bound_by_event_timeout=*/1, /*own_wait=*/0, &result_count)) {
             ok = 0;
             goto out;
         }

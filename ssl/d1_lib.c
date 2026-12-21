@@ -2328,6 +2328,16 @@ static int dtls_listener_conn_ready(SSL *ssl, DTLS_LISTENER *dl)
         return 0;
 
     /*
+     * A connection whose handshake has already failed is not ready, however
+     * far it got: the application would be handed a connection which can only
+     * fail. This is decided first because the checks below only say how far
+     * the handshake got, such as a verified cookie, which a later error does
+     * not undo.
+     */
+    if (ossl_statem_in_error(sc))
+        return 0;
+
+    /*
      * No validation required (SSL_LISTENER_FLAG_NO_VALIDATE):
      * Ready immediately after receiving the first ClientHello.
      * The connection exists in pending_conns, so it's ready.
@@ -3796,8 +3806,7 @@ int ossl_dtls_listener_has_failed(DTLS_LISTENER *dl)
     return 0;
 }
 
-int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents)
+int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, uint64_t *revents)
 {
     DTLS_LISTENER *dl;
     uint64_t result = 0;
@@ -3806,9 +3815,6 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
         return 0;
 
     dl = (DTLS_LISTENER *)s;
-
-    if (do_tick && !ossl_dtls_listener_has_failed(dl))
-        ossl_dtls_tick_quiet(dl);
 
     if (ossl_dtls_listener_has_failed(dl)) {
         *revents = events & SSL_POLL_EVENT_EL;
@@ -3830,7 +3836,13 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
     return 1;
 }
 
-int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
+int ossl_dtls_conn_poll_terminal(const SSL_CONNECTION *s)
+{
+    return s->statem.state == MSG_FLOW_ERROR
+        && s->s3.alert_dispatch == SSL_ALERT_DISPATCH_NONE;
+}
+
+int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int handle_events,
     uint64_t *revents)
 {
     SSL_CONNECTION *sc;
@@ -3838,6 +3850,7 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
     BIO_POLL_DESCRIPTOR desc;
     DTLS_LISTENER *dl;
     int has_pending;
+    int handled = 1;
 
     sc = SSL_CONNECTION_FROM_SSL(s);
     if (sc == NULL || sc->d1 == NULL)
@@ -3846,13 +3859,11 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
     dl = (DTLS_LISTENER *)sc->d1->listener;
 
     /*
-     * For DTLS connections that came from a listener, data arrives via
-     * URXEs injected by the listener's demux. When do_tick is set and
-     * we have a listener reference, pump the demux to get new data.
+     * For DTLS connections that came from a listener, data arrives via URXEs
+     * injected by the listener's demux. The caller has already pumped it, once
+     * for every item of the listener, so that all of them are read out against
+     * the same state of the transport.
      */
-    if (do_tick && dl != NULL && !ossl_dtls_listener_has_failed(dl))
-        ossl_dtls_tick_quiet(dl);
-
     if (dl != NULL && ossl_dtls_listener_has_failed(dl)) {
         *revents = events & SSL_POLL_EVENT_EC;
         return 1;
@@ -3866,20 +3877,33 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
      *
      * A failure here leaves the connection in a fatal error state, which the
      * SSL_POLL_EVENT_EC check below reports. Like a failed tick, it must not
-     * leave its diagnostic on the caller's error queue or change errno, and a
-     * failed connection is neither readable nor writable.
+     * leave its diagnostic on the caller's error queue or change errno.
+     *
+     * Events which were not handled do not make the connection terminal: a
+     * retransmission which meets a transient send failure is not handled
+     * either, but leaves the connection as it was, so data already queued for it
+     * is still readable. Only an error state is terminal. The send did fail,
+     * though, so the connection is not writable until it can be tried again.
      */
-    if (do_tick) {
+    if (handle_events) {
         int saved_errno = get_last_sys_error();
-        int handled;
 
         ERR_set_mark();
         handled = SSL_handle_events(s);
         ERR_pop_to_mark();
         set_sys_error(saved_errno);
+    }
 
-        if (!handled || sc->statem.state == MSG_FLOW_ERROR)
-            goto check_ec;
+    /*
+     * A failed connection is neither readable nor writable, whether or not
+     * events were handled just now, so that polling agrees either way. An alert
+     * which the connection queued and could not fully write is the exception:
+     * the connection is writable until it has been written.
+     */
+    if (sc->statem.state == MSG_FLOW_ERROR) {
+        if (!ossl_dtls_conn_poll_terminal(sc) && (events & SSL_POLL_EVENT_W) != 0)
+            result |= SSL_POLL_EVENT_W;
+        goto check_ec;
     }
 
     if ((events & SSL_POLL_EVENT_R) != 0) {
@@ -3924,7 +3948,7 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
         }
     }
 
-    if ((events & SSL_POLL_EVENT_W) != 0) {
+    if ((events & SSL_POLL_EVENT_W) != 0 && handled) {
         result |= SSL_POLL_EVENT_W;
     }
 

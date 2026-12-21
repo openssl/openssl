@@ -3248,6 +3248,17 @@ unsigned long ossl_dtls_conn_apply_shared_failure(SSL_CONNECTION *s);
 unsigned long ossl_dtls_conn_shared_error(const SSL_CONNECTION *s);
 
 /**
+ * Tests whether a connection has failed for good, as far as SSL_poll() is
+ * concerned: it is in MSG_FLOW_ERROR, so it can neither be read nor written.
+ * The exception is an alert which the connection queued and could not fully
+ * write yet.
+ *
+ * @param s the connection
+ * @returns 1 if the connection is terminal, 0 otherwise
+ */
+int ossl_dtls_conn_poll_terminal(const SSL_CONNECTION *s);
+
+/**
  * Sets the calling thread's errno from a retained receive error that is being
  * reported again, for the callers SSL_get_error(3) tells to consult it.
  *
@@ -3301,9 +3312,40 @@ void ossl_dtls_listener_set_fatal(DTLS_LISTENER *dl);
  * @returns 1 if the listener has failed, 0 otherwise
  */
 int ossl_dtls_listener_has_failed(DTLS_LISTENER *dl);
-int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents);
-int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
+
+/**
+ * @brief Report which of the requested events a DTLS listener has.
+ *
+ * This does not tick the listener. A caller polling several items of one
+ * listener ticks it once, for all of them, before it reads any of them out, so
+ * that every item is read out against the same state of the transport.
+ *
+ * @param s the listener
+ * @param events the SSL_POLL_EVENT_* events to report
+ * @param[out] revents the requested events which the listener has, which is
+ *             only SSL_POLL_EVENT_EL if it has failed
+ * @returns 1 on success, 0 on error
+ */
+int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, uint64_t *revents);
+
+/**
+ * @brief Report which of the requested events a DTLS connection has.
+ *
+ * This does not tick the listener of the connection, for the reason given for
+ * ossl_dtls_listener_poll_events(). If handle_events is set, the connection
+ * services its own events first, which for DTLS means its retransmission timer.
+ * A failure of that must not leave its diagnostic on the caller's error queue,
+ * and an error state it causes is reported as SSL_POLL_EVENT_EC.
+ *
+ * @param s the connection
+ * @param events the SSL_POLL_EVENT_* events to report
+ * @param handle_events non-zero to service the connection's own events first
+ * @param[out] revents the requested events which the connection has, which is
+ *             only SSL_POLL_EVENT_EC if its listener has failed, or if it has
+ *             failed for itself and has no alert left to write
+ * @returns 1 on success, 0 on error
+ */
+int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int handle_events,
     uint64_t *revents);
 void ossl_dtls_listener_enter_blocking_section(SSL *s);
 void ossl_dtls_listener_leave_blocking_section(SSL *s);

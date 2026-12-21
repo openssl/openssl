@@ -1251,20 +1251,32 @@ static OSSL_FUNC_rlayer_block_for_write_fn rlayer_dtls_block_for_write;
 static int rlayer_dtls_block_for_write(void *cbarg)
 {
     SSL_CONNECTION *s = cbarg;
+    int ret;
 
     if (s == NULL || s->d1 == NULL || s->d1->listener == NULL
         || !ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s)))
         return 0;
 
-    if (ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s)))
+    ret = ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s));
+    if (ret > 0)
         return 1;
 
     /*
-     * The wait could not be performed, so the listener has failed and a retry
-     * would never succeed. Report a permanent error, as statem_flush() does.
-     * SSL_get_error() looks at error_state before the retry flags of the BIO,
-     * so they are left alone: the write BIO is shared by every connection of
-     * the listener.
+     * A failed listener, reported as -1, fails this connection with the
+     * listener's error, which also decides the category SSL_get_error() reports.
+     * The record layer takes the negative value as a fatal failure, and not as
+     * a retry.
+     */
+    if (ret < 0) {
+        ossl_dtls_conn_apply_shared_failure(s);
+        return ret;
+    }
+
+    /*
+     * The wait could not be performed, so a retry would never succeed. Report a
+     * permanent error, as statem_flush() does. SSL_get_error() looks at
+     * error_state before the retry flags of the BIO, so they are left alone:
+     * the write BIO is shared by every connection of the listener.
      */
     s->statem.error_state = ERROR_STATE_SYSCALL;
     return 0;
