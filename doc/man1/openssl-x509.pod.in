@@ -680,7 +680,9 @@ Clears all the prohibited or rejected uses of the certificate.
 
 =item B<-addreject> I<arg>
 
-Adds a prohibited trust anchor purpose.
+Adds a prohibited trust anchor purpose. To apply this restriction to a
+local copy of the target certificate during verification, see the
+B<-check_leaf_reject> option in L<openssl-verification-options(1)>.
 It accepts the same values as the B<-addtrust> option.
 
 =back

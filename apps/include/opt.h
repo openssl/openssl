@@ -31,6 +31,7 @@
     OPT_V_SUITEB_128_ONLY, OPT_V_SUITEB_128, OPT_V_SUITEB_192,          \
     OPT_V_PARTIAL_CHAIN, OPT_V_NO_ALT_CHAINS, OPT_V_NO_CHECK_TIME,      \
     OPT_V_VERIFY_AUTH_LEVEL, OPT_V_ALLOW_PROXY_CERTS,                   \
+    OPT_V_CHECK_LEAF_REJECT,                                            \
     OPT_V__LAST
 
 #define OPT_V_OPTIONS                                                                      \
@@ -80,6 +81,8 @@
         { "suiteB_192", OPT_V_SUITEB_192, '-', "Suite B 192-bit-only mode" },              \
         { "partial_chain", OPT_V_PARTIAL_CHAIN, '-',                                       \
             "accept chains anchored by intermediate trust-store CAs" },                    \
+        { "check_leaf_reject", OPT_V_CHECK_LEAF_REJECT, '-',                               \
+            "check the trust store for rejection of the leaf certificate" },               \
         { "no_alt_chains", OPT_V_NO_ALT_CHAINS, '-', "(deprecated)" },                     \
         { "no_check_time", OPT_V_NO_CHECK_TIME, '-', "ignore certificate validity time" }, \
         { "allow_proxy_certs", OPT_V_ALLOW_PROXY_CERTS, '-', "allow the use of proxy certificates" }
@@ -115,6 +118,7 @@
     case OPT_V_SUITEB_128:        \
     case OPT_V_SUITEB_192:        \
     case OPT_V_PARTIAL_CHAIN:     \
+    case OPT_V_CHECK_LEAF_REJECT: \
     case OPT_V_NO_ALT_CHAINS:     \
     case OPT_V_NO_CHECK_TIME:     \
     case OPT_V_ALLOW_PROXY_CERTS

@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 231;
+plan tests => 237;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -321,6 +321,29 @@ ok(verify("ee-pathlen", "sslserver", [qw(root-cert)], [qw(ca-cert)]),
    "accept non-ca with pathlen:0 by default");
 ok(!verify("ee-pathlen", "sslserver", [qw(root-cert)], [qw(ca-cert)], "-x509_strict"),
    "reject non-ca with pathlen:0 with strict flag");
+
+# The flag applies to issuer-anchored chains as well as partial chains.
+my $leaf_reject_err = "leaf-reject.err";
+ok(!verify("ee-cert", "sslserver", [qw(root-cert ee-serverAuth)], [qw(ca-cert)],
+           "-check_leaf_reject", { stderr => $leaf_reject_err })
+   && grep(/error 28 at 0 depth lookup: certificate rejected/,
+           do { open my $fh, '<', $leaf_reject_err; <$fh> }),
+   "report rejection of the exact leaf at depth zero");
+ok(verify("ee-cert", "sslserver", [qw(root-cert)], [qw(ca-cert)],
+          "-check_leaf_reject"),
+   "a leaf absent from the trust store needs no local trust entry");
+ok(verify("ee-cert-3072", "sslserver", [qw(root-cert ee-serverAuth)], [qw(ca-cert)],
+          "-check_leaf_reject"),
+   "a different certificate with the same subject does not reject the leaf");
+ok(verify("ee-cert", "sslserver", [qw(root-cert ee+serverAuth)], [qw(ca-cert)],
+          "-check_leaf_reject"),
+   "a matching positive trust attribute permits normal chain verification");
+ok(!verify("ee-cert", "sslserver", [qw(ee+serverAuth)], [],
+           "-check_leaf_reject"),
+   "the leaf check alone does not grant direct trust");
+ok(verify("ee-cert", "sslserver", [qw(ee+serverAuth)], [],
+          "-partial_chain", "-check_leaf_reject"),
+   "direct partial-chain trust still works with the leaf check enabled");
 
 # EE veaiants wrt timestamp signing
 ok(verify("ee-timestampsign-CABforum", "timestampsign", [qw(root-cert)], [qw(ca-cert)]),

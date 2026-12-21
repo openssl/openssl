@@ -260,6 +260,37 @@ static int verify_rpk(X509_STORE_CTX *ctx)
     return !!ctx->verify_cb(ctx->error == X509_V_OK, ctx);
 }
 
+/*
+ * A leaf trusted directly has already been checked by check_trust().
+ * For a chain anchored at an issuer in the local store, optionally apply
+ * the store's negative trust decision to an exact match of the leaf too.
+ * Do this once, after chain construction, without changing the trust anchor.
+ */
+static int check_leaf_reject(X509_STORE_CTX *ctx)
+{
+    X509 *match;
+    int ret;
+
+    if ((ctx->param->flags & X509_V_FLAG_CHECK_LEAF_REJECT) == 0
+        || ctx->num_untrusted == 0
+        || ctx->num_untrusted == sk_X509_num(ctx->chain)
+        || (DANETLS_ENABLED(ctx->dane) && ctx->dane->pdpth < 0))
+        return 1;
+
+    ret = lookup_cert_match(&match, ctx, sk_X509_value(ctx->chain, 0));
+    if (ret < 0) {
+        ctx->error = X509_V_ERR_STORE_LOOKUP;
+        return -1;
+    }
+    if (ret == 0)
+        return 1;
+
+    ret = X509_check_trust(match, ctx->param->trust, 0);
+    X509_free(match);
+    CB_FAIL_IF(ret == X509_TRUST_REJECTED, ctx, NULL, 0, X509_V_ERR_CERT_REJECTED);
+    return 1;
+}
+
 /*-
  * Returns -1 on internal error.
  * Sadly, returns 0 also on internal error in ctx->verify_cb().
@@ -270,6 +301,7 @@ static int verify_chain(X509_STORE_CTX *ctx)
     int ok;
 
     if ((ok = build_chain(ctx)) <= 0
+        || (ok = check_leaf_reject(ctx)) <= 0
         || (ok = check_extensions(ctx)) <= 0
         || (ok = check_auth_level(ctx)) <= 0
         || (ok = check_id(ctx)) <= 0

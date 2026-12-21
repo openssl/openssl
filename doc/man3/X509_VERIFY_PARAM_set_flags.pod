@@ -261,6 +261,22 @@ an intermediate certificate is found in the trust store, the verified
 chain passed to callbacks may be shorter than it otherwise would be
 without the B<X509_V_FLAG_PARTIAL_CHAIN> flag.
 
+B<X509_V_FLAG_CHECK_LEAF_REJECT> requests an additional trust store lookup
+after building a chain anchored by a local issuer. If the store contains
+an exact match for the leaf certificate, the configured trust check is
+applied to the local copy. Only a result of B<X509_TRUST_REJECTED> affects
+verification. It raises B<X509_V_ERR_CERT_REJECTED> at depth zero through
+the normal verification callback. For TLS purposes, rejection includes
+a matching negative trust attribute or a list of positive trust attributes
+that does not include the requested purpose or B<anyExtendedKeyUsage>.
+A lookup error results in B<X509_V_ERR_STORE_LOOKUP>. A missing entry
+has no effect.
+
+This flag is off by default. It neither changes the chain nor grants
+trust, and it does not require B<X509_V_FLAG_PARTIAL_CHAIN>. A directly
+trusted leaf is already checked during chain construction. Authentication
+based solely on DANE does not use the additional check.
+
 B<X509_V_FLAG_CHECK_SS_SIGNATURE> requests checking the signature of
 the last certificate in a chain if the certificate is supposedly
 self-signed. This is prohibited and will result in an error if it is a
@@ -425,6 +441,8 @@ enabling policy checking however the implementation has never done this.
 The documentation was changed to align with the implementation.
 
 The X509_VERIFY_PARAM_get_purpose() function was added in OpenSSL 3.5.
+
+The B<X509_V_FLAG_CHECK_LEAF_REJECT> flag was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

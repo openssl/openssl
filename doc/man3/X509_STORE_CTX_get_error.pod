@@ -254,7 +254,9 @@ The root CA is not marked as trusted for the specified purpose.
 
 =item B<X509_V_ERR_CERT_REJECTED: certificate rejected>
 
-The root CA is marked to reject the specified purpose.
+A certificate in the trust store rejects the specified purpose.
+With B<X509_V_FLAG_CHECK_LEAF_REJECT> this can also be a local copy of
+the leaf certificate in a chain anchored at an issuer.
 
 =item B<X509_V_ERR_SUBJECT_ISSUER_MISMATCH: subject issuer mismatch>
 
@@ -430,7 +432,8 @@ Invalid certificate verification context.
 
 =item B<X509_V_ERR_STORE_LOOKUP: issuer certificate lookup error>
 
-Issuer certificate lookup error.
+An error occurred while looking up an issuer certificate or checking a
+local copy of the leaf with B<X509_V_FLAG_CHECK_LEAF_REJECT>.
 
 =item B<X509_V_ERR_NO_VALID_SCTS: certificate transparency required, but no valid SCTs found>
 
