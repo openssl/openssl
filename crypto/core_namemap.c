@@ -513,7 +513,19 @@ end:
 #ifndef FIPS_MODULE
 #include <openssl/evp.h>
 
-/* Creates an initial namemap with names found in the legacy method db */
+/* The namemap must be write locked */
+static int namemap_add_legacy_name(OSSL_NAMEMAP *namemap, int number,
+    const char *name)
+{
+    if (name == NULL || *name == 0)
+        return 0;
+    return namemap_add_name(namemap, number, name);
+}
+
+/*
+ * Creates an initial namemap with names found in the legacy method db.
+ * The namemap must be write locked.
+ */
 static void get_legacy_evp_names(int base_nid, int nid, const char *pem_name,
     void *arg)
 {
@@ -521,22 +533,22 @@ static void get_legacy_evp_names(int base_nid, int nid, const char *pem_name,
     ASN1_OBJECT *obj;
 
     if (base_nid != NID_undef) {
-        num = ossl_namemap_add_name(arg, num, OBJ_nid2sn(base_nid));
-        num = ossl_namemap_add_name(arg, num, OBJ_nid2ln(base_nid));
+        num = namemap_add_legacy_name(arg, num, OBJ_nid2sn(base_nid));
+        num = namemap_add_legacy_name(arg, num, OBJ_nid2ln(base_nid));
     }
 
     if (nid != NID_undef) {
-        num = ossl_namemap_add_name(arg, num, OBJ_nid2sn(nid));
-        num = ossl_namemap_add_name(arg, num, OBJ_nid2ln(nid));
+        num = namemap_add_legacy_name(arg, num, OBJ_nid2sn(nid));
+        num = namemap_add_legacy_name(arg, num, OBJ_nid2ln(nid));
         if ((obj = OBJ_nid2obj(nid)) != NULL) {
             char txtoid[OSSL_MAX_NAME_SIZE];
 
             if (OBJ_obj2txt(txtoid, sizeof(txtoid), obj, 1) > 0)
-                num = ossl_namemap_add_name(arg, num, txtoid);
+                num = namemap_add_legacy_name(arg, num, txtoid);
         }
     }
     if (pem_name != NULL)
-        num = ossl_namemap_add_name(arg, num, pem_name);
+        num = namemap_add_legacy_name(arg, num, pem_name);
 }
 
 static void get_legacy_cipher_names(const OBJ_NAME *on, void *arg)
@@ -629,6 +641,21 @@ OSSL_NAMEMAP *ossl_namemap_stored(OSSL_LIB_CTX *libctx)
                 | OPENSSL_INIT_ADD_ALL_DIGESTS,
             NULL);
 
+        /*
+         * The names of one algorithm are added one by one. Hold the lock
+         * until all of them are in, so that no other thread sees a namemap
+         * that is neither empty nor complete: it would register its own
+         * names in between and leave aliases of one algorithm with
+         * different numbers.
+         */
+        if (!CRYPTO_THREAD_write_lock(namemap->lock))
+            return NULL;
+        if (tsan_load(&namemap->max_number) != 0) {
+            /* Another thread got here first */
+            CRYPTO_THREAD_unlock(namemap->lock);
+            return namemap;
+        }
+
         OBJ_NAME_do_all(OBJ_NAME_TYPE_CIPHER_METH,
             get_legacy_cipher_names, namemap);
         OBJ_NAME_do_all(OBJ_NAME_TYPE_MD_METH,
@@ -638,12 +665,12 @@ OSSL_NAMEMAP *ossl_namemap_stored(OSSL_LIB_CTX *libctx)
          * Some old providers (<= 3.5) may not have the rsassaPSS alias which
          * may cause problems in some cases. We add it manually here
          */
-        num = ossl_namemap_add_name(namemap, 0, "RSA-PSS");
+        num = namemap_add_name(namemap, 0, "RSA-PSS");
         if (num != 0) {
-            ossl_namemap_add_name(namemap, num, "rsassaPss");
+            namemap_add_name(namemap, num, "rsassaPss");
             /* Add other RSA-PSS aliases as well */
-            ossl_namemap_add_name(namemap, num, "RSASSA-PSS");
-            ossl_namemap_add_name(namemap, num, "1.2.840.113549.1.1.10");
+            namemap_add_name(namemap, num, "RSASSA-PSS");
+            namemap_add_name(namemap, num, "1.2.840.113549.1.1.10");
         }
 #ifndef OPENSSL_NO_DEPRECATED_3_6
         {
@@ -654,6 +681,7 @@ OSSL_NAMEMAP *ossl_namemap_stored(OSSL_LIB_CTX *libctx)
                 get_legacy_pkey_meth_names(evp_pkey_asn1_get0(i), namemap);
         }
 #endif
+        CRYPTO_THREAD_unlock(namemap->lock);
     }
 #endif
 

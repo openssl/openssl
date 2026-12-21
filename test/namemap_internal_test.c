@@ -12,7 +12,9 @@
 #include <string.h>
 #include <openssl/evp.h>
 #include "internal/namemap.h"
+#include "internal/nelem.h"
 #include "testutil.h"
+#include "threadstest.h"
 
 #define NAME1 "name1"
 #define NAME2 "name2"
@@ -202,6 +204,71 @@ static int test_namemap_stored(void)
 }
 
 /*
+ * The first call of ossl_namemap_stored() in a library context adds the
+ * legacy names. A thread that calls it at the same time must not get to add
+ * a name before all of them are in: the legacy names of that algorithm would
+ * end up with another number than the name it added.
+ */
+static const struct {
+    const char *name;
+    const char *oid;
+} legacy_names[] = {
+    { "SHA224", "2.16.840.1.101.3.4.2.4" },
+    { "SHA256", "2.16.840.1.101.3.4.2.1" },
+    { "SHA384", "2.16.840.1.101.3.4.2.2" },
+    { "SHA512", "2.16.840.1.101.3.4.2.3" },
+};
+
+static OSSL_LIB_CTX *stored_race_ctx;
+
+static void namemap_stored_race_worker(void)
+{
+    OSSL_NAMEMAP *nm = ossl_namemap_stored(stored_race_ctx);
+    size_t i;
+
+    if (nm == NULL)
+        return;
+    for (i = 0; i < OSSL_NELEM(legacy_names); i++)
+        ossl_namemap_add_name(nm, 0, legacy_names[i].oid);
+}
+
+static int test_namemap_stored_race(void)
+{
+    thread_t threads[2];
+    OSSL_NAMEMAP *nm;
+    size_t i, started;
+    int round, num, ok = 1;
+
+    for (round = 0; ok && round < 100; round++) {
+        if (!TEST_ptr(stored_race_ctx = OSSL_LIB_CTX_new()))
+            return 0;
+        for (started = 0; started < OSSL_NELEM(threads); started++)
+            if (!TEST_true(run_thread(&threads[started],
+                    namemap_stored_race_worker))) {
+                ok = 0;
+                break;
+            }
+        for (i = 0; i < started; i++)
+            if (!TEST_true(wait_for_thread(threads[i])))
+                ok = 0;
+        if (ok && !TEST_ptr(nm = ossl_namemap_stored(stored_race_ctx)))
+            ok = 0;
+        for (i = 0; ok && i < OSSL_NELEM(legacy_names); i++) {
+            num = ossl_namemap_name2num(nm, legacy_names[i].name);
+            if (!TEST_int_ne(num, 0)
+                || !TEST_int_eq(ossl_namemap_name2num(nm, legacy_names[i].oid),
+                    num)) {
+                TEST_info("round %d, %s", round, legacy_names[i].name);
+                ok = 0;
+            }
+        }
+        OSSL_LIB_CTX_free(stored_race_ctx);
+        stored_race_ctx = NULL;
+    }
+    return ok;
+}
+
+/*
  * Test that EVP_get_digestbyname() will use the namemap when it can't find
  * entries in the legacy method database.
  */
@@ -386,6 +453,7 @@ int setup_tests(void)
     ADD_TEST(test_namemap_spaces);
     ADD_TEST(test_namemap_past_nul);
     ADD_TEST(test_namemap_stored);
+    ADD_TEST(test_namemap_stored_race);
     ADD_TEST(test_digestbyname);
     ADD_TEST(test_cipherbyname);
     ADD_TEST(test_digest_is_a);
