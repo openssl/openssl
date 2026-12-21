@@ -68,6 +68,99 @@ end:
     return ret;
 }
 
+static int pkcs7_duplicate_digest_algorithms_test(int idx)
+{
+    static const char msg[] = "Hello World!\r\n";
+    BIO *in = NULL, *der = NULL, *out = NULL, *chain = NULL, *b;
+    PKCS7 *p7 = NULL, *decoded = NULL, *p7s[2];
+    STACK_OF(X509_ALGOR) *dalgs;
+    STACK_OF(PKCS7_SIGNER_INFO) *signers;
+    X509_ALGOR *alg;
+    char buf[sizeof(msg)], *data;
+    long len;
+    int i, mode, nmd, ret = 0;
+    int ndigests = idx + 1;
+    int nduplicates = 20000;
+
+    if (!TEST_ptr(in = BIO_new_mem_buf(msg, sizeof(msg) - 1))
+        || !TEST_ptr(der = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(p7 = PKCS7_sign(NULL, NULL, NULL, NULL,
+                         PKCS7_BINARY | PKCS7_PARTIAL))
+        || !TEST_ptr(PKCS7_sign_add_signer(p7, smimecap_cert,
+            smimecap_privkey, EVP_sha256(), 0)))
+        goto end;
+    if (ndigests == 2
+        && !TEST_ptr(PKCS7_sign_add_signer(p7, smimecap_cert,
+            smimecap_privkey, EVP_sha512(), PKCS7_NOCERTS)))
+        goto end;
+    if (!TEST_true(PKCS7_final(p7, in, PKCS7_BINARY)))
+        goto end;
+
+    dalgs = p7->d.sign->md_algs;
+    if (!TEST_int_eq(sk_X509_ALGOR_num(dalgs), ndigests))
+        goto end;
+    for (i = 0; i < nduplicates; i++) {
+        if (!TEST_ptr(alg = X509_ALGOR_dup(
+                          sk_X509_ALGOR_value(dalgs, i % ndigests))))
+            goto end;
+        if (!TEST_int_gt(sk_X509_ALGOR_push(dalgs, alg), 0)) {
+            X509_ALGOR_free(alg);
+            goto end;
+        }
+    }
+    if (!TEST_true(i2d_PKCS7_bio(der, p7))
+        || !TEST_ptr(decoded = d2i_PKCS7_bio(der, NULL)))
+        goto end;
+
+    /* Check both chain builders on the interleaved and DER-sorted sets. */
+    p7s[0] = p7;
+    p7s[1] = decoded;
+    for (mode = 0; mode < 4; mode++) {
+        PKCS7 *cur = p7s[mode / 2];
+
+        chain = mode % 2 == 0 ? PKCS7_dataInit(cur, NULL)
+                              : PKCS7_dataDecode(cur, NULL, NULL, NULL);
+        if (!TEST_ptr(chain))
+            goto end;
+        nmd = 0;
+        for (b = chain; b != NULL; b = BIO_next(b))
+            if (BIO_method_type(b) == BIO_TYPE_MD)
+                nmd++;
+        if (!TEST_int_eq(nmd, ndigests)
+            || !TEST_int_eq(BIO_read(chain, buf, sizeof(buf)), sizeof(msg) - 1)
+            || !TEST_mem_eq(buf, sizeof(msg) - 1, msg, sizeof(msg) - 1)
+            || !TEST_int_le(BIO_read(chain, buf, sizeof(buf)), 0))
+            goto end;
+        signers = PKCS7_get_signer_info(cur);
+        if (!TEST_int_eq(sk_PKCS7_SIGNER_INFO_num(signers), ndigests))
+            goto end;
+        for (i = 0; i < ndigests; i++)
+            if (!TEST_int_eq(PKCS7_signatureVerify(chain, cur,
+                                 sk_PKCS7_SIGNER_INFO_value(signers, i), smimecap_cert),
+                    1))
+                goto end;
+        BIO_free_all(chain);
+        chain = NULL;
+    }
+
+    if (!TEST_true(PKCS7_verify(decoded, NULL, NULL, NULL, out,
+            PKCS7_BINARY | PKCS7_NOVERIFY)))
+        goto end;
+    len = BIO_get_mem_data(out, &data);
+    if (!TEST_mem_eq(data, len, msg, sizeof(msg) - 1))
+        goto end;
+    ret = 1;
+end:
+    BIO_free_all(chain);
+    BIO_free(in);
+    BIO_free(der);
+    BIO_free(out);
+    PKCS7_free(p7);
+    PKCS7_free(decoded);
+    return ret;
+}
+
 static int pkcs7_issuer_and_serial_negative_idx_test(void)
 {
     PKCS7 *p7 = NULL;
@@ -664,8 +757,10 @@ int setup_tests(void)
 #endif /* OPENSSL_NO_EC */
     ADD_TEST(pkcs7_stream_enveloped_no_content_test);
     ADD_TEST(pkcs7_stream_enveloped_signed_no_content_test);
-    if (smimecap_cert != NULL && smimecap_privkey != NULL)
+    if (smimecap_cert != NULL && smimecap_privkey != NULL) {
         ADD_TEST(test_pkcs7_smimecap);
+        ADD_ALL_TESTS(pkcs7_duplicate_digest_algorithms_test, 2);
+    }
     ADD_TEST(pkcs7_stream_non_data_test);
     ADD_TEST(pkcs7_null_contents_test);
     ADD_TEST(pkcs7_propq_template_free_test);
