@@ -6001,6 +6001,139 @@ end:
     return testresult;
 }
 
+static void early_data_fallback_alert_cb(int write_p, int version,
+    int content_type, const void *buf,
+    size_t len, SSL *ssl, void *arg)
+{
+    const unsigned char *alert = buf;
+    int *description = arg;
+
+    if (write_p && content_type == SSL3_RT_ALERT && len == 2
+        && alert[0] == SSL3_AL_FATAL)
+        *description = alert[1];
+}
+
+/*
+ * A minimal, unencrypted ServerHello fixture for the version-selection
+ * tests. No subsequent handshake messages are needed: the client must
+ * reject this message before selecting a protocol method.
+ */
+static int early_data_fallback_server_hello(SSL *clientssl, int testdtls,
+    int version, const unsigned char *random)
+{
+    unsigned char buf[DTLS1_RT_HEADER_LENGTH + DTLS1_HM_HEADER_LENGTH
+        + 2 + SSL3_RANDOM_SIZE + 1 + 2 + 1];
+    size_t bodylen = 2 + SSL3_RANDOM_SIZE + 1 + 2 + 1;
+    size_t hmlen = testdtls ? DTLS1_HM_HEADER_LENGTH : SSL3_HM_HEADER_LENGTH;
+    size_t len, written;
+    WPACKET pkt;
+    int ret = 0;
+
+    if (!TEST_true(WPACKET_init_static_len(&pkt, buf, sizeof(buf), 0)))
+        return 0;
+
+    if (!TEST_true(WPACKET_put_bytes_u8(&pkt, SSL3_RT_HANDSHAKE))
+        || !TEST_true(WPACKET_put_bytes_u16(&pkt,
+            testdtls ? DTLS1_2_VERSION : TLS1_2_VERSION))
+        || (testdtls
+            && (!TEST_true(WPACKET_put_bytes_u16(&pkt, 0))
+                || !TEST_true(WPACKET_put_bytes_u48(&pkt, 0))))
+        || !TEST_true(WPACKET_put_bytes_u16(&pkt, hmlen + bodylen))
+        || !TEST_true(WPACKET_put_bytes_u8(&pkt, SSL3_MT_SERVER_HELLO))
+        || !TEST_true(WPACKET_put_bytes_u24(&pkt, bodylen))
+        || (testdtls
+            && (!TEST_true(WPACKET_put_bytes_u16(&pkt, 0))
+                || !TEST_true(WPACKET_put_bytes_u24(&pkt, 0))
+                || !TEST_true(WPACKET_put_bytes_u24(&pkt, bodylen))))
+        || !TEST_true(WPACKET_put_bytes_u16(&pkt, version))
+        || !TEST_true(WPACKET_memcpy(&pkt, random, SSL3_RANDOM_SIZE))
+        || !TEST_true(WPACKET_put_bytes_u8(&pkt, 0)) /* session id length */
+        || !TEST_true(WPACKET_put_bytes_u16(&pkt, 0xc02f)) /* cipher suite */
+        || !TEST_true(WPACKET_put_bytes_u8(&pkt, 0)) /* compression */
+        || !TEST_true(WPACKET_get_total_written(&pkt, &len))
+        || !TEST_true(WPACKET_finish(&pkt))
+        || !TEST_true(BIO_write_ex(SSL_get_rbio(clientssl), buf, len,
+            &written))
+        || !TEST_size_t_eq(written, len))
+        goto end;
+
+    ret = 1;
+end:
+    WPACKET_cleanup(&pkt);
+    return ret;
+}
+
+/* Existing protocol errors must take precedence over the 0-RTT check. */
+static int test_early_data_fallback_errors(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    unsigned char random[SSL3_RANDOM_SIZE] = { 0 };
+    static const unsigned char marker[] = { 'D', 'O', 'W', 'N', 'G', 'R', 'D', 0 };
+    int testdtls = idx >= 4;
+    int version = testdtls ? DTLS1_2_VERSION : TLS1_2_VERSION;
+    int version13 = testdtls ? DTLS1_3_VERSION : TLS1_3_VERSION;
+    int reason = SSL_R_UNSUPPORTED_PROTOCOL;
+    int alert = SSL_AD_PROTOCOL_VERSION, actual_alert = -1;
+    int ret, testresult = 0;
+    size_t written;
+
+#if defined(OSSL_NO_USABLE_TLS1_3) || defined(OPENSSL_NO_TLS1_2)
+    if (!testdtls)
+        return TEST_skip("TLSv1.3 or TLSv1.2 is not usable");
+#endif
+#if defined(OSSL_NO_USABLE_DTLS1_3) || defined(OPENSSL_NO_DTLS1_2)
+    if (testdtls)
+        return TEST_skip("DTLSv1.3 or DTLSv1.2 is not usable");
+#endif
+
+    idx %= 4;
+    if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl,
+            &serverssl, &sess, 0, SHA384_DIGEST_LENGTH, testdtls)))
+        goto end;
+
+    if (idx < 2) {
+        memcpy(random + sizeof(random) - sizeof(marker), marker, sizeof(marker));
+        random[sizeof(random) - 1] = idx;
+        reason = SSL_R_INAPPROPRIATE_FALLBACK;
+        alert = SSL_AD_ILLEGAL_PARAMETER;
+    } else if (idx == 2) {
+        if (!TEST_true(SSL_set_min_proto_version(clientssl, version13)))
+            goto end;
+    } else {
+        /* A future version is also outside the supported range. */
+        version = testdtls ? version13 - 1 : version13 + 1;
+    }
+
+    SSL_set_msg_callback(clientssl, early_data_fallback_alert_cb);
+    SSL_set_msg_callback_arg(clientssl, &actual_alert);
+
+    if (!TEST_true(SSL_write_early_data(clientssl, MSG1, strlen(MSG1), &written))
+        || !TEST_size_t_eq(written, strlen(MSG1))
+        || !TEST_true(early_data_fallback_server_hello(clientssl, testdtls,
+            version, random)))
+        goto end;
+
+    ERR_clear_error();
+    ret = SSL_connect(clientssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()), reason)
+        || !TEST_int_eq(actual_alert, alert))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
 /*
  * Test that a server that doesn't try to read early data can handle a
  * client sending some.
@@ -17082,6 +17215,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_early_data_psk, 16);
     ADD_ALL_TESTS(test_early_data_psk_with_all_ciphers, 14);
     ADD_ALL_TESTS(test_early_data_fallback, 4);
+    ADD_ALL_TESTS(test_early_data_fallback_errors, 8);
     ADD_ALL_TESTS(test_early_data_not_expected, 6);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_early_data_psk_cipher_mismatch);
