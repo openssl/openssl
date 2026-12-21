@@ -24,16 +24,19 @@ data. In case of compromise of a trusted certificate, the distribution must
 respin that package and release it. This work takes time, and it has a
 cost.
 
-Mozilla developed this method as CRLite covering the leaf certificates, and
-Firefox uses it. OneCRL covers the intermediate certificates (eMudhra incident).
-OpenSSL doesn't consume such data now.
+To speed up distribution of certificate revocation information while preserving
+user privacy Mozilla developed two mechanisms: OneCRL and CRLite. CRLite is a
+method of distributing a list of all revoked end-entity certificates in a
+relatively small binary file format. OneCRL is a way of distributing revocation
+data about intermediate and root CA certificates. OpenSSL doesn't consume
+either of those data sources now.
 
 **UPKI** is the [rustls/upki](https://github.com/rustls/upki) tool suitable for
 resolving this problem.  It's a Rust library having a C interface. It holds the
-revocation data for the Web PKI in one local file, and a tool keeps that data
+revocation data for the Web PKI in local files, and a tool keeps that data
 up-to-date. The data format and the interface of the UPKI library are stable
-enough for the needs of distributions. This is true for release 1.0 and later.
-Currently there are no plans for release series 2.0.
+enough for the needs of distributions. See Stability of the data format and
+Version skew.
 
 UPKI support for OneCRL data is tracked in
 [rustls/upki#229](https://github.com/rustls/upki/issues/229), and is not
@@ -42,42 +45,30 @@ available yet.
 For the purpose of this document we presume that the UPKI data consistency is
 out of OpenSSL scope.
 
-Benefits of having UPKI as a separate library
----------------------------------------------
+Why a separate library
+----------------------
 
 From the maintenance perspective it's beneficial to rely on a single API from
-all the libraries that need revocation information. Also, on extending the UPKI
-functionality, the new features become available for the consumers for free. By
+all the libraries that need revocation information. Also, when UPKI functionality
+is extended, the new features become available for the consumers for free. By
 contrast, a rebase of OpenSSL to a new version comes with a cost.
 
 ### Stability of the data format
 
-The format has a specification:
-[upki-revocation](https://c2sp.org/upki-revocation@v1.0.0) at C2SP. It covers
-version 4 (the current one) of the filter and version `upkiidx1` of the index.
-
-The reference points to `@v1.0.0`. The project gives a commitment in
-traditional semver fashion. There wouldn't be breaking changes in a 1.x of the
-spec
+The format has a specification,
+[upki-revocation](https://c2sp.org/upki-revocation@v1.0.0) at C2SP, which
+covers version 4 of the filter, the current one, and version `upkiidx1` of
+the index. The project commits to semver, so no 1.x of the specification
+will bring a breaking change.
 
 ### Complexity of the validation logic
 
-The specification gives the operations that a reader in OpenSSL must do:
-
-- Parse the index file. The index maps a Certificate Transparency log
-  identifier to a filter file, and it holds a timestamp range for each
-  log.
-- Parse the filter. Each filter holds coverage data, an index for each
-  issuer, an approximate filter and an exact filter.
-- Calculate the key of the certificate. The key is
-  `SHA-256(issuer_spki_hash || serial)`.
-- Query each filter that covers a `(LogID, timestamp)` pair of the
-  certificate, and aggregate the results of the queries.
-
-A query is much less complex than a build, and OpenSSL never builds a
-filter. The work is therefore possible. But it adds a parser for a
-binary format to libcrypto, that parser reads data from an external
-feed, and OpenSSL must follow each change of the specification.
+A reader in OpenSSL would parse the index, parse each filter, calculate the key
+to query the filter against (the specification gives the details).  A query is
+much less complex than build a new filter, so the work is possible.  But it
+adds a parser for a new binary format to libcrypto, that parser would read data
+from an external feed, and OpenSSL would have to follow each change of the
+specification.
 
 Decisions from the design meeting
 ---------------------------------
@@ -95,7 +86,8 @@ The meeting agreed these points.
 4. The proposed integration point is `X509_verify_cert()` in `x509_vfy.c`. A
    caller that does not use libssl can ask for the check through
    `X509_VERIFY_PARAM`.
-5. Platforms that have no Rust compiler are deliberately out of scope.
+5. Platforms that consider the feature useful, can create alternative
+   implementations of UPKI API that OpenSSL would consume.
 
 The meeting did not settle the following:
 
@@ -106,15 +98,14 @@ The meeting did not settle the following:
 Scope
 -----
 
-Current UPKI data covers only web PKI server certificates. Private
-PKI and client certificates need a separate revocation policy and data source.
-There is interest in an extension to all X.509 verification later.
+Current UPKI data covers only web PKI server certificates. It holds nothing
+for client certificates, or for certificates for S/MIME or for code signing.
+Private PKI and client certificates need a separate revocation policy and
+data source.
 
-UPKI database currently doesn't cover client certificates, certificates for
-S/MIME or for code signing.
-
-OpenSSL therefore makes the check only when the purpose of the verification is
-`X509_PURPOSE_SSL_SERVER`.
+By default OpenSSL makes the check only when the purpose of the verification is
+`X509_PURPOSE_SSL_SERVER`. If requested explicitly, any chain will be checked,
+but the expected result is `X509_UPKI_NOT_COVERED` (see below).
 
 How UPKI finds revocation data
 ------------------------------
@@ -139,9 +130,6 @@ The method gives no answer in these conditions:
   certificate from a private certificate authority is an example.
 - The revocation data does not cover the issuer.
 - The issuer names are equal, but their DER bytes are different.
-
-The feature therefore protects a part of the chains that an application
-verifies.
 
 ### A more general method
 
@@ -181,7 +169,8 @@ entity certificate. For each certificate it does these operations in
 this sequence:
 
 1. It verifies the signature.
-2. It checks the validity dates.
+2. It checks the validity dates, taking into account explicitly requested time
+   (via `X509_V_FLAG_USE_CHECK_TIME`).
 3. It sets the current certificate, the current issuer and the depth.
 4. It calls the verification callback to signal success at that depth.
 
@@ -201,29 +190,50 @@ At that point these conditions are true:
   check can therefore change that event. A revoked certificate replaces
   the success at depth 0. It does not add an event after it.
 
-The callback receives the same quantity of events as before, and it
-receives them in the same sequence.
+If a callback waives `X509_V_ERR_CERT_REVOKED`, the loop skips the depth 0
+success call, the `X509_UPKI_REVOKED` status stays recorded.
+
+If a required signature check fails and the callback waives it (like `s_client`
+without `-verify_return_error`), we don't pass an unverified chain to the
+UPKI library and leave the status at `X509_UPKI_NOT_CHECKED`.
+
+The position also fixes which error an application sees first. OpenSSL
+makes the CRL and the OCSP checks before `internal_verify()`. A
+certificate that a CRL holds as revoked therefore fails before the UPKI
+check.
 
 ### What this position does not cover
+
+The UPKI check lives in the loop of `internal_verify()`. In each condition
+below that loop does not run, or does not run for the end entity
+certificate. OpenSSL then makes no check and the status stays
+`X509_UPKI_NOT_CHECKED`.
 
 `internal_verify()` has a separate path for a raw public key. That path has no
 chain and no certificate, and UPKI doesn't have API for checking RPK, so
 OpenSSL makes no UPKI check. A TLS connection that uses a raw public key (RFC
 7250) gets no revocation check from this feature.
 
+`X509_verify_cert()` gives the verification to `dane_verify()` when the
+application enabled DANE. If the end entity certificate matches a
+DANE-EE(3) TLSA record, that function authenticates the certificate from
+the record alone: it builds no chain, it does not call
+`internal_verify()`, and it issues the depth 0 success callback itself.
+This agrees with RFC 7671, where a DANE-EE(3) match replaces the PKIX
+rules for that certificate, and the domain that publishes the record
+withdraws trust by removing it. For the usages DANE-TA(2), PKIX-TA(0) and
+PKIX-EE(1), `dane_verify()` continues to the ordinary chain verification,
+so the check runs as it does for any other verification.
+
 An application can replace the function that verifies the chain via
 `X509_STORE_set_verify()`. In that case `internal_verify()` does not run and
-application must do UPKI checks itselfm if necessary.  This behavior should be
+application must do UPKI checks itself if necessary.  This behavior should be
 documented.
-
-OpenSSL makes the CRL and the OCSP checks before `internal_verify()`. A
-certificate that a CRL holds as revoked therefore fails before the UPKI
-check.
 
 How OpenSSL reports the result
 ------------------------------
 
-UPKI gives three results. OpenSSL reports each one differently.
+UPKI gives the following results. OpenSSL reports each one differently.
 
 **Not revoked.** OpenSSL does nothing, and the verification continues.
 
@@ -232,14 +242,17 @@ UPKI gives three results. OpenSSL reports each one differently.
 new error code. An application that overrides errors can accept the
 certificate, as it can for a CRL.
 
-**No answer.** OpenSSL does not call the callback, and the verification
+**Not covered.** OpenSSL does not call the callback, and the verification
 continues. This is not the OCSP behaviour: a missing OCSP response fails the
-verification through the callback. UPKI gives no answer in normal conditions,
-such as private CA, lack of revocation data, so OpenSSL treats it as an absence
-of information and not as a failure.
+verification through the callback. UPKI reports a certificate as not covered
+in the normal conditions that Coverage lists, so OpenSSL treats it as an
+absence of information and not as a failure.
 
-This rule keeps the public behaviour stable. A build with `enable-upki`
-gives the same callback events as a build without it.
+**Data unavailable.** OpenSSL does not call the callback, and the verification
+continues. Unlike the case above, this is not a normal condition: it means the
+index is absent, unreadable or not parseable, or that the library returned a
+code this OpenSSL does not know. A strict application distinguishes it from
+**Not covered** through the status, and can reject it. See The status.
 
 ### The status
 
@@ -256,29 +269,87 @@ It gives one of these values:
 - `X509_UPKI_NOT_CHECKED`. OpenSSL made no check.
 - `X509_UPKI_NOT_REVOKED`. UPKI holds the certificate as not revoked.
 - `X509_UPKI_REVOKED`. UPKI holds the certificate as revoked.
-- `X509_UPKI_NO_ANSWER`. UPKI gave no answer.
+- `X509_UPKI_NOT_COVERED`. UPKI data does not cover this certificate.
+- `X509_UPKI_UNAVAILABLE`. UPKI data is not available.
 
 `X509_STORE_CTX_init()` sets the status to `X509_UPKI_NOT_CHECKED`. A
 build without UPKI support always gives that value. These conditions also
 give it:
 
-- The configuration does not permit the check. See Control.
-- The purpose is not `X509_PURPOSE_SSL_SERVER`. See Scope.
 - The chain holds fewer than two certificates.
 - The connection uses a raw public key.
+- The end entity certificate matched a DANE-EE(3) TLSA record. See
+  Where the check runs.
+- The configuration does not permit the check. See Control.
+- The program is setuid or setgid and `config` is absent. See Control.
+- The purpose is not `X509_PURPOSE_SSL_SERVER` and the application did not
+  request the check explicitly. See Scope.
+- The verification is a nested one, such as the verification of the
+  issuer of a CRL. See Special cases.
 - The application replaced the function that verifies the chain. See
   Where the check runs.
 
 The first value is necessary. Without it, an application cannot separate
-a check that gave no answer from a verification that made no check. An
-application that rejects each `X509_UPKI_NO_ANSWER` must not also reject
-each verification that this feature does not cover.
+a check that ran from a verification that made no check. An application that
+rejects each `X509_UPKI_NOT_COVERED` must not also reject each verification
+that this feature does not cover.
 
-If `upki_code` is not NULL, and the status is not
-`X509_UPKI_NOT_CHECKED`, OpenSSL writes the numeric code from the UPKI
-library. This value is for diagnostic messages only. Its meaning depends
-on the version of the library, so an application must not compare it.
-See Version skew.
+If `upki_code` is not NULL, OpenSSL writes the numeric result from the UPKI
+library, or 0 if it made no call, which includes every `X509_UPKI_NOT_CHECKED`
+case and any error detected before the call. The value is the UPKI `enum
+upki_result`, and it serves diagnostic purposes only. See Version skew for the
+codes that a build of OpenSSL does not know.
+
+### Reading the status in a TLS application
+
+libssl creates the `X509_STORE_CTX` in `ssl_verify_cert_chain()` and frees
+it before the handshake function returns. A TLS application therefore holds
+no context after `SSL_connect()` or `SSL_do_handshake()`, and it cannot ask
+the connection for the status. The function above serves a caller that owns
+the context, which means a caller of `X509_verify_cert()`.
+
+The hook for a TLS application is `SSL_CTX_set_cert_verify_callback()`.
+libssl calls that callback in place of `X509_verify_cert()` and gives it the
+context while the context is alive. A callback that delegates to
+`X509_verify_cert()` reads the status there and applies the policy of the
+application.
+
+```c
+static int cert_verify_cb(X509_STORE_CTX *ctx, void *arg)
+{
+    int status, code;
+
+    if (X509_verify_cert(ctx) <= 0)
+        return 0;                 /* the verification set the error */
+
+    status = X509_STORE_CTX_get_upki_status(ctx, &code);
+    if (status == X509_UPKI_UNAVAILABLE) {
+        if (X509_STORE_CTX_get_error(ctx) == X509_V_OK)
+            X509_STORE_CTX_set_error(ctx,
+                                     X509_V_ERR_APPLICATION_VERIFICATION);
+        return 0;
+    }
+    return 1;
+}
+```
+
+The callback must set the error, and not only return 0. libssl reads
+`X509_STORE_CTX_get_error()` after the callback returns, and reports that
+value through `SSL_get_verify_result()`. A callback that returns 0 and
+leaves the error at `X509_V_OK` gives a handshake that fails with a
+verification result that holds success. The callback therefore keeps an
+error that the verification set already, and sets
+`X509_V_ERR_APPLICATION_VERIFICATION` when there is none.
+
+A rejection ends the handshake only when the verification mode is not
+`SSL_VERIFY_NONE`. This is the behaviour of each other verification error,
+and this feature does not change it.
+
+This route covers the strict policy without a new flag. OpenSSL therefore
+adds no flag that promotes a status to an error.
+
+A resumed handshake verifies no chain, so libssl calls no callback and the
+application reads no status. See Future work.
 
 Control
 -------
@@ -299,25 +370,65 @@ upki_section = upki_sect
 [upki_sect]
 activate = yes
 config = /etc/upki/config.toml
+retry = 300
 ```
 
-`activate` turns the check on or off for the library context. `config`
-gives the path of the UPKI configuration file. If `config` is absent, the
-UPKI library selects the file. A section that OpenSSL cannot read fails
-the load of the configuration file, and the library context does not
-change.
+`activate` turns the check on or off for the library context. `config` gives
+the path of the UPKI configuration file. If `config` is absent, the UPKI
+library selects the file. `retry` gives the interval of the probe that
+Setuid programs and hosts that hold no data describes. Each load of the
+configuration replaces the settings as a whole, and a key that a section
+omits takes its default again.
 
-**Verification.** An application sets the control for one verification
-with `X509_VERIFY_PARAM_set_upki_check()`. The value is 1 to make the
-check, 0 to prevent it, and -1 to use the setting of the library context.
+A verification takes the settings one time and uses them to the end, so it
+never mixes the `activate` of one load with the `config` of another.
+
+The module fails only on a fault of the OpenSSL configuration itself, and
+the UPKI settings of the library context then do not change. The
+consequences belong to the configuration machinery, see
+CONF_modules_load_file(3) and config(5). A fault of the UPKI data does not
+fail the module. OpenSSL records it, and each verification that would
+consult UPKI gives `X509_UPKI_UNAVAILABLE`.
+
+**Verification.** An application sets the control for one verification with
+`X509_VERIFY_PARAM_set_upki_check()`. The value is 1 to force the check despite
+UPKI data may be not available for a particular purpose and 0 to prevent it,
+and -1 means unset. The state can be found by
+`X509_VERIFY_PARAM_get_upki_check()`.
 
 The control must not be a verification flag. `X509_VERIFY_PARAM_inherit()`
 merges flags with a bitwise OR, so a flag cannot carry the value "off"
-from one parameter to another. Applications and OpenSSL also save the
-flags, clear them and restore them, and that sequence loses any state
-that the flags word does not hold. A field with an "unset" value behaves
+from one parameter to another. A field with an "unset" value behaves
 correctly, because `X509_VERIFY_PARAM` merges `purpose` and `auth_level`
 in that way already.
+
+### Setuid programs and hosts that hold no data
+
+OpenSSL does not govern how the UPKI library finds its own configuration, and
+the environment of a setuid or setgid program belongs to the user who starts
+it and not to the administrator. OpenSSL therefore calls the UPKI library in
+such a program only with the explicit `config` of the OpenSSL configuration
+file, which the administrator controls. Without that setting OpenSSL makes no
+check, and the status stays `X509_UPKI_NOT_CHECKED`. PR #34422 has this rule.
+
+The UPKI library synthesizes its defaults when no file exists, so a host that
+installed no revocation data is configured and not unconfigured. With
+`activate = yes` each eligible verification would encode the chain and open an
+index that is absent, which costs a system call for each handshake.
+
+OpenSSL therefore limits the rate of that call instead of refusing it for
+ever. A verification that finds no data records the moment of the next
+attempt beside the settings of the library context, on the monotonic clock.
+Until that moment the verifications that follow give `X509_UPKI_UNAVAILABLE`
+and call nothing, and the first verification after it probes once more. A
+probe that finds data clears the record, so the data that a distribution
+installs after the start of a daemon reaches that daemon with no reload of
+the configuration. `retry` holds the interval in seconds, 0 forbids the
+retry, and the default is 300 seconds.
+
+A rate does not remove the first probe. A daemon that runs under seccomp and
+takes a signal for that call needs `activate = no`, or a rule that permits
+the call. The rate bounds the cost of the probe; it does not avoid it.
 
 Special cases
 -------------
@@ -344,15 +455,34 @@ OpenSSL has four of them today:
 Each of these must set the UPKI verification control to 0. The documentation
 must state the rule, because such callers can appear later.
 
+OpenSSL makes one such verification that no caller can control.
+`check_crl_path()` verifies the issuer of a CRL in a nested
+`X509_STORE_CTX`. That context receives the parameters of the parent
+through `X509_STORE_CTX_set0_param()`, so it holds the same purpose and
+the same UPKI control, and its chain reaches `internal_verify()` like any
+other. Without a rule OpenSSL would query UPKI for the certificate of the
+CRL issuer, and could fail the nested verification with
+`X509_V_ERR_CERT_REVOKED`. The purpose gives no protection here, because
+the nested context inherits it.
+
+OpenSSL therefore makes the check only when the context has no parent.
+`check_crl_path()` sets the parent of the nested context, and it refuses
+to recurse on a context that has one already, so the field states the
+rule at no cost. A nested verification gives `X509_UPKI_NOT_CHECKED`, and
+OpenSSL discards that context in any case.
+
+This case differs from the four above. The caller cannot set the control,
+because libcrypto creates the context. The rule belongs to the
+implementation and not to the documentation of an API.
+
 Build requirements
 ------------------
 
-The library must reach `libcrypto` and the programs. It must not reach
-the FIPS provider.
-
-`providers/fips.so` must depend on the C library only. The FIPS module
-contains no UPKI code. An external library in its list of dependencies
-moves an unverified component into the module that `fipsinstall` signs.
+The library must reach `libcrypto` and the programs, and it must not reach
+the FIPS provider: `providers/fips.so` must depend on the C library only.
+The FIPS module contains no UPKI code, and an external library in its list
+of dependencies moves an unverified component into the module that
+`fipsinstall` signs.
 
 The UPKI library must therefore have its own variable in the build
 templates. The variable goes to the libraries and to the programs. A
@@ -361,21 +491,22 @@ archive, because a static `libcrypto` does not carry its own
 dependencies. `providers/fips.so` links `libfips.a`, so this rule
 excludes it.
 
-Four build templates need the change: the Unix and Windows makefile
-templates, and the Unix and Windows ninja templates. The Windows build
-needs a test, because nobody has built this configuration.
+Two build templates need the change: the Unix makefile template
+and the Unix ninja template.
 
 Version skew
 ------------
+
+OpenSSL requires release 1.0 or later. The 1.0.0 pre-releases are not
+suitable. The data format and the interface are stable from that release,
+and there are no plans for a release series 2.0.
 
 The UPKI library and OpenSSL release at different times. A distribution
 can hold an older library than the one the developer used.
 
 The numeric values of `enum upki_result` don't change between stable releases.
-A new release can add a result code.
-
-OpenSSL requires release 1.0 or later. The 1.0.0 pre-releases are not
-suitable.
+A new release can add a result code. The codes not known to a particular build
+of OpenSSL are mapped to `X509_UPKI_UNAVAILABLE`.
 
 Tests
 -----
@@ -391,11 +522,19 @@ can do this.
 
 The tests must cover these cases:
 
+- `providers/fips.so` has no dependency on the UPKI library.
 - A revoked certificate fails the verification.
 - A certificate that the data does not cover passes.
-- The callback receives the same events as a build without UPKI.
+- The callback receives the same events as a build without UPKI, except that a
+  revoked certificate replaces the success at depth 0 with
+  `X509_V_ERR_CERT_REVOKED`. No case adds an event or changes their order.
 - The four verifications above do not consult UPKI.
-- `providers/fips.so` has no dependency on the UPKI library.
+- Missing UPKI data gives `X509_UPKI_UNAVAILABLE`.
+- With a short `retry`, data that appears between two verifications reaches
+  the second one, and no reload of the configuration is needed.
+- A chain that needs the verification of a CRL issuer makes no UPKI
+  query for that issuer.
+- A DANE-EE(3) connection gives `X509_UPKI_NOT_CHECKED`.
 
 Canonical has a test suite, `test-upki`. The project can use it when the
 contributor agreements permit.
@@ -404,6 +543,12 @@ Continuous integration needs two jobs. One job builds against a fixed
 release of the library. The nightly job builds the library from its main
 branch, to show a change in the interface early.
 
+Future work
+-----------
+
+1. Enabling UPKI for Windows
+2. Providing accessors for UPKI status in the case of session resumption.
+
 Open questions
 --------------
 
@@ -411,7 +556,6 @@ Open questions
    because an application then gets the protection with no change. A
    reviewer prefers `activate = no` for OpenSSL 4.2, because the feature
    is new. The proposal in this document works with either value.
-2. **Must `X509_STORE_CTX_get_upki_status()` have a flag that promotes
-   "no answer" to an error?** Such a flag gives a strict application one
-   call instead of two. It also adds a public flag that only this feature
-   uses.
+2. **What default does `retry` take?** A short interval picks the data up
+   soon after a distribution installs it. A long one spares the hosts that
+   hold no data. This document proposes 300 seconds.
