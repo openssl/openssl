@@ -652,7 +652,9 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     /*
      * Some things need to be done already before validating the message in
      * order to be able to send an error message as far as needed and possible.
+     * Make sure not to address it to the sender of any earlier request.
      */
+    (void)OSSL_CMP_CTX_set1_recipient(ctx, NULL);
     if (hdr->sender->type != GEN_DIRNAME) {
         ERR_raise(ERR_LIB_CMP, CMP_R_SENDER_GENERALNAME_TYPE_NOT_SUPPORTED);
         goto err;
