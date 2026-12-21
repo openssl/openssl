@@ -25,8 +25,8 @@ Together, OSSL_MTC_CA_load_landmarks() and OSSL_MTC_CA_add_subtree_hash()
 implement the trusted-subtree configuration of section 7.4 of the Merkle Tree
 Certificates draft.
 
-I<log_number> selects one of the CA's issuance logs. The CA to update is found
-with L<OSSL_MTC_CA_find(3)>.
+I<log_number> selects one of the CA's issuance logs, numbered from 1 to 65535.
+The CA to update is found with L<OSSL_MTC_CA_find(3)>.
 
 OSSL_MTC_CA_load_landmarks() reads a log's published landmark description from
 I<in> and B<replaces> that log's active window with it; the description is a
@@ -68,9 +68,10 @@ certificates.
 =head1 RETURN VALUES
 
 OSSL_MTC_CA_load_landmarks() and OSSL_MTC_CA_add_subtree_hash() return 1 on
-success and 0 on failure. OSSL_MTC_CA_load_landmarks() fails if I<in> cannot be
-parsed or is internally inconsistent (for example tree sizes that are not
-strictly decreasing, or expiry times that increase).
+success and 0 on failure. OSSL_MTC_CA_load_landmarks() fails if I<log_number>
+is out of range, or if I<in> cannot be parsed or is internally inconsistent (for
+example tree sizes that are not strictly decreasing, or expiry times that
+increase).
 OSSL_MTC_CA_add_subtree_hash() fails if the named subtree is not in the log's
 active window, if I<hash_len> does not match the
 log's hash length, or if a different hash is already recorded for the subtree. On
