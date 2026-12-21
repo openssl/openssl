@@ -27,7 +27,7 @@
 #include <openssl/dsa.h>
 #endif
 #include "internal/e_os.h" /* For isatty() */
-#include "internal/x509.h" /* ossl_x509_aux_print_alias() */
+#include "crypto/x509/x509_local.h" /* ossl_x509_aux_print_alias() */
 
 #undef POSTFIX
 #define POSTFIX ".srl"

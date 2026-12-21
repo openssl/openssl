@@ -9,7 +9,6 @@
 
 #include <stdio.h>
 #include "internal/cryptlib.h"
-#include "internal/x509.h"
 #include <openssl/buffer.h>
 #include <openssl/bn.h>
 #include <openssl/objects.h>
@@ -18,6 +17,7 @@
 #include "crypto/asn1.h"
 #include "crypto/x509.h"
 #include "crypto/evp.h"
+#include "x509_local.h"
 
 void OSSL_STACK_OF_X509_free(STACK_OF(X509) *certs)
 {
