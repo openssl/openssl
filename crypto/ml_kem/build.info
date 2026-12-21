@@ -6,10 +6,18 @@ IF[{- !$disabled{asm} -}]
   $MLKEMDEF_x86_64=MLKEM_AVX2_X86_64_ASM
   $MLKEMASM_aarch64=mlkem-armv8.S
   $MLKEMDEF_aarch64=MLKEM_NTT_ARMV8_ASM
-  $MLKEMDEF_ppc64=MLKEM_NTT_PPC_ASM
 
   IF[{- $target{sys_id} ne "AIX" && $target{sys_id} ne "MACOSX" -}]
+    $MLKEMDEF_ppc64=MLKEM_NTT_PPC_ASM
     $MLKEMASM_ppc64=asm/mlkem_ntt_ppc64le.S asm/mlkem_intt_ppc64le.S
+  ENDIF
+
+  # AIX Power big-endian: 32-bit and 64-bit.
+  IF[{- $target{sys_id} eq "AIX" -}]
+    $MLKEMASM_ppc32=asm/mlkem_ntt_ppcbe.S asm/mlkem_intt_ppcbe.S
+    $MLKEMDEF_ppc32=MLKEM_NTT_PPCBE_ASM
+    $MLKEMASM_ppc64=asm/mlkem_ntt_ppcbe.S asm/mlkem_intt_ppcbe.S
+    $MLKEMDEF_ppc64=MLKEM_NTT_PPCBE_ASM
   ENDIF
 
   IF[{- ($target{perlasm_scheme} // '') ne '31' && defined($config{s390x_vector_cflags}) -}]
