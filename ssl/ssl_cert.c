@@ -490,16 +490,22 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
         X509_STORE_CTX_set0_dane(ctx, &s->dane);
 
     /*
-     * Set OCSP Responses for verification:
-     * This function is called in the SERVER_CERTIFICATE message, in TLS 1.2
-     * the OCSP responses are sent in the CERT_STATUS message after that.
-     * Therefore the verification code currently only works in TLS 1.3.
+     * Set OCSP responses for verification.  In TLS 1.3 stapled responses
+     * arrive in the Certificate extensions, so they are available when
+     * the chain is verified.  In TLS 1.2 and below they arrive in a
+     * CertificateStatus message after the Certificate message: on the
+     * first verification pass no response can have arrived yet
+     * (resp_ex is still NULL), so the OCSP check flags are cleared
+     * below and the chain is verified again once the server's initial
+     * flight is complete, by which time resp_ex holds the stapled
+     * response, or is an empty stack if none was stapled.  Only a
+     * client verifies stapled responses; a server must not use the
+     * response it staples itself when verifying a client certificate.
      */
 #ifndef OPENSSL_NO_OCSP
     ssl = SSL_CONNECTION_GET_SSL(s);
 
-    if (ssl_version_cmp(s, SSL_version(ssl), version1_3) >= 0) {
-        /* ignore status_request_v2 if TLS version < 1.3 */
+    if (!s->server && s->ext.ocsp.resp_ex != NULL) {
         int status = SSL_get_tlsext_status_type(ssl);
 
         if (status == TLSEXT_STATUSTYPE_ocsp)
@@ -518,6 +524,19 @@ static int ssl_verify_internal(SSL_CONNECTION *s, STACK_OF(X509) *sk, EVP_PKEY *
      * Anything non-default in "s->param" should overwrite anything in the ctx.
      */
     X509_VERIFY_PARAM_set1(param, s->param);
+
+#ifndef OPENSSL_NO_OCSP
+    /*
+     * Defer the OCSP check as described above: in TLS 1.2 and below,
+     * until it is known whether the server stapled a response, a
+     * missing response must not fail verification.
+     */
+    if (!s->server && s->ext.ocsp.resp_ex == NULL
+        && ssl_version_cmp(s, SSL_version(ssl), version1_3) < 0)
+        X509_VERIFY_PARAM_clear_flags(param,
+            X509_V_FLAG_OCSP_RESP_CHECK
+                | X509_V_FLAG_OCSP_RESP_CHECK_ALL);
+#endif
 
     if (s->verify_callback)
         X509_STORE_CTX_set_verify_cb(ctx, s->verify_callback);
