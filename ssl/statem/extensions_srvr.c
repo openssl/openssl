@@ -1682,7 +1682,7 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     if (hashsize <= 0)
         goto err;
 
-    if (!PACKET_get_length_prefixed_2(pkt, &binders)) {
+    if (!PACKET_as_length_prefixed_2(pkt, &binders)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
         goto err;
     }
