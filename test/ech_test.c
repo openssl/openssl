@@ -3124,6 +3124,151 @@ end:
 
 #endif /* OPENSSL_NO_TLS1_2 */
 
+/*
+ * Find the first handshake record of type msgtype in buf, and add an inner
+ * encrypted_client_hello extension to a ClientHello (add_inner) or remove
+ * any encrypted_client_hello extension from a HelloRetryRequest (strip).
+ * The record, handshake and extensions lengths are fixed up. Returns the new
+ * length of buf, or 0 on error.
+ */
+static size_t ech_edit_hello(unsigned char *buf, size_t len, size_t cap,
+    int msgtype, int add_inner, int strip)
+{
+    static const unsigned char inner_ext[] = { 0xfe, 0x0d, 0x00, 0x01, 0x01 };
+    size_t rec = 0, hs, p, extlen_at, extlen, extend, newlen = len;
+
+    while (rec + 9 < len && !(buf[rec] == 0x16 && buf[rec + 5] == msgtype))
+        rec += 5 + ((buf[rec + 3] << 8) | buf[rec + 4]);
+    if (rec + 9 >= len)
+        return 0;
+    hs = rec + 5;
+    p = hs + 4 + 2 + SSL3_RANDOM_SIZE;
+    p += 1 + buf[p]; /* session id */
+    if (msgtype == SSL3_MT_CLIENT_HELLO) {
+        p += 2 + ((buf[p] << 8) | buf[p + 1]); /* cipher suites */
+        p += 1 + buf[p]; /* compression */
+    } else {
+        p += 3; /* cipher suite, compression */
+    }
+    extlen_at = p;
+    extlen = (buf[p] << 8) | buf[p + 1];
+    extend = p + 2 + extlen;
+    if (add_inner) {
+        if (len + sizeof(inner_ext) > cap)
+            return 0;
+        memmove(buf + extend + sizeof(inner_ext), buf + extend, len - extend);
+        memcpy(buf + extend, inner_ext, sizeof(inner_ext));
+        newlen += sizeof(inner_ext);
+        extlen += sizeof(inner_ext);
+        buf[hs + 3] += sizeof(inner_ext);
+        buf[rec + 4] += sizeof(inner_ext);
+    }
+    if (strip) {
+        size_t q = extlen_at + 2, xlen;
+
+        while (q < extend) {
+            xlen = 4 + ((buf[q + 2] << 8) | buf[q + 3]);
+            if (buf[q] == 0xfe && buf[q + 1] == 0x0d) {
+                memmove(buf + q, buf + q + xlen, len - q - xlen);
+                newlen -= xlen;
+                extlen -= xlen;
+                extend -= xlen;
+                buf[hs + 3] -= xlen;
+                buf[rec + 4] -= xlen;
+                continue;
+            }
+            q += xlen;
+        }
+    }
+    buf[extlen_at] = (extlen >> 8) & 0xff;
+    buf[extlen_at + 1] = extlen & 0xff;
+    return newlen;
+}
+
+static int ech_pump(BIO *from, BIO *to, int msgtype, int add_inner, int strip)
+{
+    unsigned char buf[4096];
+    int n = BIO_read(from, buf, sizeof(buf));
+    size_t len;
+
+    if (!TEST_int_gt(n, 0))
+        return 0;
+    len = (size_t)n;
+    if (add_inner || strip) {
+        len = ech_edit_hello(buf, len, sizeof(buf), msgtype, add_inner, strip);
+        if (!TEST_size_t_gt(len, 0))
+            return 0;
+    }
+    return TEST_int_eq(BIO_write(to, buf, (int)len), (int)len);
+}
+
+/*
+ * After a HelloRetryRequest, both ClientHellos must be inner ECH (split mode
+ * backend) or neither. A plain client's ClientHellos get the inner extension
+ * added by hand: case 0 to the first only, case 1 to the second only, case 2
+ * to both, which must work.
+ */
+static int ech_hrr_ch_mismatch_test(int idx)
+{
+    int res = 0, ret;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    BIO *c2s_r = NULL, *c2s_w = NULL, *s2c_r = NULL, *s2c_w = NULL;
+    int inner1 = (idx != 1), inner2 = (idx != 0);
+    char *sinner = NULL, *souter = NULL;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-256"))
+        || !TEST_true(SSL_CTX_set1_groups_list(cctx, "P-384:P-256"))
+        || !TEST_ptr(sssl = SSL_new(sctx))
+        || !TEST_ptr(cssl = SSL_new(cctx))
+        || !TEST_ptr(c2s_r = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(c2s_w = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(s2c_r = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(s2c_w = BIO_new(BIO_s_mem())))
+        goto end;
+    /* the SSL objects own the BIOs, the pointers stay valid until SSL_free */
+    SSL_set_bio(cssl, s2c_r, c2s_w);
+    SSL_set_bio(sssl, c2s_r, s2c_w);
+    if (!TEST_int_le(SSL_connect(cssl), 0)
+        || !TEST_int_eq(SSL_get_error(cssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_true(ech_pump(c2s_w, c2s_r, SSL3_MT_CLIENT_HELLO, inner1, 0))
+        /* the server sends a HelloRetryRequest */
+        || !TEST_int_le(SSL_accept(sssl), 0)
+        || !TEST_int_eq(SSL_get_error(sssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_true(ech_pump(s2c_w, s2c_r, SSL3_MT_SERVER_HELLO, 0, 1))
+        || !TEST_int_le(SSL_connect(cssl), 0)
+        || !TEST_int_eq(SSL_get_error(cssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_true(ech_pump(c2s_w, c2s_r, SSL3_MT_CLIENT_HELLO, inner2, 0)))
+        goto end;
+    ERR_clear_error();
+    ret = SSL_accept(sssl);
+    if (idx == 2) {
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_WANT_READ)
+            || !TEST_int_eq(SSL_ech_get1_status(sssl, &sinner, &souter),
+                SSL_ECH_STATUS_BACKEND))
+            goto end;
+    } else if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            idx == 0 ? SSL_R_TLSV13_ALERT_MISSING_EXTENSION
+                     : SSL_R_BAD_EXTENSION)) {
+        goto end;
+    }
+    res = 1;
+end:
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
 #endif
 
 int setup_tests(void)
@@ -3187,6 +3332,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
     ADD_TEST(ech_resume_client_cache_test);
+    ADD_ALL_TESTS(ech_hrr_ch_mismatch_test, 3);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);
 #endif
