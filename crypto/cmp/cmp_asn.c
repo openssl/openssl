@@ -325,6 +325,7 @@ OSSL_CMP_ITAV *OSSL_CMP_ITAV_new_rootCaKeyUpdate(const X509 *newWithNew,
         if (upd == NULL)
             return NULL;
 
+        X509_free(upd->newWithNew);
         if ((upd->newWithNew = X509_dup(newWithNew)) == NULL)
             goto err;
         if (newWithOld != NULL
@@ -392,6 +393,7 @@ OSSL_CMP_ITAV
         return NULL;
     }
     itav->infoValue.certReqTemplate = tmpl;
+    OSSL_CRMF_CERTTEMPLATE_free(tmpl->certTemplate);
     tmpl->certTemplate = certTemplate;
     tmpl->keySpec = keySpec;
     return itav;
