@@ -118,6 +118,55 @@ static int test_ASN1_OCTET_STRING_set_tgt_is_src(void)
     return result;
 }
 
+static int test_ITAV_new_rootCaKeyUpdate(void)
+{
+    EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048);
+    X509 *cert = X509_new(), *newWithNew, *newWithOld, *oldWithNew;
+    OSSL_CMP_ITAV *itav = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(key)
+        || !TEST_ptr(cert)
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(cert), 0))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(cert), 3600))
+        || !TEST_true(X509_set_pubkey(cert, key))
+        || !TEST_int_gt(X509_sign(cert, key, EVP_sha256()), 0)
+        || !TEST_ptr(itav = OSSL_CMP_ITAV_new_rootCaKeyUpdate(cert, NULL, NULL))
+        || !TEST_true(OSSL_CMP_ITAV_get0_rootCaKeyUpdate(itav, &newWithNew,
+            &newWithOld, &oldWithNew))
+        || !TEST_int_eq(X509_cmp(newWithNew, cert), 0)
+        || !TEST_ptr_null(newWithOld)
+        || !TEST_ptr_null(oldWithNew))
+        goto err;
+    ret = 1;
+err:
+    OSSL_CMP_ITAV_free(itav);
+    X509_free(cert);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
+static int test_ITAV_new0_certReqTemplate(void)
+{
+    OSSL_CRMF_CERTTEMPLATE *tmpl = OSSL_CRMF_CERTTEMPLATE_new(), *got = NULL;
+    OSSL_CMP_ITAV *itav = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(tmpl)
+        || !TEST_ptr(itav = OSSL_CMP_ITAV_new0_certReqTemplate(tmpl, NULL)))
+        goto err;
+    tmpl = NULL; /* now owned by itav */
+    if (!TEST_true(OSSL_CMP_ITAV_get1_certReqTemplate(itav, &got, NULL))
+        || !TEST_ptr(got))
+        goto err;
+    ret = 1;
+err:
+    OSSL_CRMF_CERTTEMPLATE_free(got);
+    OSSL_CRMF_CERTTEMPLATE_free(tmpl);
+    OSSL_CMP_ITAV_free(itav);
+    return ret;
+}
+
 void cleanup_tests(void)
 {
     return;
@@ -130,5 +179,7 @@ int setup_tests(void)
     ADD_TEST(test_cmp_asn1_get_int);
     ADD_TEST(test_ASN1_OCTET_STRING_set);
     ADD_TEST(test_ASN1_OCTET_STRING_set_tgt_is_src);
+    ADD_TEST(test_ITAV_new_rootCaKeyUpdate);
+    ADD_TEST(test_ITAV_new0_certReqTemplate);
     return 1;
 }
