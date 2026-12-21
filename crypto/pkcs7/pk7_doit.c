@@ -100,12 +100,22 @@ static int pkcs7_bio_add_digest(BIO **pbio, X509_ALGOR *alg,
     char name[OSSL_MAX_NAME_SIZE];
     EVP_MD *md = NULL;
 
+    OBJ_obj2txt(name, sizeof(name), alg->algorithm, 0);
+
+    /* Keep the recursive BIO chain independent of duplicate digest entries. */
+    for (btmp = *pbio; btmp != NULL; btmp = BIO_next(btmp)) {
+        const EVP_MD *existing = NULL;
+
+        if (BIO_method_type(btmp) == BIO_TYPE_MD
+            && BIO_get_md(btmp, &existing) > 0
+            && EVP_MD_is_a(existing, name))
+            return 1;
+    }
+
     if ((btmp = BIO_new(BIO_f_md())) == NULL) {
         ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
         goto err;
     }
-
-    OBJ_obj2txt(name, sizeof(name), alg->algorithm, 0);
 
     md = EVP_MD_fetch(ossl_pkcs7_ctx_get0_libctx(ctx), name,
         ossl_pkcs7_ctx_get0_propq(ctx));
@@ -432,10 +442,8 @@ static int pkcs7_cmp_ri(PKCS7_RECIP_INFO *ri, X509 *pcert)
 BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
 {
     int i, len;
-    BIO *out = NULL, *btmp = NULL, *etmp = NULL, *bio = NULL;
-    X509_ALGOR *xa;
+    BIO *out = NULL, *etmp = NULL, *bio = NULL;
     ASN1_OCTET_STRING *data_body = NULL;
-    EVP_MD *md = NULL;
     EVP_CIPHER *cipher = NULL;
     EVP_CIPHER_CTX *evp_ctx = NULL;
     X509_ALGOR *enc_alg = NULL;
@@ -527,36 +535,9 @@ BIO *PKCS7_dataDecode(PKCS7 *p7, EVP_PKEY *pkey, BIO *in_bio, X509 *pcert)
     }
 
     /* We will be checking the signature */
-    if (md_sk != NULL) {
-        for (i = 0; i < sk_X509_ALGOR_num(md_sk); i++) {
-            xa = sk_X509_ALGOR_value(md_sk, i);
-            if ((btmp = BIO_new(BIO_f_md())) == NULL) {
-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-                goto err;
-            }
-
-            OBJ_obj2txt(name, sizeof(name), xa->algorithm, 0);
-
-            md = EVP_MD_fetch(libctx, name, propq);
-
-            if (md == NULL) {
-                ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNKNOWN_DIGEST_TYPE);
-                goto err;
-            }
-
-            if (BIO_set_md(btmp, md) <= 0) {
-                EVP_MD_free(md);
-                ERR_raise(ERR_LIB_PKCS7, ERR_R_BIO_LIB);
-                goto err;
-            }
-            EVP_MD_free(md);
-            if (out == NULL)
-                out = btmp;
-            else
-                BIO_push(out, btmp);
-            btmp = NULL;
-        }
-    }
+    for (i = 0; i < sk_X509_ALGOR_num(md_sk); i++)
+        if (!pkcs7_bio_add_digest(&out, sk_X509_ALGOR_value(md_sk, i), p7_ctx))
+            goto err;
 
     if (cipher != NULL) {
         if ((etmp = BIO_new(BIO_f_cipher())) == NULL) {
@@ -687,7 +668,6 @@ err:
     OPENSSL_clear_free(ek, eklen);
     OPENSSL_clear_free(tkey, tkeylen);
     BIO_free_all(out);
-    BIO_free_all(btmp);
     BIO_free_all(etmp);
     BIO_free_all(bio);
     return NULL;

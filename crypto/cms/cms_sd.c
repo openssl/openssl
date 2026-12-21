@@ -1357,6 +1357,25 @@ err:
     return r;
 }
 
+/* Return 1 if the chain already contains this digest. */
+static int cms_chain_has_digest(BIO *chain, const X509_ALGOR *digestAlgorithm)
+{
+    const ASN1_OBJECT *digestoid;
+    char name[OSSL_MAX_NAME_SIZE];
+
+    X509_ALGOR_get0(&digestoid, NULL, NULL, digestAlgorithm);
+    OBJ_obj2txt(name, sizeof(name), digestoid, 0);
+    for (; chain != NULL; chain = BIO_next(chain)) {
+        const EVP_MD *md = NULL;
+
+        if (BIO_method_type(chain) == BIO_TYPE_MD
+            && BIO_get_md(chain, &md) > 0
+            && EVP_MD_is_a(md, name))
+            return 1;
+    }
+    return 0;
+}
+
 /* Create a chain of digest BIOs from a CMS ContentInfo */
 BIO *ossl_cms_SignedData_init_bio(CMS_ContentInfo *cms)
 {
@@ -1374,6 +1393,9 @@ BIO *ossl_cms_SignedData_init_bio(CMS_ContentInfo *cms)
         BIO *mdbio;
 
         digestAlgorithm = sk_X509_ALGOR_value(sd->digestAlgorithms, i);
+        /* Skip duplicates: one BIO per distinct digest is enough. */
+        if (cms_chain_has_digest(chain, digestAlgorithm))
+            continue;
         mdbio = ossl_cms_DigestAlgorithm_init_bio(digestAlgorithm,
             ossl_cms_get0_cmsctx(cms));
         if (mdbio == NULL)
