@@ -99,6 +99,18 @@ void unbuffer(FILE *fp);
 void wait_for_async(SSL *s);
 #if defined(OPENSSL_SYS_MSDOS)
 int has_stdin_waiting(void);
+/**
+ * @brief Check whether a read from stdin would block on an empty pipe.
+ *
+ * stdin_read_would_block() deals with a flaw in has_stdin_waiting(); it
+ * reports a pipe as ready even when it is empty, which suits callers that
+ * only poll, but those that go on to read stdin must check this first to
+ * avoid hanging the process until the writer sends data.
+ *
+ * @returns 1 if stdin is a byte pipe that is empty while its writer is still
+ *          open, 0 otherwise, including when this cannot be determined
+ */
+int stdin_read_would_block(void);
 #endif
 
 int corrupt_signature(ASN1_STRING *signature);
