@@ -11,6 +11,7 @@
  *
  * ===================================================================================
  * Written by Danny Tsen <dtsen@us.ibm.com>
+ * Enablement for PPC Big Endian by Sandeep Umesh <sanumesh@in.ibm.com>
  */
 
 #include "mlkem_ppc_macros_asm_be.inc"
