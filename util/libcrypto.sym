@@ -4663,7 +4663,7 @@ X509_CRL_check_suiteb
 OSSL_STACK_OF_X509_free
 X509_chain_up_ref
 X509_issuer_and_serial_cmp
-X509_issuer_and_serial_hash
+X509_issuer_and_serial_hash                             MD5
 X509_issuer_name_cmp
 X509_issuer_name_hash
 X509_subject_name_cmp
@@ -4676,7 +4676,7 @@ X509_cmp
 X509_NAME_cmp
 X509_certificate_type                                   DEPRECATED_3_0
 X509_NAME_hash_ex
-X509_NAME_hash_old
+X509_NAME_hash_old                                      MD5
 X509_CRL_cmp
 X509_CRL_match
 X509_aux_print
