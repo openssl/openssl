@@ -6346,7 +6346,7 @@ static int test_early_data_ssl_clear(void)
             &written))
         || !TEST_size_t_eq(written, strlen(MSG1))
         || !TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
-                &readbytes),
+                            &readbytes),
             SSL_READ_EARLY_DATA_SUCCESS)
         || !TEST_mem_eq(buf, readbytes, MSG1, strlen(MSG1))
         || !TEST_int_eq(SSL_get_early_data_status(serverssl),
