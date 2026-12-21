@@ -324,6 +324,17 @@ OpenSSL 4.2
 
    *Daiki Ueno and Clemens Lang*
 
+ * `OSSL_CMP_ITAV_get0_value()` and `OSSL_CMP_ATAV_get0_value()` now return NULL
+   (and raise an error) for types that are specifically supported by OpenSSL,
+   since their values are not held as `ASN1_TYPE`. Before, they returned
+   a pointer to an object of a different type, which callers using it as
+   `ASN1_TYPE` would misinterpret. For such types, the respective type-specific
+   getter function should be used where available.
+
+   This work was sponsored by Siemens AG.
+
+   *David von Oheimb*
+
  * Raised the minimum required Perl version from 5.10.0 to 5.26.0.  Perl
    5.26.x is the oldest Perl shipped as the system Perl on maintained
    platforms (RHEL 8, SLES 15, Ubuntu 18.04).
