@@ -32,8 +32,8 @@ void ossl_ffc_params_cleanup(FFC_PARAMS *params)
     ossl_public_bn_free(params->q);
     ossl_public_bn_free(params->g);
     ossl_public_bn_free(params->j);
-    OPENSSL_free((char *)params->mdname);
-    OPENSSL_free((char *)params->mdprops);
+    OPENSSL_free(params->mdname);
+    OPENSSL_free(params->mdprops);
     ossl_public_param_free(params->seed, params->seedlen);
 
     ossl_ffc_params_init(params);
@@ -127,14 +127,14 @@ void ossl_ffc_params_enable_flags(FFC_PARAMS *params, unsigned int flags,
 
 int ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
 {
-    OPENSSL_free((char *)params->mdname);
-    OPENSSL_free((char *)params->mdprops);
+    OPENSSL_free(params->mdname);
+    OPENSSL_free(params->mdprops);
     params->mdname = OPENSSL_strdup(alg);
     params->mdprops = OPENSSL_strdup(props);
     if ((alg != NULL && params->mdname == NULL)
         || (props != NULL && params->mdname == NULL)) {
-        OPENSSL_free((char *)params->mdname);
-        OPENSSL_free((char *)params->mdprops);
+        OPENSSL_free(params->mdname);
+        OPENSSL_free(params->mdprops);
         return 0;
     }
     return 1;

@@ -116,8 +116,8 @@ typedef struct ffc_params_st {
      * The digest to use for generation or validation. If this value is NULL,
      * then the digest is chosen using the value of N.
      */
-    const char *mdname;
-    const char *mdprops;
+    char *mdname;
+    char *mdprops;
     /* Default key length for known named groups according to RFC7919 */
     int keylength;
 } FFC_PARAMS;
