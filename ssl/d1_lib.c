@@ -3079,10 +3079,8 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
     if (!ossl_dtls_listen(ssl))
         return NULL;
 
-    if (!ossl_dtls_listener_test_and_set_peeloff(ssl, DTLS_PEELOFF_ACCEPT)) {
-        ERR_raise(ERR_LIB_SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+    if (!ossl_dtls_listener_test_and_set_peeloff(ssl, DTLS_PEELOFF_ACCEPT))
         return NULL;
-    }
 
     /* If a previous tick produced a fatal BIO error, do not try again. */
     ossl_crypto_mutex_lock(dl->mutex);

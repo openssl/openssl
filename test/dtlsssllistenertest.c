@@ -7468,8 +7468,9 @@ static int test_dtls_listen_ex_mutual_exclusion(void)
     /* SSL_listen_ex() must now be rejected: this listener committed to accept. */
     ERR_clear_error();
     if (!TEST_int_eq(SSL_listen_ex(listener_a, new_conn_a), -1)
-        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
         goto end;
     ERR_clear_error();
     if (!TEST_true(create_ssl_connection(serverssl_a, clientssl_a, SSL_ERROR_NONE)))
@@ -7498,8 +7499,9 @@ static int test_dtls_listen_ex_mutual_exclusion(void)
     unexpected_conn = SSL_accept_connection(listener_b,
         SSL_ACCEPT_CONNECTION_NO_BLOCK);
     if (!TEST_ptr_null(unexpected_conn)
-        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
             ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED)
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
         || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener_b), 1))
         goto end;
     ERR_clear_error();
