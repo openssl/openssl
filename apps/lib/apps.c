@@ -1427,7 +1427,19 @@ int set_ext_copy(int *copy_type, const char *arg)
     return 1;
 }
 
-int copy_extensions(X509 *x, X509_REQ *req, int copy_type)
+static int extension_is_listed(const STACK_OF(ASN1_OBJECT) *oids,
+    const ASN1_OBJECT *obj)
+{
+    int i, n = sk_ASN1_OBJECT_num(oids);
+
+    for (i = 0; i < n; i++)
+        if (OBJ_cmp(obj, sk_ASN1_OBJECT_value(oids, i)) == 0)
+            return 1;
+    return 0;
+}
+
+int copy_extensions(X509 *x, X509_REQ *req, int copy_type,
+    const STACK_OF(ASN1_OBJECT) *oids)
 {
     STACK_OF(X509_EXTENSION) *exts;
     int i, ret = 0;
@@ -1441,9 +1453,13 @@ int copy_extensions(X509 *x, X509_REQ *req, int copy_type)
     for (i = 0; i < sk_X509_EXTENSION_num(exts); i++) {
         const X509_EXTENSION *ext = sk_X509_EXTENSION_value(exts, i);
         const ASN1_OBJECT *obj = X509_EXTENSION_get_object(ext);
-        int idx = X509_get_ext_by_OBJ(x, obj, -1);
+        int idx;
+
+        if (oids != NULL && !extension_is_listed(oids, obj))
+            continue;
 
         /* Does extension exist in target? */
+        idx = X509_get_ext_by_OBJ(x, obj, -1);
         if (idx != -1) {
             /* If normal copy don't override existing extension */
             if (copy_type == EXT_COPY_ADD)
