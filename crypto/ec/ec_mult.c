@@ -822,11 +822,11 @@ int ossl_ec_point_ladder_pre_fxn(const EC_GROUP *group, EC_POINT *r,
     do {
         if (!OSSL_FXN_priv_rand_range(ry, p_fxn, 0, libctx))
             goto err;
-    } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(ry)));
+    } while (ossl_ec_fxn_is_zero_public(ry));
     do {
         if (!OSSL_FXN_priv_rand_range(sz, p_fxn, 0, libctx))
             goto err;
-    } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(sz)));
+    } while (ossl_ec_fxn_is_zero_public(sz));
 
     /* encode the blinding factors into the coordinate representation, then blind */
     if (!ec_fxn_encode(group, ry, ctx)
@@ -897,9 +897,9 @@ int ossl_ec_point_ladder_post_fxn(const EC_GROUP *group, EC_POINT *r,
      * Edge cases, as in the BIGNUM original.  r or s ends at infinity only for
      * a scalar of 0 or n - 1, so which case applies is public.
      */
-    if (ossl_ec_fxn_is_zero_public(r->Z))
+    if (ossl_ec_fxn_is_zero_public(bn_get_ossl_fxn(r->Z)))
         return EC_POINT_set_to_infinity(group, r);
-    if (ossl_ec_fxn_is_zero_public(s->Z)) {
+    if (ossl_ec_fxn_is_zero_public(bn_get_ossl_fxn(s->Z))) {
         if (!EC_POINT_copy(r, p) || !EC_POINT_invert(group, r, NULL))
             return 0;
         return 1;
