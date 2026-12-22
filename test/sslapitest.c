@@ -15222,6 +15222,128 @@ end:
     return testresult;
 }
 
+/*
+ * Create a self-signed certificate for |pkey| whose Key Usage extension is
+ * the critical value |ku|.
+ */
+static X509 *make_key_usage_cert(EVP_PKEY *pkey, const char *ku)
+{
+    X509 *x = NULL;
+    X509_NAME *name = NULL;
+    X509_EXTENSION *ext = NULL;
+    int ok = 0;
+
+    if (!TEST_ptr(x = X509_new_ex(libctx, NULL))
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+            (const unsigned char *)"key usage test", -1, -1, 0))
+        || !TEST_true(X509_set_version(x, X509_VERSION_3))
+        || !TEST_true(ASN1_INTEGER_set(X509_get_serialNumber(x), 1))
+        || !TEST_true(X509_set_subject_name(x, name))
+        || !TEST_true(X509_set_issuer_name(x, name))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(x), -3600))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(x), 3600))
+        || !TEST_true(X509_set_pubkey(x, pkey))
+        || !TEST_ptr(ext = X509V3_EXT_conf_nid(NULL, NULL, NID_key_usage, ku))
+        || !TEST_true(X509_add_ext(x, ext, -1))
+        || !TEST_int_gt(X509_sign(x, pkey, EVP_sha256()), 0))
+        goto end;
+    ok = 1;
+end:
+    X509_EXTENSION_free(ext);
+    X509_NAME_free(name);
+    if (!ok) {
+        X509_free(x);
+        x = NULL;
+    }
+    return x;
+}
+
+/*
+ * RFC 9846 section 4.5.1.2: in TLS 1.3 a certificate whose Key Usage
+ * extension is present must assert digitalSignature to be used.
+ *
+ * Test 0: TLS 1.3 client, keyEncipherment only: no certificate is sent
+ * Test 1: TLS 1.3 client, digitalSignature: the certificate is sent
+ * Test 2: TLS 1.3 server, keyEncipherment only: the handshake fails
+ * Test 3: TLS 1.3 server, digitalSignature: the handshake succeeds
+ * Test 4: TLS 1.2 server, keyEncipherment only, RSA key transport: the
+ *         handshake still succeeds, since the certificate key does not sign
+ */
+static int test_cert_key_usage(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    EVP_PKEY *pkey = NULL;
+    X509 *x = NULL;
+    int testresult = 0;
+    int client = tst < 2;
+    int signing = tst == 1 || tst == 3;
+    int tls12 = tst == 4;
+    int expect_ok = tst != 2;
+
+#ifdef OPENSSL_NO_TLS1_2
+    if (tls12)
+        return 1;
+#endif
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (!tls12)
+        return 1;
+#endif
+
+    if (!TEST_ptr(pkey = load_pkey_pem(privkey, libctx))
+        || !TEST_ptr(x = make_key_usage_cert(pkey, signing ? "critical,digitalSignature" : "critical,keyEncipherment"))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            tls12 ? TLS1_2_VERSION : TLS1_3_VERSION,
+            tls12 ? TLS1_2_VERSION : TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (client) {
+        SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER, verify_cb);
+        if (!TEST_true(SSL_CTX_use_certificate(cctx, x))
+            || !TEST_true(SSL_CTX_use_PrivateKey(cctx, pkey)))
+            goto end;
+    } else {
+        if (!TEST_true(SSL_CTX_use_certificate(sctx, x))
+            || !TEST_true(SSL_CTX_use_PrivateKey(sctx, pkey)))
+            goto end;
+        if (tls12
+            && (!TEST_true(SSL_CTX_set_cipher_list(sctx,
+                    "AES128-GCM-SHA256:@SECLEVEL=0"))
+                || !TEST_true(SSL_CTX_set_cipher_list(cctx,
+                    "AES128-GCM-SHA256:@SECLEVEL=0"))))
+            goto end;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_int_eq(create_ssl_connection(serverssl, clientssl,
+                            SSL_ERROR_NONE),
+            expect_ok))
+        goto end;
+
+    if (client) {
+        X509 *peer = SSL_get0_peer_certificate(serverssl);
+
+        if ((signing && !TEST_ptr(peer)) || (!signing && !TEST_ptr_null(peer)))
+            goto end;
+    }
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    X509_free(x);
+    EVP_PKEY_free(pkey);
+
+    return testresult;
+}
+
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
 /*
  * Test setting certificate authorities on both client and server.
@@ -21895,6 +22017,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_check_chain_pss, 2);
 #endif /* !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3) */
     ADD_ALL_TESTS(test_client_cert_cb, 2);
+    ADD_ALL_TESTS(test_cert_key_usage, 5);
     ADD_ALL_TESTS(test_ca_names, 3);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_ALL_TESTS(test_multiblock_write, OSSL_NELEM(multiblock_cipherlist_data));
