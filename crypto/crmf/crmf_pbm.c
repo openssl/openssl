@@ -13,7 +13,6 @@
 
 #include "crmf_local.h"
 #include <openssl/rand.h> /* for RAND_bytes_ex() */
-#include "crypto/err.h"
 #include "internal/sizes.h" /* for OSSL_MAX_NAME_SIZE */
 #include <openssl/err.h>
 /*-
@@ -218,7 +217,7 @@ err:
         char buf[128];
 
         if (OBJ_obj2txt(buf, sizeof(buf), pbmp->mac->algorithm, 0))
-            ossl_err_add_error_fmt("%s", buf);
+            ERR_add_error_txt(NULL, buf);
     }
     return 0;
 }
