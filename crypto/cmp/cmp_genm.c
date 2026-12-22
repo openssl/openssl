@@ -363,7 +363,8 @@ free:
     X509_free(*newWithNew);
 
 end:
-    if (!res) {
+    if (!res) { /* do not leave pointers to certs owned by itav or freed */
+        *newWithNew = NULL;
         if (newWithOld != NULL)
             *newWithOld = NULL;
         if (oldWithNew != NULL)
