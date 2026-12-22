@@ -1671,6 +1671,47 @@ end:
 }
 #endif
 
+/* A Keccak state never buffers a full block: reject bufsz == block_size */
+static int test_evp_md_ctx_deserialize_keccak_bufsz(int tstid)
+{
+    static const char *algs[] = { "SHAKE128", "SHA3-256" };
+    OSSL_LIB_CTX *ctx = NULL;
+    EVP_MD_CTX *mdctx = NULL;
+    EVP_MD *md = NULL;
+    unsigned char *buf = NULL;
+    size_t buflen, bsz, bufsz;
+    int i, ret = 0;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(md = EVP_MD_fetch(ctx, algs[tstid], NULL))
+        || !TEST_ptr(mdctx = EVP_MD_CTX_new())
+        || !TEST_true(EVP_DigestInit_ex2(mdctx, md, NULL))
+        || !TEST_true(EVP_MD_CTX_serialize(mdctx, NULL, &buflen))
+        || !TEST_size_t_ge(buflen, 40)
+        || !TEST_ptr(buf = OPENSSL_malloc(buflen))
+        || !TEST_true(EVP_MD_CTX_serialize(mdctx, buf, &buflen)))
+        goto end;
+
+    /* bufsz is a little-endian u64 at offset 32 */
+    bsz = EVP_MD_get_block_size(md);
+    for (bufsz = bsz - 1; bufsz <= bsz; bufsz++) {
+        for (i = 0; i < 8; i++)
+            buf[32 + i] = (unsigned char)(bufsz >> (8 * i));
+        if (!TEST_true(EVP_DigestInit_ex2(mdctx, md, NULL))
+            || !TEST_int_eq(EVP_MD_CTX_deserialize(mdctx, buf, buflen),
+                bufsz < bsz))
+            goto end;
+    }
+    ret = 1;
+
+end:
+    OPENSSL_free(buf);
+    EVP_MD_CTX_free(mdctx);
+    EVP_MD_free(md);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
 static int test_evp_md_ctx_serialize(int tstid)
 {
     static const char *algs[] = {
@@ -1932,6 +1973,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_PEM_read_bio_negative, OSSL_NELEM(keydata));
     ADD_ALL_TESTS(test_PEM_read_bio_negative_wrong_password, 2);
     ADD_TEST(test_rsa_pss_sign);
+    ADD_ALL_TESTS(test_evp_md_ctx_deserialize_keccak_bufsz, 2);
     ADD_TEST(test_evp_md_ctx_dup);
     ADD_TEST(test_evp_md_ctx_copy);
     ADD_TEST(test_evp_md_ctx_copy2);
