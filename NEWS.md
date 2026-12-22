@@ -33,6 +33,10 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed excessive memory allocation in DTLS handshake message reassembly.
     ([CVE-2026-95690])
 
+  * Fixed quadratic RFC 3779 path validation cost on non-canonical IPAddrBlocks
+    extensions.
+    ([CVE-2026-120664])
+
 ### Major changes between OpenSSL 3.5.9 and OpenSSL 3.5.10 [1 Dec 2026]
 
 OpenSSL 3.5.10 is a security patch release.  The most severe CVE fixed
@@ -2488,6 +2492,7 @@ OpenSSL 0.9.x
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120664]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120664
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709

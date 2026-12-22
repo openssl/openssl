@@ -49,6 +49,30 @@ OpenSSL 3.5
 
    *Ryan Hooper*
 
+ * Fixed quadratic RFC 3779 path validation cost on non-canonical IPAddrBlocks
+   extensions.
+
+   Severity: Low
+
+   Issue summary: Verifying a certificate chain whose leaf carries an invalid
+   RFC 3779 IPAddrBlocks extension, one that lists the same address family many
+   times, may cause X.509 path validation to perform a disproportionately large
+   amount of work if the application's verify callback accepts verification
+   errors.
+
+   Impact summary: An application whose verify callback accepts all
+   verification errors, a configuration that is not recommended for production
+   use, can be made to spend up to about a minute of CPU time verifying one
+   certificate chain of under 100 KiB, causing Denial of Service. The chain is
+   rejected in the end.
+
+   Reported by: Anthropic's OSS Scanner..
+
+   ([CVE-2026-120664])
+   <!-- https://github.com/openssl/openssl/pull/34350 -->
+
+   *Bob Beck*
+
 ### Changes between 3.5.9 and 3.5.10 [1 Dec 2026]
 
  * Fixed out-of-bounds read in TLS 1.3 key-share processing with Suite B flag.
@@ -23151,6 +23175,7 @@ ndif
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
+[CVE-2026-120664]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120664
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
