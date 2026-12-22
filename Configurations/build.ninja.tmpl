@@ -588,41 +588,9 @@ build reconfigure reconf: run_console
                                [], [], 'UNINSTALL DOCS');
 
      # Developer targets (Unix only)
-     $out .= run_console_build('generate_apps',
-                               $action->('generate_apps'),
-                               [], [], [], 'GENERATE apps');
-     $out .= run_console_build('generate_crypto_bn',
-                               $action->('generate_crypto_bn'),
-                               [], [], [], 'GENERATE crypto/bn');
-     $out .= run_console_build('generate_crypto_objects',
-                               $action->('generate_crypto_objects'),
-                               [], [], [], 'GENERATE crypto/objects');
-     $out .= run_console_build('generate_crypto_conf',
-                               $action->('generate_crypto_conf'),
-                               [], [], [], 'GENERATE crypto/conf');
-     $out .= run_console_build('generate_crypto_asn1',
-                               $action->('generate_crypto_asn1'),
-                               [], [], [], 'GENERATE crypto/asn1');
-     $out .= run_console_build('generate_fuzz_oids',
-                               $action->('generate_fuzz_oids'),
-                               [ 'generate_crypto_objects' ], [], [],
-                               'GENERATE fuzz/oids.txt');
-     $out .= $target->('generate', 'generate_apps', 'generate_crypto_bn',
-                       'generate_crypto_objects', 'generate_crypto_conf',
-                       'generate_crypto_asn1', 'generate_fuzz_oids');
-     $out .= run_console_build('generate_doc_buildinfo',
-                               $action->('generate_doc_buildinfo'),
-                               [], [], [], 'GENERATE doc/build.info');
-     $out .= $target->('generate_buildinfo', 'generate_doc_buildinfo');
-     $out .= run_console_build('errors', $action->('errors'),
-                               [], [], [], 'UPDATE errors');
      $out .= run_console_build('renumber', $action->('renumber'),
                                [], [], [],
                                'RENUMBER ordinals');
-     # The update action preserves the serial order used by the Make target.
-     $out .= run_console_build('update', $action->('update'),
-                               [ 'build_generated' ], [], [],
-                               'UPDATE generated sources');
      $out .= run_console_build('doc-nits', $action->('doc_nits'),
                                [ 'build_generated',
                                  'build_generated_pods' ], [], [],
