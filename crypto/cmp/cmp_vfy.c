@@ -596,7 +596,7 @@ int OSSL_CMP_validate_msg(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg)
         return 0;
     }
 
-    switch (ossl_cmp_hdr_get_protection_nid(msg->header)) {
+    switch (OBJ_obj2nid(msg->header->protectionAlg->algorithm)) {
         /* 5.1.3.1.  Shared Secret Information */
     case NID_id_PasswordBasedMAC:
         if (ctx->secretValue == NULL) {
@@ -885,7 +885,8 @@ int ossl_cmp_msg_check_update(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg,
     if (!ossl_cmp_ctx_set1_recipNonce(ctx, hdr->senderNonce))
         return 0;
 
-    if (ossl_cmp_hdr_get_protection_nid(hdr) == NID_id_PasswordBasedMAC) {
+    if (hdr->protectionAlg != NULL
+        && OBJ_obj2nid(hdr->protectionAlg->algorithm) == NID_id_PasswordBasedMAC) {
         /*
          * RFC 9810, 5.3.2: 'Note that if the PKI message protection is
          * "shared secret information", then any certificate transported in
