@@ -897,14 +897,23 @@ size_t EC_KEY_key2buf(const EC_KEY *key, point_conversion_form_t form,
 int EC_KEY_oct2key(EC_KEY *key, const unsigned char *buf, size_t len,
     BN_CTX *ctx)
 {
+    EC_POINT *point;
+
     if (key == NULL || key->group == NULL)
         return 0;
-    if (key->pub_key == NULL)
-        key->pub_key = EC_POINT_new(key->group);
-    if (key->pub_key == NULL)
+    /*
+     * Decode into a new point so a failed EC_POINT_oct2point() cannot modify
+     * an existing public key or leave a newly allocated point on the key.
+     */
+    point = EC_POINT_new(key->group);
+    if (point == NULL)
         return 0;
-    if (EC_POINT_oct2point(key->group, key->pub_key, buf, len, ctx) == 0)
+    if (EC_POINT_oct2point(key->group, point, buf, len, ctx) == 0) {
+        EC_POINT_free(point);
         return 0;
+    }
+    EC_POINT_free(key->pub_key);
+    key->pub_key = point;
     key->dirty_cnt++;
     /*
      * Save the point conversion form.
