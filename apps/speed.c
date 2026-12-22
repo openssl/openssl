@@ -943,17 +943,29 @@ static int RAND_bytes_loop(void *args)
     return count;
 }
 
+/* Set total message length, only required for CCM */
+static int set_ccm_msglen(EVP_CIPHER_CTX *ctx, size_t len)
+{
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &len);
+    params[1] = OSSL_PARAM_construct_end();
+    return EVP_CIPHER_CTX_set_params(ctx, params);
+}
+
 static int decrypt = 0;
 static int EVP_Update_loop(void *args)
 {
     loopargs_t *tempargs = *(loopargs_t **)args;
     unsigned char *buf = tempargs->buf;
     EVP_CIPHER_CTX *ctx = tempargs->ctx;
-    int outl, count, rc;
+    size_t outl;
+    int count, rc;
 
     if (decrypt) {
         for (count = 0; COND(c[D_EVP][testnum]); count++) {
-            rc = EVP_DecryptUpdate(ctx, buf, &outl, buf, lengths[testnum]);
+            rc = EVP_DecryptUpdate_ex(ctx, buf, &outl, tempargs->buflen, buf,
+                (size_t)lengths[testnum]);
             if (rc != 1) {
                 /* reset iv in case of counter overflow */
                 rc = EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, -1);
@@ -961,7 +973,8 @@ static int EVP_Update_loop(void *args)
         }
     } else {
         for (count = 0; COND(c[D_EVP][testnum]); count++) {
-            rc = EVP_EncryptUpdate(ctx, buf, &outl, buf, lengths[testnum]);
+            rc = EVP_EncryptUpdate_ex(ctx, buf, &outl, tempargs->buflen, buf,
+                (size_t)lengths[testnum]);
             if (rc != 1) {
                 /* reset iv in case of counter overflow */
                 rc = EVP_CipherInit_ex(ctx, NULL, NULL, NULL, iv, -1);
@@ -969,9 +982,9 @@ static int EVP_Update_loop(void *args)
         }
     }
     if (decrypt)
-        rc = EVP_DecryptFinal_ex(ctx, buf, &outl);
+        rc = EVP_DecryptFinal_ex2(ctx, buf, &outl, tempargs->buflen);
     else
-        rc = EVP_EncryptFinal_ex(ctx, buf, &outl);
+        rc = EVP_EncryptFinal_ex2(ctx, buf, &outl, tempargs->buflen);
 
     if (rc == 0)
         BIO_puts(bio_err, "Error finalizing cipher loop\n");
@@ -992,7 +1005,8 @@ static int EVP_Update_loop_aead_enc(void *args)
     unsigned char *buf = tempargs->buf;
     unsigned char *key = tempargs->key;
     EVP_CIPHER_CTX *ctx = tempargs->ctx;
-    int outl, count, realcount = 0;
+    size_t outl;
+    int count, realcount = 0;
 
     for (count = 0; COND(c[D_EVP][testnum]); count++) {
         /* Set length of iv (Doesn't apply to SIV mode) */
@@ -1022,26 +1036,26 @@ static int EVP_Update_loop_aead_enc(void *args)
         }
         /* Set total length of input. Only required for CCM */
         if (mode_op == EVP_CIPH_CCM_MODE) {
-            if (!EVP_EncryptUpdate(ctx, NULL, &outl,
-                    NULL, lengths[testnum])) {
+            if (!set_ccm_msglen(ctx, (size_t)lengths[testnum])) {
                 BIO_puts(bio_err, "\nCouldn't set input text length\n");
                 dofail();
                 exit(1);
             }
         }
         if (aead) {
-            if (!EVP_EncryptUpdate(ctx, NULL, &outl, aad, sizeof(aad))) {
+            if (!EVP_CipherUpdateAAD(ctx, aad, sizeof(aad))) {
                 BIO_puts(bio_err, "\nCouldn't insert AAD when encrypting\n");
                 dofail();
                 exit(1);
             }
         }
-        if (!EVP_EncryptUpdate(ctx, buf, &outl, buf, lengths[testnum])) {
+        if (!EVP_EncryptUpdate_ex(ctx, buf, &outl, tempargs->buflen, buf,
+                (size_t)lengths[testnum])) {
             BIO_puts(bio_err, "\nFailed to encrypt the data\n");
             dofail();
             exit(1);
         }
-        if (EVP_EncryptFinal_ex(ctx, buf, &outl))
+        if (EVP_EncryptFinal_ex2(ctx, buf, &outl, tempargs->buflen))
             realcount++;
     }
     return realcount;
@@ -1064,7 +1078,8 @@ static int EVP_Update_loop_aead_dec(void *args)
     unsigned char *key = tempargs->key;
     unsigned char tag[TAG_LEN];
     EVP_CIPHER_CTX *ctx = tempargs->ctx;
-    int outl, count, realcount = 0;
+    size_t outl;
+    int count, realcount = 0;
 
     for (count = 0; COND(c[D_EVP][testnum]); count++) {
         /* Set the length of iv (Doesn't apply to SIV mode) */
@@ -1111,26 +1126,26 @@ static int EVP_Update_loop_aead_dec(void *args)
         }
         /* Set the total length of cipher text. Only required for CCM */
         if (mode_op == EVP_CIPH_CCM_MODE) {
-            if (!EVP_DecryptUpdate(ctx, NULL, &outl,
-                    NULL, lengths[testnum])) {
+            if (!set_ccm_msglen(ctx, (size_t)lengths[testnum])) {
                 BIO_puts(bio_err, "\nCouldn't set cipher text length\n");
                 dofail();
                 exit(1);
             }
         }
         if (aead) {
-            if (!EVP_DecryptUpdate(ctx, NULL, &outl, aad, sizeof(aad))) {
+            if (!EVP_CipherUpdateAAD(ctx, aad, sizeof(aad))) {
                 BIO_puts(bio_err, "\nCouldn't insert AAD when decrypting\n");
                 dofail();
                 exit(1);
             }
         }
-        if (!EVP_DecryptUpdate(ctx, outbuf, &outl, buf, lengths[testnum])) {
+        if (!EVP_DecryptUpdate_ex(ctx, outbuf, &outl, tempargs->buflen, buf,
+                (size_t)lengths[testnum])) {
             BIO_puts(bio_err, "\nFailed to decrypt the data\n");
             dofail();
             exit(1);
         }
-        if (EVP_DecryptFinal_ex(ctx, outbuf, &outl))
+        if (EVP_DecryptFinal_ex2(ctx, outbuf, &outl, tempargs->buflen))
             realcount++;
     }
     return realcount;
@@ -2818,7 +2833,7 @@ int speed_main(int argc, char **argv)
     if (doit[D_EVP]) {
         if (evp_cipher != NULL) {
             int (*loopfunc)(void *);
-            int outlen = 0;
+            size_t soutlen;
             unsigned int ae_mode = 0;
 
             if (multiblock && (EVP_CIPHER_get_flags(evp_cipher) & EVP_CIPH_FLAG_TLS1_1_MULTIBLOCK)) {
@@ -2925,9 +2940,7 @@ int speed_main(int argc, char **argv)
                         }
                         /* Set total length of input. Only required for CCM */
                         if (mode_op == EVP_CIPH_CCM_MODE) {
-                            if (!EVP_EncryptUpdate(loopargs[k].ctx, NULL,
-                                    &outlen, NULL,
-                                    lengths[testnum])) {
+                            if (!set_ccm_msglen(loopargs[k].ctx, (size_t)lengths[testnum])) {
                                 BIO_puts(bio_err,
                                     "\nCouldn't set input text length\n");
                                 dofail();
@@ -2935,25 +2948,26 @@ int speed_main(int argc, char **argv)
                             }
                         }
                         if (aead) {
-                            if (!EVP_EncryptUpdate(loopargs[k].ctx, NULL,
-                                    &outlen, aad, sizeof(aad))) {
+                            if (!EVP_CipherUpdateAAD(loopargs[k].ctx, aad,
+                                    sizeof(aad))) {
                                 BIO_puts(bio_err,
                                     "\nCouldn't insert AAD when encrypting\n");
                                 dofail();
                                 exit(1);
                             }
                         }
-                        if (!EVP_EncryptUpdate(loopargs[k].ctx, loopargs[k].buf,
-                                &outlen, loopargs[k].buf,
-                                lengths[testnum])) {
+                        if (!EVP_EncryptUpdate_ex(loopargs[k].ctx,
+                                loopargs[k].buf, &soutlen, loopargs[k].buflen,
+                                loopargs[k].buf, (size_t)lengths[testnum])) {
                             BIO_puts(bio_err,
                                 "\nFailed to encrypt the data\n");
                             dofail();
                             exit(1);
                         }
 
-                        if (!EVP_EncryptFinal_ex(loopargs[k].ctx,
-                                loopargs[k].buf, &outlen)) {
+                        if (!EVP_EncryptFinal_ex2(loopargs[k].ctx,
+                                loopargs[k].buf, &soutlen,
+                                loopargs[k].buflen)) {
                             BIO_puts(bio_err,
                                 "\nFailed finalize the encryption\n");
                             dofail();

@@ -24,4 +24,5 @@ sub produce_evp_param_decoder {
 {- produce_evp_param_decoder('evp_cipher_len_params',
                          (['OSSL_CIPHER_PARAM_KEYLEN', 'keylen', 'size_t'],
                           ['OSSL_CIPHER_PARAM_IVLEN',  'ivlen',  'size_t'],
+                          ['OSSL_CIPHER_PARAM_AEAD_MSGLEN', 'msglen', 'size_t'],
                          )); -}

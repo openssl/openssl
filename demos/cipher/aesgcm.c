@@ -72,7 +72,7 @@ static int aes_gcm_encrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, tmplen;
+    size_t outlen, tmplen;
     size_t gcm_ivlen = sizeof(gcm_iv);
     unsigned char outbuf[1024];
     unsigned char outtag[16];
@@ -107,19 +107,19 @@ static int aes_gcm_encrypt(void)
         goto err;
 
     /* Zero or more calls to specify any AAD */
-    if (!EVP_EncryptUpdate(ctx, NULL, &outlen, gcm_aad, sizeof(gcm_aad)))
+    if (!EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
         goto err;
 
     /* Encrypt plaintext */
-    if (!EVP_EncryptUpdate(ctx, outbuf, &outlen, gcm_pt, sizeof(gcm_pt)))
+    if (!EVP_EncryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), gcm_pt, sizeof(gcm_pt)))
         goto err;
 
     /* Output encrypted block */
     printf("Ciphertext:\n");
-    BIO_dump_fp(stdout, outbuf, outlen);
+    BIO_dump_fp(stdout, outbuf, (int)outlen);
 
     /* Finalise: note get no output for GCM */
-    if (!EVP_EncryptFinal_ex(ctx, outbuf, &tmplen))
+    if (!EVP_EncryptFinal_ex2(ctx, outbuf, &tmplen, sizeof(outbuf)))
         goto err;
 
     /* Get tag */
@@ -149,7 +149,8 @@ static int aes_gcm_decrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, rv;
+    size_t outlen;
+    int rv;
     size_t gcm_ivlen = sizeof(gcm_iv);
     unsigned char outbuf[1024];
     OSSL_PARAM params[2] = {
@@ -179,16 +180,16 @@ static int aes_gcm_decrypt(void)
         goto err;
 
     /* Zero or more calls to specify any AAD */
-    if (!EVP_DecryptUpdate(ctx, NULL, &outlen, gcm_aad, sizeof(gcm_aad)))
+    if (!EVP_CipherUpdateAAD(ctx, gcm_aad, sizeof(gcm_aad)))
         goto err;
 
     /* Decrypt plaintext */
-    if (!EVP_DecryptUpdate(ctx, outbuf, &outlen, gcm_ct, sizeof(gcm_ct)))
+    if (!EVP_DecryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), gcm_ct, sizeof(gcm_ct)))
         goto err;
 
     /* Output decrypted block */
     printf("Plaintext:\n");
-    BIO_dump_fp(stdout, outbuf, outlen);
+    BIO_dump_fp(stdout, outbuf, (int)outlen);
 
     /* Set expected tag value. */
     params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
@@ -198,7 +199,7 @@ static int aes_gcm_decrypt(void)
         goto err;
 
     /* Finalise: note get no output for GCM */
-    rv = EVP_DecryptFinal_ex(ctx, outbuf, &outlen);
+    rv = EVP_DecryptFinal_ex2(ctx, outbuf, &outlen, sizeof(outbuf));
     /*
      * Print out return value. If this is not successful authentication
      * failed and plaintext is not trustworthy.

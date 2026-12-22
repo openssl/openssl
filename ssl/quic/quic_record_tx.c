@@ -465,7 +465,8 @@ static int qtx_encrypt_into_txe(OSSL_QTX *qtx, struct iovec_cur *cur, TXE *txe,
     const unsigned char *hdr, size_t hdr_len,
     QUIC_PKT_HDR_PTRS *ptrs)
 {
-    int l = 0, l2 = 0, nonce_len;
+    size_t l = 0, l2 = 0;
+    int nonce_len;
     OSSL_QRL_ENC_LEVEL *el
         = ossl_qrl_enc_level_set_get(&qtx->el_set, enc_level, 1);
     unsigned char nonce[EVP_MAX_IV_LENGTH];
@@ -516,7 +517,7 @@ static int qtx_encrypt_into_txe(OSSL_QTX *qtx, struct iovec_cur *cur, TXE *txe,
     }
 
     /* Feed AAD data. */
-    if (EVP_CipherUpdate(cctx, NULL, &l, hdr, (int)hdr_len) != 1) {
+    if (EVP_CipherUpdateAAD(cctx, hdr, hdr_len) != 1) {
         ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
         return 0;
     }
@@ -530,8 +531,8 @@ static int qtx_encrypt_into_txe(OSSL_QTX *qtx, struct iovec_cur *cur, TXE *txe,
         if (src_len == 0)
             break;
 
-        if (EVP_CipherUpdate(cctx, txe_data(txe) + txe->data_len,
-                &l, src, (int)src_len)
+        if (EVP_CipherUpdate_ex(cctx, txe_data(txe) + txe->data_len, &l,
+                txe->alloc_len - txe->data_len, src, src_len)
             != 1) {
             ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
             return 0;
@@ -542,12 +543,14 @@ static int qtx_encrypt_into_txe(OSSL_QTX *qtx, struct iovec_cur *cur, TXE *txe,
         memcpy(txe_data(txe) + txe->data_len, src, l);
 #endif
 
-        assert(l > 0 && src_len == (size_t)l);
+        assert(l > 0 && src_len == l);
         txe->data_len += src_len;
     }
 
     /* Finalise and get tag. */
-    if (EVP_CipherFinal_ex(cctx, NULL, &l2) != 1) {
+    if (EVP_CipherFinal_ex2(cctx, txe_data(txe) + txe->data_len, &l2,
+            txe->alloc_len - txe->data_len)
+        != 1) {
         ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
         return 0;
     }

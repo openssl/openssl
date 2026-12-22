@@ -357,7 +357,8 @@ int dtls_crypt_sequence_number(EVP_CIPHER_CTX *ctx, unsigned char *seq, size_t s
     unsigned char *rec_data)
 {
     unsigned char mask[16];
-    int outlen, inlen;
+    size_t outlen;
+    int inlen;
     unsigned char *in, *iv;
     size_t i;
     unsigned char zeros[16] = { 0 };
@@ -380,13 +381,12 @@ int dtls_crypt_sequence_number(EVP_CIPHER_CTX *ctx, unsigned char *seq, size_t s
         inlen = sizeof(zeros);
     }
 
-    if (!ossl_assert(inlen >= 0)
-        || (size_t)inlen > sizeof(mask)
+    if (!ossl_assert(inlen >= 0) || (size_t)inlen > sizeof(mask)
         || !EVP_CIPHER_CTX_set_padding(ctx, 0)
         || EVP_CipherInit_ex2(ctx, NULL, NULL, iv, 1, NULL) <= 0
-        || EVP_CipherUpdate(ctx, mask, &outlen, in, inlen) <= 0
-        || outlen != inlen
-        || EVP_CipherFinal_ex(ctx, mask + outlen, &outlen) <= 0
+        || EVP_CipherUpdate_ex(ctx, mask, &outlen, sizeof(mask), in, (size_t)inlen) <= 0
+        || outlen != (size_t)inlen
+        || EVP_CipherFinal_ex2(ctx, mask + outlen, &outlen, sizeof(mask) - outlen) <= 0
         || outlen != 0)
         return 0;
 

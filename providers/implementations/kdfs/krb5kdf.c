@@ -427,14 +427,15 @@ static int KRB5KDF(const EVP_CIPHER *cipher,
     cipherblock = block + EVP_MAX_BLOCK_LENGTH;
 
     for (osize = 0; osize < okey_len; osize += cipherlen) {
-        int olen;
+        size_t olen;
 
-        ret = EVP_EncryptUpdate(ctx, cipherblock, &olen,
-            plainblock, (int)blocksize);
+        ret = EVP_EncryptUpdate_ex(ctx, cipherblock, &olen,
+            EVP_MAX_BLOCK_LENGTH, plainblock, blocksize);
         if (!ret)
             goto out;
         cipherlen = olen;
-        ret = EVP_EncryptFinal_ex(ctx, cipherblock, &olen);
+        ret = EVP_EncryptFinal_ex2(ctx, cipherblock, &olen,
+            EVP_MAX_BLOCK_LENGTH);
         if (!ret)
             goto out;
         if (olen != 0) {

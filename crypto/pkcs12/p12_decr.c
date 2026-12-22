@@ -25,7 +25,8 @@ unsigned char *PKCS12_pbe_crypt_ex(const X509_ALGOR *algor,
     OSSL_LIB_CTX *libctx, const char *propq)
 {
     unsigned char *out = NULL;
-    int outlen, i;
+    int outlen;
+    size_t soutl;
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     int max_out_len, mac_len = 0;
     int block_size;
@@ -83,15 +84,15 @@ unsigned char *PKCS12_pbe_crypt_ex(const X509_ALGOR *algor,
     if ((out = OPENSSL_zalloc(max_out_len)) == NULL)
         goto err;
 
-    if (!EVP_CipherUpdate(ctx, out, &i, in, inlen)) {
+    if (!EVP_CipherUpdate_ex(ctx, out, &soutl, (size_t)max_out_len, in, (size_t)inlen)) {
         OPENSSL_free(out);
         out = NULL;
         ERR_raise(ERR_LIB_PKCS12, ERR_R_EVP_LIB);
         goto err;
     }
 
-    outlen = i;
-    if (!EVP_CipherFinal_ex(ctx, out + i, &i)) {
+    outlen = (int)soutl;
+    if (!EVP_CipherFinal_ex2(ctx, out + outlen, &soutl, (size_t)(max_out_len - outlen))) {
         OPENSSL_free(out);
         out = NULL;
         ERR_raise_data(ERR_LIB_PKCS12, PKCS12_R_PKCS12_CIPHERFINAL_ERROR,
@@ -99,7 +100,7 @@ unsigned char *PKCS12_pbe_crypt_ex(const X509_ALGOR *algor,
                          : "maybe wrong password");
         goto err;
     }
-    outlen += i;
+    outlen += (int)soutl;
     if ((EVP_CIPHER_get_flags(EVP_CIPHER_CTX_get0_cipher(ctx))
             & EVP_CIPH_FLAG_CIPHER_WITH_MAC)
         != 0) {

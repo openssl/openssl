@@ -60,7 +60,7 @@ static int aes_wrap_encrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, tmplen;
+    size_t outlen, tmplen;
     unsigned char outbuf[1024];
 
     printf("aes wrap Encrypt:\n");
@@ -85,17 +85,17 @@ static int aes_wrap_encrypt(void)
         goto err;
 
     /* Encrypt plaintext */
-    if (!EVP_EncryptUpdate(ctx, outbuf, &outlen, wrap_pt, sizeof(wrap_pt)))
+    if (!EVP_EncryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), wrap_pt, sizeof(wrap_pt)))
         goto err;
 
     /* Finalise: there can be some additional output from padding */
-    if (!EVP_EncryptFinal_ex(ctx, outbuf + outlen, &tmplen))
+    if (!EVP_EncryptFinal_ex2(ctx, outbuf + outlen, &tmplen, sizeof(outbuf) - outlen))
         goto err;
     outlen += tmplen;
 
     /* Output encrypted block */
-    printf("Ciphertext (outlen:%d):\n", outlen);
-    BIO_dump_fp(stdout, outbuf, outlen);
+    printf("Ciphertext (outlen:%zu):\n", outlen);
+    BIO_dump_fp(stdout, outbuf, (int)outlen);
 
     if (sizeof(wrap_ct) == outlen && !CRYPTO_memcmp(outbuf, wrap_ct, outlen))
         printf("Final ciphertext matches expected ciphertext\n");
@@ -118,7 +118,7 @@ static int aes_wrap_decrypt(void)
     int ret = 0;
     EVP_CIPHER_CTX *ctx;
     EVP_CIPHER *cipher = NULL;
-    int outlen, tmplen;
+    size_t outlen, tmplen;
     unsigned char outbuf[1024];
 
     printf("aes wrap Decrypt:\n");
@@ -142,17 +142,17 @@ static int aes_wrap_decrypt(void)
         goto err;
 
     /* Decrypt plaintext */
-    if (!EVP_DecryptUpdate(ctx, outbuf, &outlen, wrap_ct, sizeof(wrap_ct)))
+    if (!EVP_DecryptUpdate_ex(ctx, outbuf, &outlen, sizeof(outbuf), wrap_ct, sizeof(wrap_ct)))
         goto err;
 
     /* Finalise: there can be some additional output from padding */
-    if (!EVP_DecryptFinal_ex(ctx, outbuf + outlen, &tmplen))
+    if (!EVP_DecryptFinal_ex2(ctx, outbuf + outlen, &tmplen, sizeof(outbuf) - outlen))
         goto err;
     outlen += tmplen;
 
     /* Output decrypted block */
-    printf("Plaintext (outlen:%d):\n", outlen);
-    BIO_dump_fp(stdout, outbuf, outlen);
+    printf("Plaintext (outlen:%zu):\n", outlen);
+    BIO_dump_fp(stdout, outbuf, (int)outlen);
 
     if (sizeof(wrap_pt) == outlen && !CRYPTO_memcmp(outbuf, wrap_pt, outlen))
         printf("Final plaintext matches original plaintext\n");

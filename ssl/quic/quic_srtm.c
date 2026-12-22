@@ -268,14 +268,14 @@ static void sorted_insert_srt(SRTM_ITEM *head, SRTM_ITEM *item, SRTM_ITEM **new_
 static int srtm_compute_blinded(QUIC_SRTM *srtm, SRTM_ITEM *item,
     const QUIC_STATELESS_RESET_TOKEN *token)
 {
-    int outl = 0;
+    size_t outl = 0;
 
     /*
      * We use AES-128-ECB as a permutation using a random key to facilitate
      * blinding for side-channel purposes. Encrypt the token as a single AES
      * block.
      */
-    if (!EVP_EncryptUpdate(srtm->blind_ctx, item->srt_blinded, &outl,
+    if (!EVP_EncryptUpdate_ex(srtm->blind_ctx, item->srt_blinded, &outl, sizeof(item->srt_blinded),
             (const unsigned char *)token, sizeof(*token)))
         return 0;
 

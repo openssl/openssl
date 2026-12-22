@@ -386,22 +386,16 @@ int EVP_Cipher(EVP_CIPHER_CTX *ctx, unsigned char *out,
      * if in == NULL.  Regardless of which, we return what we got.
      */
     int ret = -1;
-    size_t outl = 0;
+    size_t outl = 0, outsize;
     size_t blocksize = EVP_CIPHER_CTX_get_block_size(ctx);
 
-    if (blocksize == 0)
+    if (blocksize == 0 || !evp_cipher_max_update_output(ctx->cipher, inl, &outsize))
         return 0;
 
     if (ctx->cipher->ccipher != NULL)
-        ret = ctx->cipher->ccipher(ctx->algctx, out, &outl,
-                  inl + (blocksize == 1 ? 0 : blocksize),
-                  in, (size_t)inl)
-            ? (int)outl
-            : -1;
+        ret = ctx->cipher->ccipher(ctx->algctx, out, &outl, outsize, in, (size_t)inl) ? (int)outl : -1;
     else if (in != NULL)
-        ret = ctx->cipher->cupdate(ctx->algctx, out, &outl,
-            inl + (blocksize == 1 ? 0 : blocksize),
-            in, (size_t)inl);
+        ret = ctx->cipher->cupdate(ctx->algctx, out, &outl, outsize, in, (size_t)inl);
     else
         ret = ctx->cipher->cfinal(ctx->algctx, out, &outl,
             blocksize == 1 ? 0 : blocksize);

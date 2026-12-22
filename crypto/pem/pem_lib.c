@@ -324,7 +324,8 @@ PEM_ASN1_write_bio_internal(
     const unsigned char *kstr, int klen, pem_password_cb *callback, void *u)
 {
     EVP_CIPHER_CTX *ctx = NULL;
-    int dsize = 0, i = 0, j = 0, ret = 0;
+    int dsize = 0, i = 0, ret = 0;
+    size_t data_size = 0, n1, n2;
     unsigned char *p, *data = NULL;
     const char *objstr = NULL;
     char buf[PEM_BUFSIZE];
@@ -358,7 +359,8 @@ PEM_ASN1_write_bio_internal(
         goto err;
     }
     /* Allocate enough space for one extra cipher block */
-    data = OPENSSL_malloc((unsigned int)dsize + EVP_MAX_BLOCK_LENGTH);
+    data_size = (size_t)dsize + EVP_MAX_BLOCK_LENGTH;
+    data = OPENSSL_malloc(data_size);
     if (data == NULL)
         goto err;
     p = data;
@@ -398,15 +400,12 @@ PEM_ASN1_write_bio_internal(
         PEM_dek_info(buf, objstr, EVP_CIPHER_get_iv_length(enc), (char *)iv);
         /* k=strlen(buf); */
 
-        ret = 1;
-        if ((ctx = EVP_CIPHER_CTX_new()) == NULL
-            || !EVP_EncryptInit_ex(ctx, enc, NULL, key, iv)
-            || !EVP_EncryptUpdate(ctx, data, &j, data, i)
-            || !EVP_EncryptFinal_ex(ctx, &(data[j]), &i))
-            ret = 0;
-        if (ret == 0)
+        if ((ctx = EVP_CIPHER_CTX_new()) == NULL || !EVP_EncryptInit_ex(ctx, enc, NULL, key, iv)
+            || !EVP_EncryptUpdate_ex(ctx, data, &n1, data_size, data, (size_t)i)
+            || !EVP_EncryptFinal_ex2(ctx, &(data[n1]), &n2, data_size - n1))
             goto err;
-        i += j;
+        ret = 1;
+        i = (int)(n1 + n2);
     } else {
         ret = 1;
         buf[0] = '\0';
@@ -446,7 +445,7 @@ int PEM_do_header(EVP_CIPHER_INFO *cipher, unsigned char *data, long *plen,
     int ok;
     int keylen;
     long len = *plen;
-    int ilen = (int)len; /* EVP_DecryptUpdate etc. take int lengths */
+    size_t n1, n2;
     EVP_CIPHER_CTX *ctx;
     unsigned char key[EVP_MAX_KEY_LENGTH];
     char buf[PEM_BUFSIZE];
@@ -482,17 +481,16 @@ int PEM_do_header(EVP_CIPHER_INFO *cipher, unsigned char *data, long *plen,
     if (ctx == NULL)
         return 0;
 
-    ok = EVP_DecryptInit_ex(ctx, cipher->cipher, NULL, key, &(cipher->iv[0]));
-    if (ok)
-        ok = EVP_DecryptUpdate(ctx, data, &ilen, data, ilen);
-    if (ok) {
+    ok = 0;
+    if (EVP_DecryptInit_ex(ctx, cipher->cipher, NULL, key, &(cipher->iv[0])) && len >= 0
+        && EVP_DecryptUpdate_ex(ctx, data, &n1, (size_t)len, data, (size_t)len)) {
         /* Squirrel away the length of data decrypted so far. */
-        *plen = ilen;
-        ok = EVP_DecryptFinal_ex(ctx, &(data[ilen]), &ilen);
+        *plen = (long)n1;
+        ok = EVP_DecryptFinal_ex2(ctx, &(data[n1]), &n2, (size_t)len - n1);
+        if (ok)
+            *plen += (long)n2;
     }
-    if (ok)
-        *plen += ilen;
-    else
+    if (!ok)
         ERR_raise(ERR_LIB_PEM, PEM_R_BAD_DECRYPT);
 
     EVP_CIPHER_CTX_free(ctx);

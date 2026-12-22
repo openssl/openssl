@@ -119,7 +119,7 @@ static int tls13_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
     unsigned char *nonce;
     unsigned char seq[SEQ_NUM_SIZE], *p_seq = seq;
     uint64_t seqnum = 0;
-    int lenu, lenf;
+    size_t soutl, lenf;
     TLS_RL_RECORD *rec = &recs[0];
     WPACKET wpkt;
     const EVP_CIPHER *cipher;
@@ -294,12 +294,20 @@ static int tls13_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
      * For CCM we must explicitly set the total plaintext length before we add
      * any AAD.
      */
-    if ((mode == EVP_CIPH_CCM_MODE
-            && EVP_CipherUpdate(enc_ctx, NULL, &lenu, NULL, (int)rec->length) <= 0)
-        || EVP_CipherUpdate(enc_ctx, NULL, &lenu, recheader, (int)hdrlen) <= 0
-        || EVP_CipherUpdate(enc_ctx, rec->data, &lenu, rec->input, (int)rec->length) <= 0
-        || EVP_CipherFinal_ex(enc_ctx, rec->data + lenu, &lenf) <= 0
-        || (size_t)lenu + lenf != rec->length) {
+    if (mode == EVP_CIPH_CCM_MODE) {
+        OSSL_PARAM params[2];
+
+        params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_MSGLEN, &rec->length);
+        params[1] = OSSL_PARAM_construct_end();
+        if (!EVP_CIPHER_CTX_set_params(enc_ctx, params))
+            return 0;
+    }
+
+    if (EVP_CipherUpdateAAD(enc_ctx, recheader, hdrlen) <= 0
+        || EVP_CipherUpdate_ex(enc_ctx, rec->data, &soutl, rec->length, rec->input, rec->length)
+            <= 0
+        || EVP_CipherFinal_ex2(enc_ctx, rec->data + soutl, &lenf, rec->length - soutl) <= 0
+        || soutl + lenf != rec->length) {
         return 0;
     }
     if (sending) {

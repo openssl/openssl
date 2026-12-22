@@ -77,7 +77,7 @@ static int hdr_generate_mask(QUIC_HDR_PROTECTOR *hpr,
     const unsigned char *sample, size_t sample_len,
     unsigned char *mask)
 {
-    int l = 0;
+    size_t l = 0;
     unsigned char dst[16];
     static const unsigned char zeroes[5] = { 0 };
     size_t i;
@@ -90,7 +90,7 @@ static int hdr_generate_mask(QUIC_HDR_PROTECTOR *hpr,
         }
 
         if (!EVP_CipherInit_ex(hpr->cipher_ctx, NULL, NULL, NULL, NULL, 1)
-            || !EVP_CipherUpdate(hpr->cipher_ctx, dst, &l, sample, 16)) {
+            || !EVP_CipherUpdate_ex(hpr->cipher_ctx, dst, &l, sizeof(dst), sample, 16)) {
             ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
             return 0;
         }
@@ -104,7 +104,7 @@ static int hdr_generate_mask(QUIC_HDR_PROTECTOR *hpr,
         }
 
         if (!EVP_CipherInit_ex(hpr->cipher_ctx, NULL, NULL, NULL, sample, 1)
-            || !EVP_CipherUpdate(hpr->cipher_ctx, mask, &l,
+            || !EVP_CipherUpdate_ex(hpr->cipher_ctx, mask, &l, sizeof(zeroes),
                 zeroes, sizeof(zeroes))) {
             ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
             return 0;
@@ -868,7 +868,8 @@ int ossl_quic_calculate_retry_integrity_tag(OSSL_LIB_CTX *libctx,
 {
     EVP_CIPHER *cipher = NULL;
     EVP_CIPHER_CTX *cctx = NULL;
-    int ok = 0, l = 0, l2 = 0, wpkt_valid = 0;
+    int ok = 0, wpkt_valid = 0;
+    size_t l2 = 0;
     WPACKET wpkt;
     /* Worst case length of the Retry Pseudo-Packet header is 68 bytes. */
     unsigned char buf[128];
@@ -937,21 +938,19 @@ int ossl_quic_calculate_retry_integrity_tag(OSSL_LIB_CTX *libctx,
     }
 
     /* Feed packet header as AAD data. */
-    if (EVP_CipherUpdate(cctx, NULL, &l, buf, (int)hdr_enc_len) != 1) {
+    if (EVP_CipherUpdateAAD(cctx, buf, hdr_enc_len) != 1) {
         ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
         goto err;
     }
 
     /* Feed packet body as AAD data. */
-    if (EVP_CipherUpdate(cctx, NULL, &l, hdr->data,
-            (int)(hdr->len - QUIC_RETRY_INTEGRITY_TAG_LEN))
-        != 1) {
+    if (EVP_CipherUpdateAAD(cctx, hdr->data, hdr->len - QUIC_RETRY_INTEGRITY_TAG_LEN) != 1) {
         ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
         goto err;
     }
 
-    /* Finalise and get tag. */
-    if (EVP_CipherFinal_ex(cctx, NULL, &l2) != 1) {
+    /* Finalise and get tag, GCM final produces no output. */
+    if (EVP_CipherFinal_ex2(cctx, tag, &l2, 0) != 1) {
         ERR_raise(ERR_LIB_SSL, ERR_R_EVP_LIB);
         goto err;
     }
