@@ -32,6 +32,8 @@ void ossl_ffc_params_cleanup(FFC_PARAMS *params)
     ossl_public_bn_free(params->q);
     ossl_public_bn_free(params->g);
     ossl_public_bn_free(params->j);
+    OPENSSL_free(params->mdname);
+    OPENSSL_free(params->mdprops);
     ossl_public_param_free(params->seed, params->seedlen);
 
     ossl_ffc_params_init(params);
@@ -123,10 +125,20 @@ void ossl_ffc_params_enable_flags(FFC_PARAMS *params, unsigned int flags,
         params->flags &= ~flags;
 }
 
-void ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
+int ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
 {
-    params->mdname = alg;
-    params->mdprops = props;
+    OPENSSL_free(params->mdname);
+    OPENSSL_free(params->mdprops);
+    params->mdname = OPENSSL_strdup(alg);
+    params->mdprops = OPENSSL_strdup(props);
+    if ((alg != NULL && params->mdname == NULL)
+        || (props != NULL && params->mdprops == NULL)) {
+        OPENSSL_free(params->mdname);
+        OPENSSL_free(params->mdprops);
+        params->mdname = params->mdprops = NULL;
+        return 0;
+    }
+    return 1;
 }
 
 int ossl_ffc_params_set_validate_params(FFC_PARAMS *params,
@@ -173,6 +185,18 @@ static int ffc_bn_cpy(BIGNUM **dst, const BIGNUM *src)
 
 int ossl_ffc_params_copy(FFC_PARAMS *dst, const FFC_PARAMS *src)
 {
+    OPENSSL_free(dst->mdname);
+    OPENSSL_free(dst->mdprops);
+
+    dst->mdname = OPENSSL_strdup(src->mdname);
+    dst->mdprops = OPENSSL_strdup(src->mdprops);
+
+    if ((src->mdname != NULL && dst->mdname == NULL)
+        || (src->mdprops != NULL && dst->mdprops == NULL)) {
+        ossl_ffc_params_cleanup(dst);
+        return 0;
+    }
+
     if (!ffc_bn_cpy(&dst->p, src->p)
         || !ffc_bn_cpy(&dst->g, src->g)
         || !ffc_bn_cpy(&dst->q, src->q)
@@ -181,8 +205,6 @@ int ossl_ffc_params_copy(FFC_PARAMS *dst, const FFC_PARAMS *src)
         return 0;
     }
 
-    dst->mdname = src->mdname;
-    dst->mdprops = src->mdprops;
     ossl_public_param_free(dst->seed, dst->seedlen);
     dst->seedlen = src->seedlen;
     if (src->seed != NULL) {
