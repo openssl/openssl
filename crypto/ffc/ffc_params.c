@@ -184,6 +184,19 @@ static int ffc_bn_cpy(BIGNUM **dst, const BIGNUM *src)
 
 int ossl_ffc_params_copy(FFC_PARAMS *dst, const FFC_PARAMS *src)
 {
+    OPENSSL_free(dst->mdname);
+    OPENSSL_free(dst->mdprops);
+
+    dst->mdname = OPENSSL_strdup(src->mdname);
+    dst->mdprops = OPENSSL_strdup(src->mdprops);
+
+    if ((src->mdname != NULL && dst->mdname == NULL)
+        || (src->mdprops != NULL && dst->mdname == NULL)) {
+        OPENSSL_free(dst->mdname);
+        OPENSSL_free(dst->mdprops);
+        return 0;
+    }
+
     if (!ffc_bn_cpy(&dst->p, src->p)
         || !ffc_bn_cpy(&dst->g, src->g)
         || !ffc_bn_cpy(&dst->q, src->q)
@@ -192,8 +205,6 @@ int ossl_ffc_params_copy(FFC_PARAMS *dst, const FFC_PARAMS *src)
         return 0;
     }
 
-    dst->mdname = OPENSSL_strdup(src->mdname);
-    dst->mdprops = OPENSSL_strdup(src->mdprops);
     ossl_public_param_free(dst->seed, dst->seedlen);
     dst->seedlen = src->seedlen;
     if (src->seed != NULL) {
