@@ -2253,13 +2253,13 @@ int ossl_dtls_listen(SSL *ssl)
  * For HVR (DTLS 1.2 with validation): Ready when sc->d1->cookie_verified is set
  * For no validation: Ready after receiving the first ClientHello
  *
- * Returns: 1 if ready, 0 if still in progress
+ * Returns: 1 if ready, 0 if still in progress or failed
  */
 static int dtls_listener_conn_ready(SSL *ssl, DTLS_LISTENER *dl)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
 
-    if (sc == NULL)
+    if (sc == NULL || ossl_statem_in_error(sc))
         return 0;
 
     /*
