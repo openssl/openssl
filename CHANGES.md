@@ -69,7 +69,7 @@ OpenSSL 4.1
    certificate chain of under 100 KiB, causing Denial of Service. The chain is
    rejected in the end.
 
-   Reported by: Anthropic's OSS Scanner..
+   Reported by: Anthropic's OSS Scanner.
 
    ([CVE-2026-120664])
    <!-- https://github.com/openssl/openssl/pull/34350 -->
