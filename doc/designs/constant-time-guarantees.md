@@ -166,14 +166,19 @@ The generic ladder draws its blinding values from the private DRBG.  In
 builds without assembly it uses plain coordinates for NIST primes with no
 implementation of their own, such as P-192.
 
+**Preconditions:** the private key is below the group order, as every key
+OpenSSL generates is.  A larger key can be imported and still gives the
+right result, but a scalar with more bits than the group's cardinality is
+reduced by division, which is not constant time.
+
 **Postconditions:** the output holds the shared secret, which remains
 secret.
 
 **Declassified:**
 
 - whether the scalar has more bits than the group's cardinality, and with
-  `ecp_nistp*` whether it is wider than the field.  A private key is below
-  the order, so it never is.
+  `ecp_nistp*` whether it is wider than the field.  For a private key below
+  the order, neither happens.
 - which candidate blinding values are rejected, and how often the range is
   subtracted from a candidate.  Neither depends on the value kept.
 - whether either of the ladder's points ends at infinity, which happens only
