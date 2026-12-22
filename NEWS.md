@@ -2762,10 +2762,10 @@ OpenSSL 0.9.x
 [CVE-2026-120665]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120665
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-120667]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120667
+[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
-[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
 [README-QUIC.md]: ./README-QUIC.md
