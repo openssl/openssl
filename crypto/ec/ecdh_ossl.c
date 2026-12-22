@@ -213,12 +213,15 @@ static int ecdh_simple_compute_key_fxn(unsigned char **pout, size_t *poutlen,
     if (EC_KEY_get_flags(ecdh) & EC_FLAG_COFACTOR_ECDH) {
         /*
          * Fold the (public) cofactor into the secret scalar, staying in
-         * OSSL_FXN form: product = private_key * cofactor.  As private_key <
-         * order and cardinality = order * cofactor, the product is below the
-         * cardinality and fits its fixed width, so it needs no reduction
-         * (which would divide by the secret).  A single context can hold
-         * |product|, size the multiply, and - made large enough - drive
-         * EC_POINT_mul_fxn() too, rather than have it allocate its own.
+         * OSSL_FXN form: product = private_key * cofactor, at the full width
+         * of the two operands so that nothing is truncated.  A private key
+         * below the order gives a product below the cardinality, which needs
+         * no reduction (that would divide by the secret).  A larger key can
+         * be imported, as nothing checks its range; EC_POINT_mul_fxn() then
+         * reduces the product modulo the cardinality, which preserves the
+         * result.  A single context can hold |product|, size the multiply,
+         * and - made large enough - drive EC_POINT_mul_fxn() too, rather
+         * than have it allocate its own.
          * |product| stays valid through that call because the multiply and the
          * ladder both nest their scratch in frames above our own.
          */
@@ -232,7 +235,7 @@ static int ecdh_simple_compute_key_fxn(unsigned char **pout, size_t *poutlen,
             ERR_raise(ERR_LIB_EC, EC_R_UNKNOWN_COFACTOR);
             goto err;
         }
-        width = ossl_fxn_get_dsize(cardinality);
+        width = ossl_fxn_get_dsize(scalar) + ossl_fxn_get_dsize(cofactor);
         own = OSSL_FXN_CTX_size(1, 1, width);
         mulsz = OSSL_FXN_mul_ctx_size_from_sizes(width,
             ossl_fxn_get_dsize(scalar), ossl_fxn_get_dsize(cofactor));
