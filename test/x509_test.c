@@ -1119,11 +1119,16 @@ static X509_NAME *canon_utf8_name(const char *cn)
 static int test_x509_name_canon_separators(void)
 {
     static const char *const variants[] = {
-        "Forbidden\xc2\xa0" "Corp", /* U+00A0 no-break space */
-        "Forbidden\xe3\x80\x80" "Corp", /* U+3000 ideographic space */
-        "Forbidden\xe2\x80\xaf" "Corp", /* U+202F narrow no-break space */
+        "Forbidden\xc2\xa0"
+        "Corp", /* U+00A0 no-break space */
+        "Forbidden\xe3\x80\x80"
+        "Corp", /* U+3000 ideographic space */
+        "Forbidden\xe2\x80\xaf"
+        "Corp", /* U+202F narrow no-break space */
         /* Leading U+0085, mixed separators collapsed, trailing U+1680 */
-        "\xc2\x85" "Forbidden\xe2\x80\x83 \xe2\x80\xa8" "Corp\xe1\x9a\x80",
+        "\xc2\x85"
+        "Forbidden\xe2\x80\x83 \xe2\x80\xa8"
+        "Corp\xe1\x9a\x80",
     };
     X509_NAME *ref = NULL, *other = NULL;
     size_t i;
