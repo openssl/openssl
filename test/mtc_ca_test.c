@@ -13,6 +13,7 @@
 #include <openssl/objects.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
+#include <openssl/x509v3.h>
 
 #include "crypto/mtc_ca.h"
 #include "crypto/mtc_cosigner.h"
@@ -926,6 +927,16 @@ static const uint8_t truncated_ca_id[] = { 0x81, 0xfd, 0x59, 0x81 };
 /* The universal tag of a RELATIVE-OID, the type of the CA ID attribute. */
 #define TEST_ASN1_RELATIVE_OID 13
 
+/* Add the extension nid, with the value given in configuration syntax. */
+static int add_conf_ext(X509 *cert, int nid, const char *value)
+{
+    X509_EXTENSION *ext = X509V3_EXT_conf_nid(NULL, NULL, nid, value);
+    int ret = TEST_ptr(ext) && TEST_true(X509_add_ext(cert, ext, -1));
+
+    X509_EXTENSION_free(ext);
+    return ret;
+}
+
 /*
  * Write to a new memory BIO a certificate whose subject is the single
  * trustAnchorID attribute (id, id_len) of the given type.  With ext non-NULL
@@ -959,6 +970,12 @@ static BIO *ca_cert_bio(int type, const uint8_t *id, size_t id_len,
             "1.3.6.1.4.1.44363.47.3", type, id, (int)id_len, -1, 0))
         || !TEST_true(X509_set_subject_name(cert, name))
         || !TEST_true(X509_set_issuer_name(cert, name)))
+        goto err;
+
+    /* A CA certificate asserts keyCertSign and is marked a CA (5.5). */
+    if (ext != NULL
+        && (!add_conf_ext(cert, NID_key_usage, "critical,keyCertSign")
+            || !add_conf_ext(cert, NID_basic_constraints, "critical,CA:TRUE")))
         goto err;
 
     if (ext != NULL
@@ -1082,6 +1099,55 @@ err:
 }
 
 /*
+ * A CA certificate must assert keyCertSign in a key usage extension and be
+ * marked a CA in a basic constraints extension (section 5.5): one with either
+ * extension missing or saying otherwise is rejected.
+ */
+static int test_ca_parse_certificate_extensions(int idx)
+{
+    static const struct {
+        int nid;
+        const char *value;
+    } tests[] = {
+        { NID_key_usage, NULL },
+        { NID_basic_constraints, NULL },
+        { NID_key_usage, "critical,digitalSignature" },
+        { NID_basic_constraints, "critical,CA:FALSE" }
+    };
+    BIO *bio = NULL, *out = NULL;
+    X509 *cert = NULL;
+    STACK_OF(OSSL_MTC_CA) *cas = NULL;
+    int loc, ret = 0;
+
+#if defined(OPENSSL_NO_EC)
+    return TEST_skip("EC is disabled");
+#endif /* defined(OPENSSL_NO_EC) */
+
+    if (!TEST_ptr(bio = ca_cert_bio(TEST_ASN1_RELATIVE_OID, expect_ca_id,
+                      sizeof(expect_ca_id), ca_ext_der, sizeof(ca_ext_der), 1,
+                      0))
+        || !TEST_ptr(cert = PEM_read_bio_X509(bio, NULL, NULL, NULL))
+        || !TEST_int_ge(loc = X509_get_ext_by_NID(cert, tests[idx].nid, -1), 0))
+        goto err;
+    X509_EXTENSION_free(X509_delete_ext(cert, loc));
+    if (tests[idx].value != NULL
+        && !add_conf_ext(cert, tests[idx].nid, tests[idx].value))
+        goto err;
+
+    ret = TEST_ptr(out = BIO_new(BIO_s_mem()))
+        && TEST_true(PEM_write_bio_X509(out, cert))
+        && TEST_ptr(cas = sk_OSSL_MTC_CA_new_null())
+        && TEST_false(OSSL_MTC_CA_parse_certificates(NULL, NULL, out, cas))
+        && TEST_int_eq(sk_OSSL_MTC_CA_num(cas), 0);
+err:
+    sk_OSSL_MTC_CA_pop_free(cas, OSSL_MTC_CA_free);
+    X509_free(cert);
+    BIO_free(out);
+    BIO_free(bio);
+    return ret;
+}
+
+/*
  * Build a certificate representing a cosigner and parse it back; then check
  * that a CA certificate, a cosigner ID attribute that is not a RELATIVE-OID,
  * a malformed cosigner ID, and a key that signs with a digest are rejected,
@@ -1179,6 +1245,7 @@ int setup_tests(void)
     ADD_TEST(test_ca_load_landmarks_bad);
     ADD_TEST(test_ca_stack);
     ADD_TEST(test_ca_parse_certificate);
+    ADD_ALL_TESTS(test_ca_parse_certificate_extensions, 4);
     ADD_TEST(test_cosigner_parse_certificate);
     ADD_TEST(test_ca_free_null);
     return 1;
