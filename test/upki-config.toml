@@ -1,0 +1,12 @@
+# Minimal UPKI configuration used by test_internal_upki.  Nothing is
+# fetched or written while merely loading it.
+#
+# Keep this to the settings every supported version of the UPKI library
+# understands: it rejects a configuration file naming anything it does not
+# know, so a setting introduced by a later version makes the file
+# unloadable for an earlier one.  The [intermediates] section is such a
+# setting and is deliberately absent.
+cache-dir = "upki-test-cache"
+
+[revocation]
+fetch-url = "https://upki.rustls.dev/revocation/"

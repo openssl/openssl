@@ -14,8 +14,28 @@
 #include <openssl/x509.h>
 #include <openssl/asn1.h>
 #include "internal/provider.h"
+#include <openssl/trace.h>
 #include "crypto/rand.h"
+#include "internal/upki.h"
 #include "conf_local.h"
+
+#if defined(OPENSSL_NO_UPKI)
+static int upki_absent_conf_init(CONF_IMODULE *md, const CONF *cnf)
+{
+    OSSL_TRACE(CONF, "Ignoring UPKI module: this build has no UPKI\n");
+    return 1;
+}
+
+/*
+ * A build without UPKI accepts an upki section and does nothing with it,
+ * so that a configuration file written for a build that has UPKI leaves
+ * the modules named after it in the initialization section loadable.
+ */
+void ossl_upki_add_conf_module(void)
+{
+    CONF_module_add("upki_section", upki_absent_conf_init, NULL);
+}
+#endif /* defined(OPENSSL_NO_UPKI) */
 
 /* Load all OpenSSL builtin modules */
 
@@ -28,4 +48,5 @@ void OPENSSL_load_builtin_modules(void)
     ossl_config_add_ssl_module();
     ossl_provider_add_conf_module();
     ossl_random_add_conf_module();
+    ossl_upki_add_conf_module();
 }

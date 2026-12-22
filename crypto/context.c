@@ -42,6 +42,9 @@ struct ossl_lib_ctx_st {
     OSSL_METHOD_STORE *store_loader_store;
     void *self_test_cb;
     void *indicator_cb;
+#if !defined(OPENSSL_NO_UPKI)
+    void *upki;
+#endif /* !defined(OPENSSL_NO_UPKI) */
 #endif
 #if defined(OPENSSL_THREADS)
     void *threads;
@@ -212,6 +215,11 @@ static int context_init(OSSL_LIB_CTX *ctx)
     ctx->indicator_cb = ossl_indicator_set_callback_new(ctx);
     if (ctx->indicator_cb == NULL)
         goto err;
+#if !defined(OPENSSL_NO_UPKI)
+    ctx->upki = ossl_upki_ctx_new(ctx);
+    if (ctx->upki == NULL)
+        goto err;
+#endif /* !defined(OPENSSL_NO_UPKI) */
 #endif
 
 #ifdef FIPS_MODULE
@@ -344,6 +352,13 @@ static void context_deinit_objs(OSSL_LIB_CTX *ctx)
     }
 
 #ifndef FIPS_MODULE
+#if !defined(OPENSSL_NO_UPKI)
+    if (ctx->upki != NULL) {
+        ossl_upki_ctx_free(ctx->upki);
+        ctx->upki = NULL;
+    }
+#endif /* !defined(OPENSSL_NO_UPKI) */
+
     if (ctx->indicator_cb != NULL) {
         ossl_indicator_set_callback_free(ctx->indicator_cb);
         ctx->indicator_cb = NULL;
@@ -662,6 +677,10 @@ void *ossl_lib_ctx_get_data(OSSL_LIB_CTX *ctx, int index)
         return ctx->self_test_cb;
     case OSSL_LIB_CTX_INDICATOR_CB_INDEX:
         return ctx->indicator_cb;
+#if !defined(OPENSSL_NO_UPKI)
+    case OSSL_LIB_CTX_UPKI_INDEX:
+        return ctx->upki;
+#endif /* !defined(OPENSSL_NO_UPKI) */
 #endif
 #ifndef OPENSSL_NO_THREAD_POOL
     case OSSL_LIB_CTX_THREAD_INDEX:
