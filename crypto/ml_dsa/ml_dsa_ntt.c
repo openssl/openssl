@@ -7,14 +7,19 @@
  * https://www.openssl.org/source/license.html
  */
 
+/*
+ * ML-DSA NTT arithmetic and polynomial operations. Dispatchers for HighBits,
+ * LowBits, MakeHint and norm checks share one-time CPU capability
+ * initialization with the NTT operations; their scalar fallbacks are in
+ * ml_dsa_poly.h.
+ */
+
 #include "ml_dsa_local.h"
 #include "ml_dsa_poly.h"
 #include <openssl/crypto.h>
 
 /* Assembly function declarations for AVX2 implementations */
-#if !defined(OPENSSL_NO_ASM) && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64))
-#define ML_DSA_NTT_ASM
-int ml_dsa_ntt_avx2_capable(void);
+#ifdef ML_DSA_X86_ASM
 void ml_dsa_poly_ntt_avx2(uint32_t *p_coeff, const uint32_t *p_zetas);
 void ml_dsa_poly_ntt_inverse_avx2(uint32_t *p_coeff);
 void ml_dsa_poly_ntt_mult_avx2(const uint32_t *a, const uint32_t *b, uint32_t *out);
@@ -28,13 +33,18 @@ void ossl_ml_dsa_poly_ntt_inverse_armv8(uint32_t *p_coeff);
 #endif
 
 /*
- * Function pointer types for NTT operations.
+ * Function pointer types for NTT and polynomial operations.
  * These allow selecting AVX2 or scalar implementations at initialization time.
  */
 typedef void (*ml_dsa_poly_ntt_fn)(POLY *p);
 typedef void (*ml_dsa_poly_ntt_inverse_fn)(POLY *p);
 typedef void (*ml_dsa_poly_ntt_mult_fn)(const POLY *lhs, const POLY *rhs,
     POLY *out);
+typedef void (*ml_dsa_poly_bits_fn)(const uint32_t *in, uint32_t *out);
+typedef void (*ml_dsa_poly_hint_fn)(const uint32_t *ct0, const uint32_t *cs2,
+    const uint32_t *w, uint32_t *out);
+typedef uint32_t (*ml_dsa_poly_chknorm_fn)(const uint32_t *p,
+    uint32_t bound);
 
 /* Forward declarations of scalar NTT functions */
 void ossl_ml_dsa_poly_ntt_scalar(POLY *p);
@@ -48,7 +58,16 @@ static ml_dsa_poly_ntt_fn poly_ntt_impl = ossl_ml_dsa_poly_ntt_scalar;
 static ml_dsa_poly_ntt_inverse_fn poly_ntt_inverse_impl = poly_ntt_inverse_scalar;
 static ml_dsa_poly_ntt_mult_fn poly_ntt_mult_impl = poly_ntt_mult_scalar;
 
-static CRYPTO_ONCE ml_dsa_ntt_once = CRYPTO_ONCE_STATIC_INIT;
+static ml_dsa_poly_bits_fn poly_high_bits_32_impl = ml_dsa_poly_high_bits_32_scalar;
+static ml_dsa_poly_bits_fn poly_high_bits_88_impl = ml_dsa_poly_high_bits_88_scalar;
+static ml_dsa_poly_bits_fn poly_low_bits_32_impl = ml_dsa_poly_low_bits_32_scalar;
+static ml_dsa_poly_bits_fn poly_low_bits_88_impl = ml_dsa_poly_low_bits_88_scalar;
+static ml_dsa_poly_hint_fn poly_make_hint_32_impl = ml_dsa_poly_make_hint_32_scalar;
+static ml_dsa_poly_hint_fn poly_make_hint_88_impl = ml_dsa_poly_make_hint_88_scalar;
+static ml_dsa_poly_chknorm_fn poly_chknorm_impl = ml_dsa_poly_chknorm_scalar;
+static ml_dsa_poly_chknorm_fn poly_chknorm_signed_impl = ml_dsa_poly_chknorm_signed_scalar;
+
+static CRYPTO_ONCE ml_dsa_once = CRYPTO_ONCE_STATIC_INIT;
 
 /*
  * This file has multiple parts required for fast matrix multiplication,
@@ -214,9 +233,11 @@ static void poly_ntt_inverse_scalar(POLY *p)
 }
 
 /*
- * AVX2 wrapper functions
+ * NTT wrappers adapt POLY pointers to coefficient arrays; the forward NTT
+ * also needs the zeta table. Other polynomial dispatchers already use the
+ * assembly signatures and can call their kernels directly.
  */
-#ifdef ML_DSA_NTT_ASM
+#ifdef ML_DSA_X86_ASM
 static void poly_ntt_mult_avx2_wrapper(const POLY *lhs, const POLY *rhs,
     POLY *out)
 {
@@ -275,16 +296,24 @@ static void poly_ntt_inverse_ppc64le_wrapper(POLY *p)
 #endif
 
 /*
- * Initialize NTT function pointers to AVX2 implementations if available.
- * Scalar implementations are used by default.
+ * Initialize NTT and polynomial function pointers to AVX2 implementations if
+ * available. Scalar implementations are used by default.
  */
-static void ml_dsa_ntt_init(void)
+static void ml_dsa_init(void)
 {
-#ifdef ML_DSA_NTT_ASM
-    if (ml_dsa_ntt_avx2_capable()) {
+#ifdef ML_DSA_X86_ASM
+    if (ossl_ml_dsa_x86_avx2_capable()) {
         poly_ntt_impl = poly_ntt_avx2_wrapper;
         poly_ntt_inverse_impl = poly_ntt_inverse_avx2_wrapper;
         poly_ntt_mult_impl = poly_ntt_mult_avx2_wrapper;
+        poly_high_bits_32_impl = ossl_ml_dsa_poly_high_bits_32_avx2;
+        poly_high_bits_88_impl = ossl_ml_dsa_poly_high_bits_88_avx2;
+        poly_low_bits_32_impl = ossl_ml_dsa_poly_low_bits_32_avx2;
+        poly_low_bits_88_impl = ossl_ml_dsa_poly_low_bits_88_avx2;
+        poly_make_hint_32_impl = ossl_ml_dsa_poly_make_hint_32_avx2;
+        poly_make_hint_88_impl = ossl_ml_dsa_poly_make_hint_88_avx2;
+        poly_chknorm_impl = ossl_ml_dsa_poly_chknorm_avx2;
+        poly_chknorm_signed_impl = ossl_ml_dsa_poly_chknorm_signed_avx2;
     }
 #endif
 
@@ -320,6 +349,48 @@ static void ml_dsa_ntt_init(void)
 #endif
 }
 
+void ossl_ml_dsa_poly_high_bits(const POLY *in, uint32_t gamma2, POLY *out)
+{
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
+    if (gamma2 == ML_DSA_GAMMA2_Q_MINUS1_DIV32)
+        poly_high_bits_32_impl(in->coeff, out->coeff);
+    else
+        poly_high_bits_88_impl(in->coeff, out->coeff);
+}
+
+void ossl_ml_dsa_poly_low_bits(const POLY *in, uint32_t gamma2, POLY *out)
+{
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
+    if (gamma2 == ML_DSA_GAMMA2_Q_MINUS1_DIV32)
+        poly_low_bits_32_impl(in->coeff, out->coeff);
+    else
+        poly_low_bits_88_impl(in->coeff, out->coeff);
+}
+
+void ossl_ml_dsa_poly_make_hint(const POLY *ct0, const POLY *cs2,
+    const POLY *w, uint32_t gamma2, POLY *out)
+{
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
+    if (gamma2 == ML_DSA_GAMMA2_Q_MINUS1_DIV32)
+        poly_make_hint_32_impl(ct0->coeff, cs2->coeff, w->coeff,
+            out->coeff);
+    else
+        poly_make_hint_88_impl(ct0->coeff, cs2->coeff, w->coeff,
+            out->coeff);
+}
+
+uint32_t ossl_ml_dsa_poly_chknorm(const POLY *p, uint32_t bound)
+{
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
+    return poly_chknorm_impl(p->coeff, bound);
+}
+
+uint32_t ossl_ml_dsa_poly_chknorm_signed(const POLY *p, uint32_t bound)
+{
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
+    return poly_chknorm_signed_impl(p->coeff, bound);
+}
+
 /*
  * @brief Multiply two polynomials in the number theoretically transformed state.
  * See FIPS 204, Algorithm 45, MultiplyNTT()
@@ -331,7 +402,7 @@ static void ml_dsa_ntt_init(void)
  */
 void ossl_ml_dsa_poly_ntt_mult(const POLY *lhs, const POLY *rhs, POLY *out)
 {
-    (void)CRYPTO_THREAD_run_once(&ml_dsa_ntt_once, ml_dsa_ntt_init);
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
     poly_ntt_mult_impl(lhs, rhs, out);
 }
 
@@ -346,7 +417,7 @@ void ossl_ml_dsa_poly_ntt_mult(const POLY *lhs, const POLY *rhs, POLY *out)
  */
 void ossl_ml_dsa_poly_ntt(POLY *p)
 {
-    (void)CRYPTO_THREAD_run_once(&ml_dsa_ntt_once, ml_dsa_ntt_init);
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
     poly_ntt_impl(p);
 }
 
@@ -359,6 +430,6 @@ void ossl_ml_dsa_poly_ntt(POLY *p)
  */
 void ossl_ml_dsa_poly_ntt_inverse(POLY *p)
 {
-    (void)CRYPTO_THREAD_run_once(&ml_dsa_ntt_once, ml_dsa_ntt_init);
+    (void)CRYPTO_THREAD_run_once(&ml_dsa_once, ml_dsa_init);
     poly_ntt_inverse_impl(p);
 }
