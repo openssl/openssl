@@ -11,6 +11,7 @@
 #include "obj_xref.h"
 #include "internal/nelem.h"
 #include "internal/thread_once.h"
+#include "crypto/objects.h"
 #include <openssl/err.h>
 
 static STACK_OF(nid_triple) *sig_app, *sigx_app;
@@ -211,12 +212,40 @@ static void sid_free(nid_triple *tt)
     OPENSSL_free(tt);
 }
 
-void OBJ_sigid_free(void)
+static void sigid_free_tables(void)
 {
     sk_nid_triple_pop_free(sig_app, sid_free);
     sk_nid_triple_free(sigx_app);
-    CRYPTO_THREAD_lock_free(sig_lock);
     sig_app = NULL;
     sigx_app = NULL;
+}
+
+/*
+ * Free the application added tables, but keep |sig_lock|. It is created
+ * via RUN_ONCE() and a CRYPTO_ONCE cannot be reset, so freeing it here
+ * would leave later OBJ_add_sigid() / OBJ_find_sigid_*() calls locking a
+ * NULL pointer. The lock is released by ossl_obj_sigid_cleanup_int().
+ *
+ * |sig_lock| is only read after obj_sig_init(), so the read cannot race
+ * with its creation in another thread. It is NULL only after cleanup.
+ */
+void OBJ_sigid_free(void)
+{
+    if (!obj_sig_init() || sig_lock == NULL
+        || !CRYPTO_THREAD_write_lock(sig_lock))
+        return;
+    sigid_free_tables();
+    CRYPTO_THREAD_unlock(sig_lock);
+}
+
+/*
+ * Called only from OPENSSL_cleanup(), which is single-threaded, so the
+ * tables are freed without taking |sig_lock|.  This way they are always
+ * released, even if the lock could not be acquired.
+ */
+void ossl_obj_sigid_cleanup_int(void)
+{
+    sigid_free_tables();
+    CRYPTO_THREAD_lock_free(sig_lock);
     sig_lock = NULL;
 }

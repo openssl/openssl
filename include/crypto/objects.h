@@ -13,5 +13,6 @@
 #include <openssl/objects.h>
 
 void ossl_obj_cleanup_int(void);
+void ossl_obj_sigid_cleanup_int(void);
 
 #endif /* !defined(OSSL_CRYPTO_OBJECTS_H) */
