@@ -28,7 +28,14 @@ OpenSSL 4.1
 
 ### Major changes between OpenSSL 4.1.1 and OpenSSL 4.1.2 [under development]
 
-  * none
+OpenSSL 4.1.2 is a security patch release.  The most severe CVE fixed
+in this release is Low.
+
+This release incorporates the following bug fixes and mitigations:
+
+  * Fixed integer overflow in `EVP_EncodeBlock()` with very large input
+    lengths.
+    ([CVE-2026-121481])
 
 ### Major changes between OpenSSL 4.1.0 and OpenSSL 4.1.1 [1 Dec 2026]
 
@@ -2758,6 +2765,7 @@ OpenSSL 0.9.x
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
+[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
 [README-QUIC.md]: ./README-QUIC.md
