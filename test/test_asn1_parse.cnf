@@ -10,3 +10,5 @@ oid_section = oids
 testoid1 = 1.2.3.4.1
 testoid2 = A Very Long OID Name, 1.2.3.4.2
 testoid3 = ,1.2.3.4.3
+testoid4 =         OID Name     ,1.2.3.4.4
+testoid5 = "      e    ",1.2.3.4.5
