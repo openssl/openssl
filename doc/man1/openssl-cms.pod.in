@@ -481,6 +481,11 @@ and a digest algorithm required by the signing scheme will be used. This is
 the case for EdDSA (RFC 8419). For SLH-DSA (RFC 9814) and ML-DSA (RFC 9882),
 the scheme-suggested digest algorithm will only be used if none is given.
 
+For the RFC 10073 composite signature algorithms, RFC 10082 requires the
+composite pre-hash as the CMS digest, with or without signed attributes.
+This is SHA-256 for ML-DSA-44-RSA2048-PSS-SHA256 and SHA-512 for the other
+supported combinations. This requirement overrides B<-md>.
+
 =item B<-signer> I<filename>|I<uri>
 
 A signer certificate.  When signing or resigning a message, this option can be

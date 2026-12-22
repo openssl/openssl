@@ -79,6 +79,11 @@ B<data> BIO. Note that this BIO must support the seek() function so that its
 data stream can be read multiple times, once for each signature created by a
 hash-less signing scheme.
 
+RFC 10073 composite signatures use the content digest when signed attributes
+are absent, as specified in RFC 10082. CMS_SignerInfo_verify_content() supports
+these signatures without retaining the raw content BIO. Composite verification
+requires matching digest and signature algorithms with absent parameters.
+
 =head1 VERIFY PROCESS
 
 Normally the verify process proceeds as follows.

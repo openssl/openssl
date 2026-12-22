@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added RFC 10082 CMS signing and verification for the RFC 10073 composite
+   signature algorithms. CMS selects the required content digest and supports
+   signed attributes, detached content and precomputed content digests.
+
+   *penghui liu*
+
  * Added 5 composite post-quantum signature algorithms combining ML-DSA with
    RSA-PSS or ECDSA as defined in
    [RFC 10073](https://datatracker.ietf.org/doc/html/rfc10073):

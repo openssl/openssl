@@ -17,6 +17,7 @@
 #include <openssl/x509.h>
 #include <openssl/rsa.h>
 #include <openssl/provider.h>
+#include <openssl/core_names.h>
 #include "../crypto/cms/cms_local.h" /* for d.signedData and d.envelopedData */
 
 #include "testutil.h"
@@ -1601,6 +1602,186 @@ end:
 }
 #endif
 
+#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+static const struct {
+    const char *name;
+    int digest_nid;
+} composite_cms_algs[] = {
+    { "ML-DSA-44-RSA2048-PSS-SHA256", NID_sha256 },
+    { "ML-DSA-65-ECDSA-P384-SHA512", NID_sha512 },
+    { "ML-DSA-87-ECDSA-P384-SHA512", NID_sha512 },
+    { "ML-DSA-87-RSA4096-PSS-SHA512", NID_sha512 },
+    { "ML-DSA-87-ECDSA-P521-SHA512", NID_sha512 }
+};
+
+static int composite_cms_verify(CMS_SignerInfo *si, BIO *chain, int noattr)
+{
+    return noattr ? CMS_SignerInfo_verify_content(si, chain)
+                  : CMS_SignerInfo_verify(si);
+}
+
+static int test_composite_cms(int idx)
+{
+    static const char message[] = "Composite CMS\0binary content\n";
+    const char *alg = composite_cms_algs[idx].name;
+    int digest_nid = composite_cms_algs[idx].digest_nid;
+    EVP_PKEY_CTX *pctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    X509 *signer = NULL;
+    CMS_ContentInfo *cms = NULL, *decoded = NULL;
+    CMS_SignerInfo *si = NULL;
+    BIO *in = NULL, *out = NULL, *chain = NULL, *der = NULL;
+    X509_ALGOR *dalg, *salg;
+    const ASN1_OBJECT *oid;
+    unsigned char digest[EVP_MAX_MD_SIZE], buffer[128];
+    unsigned int digest_len;
+    int mode = -1, noattr, detached, precomputed, ptype, len, ret = 0;
+    unsigned int flags;
+    size_t message_len;
+    char *content;
+    long content_len;
+
+    if (!TEST_ptr(pctx = EVP_PKEY_CTX_new_from_name(NULL, alg, NULL))
+        || !TEST_int_gt(EVP_PKEY_keygen_init(pctx), 0)
+        || !TEST_int_gt(EVP_PKEY_generate(pctx, &pkey), 0)
+        || !TEST_ptr(signer = X509_dup(cert))
+        || !TEST_true(X509_set_pubkey(signer, pkey))
+        || !TEST_int_gt(X509_sign(signer, pkey, NULL), 0))
+        goto end;
+
+    /* Each payload exercises attributes, detachment and CMS_KEY_PARAM. */
+    for (mode = 0; mode < 32; mode++) {
+        noattr = mode & 1;
+        detached = mode & 2;
+        precomputed = mode & 16;
+        if (precomputed && !detached)
+            continue;
+        flags = CMS_BINARY | CMS_NOSMIMECAP;
+        if (noattr)
+            flags |= CMS_NOATTR;
+        if (detached)
+            flags |= CMS_DETACHED;
+        if ((mode & 4) != 0)
+            flags |= CMS_KEY_PARAM;
+        message_len = (mode & 8) != 0 ? 0 : sizeof(message) - 1;
+        if (!TEST_ptr(in = BIO_new_mem_buf(message, message_len))
+            || !TEST_ptr(cms = CMS_sign(NULL, NULL, NULL, NULL,
+                             flags | CMS_PARTIAL))
+            || !TEST_ptr(si = CMS_add1_signer(cms, signer, pkey,
+                             EVP_sha384(), flags)))
+            goto end;
+        if ((flags & CMS_KEY_PARAM) != 0) {
+            char context[] = "custom context";
+            OSSL_PARAM params[] = {
+                OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                    context, sizeof(context) - 1),
+                OSSL_PARAM_END
+            };
+
+            if (!TEST_true(EVP_PKEY_CTX_set_params(
+                    CMS_SignerInfo_get0_pkey_ctx(si), params)))
+                goto end;
+        }
+        if (precomputed) {
+            if (!TEST_true(EVP_Digest(message, message_len, digest, &digest_len,
+                    EVP_get_digestbynid(digest_nid), NULL))
+                || !TEST_true(CMS_final_digest(cms, digest, digest_len,
+                    NULL, flags)))
+                goto end;
+        } else if (!TEST_true(CMS_final(cms, in, NULL, flags))) {
+            goto end;
+        }
+        CMS_SignerInfo_get0_algs(si, NULL, NULL, &dalg, &salg);
+        X509_ALGOR_get0(&oid, &ptype, NULL, dalg);
+        if (!TEST_int_eq(OBJ_obj2nid(oid), digest_nid)
+            || !TEST_int_eq(ptype, V_ASN1_UNDEF))
+            goto end;
+        X509_ALGOR_get0(&oid, &ptype, NULL, salg);
+        if (!TEST_int_eq(OBJ_obj2nid(oid), OBJ_txt2nid(alg))
+            || !TEST_int_eq(ptype, V_ASN1_UNDEF)
+            || !TEST_ptr(der = BIO_new(BIO_s_mem()))
+            || !TEST_true(i2d_CMS_bio(der, cms))
+            || !TEST_ptr(decoded = d2i_CMS_bio(der, NULL))
+            || !TEST_int_ge(BIO_reset(in), 0)
+            || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+            || !TEST_true(CMS_verify(decoded, NULL, NULL,
+                detached ? in : NULL, out,
+                CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY)))
+            goto end;
+        content_len = BIO_get_mem_data(out, &content);
+        if (!TEST_long_eq(content_len, (long)message_len)
+            || (message_len != 0
+                && !TEST_mem_eq(content, content_len, message, message_len)))
+            goto end;
+
+        /* The legacy verification API receives only the content digest BIO. */
+        if (!TEST_int_ge(BIO_reset(in), 0)
+            || !TEST_ptr(chain = CMS_dataInit(cms, in)))
+            goto end;
+        in = NULL; /* owned by chain */
+        while ((len = BIO_read(chain, buffer, sizeof(buffer))) > 0)
+            continue;
+        if (!TEST_int_ge(len, 0)
+            || !TEST_int_gt(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+
+        if (!TEST_true(X509_ALGOR_set0(dalg, OBJ_nid2obj(NID_sha384),
+                V_ASN1_UNDEF, NULL))
+            || !TEST_int_le(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+        ERR_clear_error();
+        if (!TEST_true(X509_ALGOR_set0(dalg, OBJ_nid2obj(digest_nid),
+                V_ASN1_NULL, NULL))
+            || !TEST_int_le(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+        ERR_clear_error();
+        if (!TEST_true(X509_ALGOR_set0(dalg, OBJ_nid2obj(digest_nid),
+                V_ASN1_UNDEF, NULL))
+            || !TEST_true(X509_ALGOR_set0(salg, OBJ_nid2obj(NID_rsaEncryption),
+                V_ASN1_UNDEF, NULL))
+            || !TEST_int_le(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+        ERR_clear_error();
+        if (!TEST_true(X509_ALGOR_set0(salg, OBJ_nid2obj(OBJ_txt2nid(alg)),
+                V_ASN1_NULL, NULL))
+            || !TEST_int_le(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+        ERR_clear_error();
+        if (!TEST_true(X509_ALGOR_set0(salg, OBJ_nid2obj(OBJ_txt2nid(alg)),
+                V_ASN1_UNDEF, NULL))
+            || !TEST_int_gt(composite_cms_verify(si, chain, noattr), 0))
+            goto end;
+
+        BIO_free(in);
+        in = NULL;
+        BIO_free(out);
+        out = NULL;
+        BIO_free(der);
+        der = NULL;
+        BIO_free_all(chain);
+        chain = NULL;
+        CMS_ContentInfo_free(cms);
+        cms = NULL;
+        CMS_ContentInfo_free(decoded);
+        decoded = NULL;
+    }
+    ret = 1;
+end:
+    if (!ret)
+        TEST_info("Composite CMS algorithm %s, mode %d", alg, mode);
+    BIO_free(in);
+    BIO_free(out);
+    BIO_free(der);
+    BIO_free_all(chain);
+    CMS_ContentInfo_free(cms);
+    CMS_ContentInfo_free(decoded);
+    X509_free(signer);
+    EVP_PKEY_free(pkey);
+    EVP_PKEY_CTX_free(pctx);
+    return ret;
+}
+#endif
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile derfile tooLongIVpem pwriKekOobDer"
                        " pwriKekNoIv ecrecip certfile2 privkeyfile2"
                        " [ed448certfile ed448privkeyfile]\n")
@@ -1680,6 +1861,9 @@ int setup_tests(void)
     ADD_TEST(test_cms_aesgcm_iv_too_long);
     ADD_TEST(test_pwri_kek_unwrap_short_encrypted_key);
     ADD_TEST(test_pwri_kek_unwrap_no_iv_key);
+#ifndef OPENSSL_NO_RFC10073_COMPOSITE
+    ADD_ALL_TESTS(test_composite_cms, OSSL_NELEM(composite_cms_algs));
+#endif
     if (ed448_cert != NULL && ed448_privkey != NULL) {
         ADD_TEST(test_CMS_add1_signer_ed448_signed_attrs);
         ADD_TEST(test_CMS_add1_signer_ed448_signed_attrs_md);

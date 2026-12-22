@@ -14,6 +14,7 @@
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 #include <openssl/cms.h>
+#include <openssl/core_names.h>
 #include <openssl/ess.h>
 #include "internal/sizes.h"
 #include "crypto/asn1.h"
@@ -347,7 +348,14 @@ static const struct {
     int md_a_must; /* md is a 'MUST' */
     int noattr_md_nid; /* in case of 'without signed attributes' */
     int noattr_md_a_must; /* noattr_md is a 'MUST' not a 'SHOULD' */
+    int composite; /* RFC 10082 digest and parameter constraints */
 } key2data[] = {
+    /* RFC 10082: CMS uses the composite pre-hash, with or without attributes. */
+    { "ML-DSA-44-RSA2048-PSS-SHA256", NID_sha256, 1, NID_sha256, 1, 1 },
+    { "ML-DSA-65-ECDSA-P384-SHA512", NID_sha512, 1, NID_sha512, 1, 1 },
+    { "ML-DSA-87-ECDSA-P384-SHA512", NID_sha512, 1, NID_sha512, 1, 1 },
+    { "ML-DSA-87-RSA4096-PSS-SHA512", NID_sha512, 1, NID_sha512, 1, 1 },
+    { "ML-DSA-87-ECDSA-P521-SHA512", NID_sha512, 1, NID_sha512, 1, 1 },
     {
         "ML-DSA-44",
         NID_shake256,
@@ -476,6 +484,60 @@ static const struct {
         0,
     } /* last */
 };
+
+static int cms_composite_digest_nid(EVP_PKEY *pkey)
+{
+    unsigned int i;
+
+    for (i = 0; key2data[i].name != NULL; i++) {
+        if (key2data[i].composite && EVP_PKEY_is_a(pkey, key2data[i].name))
+            return key2data[i].md_nid;
+    }
+    return NID_undef;
+}
+
+/* RFC 10082 uses an empty context and pre-hashes only without attributes. */
+static int cms_composite_set_params(EVP_PKEY_CTX *pctx, int prehash)
+{
+    unsigned char context = 0;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH, &prehash),
+        OSSL_PARAM_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, &context, 0),
+        OSSL_PARAM_END
+    };
+
+    return EVP_PKEY_CTX_set_params(pctx, params) > 0;
+}
+
+/* RFC 10082 sections 3.1 and 3.4 require matching hashes and absent parameters. */
+static int cms_check_composite_algorithms(const CMS_SignerInfo *si)
+{
+    unsigned int i;
+    int ptype;
+    const ASN1_OBJECT *obj;
+
+    if (si->pkey == NULL)
+        return 1;
+    for (i = 0; key2data[i].name != NULL; i++) {
+        if (!key2data[i].composite
+            || !EVP_PKEY_is_a(si->pkey, key2data[i].name))
+            continue;
+        X509_ALGOR_get0(&obj, &ptype, NULL, si->digestAlgorithm);
+        if (OBJ_obj2nid(obj) != key2data[i].md_nid
+            || ptype != V_ASN1_UNDEF) {
+            ERR_raise(ERR_LIB_CMS, CMS_R_UNKNOWN_DIGEST_ALGORITHM);
+            return 0;
+        }
+        X509_ALGOR_get0(&obj, &ptype, NULL, si->signatureAlgorithm);
+        if (OBJ_obj2nid(obj) != OBJ_txt2nid(key2data[i].name)
+            || ptype != V_ASN1_UNDEF) {
+            ERR_raise(ERR_LIB_CMS, CMS_R_UNSUPPORTED_SIGNATURE_ALGORITHM);
+            return 0;
+        }
+        break;
+    }
+    return 1;
+}
 
 static const char *cms_mdless_signing(EVP_PKEY *pkey)
 {
@@ -741,12 +803,34 @@ CMS_SignerInfo *CMS_add1_signer(CMS_ContentInfo *cms,
                 ossl_cms_ctx_get0_propq(ctx));
             if (si->pctx == NULL)
                 goto err;
-            if (EVP_PKEY_sign_init(si->pctx) <= 0)
-                goto err;
-            if (EVP_PKEY_CTX_set_signature_md(si->pctx, md) <= 0)
-                goto err;
+            if (cms_composite_digest_nid(si->pkey) != NID_undef) {
+                int prehash = 1;
+                int ret;
+                OSSL_PARAM params[] = {
+                    OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH,
+                        &prehash),
+                    OSSL_PARAM_END
+                };
+                EVP_SIGNATURE *signature = EVP_SIGNATURE_fetch(
+                    ossl_cms_ctx_get0_libctx(ctx),
+                    EVP_PKEY_get0_type_name(si->pkey),
+                    ossl_cms_ctx_get0_propq(ctx));
+
+                if (signature == NULL)
+                    goto err;
+                ret = EVP_PKEY_sign_message_init(si->pctx, signature, params);
+                EVP_SIGNATURE_free(signature);
+                if (ret <= 0)
+                    goto err;
+            } else {
+                if (EVP_PKEY_sign_init(si->pctx) <= 0
+                    || EVP_PKEY_CTX_set_signature_md(si->pctx, md) <= 0)
+                    goto err;
+            }
         } else if (EVP_DigestSignInit_ex(si->mctx, &si->pctx,
-                       EVP_MD_get0_name(md),
+                       cms_composite_digest_nid(si->pkey) != NID_undef
+                           ? NULL
+                           : EVP_MD_get0_name(md),
                        ossl_cms_ctx_get0_libctx(ctx),
                        ossl_cms_ctx_get0_propq(ctx),
                        pk, NULL)
@@ -1107,6 +1191,10 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
     /* Set SignerInfo algorithm details if we used custom parameter */
     if (si->pctx && !cms_sd_asn1_ctrl(si, 0))
         goto err;
+    if (si->pctx != NULL && cms_composite_digest_nid(si->pkey) != NID_undef
+        && !cms_composite_set_params(si->pctx,
+            CMS_signed_get_attr_count(si) < 0))
+        goto err;
 
     /*
      * If any signed attributes calculate and add messageDigest attribute
@@ -1151,8 +1239,14 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
         const char *algorithm;
         unsigned int siglen;
         int has_msg_update;
+        int composite = cms_composite_digest_nid(si->pkey) != NID_undef;
+        int prehash = 1;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH, &prehash),
+            OSSL_PARAM_END
+        };
 
-        if (md != NULL) {
+        if (md != NULL && !composite) {
             ERR_raise(ERR_LIB_CMS, CMS_R_OPERATION_UNSUPPORTED);
             goto err;
         }
@@ -1163,28 +1257,44 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
         if ((algorithm = cms_mdless_signing(si->pkey)) != NULL) {
             size_t sig_len;
 
-            if (!data) {
+            if (!data && !composite) {
                 ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
                 goto err;
             }
 
-            pctx = EVP_PKEY_CTX_new(si->pkey, NULL);
+            pctx = EVP_PKEY_CTX_new_from_pkey(libctx, si->pkey,
+                ossl_cms_ctx_get0_propq(ctx));
             if (!pctx)
                 goto err;
 
-            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, NULL);
+            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm,
+                ossl_cms_ctx_get0_propq(ctx));
             if (!sig_alg)
                 goto err;
 
-            if (EVP_PKEY_sign_message_init(pctx, sig_alg, NULL) != 1)
+            if (EVP_PKEY_sign_message_init(pctx, sig_alg,
+                    composite ? params : NULL)
+                != 1)
                 goto err;
 
             sig_len = siglen;
-            has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
-            if (cms_EVP_PKEY_sign(pctx, data, sig, &sig_len,
-                    has_msg_update)
-                != 1)
-                goto err;
+            if (composite) {
+                unsigned char computed_md[EVP_MAX_MD_SIZE];
+
+                if (md == NULL) {
+                    if (!EVP_DigestFinal_ex(mctx, computed_md, &mdlen))
+                        goto err;
+                    md = computed_md;
+                }
+                if (EVP_PKEY_sign(pctx, sig, &sig_len, md, mdlen) <= 0)
+                    goto err;
+            } else {
+                has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
+                if (cms_EVP_PKEY_sign(pctx, data, sig, &sig_len,
+                        has_msg_update)
+                    != 1)
+                    goto err;
+            }
             siglen = (unsigned int)sig_len;
         } else {
             if (!EVP_SignFinal_ex(mctx, sig, &siglen, si->pkey, libctx,
@@ -1265,6 +1375,10 @@ int CMS_SignerInfo_sign(CMS_SignerInfo *si)
         si->pctx = pctx;
     }
 
+    if (cms_composite_digest_nid(si->pkey) != NID_undef
+        && !cms_composite_set_params(pctx, 0))
+        goto err;
+
     if (md_name == NULL) {
         if (ASN1_item_sign_ctx(ASN1_ITEM_rptr(CMS_Attributes_Sign), NULL,
                 NULL, si->signature, si->signedAttrs, mctx)
@@ -1317,7 +1431,8 @@ int CMS_SignerInfo_verify(CMS_SignerInfo *si)
         return -1;
     }
 
-    if (!ossl_cms_si_check_attributes(si))
+    if (!ossl_cms_si_check_attributes(si)
+        || !cms_check_composite_algorithms(si))
         return -1;
 
     if (cms_signature_nomd(si->pkey)) {
@@ -1443,6 +1558,9 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
         ERR_raise(ERR_LIB_CMS, ERR_R_EVP_LIB);
         goto err;
     }
+    if (!cms_check_composite_algorithms(si))
+        goto err;
+
     /* If we have any signed attributes look for messageDigest value */
     if (CMS_signed_get_attr_count(si) >= 0) {
         os = CMS_signed_get0_data_by_OBJ(si,
@@ -1481,6 +1599,12 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
         OSSL_LIB_CTX *libctx = ossl_cms_ctx_get0_libctx(ctx);
         const char *algorithm;
         int has_msg_update;
+        int composite = cms_composite_digest_nid(si->pkey) != NID_undef;
+        int prehash = 1;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_int(OSSL_SIGNATURE_PARAM_RFC10073_COMPOSITE_PREHASH, &prehash),
+            OSSL_PARAM_END
+        };
 
         pkctx = EVP_PKEY_CTX_new_from_pkey(libctx, si->pkey,
             ossl_cms_ctx_get0_propq(ctx));
@@ -1488,20 +1612,28 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
             goto err;
 
         if ((algorithm = cms_mdless_signing(si->pkey)) != NULL) {
-            if (!data) {
+            if (!data && !composite) {
                 ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
                 goto err;
             }
 
-            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, NULL);
+            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm,
+                ossl_cms_ctx_get0_propq(ctx));
             if (!sig_alg)
                 goto err;
-            if (EVP_PKEY_verify_message_init(pkctx, sig_alg, NULL) != 1)
+            if (EVP_PKEY_verify_message_init(pkctx, sig_alg,
+                    composite ? params : NULL)
+                != 1)
                 goto err;
 
-            has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
-            r = cms_EVP_PKEY_verify(pkctx, data, si->signature->data,
-                si->signature->length, has_msg_update);
+            if (composite) {
+                r = EVP_PKEY_verify(pkctx, si->signature->data,
+                    si->signature->length, mval, mlen);
+            } else {
+                has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
+                r = cms_EVP_PKEY_verify(pkctx, data, si->signature->data,
+                    si->signature->length, has_msg_update);
+            }
         } else {
             if (EVP_PKEY_verify_init(pkctx) <= 0)
                 goto err;
