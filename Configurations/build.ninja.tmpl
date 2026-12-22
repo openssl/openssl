@@ -261,6 +261,7 @@
          SHLIB_TARGET => $target{shared_target},
          SHLIB_VERSION_NUMBER => $config{shlib_version},
          VERSION => $config{full_version},
+         VERSION_NUMBER => $config{version},
          LIBRPATH => $libdir_abs,
          libdir => $libdir_abs,
      );
@@ -615,18 +616,16 @@ build reconfigure reconf: run_console
      $out .= $target->('generate_buildinfo', 'generate_doc_buildinfo');
      $out .= run_console_build('errors', $action->('errors'),
                                [], [], [], 'UPDATE errors');
-     $out .= run_console_build('ordinals', $action->('ordinals'),
-                               [ 'build_generated' ], [], [],
-                               'UPDATE ordinals');
      $out .= run_console_build('renumber', $action->('renumber'),
-                               [ 'build_generated' ], [], [],
+                               [], [], [],
                                'RENUMBER ordinals');
      # The update action preserves the serial order used by the Make target.
      $out .= run_console_build('update', $action->('update'),
                                [ 'build_generated' ], [], [],
                                'UPDATE generated sources');
      $out .= run_console_build('doc-nits', $action->('doc_nits'),
-                               [ 'build_generated_pods' ], [], [],
+                               [ 'build_generated',
+                                 'build_generated_pods' ], [], [],
                                'CHECK documentation');
      $out .= run_console_build('md-nits', $action->('md_nits'),
                                [], [], [], 'CHECK markdown');
