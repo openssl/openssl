@@ -33,6 +33,11 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * AES-OCB decryption now takes the tag length from the expected tag set with
+   `EVP_CTRL_AEAD_SET_TAG` if no AAD or ciphertext has been processed yet.
+
+   *Jakub Zelenka*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
