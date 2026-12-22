@@ -315,7 +315,7 @@ These flags enable enforcement of the NSA Suite B cryptographic
 profile, a now-legacy profile that restricts chain validation to a
 specific subset of elliptic-curve algorithms. Suite B has been
 superseded by NSA's Commercial National Security Algorithm (CNSA) Suite
-for new deployments.
+for new deployments. These flags were deprecated in OpenSSL 4.2.
 
 B<X509_V_FLAG_SUITEB_128_LOS_ONLY> restricts the chain to the Suite B
 128-bit level of security: certificates must use the NIST P-256 curve
