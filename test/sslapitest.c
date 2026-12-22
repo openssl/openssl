@@ -9404,7 +9404,6 @@ static int test_tls13_psk_trailing_bytes(void)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *serverssl = NULL, *clientssl = NULL;
-    BIO *crbio = NULL, *cwbio = NULL, *srbio = NULL, *swbio = NULL;
     const SSL_CIPHER *cipher = NULL;
     static const unsigned char key[32] = {
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
@@ -9412,9 +9411,10 @@ static int test_tls13_psk_trailing_bytes(void)
         0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
         0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20
     };
+    PACKET pkt = { 0 }, sub = { 0 }, exts = { 0 };
     unsigned char ch[4096], alert[64];
-    size_t chlen = 0, pos, ext_len_off, exts_end, last_ext_len_off = 0;
-    unsigned int last_ext_type = 0, reclen, hslen, extlen, elen;
+    size_t chlen = 0, ext_len_off = 0, last_ext_len_off = 0;
+    unsigned int last_ext_type = 0, reclen, hslen, extlen, elen = 0;
     int alertlen, testresult = 0;
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
@@ -9430,12 +9430,9 @@ static int test_tls13_psk_trailing_bytes(void)
     use_session_cb_cnt = 0;
     find_session_cb_cnt = 0;
 
-    if (!TEST_ptr(clientssl = SSL_new(cctx))
-        || !TEST_ptr(crbio = BIO_new(BIO_s_mem()))
-        || !TEST_ptr(cwbio = BIO_new(BIO_s_mem())))
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
         goto end;
-    SSL_set_bio(clientssl, crbio, cwbio);
-    crbio = cwbio = NULL;
 
     cipher = SSL_CIPHER_find(clientssl, TLS13_AES_128_GCM_SHA256_BYTES);
     clientpsk = SSL_SESSION_new();
@@ -9452,59 +9449,50 @@ static int test_tls13_psk_trailing_bytes(void)
     /* Capture a real TLS 1.3 ClientHello with a valid external PSK binder */
     if (!TEST_int_le(SSL_connect(clientssl), 0)
         || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_READ)
-        || !TEST_true(BIO_read_ex(SSL_get_wbio(clientssl), ch,
-                sizeof(ch) - 1, &chlen))
-        || !TEST_size_t_gt(chlen, 45))
+        || !TEST_true(BIO_read_ex(SSL_get_rbio(serverssl), ch,
+                sizeof(ch) - 1, &chlen)))
         goto end;
 
-    /* Walk ClientHello header to locate extensions length and last ext */
-    pos = 5 + 4 + 2 + 32; /* record hdr + hs hdr + version + random */
-    if (!TEST_size_t_lt(pos, chlen))
+    /* Parse the ClientHello using PACKET to locate the extensions and PSK */
+    if (!TEST_true(PACKET_buf_init(&pkt, ch, chlen))
+        || !TEST_true(PACKET_forward(&pkt, 5 + 4 + 2 + 32))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &sub))
+        || !TEST_true(PACKET_get_length_prefixed_2(&pkt, &sub))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &sub)))
         goto end;
-    pos += 1 + ch[pos]; /* session_id */
-    if (!TEST_size_t_lt(pos + 2, chlen))
+    ext_len_off = PACKET_data(&pkt) - ch;
+    if (!TEST_true(PACKET_as_length_prefixed_2(&pkt, &exts)))
         goto end;
-    pos += 2 + (((unsigned int)ch[pos] << 8) | ch[pos + 1]); /* cipher_suites */
-    if (!TEST_size_t_lt(pos + 1, chlen))
-        goto end;
-    pos += 1 + ch[pos]; /* compression_methods */
-    ext_len_off = pos;
-    if (!TEST_size_t_le(pos + 2, chlen))
-        goto end;
-    extlen = ((unsigned int)ch[pos] << 8) | ch[pos + 1];
-    pos += 2;
-    exts_end = pos + extlen;
-    if (!TEST_size_t_eq(exts_end, chlen))
-        goto end;
-    while (pos < exts_end) {
-        if (!TEST_size_t_le(pos + 4, exts_end))
+    extlen = (unsigned int)PACKET_remaining(&exts);
+    while (PACKET_remaining(&exts) > 0) {
+        if (!TEST_true(PACKET_get_net_2(&exts, &last_ext_type)))
             goto end;
-        last_ext_type = ((unsigned int)ch[pos] << 8) | ch[pos + 1];
-        last_ext_len_off = pos + 2;
-        elen = ((unsigned int)ch[pos + 2] << 8) | ch[pos + 3];
-        pos += 4 + elen;
-        if (!TEST_size_t_le(pos, exts_end))
+        last_ext_len_off = PACKET_data(&exts) - ch;
+        if (!TEST_true(PACKET_get_length_prefixed_2(&exts, &sub)))
             goto end;
+        elen = (unsigned int)PACKET_remaining(&sub);
     }
     if (!TEST_uint_eq(last_ext_type, TLSEXT_TYPE_psk))
         goto end;
 
     /* Control: unmodified ClientHello is accepted */
-    if (!TEST_ptr(serverssl = SSL_new(sctx))
-        || !TEST_ptr(srbio = BIO_new(BIO_s_mem()))
-        || !TEST_ptr(swbio = BIO_new(BIO_s_mem()))
-        || !TEST_int_eq(BIO_write(srbio, ch, (int)chlen), (int)chlen))
-        goto end;
-    SSL_set_bio(serverssl, srbio, swbio);
-    srbio = swbio = NULL;
-    if (!TEST_int_le(SSL_accept(serverssl), 0)
+    if (!TEST_int_eq(BIO_write(SSL_get_rbio(serverssl), ch, (int)chlen),
+            (int)chlen)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
         || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ)
         || !TEST_int_eq(find_session_cb_cnt, 1))
         goto end;
-    SSL_free(serverssl);
-    serverssl = NULL;
 
-    /* Append 1 trailing byte after the binders vector */
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    /*
+     * Append 1 trailing byte after the binders vector. Bumping the length
+     * fields invalidates the PSK binder, so this specifically checks that
+     * tls_parse_ctos_psk() rejects trailing data with SSL_R_BAD_EXTENSION /
+     * decode_error before binder verification runs.
+     */
     ch[chlen++] = 0xA5;
     reclen = (((unsigned int)ch[3] << 8) | ch[4]) + 1;
     ch[3] = (unsigned char)(reclen >> 8);
@@ -9517,21 +9505,17 @@ static int test_tls13_psk_trailing_bytes(void)
     extlen += 1;
     ch[ext_len_off] = (unsigned char)(extlen >> 8);
     ch[ext_len_off + 1] = (unsigned char)(extlen & 0xff);
-    elen = (((unsigned int)ch[last_ext_len_off] << 8)
-            | ch[last_ext_len_off + 1]) + 1;
+    elen += 1;
     ch[last_ext_len_off] = (unsigned char)(elen >> 8);
     ch[last_ext_len_off + 1] = (unsigned char)(elen & 0xff);
 
     find_session_cb_cnt = 0;
     ERR_clear_error();
-    if (!TEST_ptr(serverssl = SSL_new(sctx))
-        || !TEST_ptr(srbio = BIO_new(BIO_s_mem()))
-        || !TEST_ptr(swbio = BIO_new(BIO_s_mem()))
-        || !TEST_int_eq(BIO_write(srbio, ch, (int)chlen), (int)chlen))
-        goto end;
-    SSL_set_bio(serverssl, srbio, swbio);
-    srbio = swbio = NULL;
-    if (!TEST_int_le(SSL_accept(serverssl), 0)
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_int_eq(BIO_write(SSL_get_rbio(serverssl), ch, (int)chlen),
+            (int)chlen)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()), SSL_R_BAD_EXTENSION))
         goto end;
     alertlen = BIO_read(SSL_get_wbio(serverssl), alert, sizeof(alert));
@@ -9543,10 +9527,6 @@ static int test_tls13_psk_trailing_bytes(void)
 
     testresult = 1;
 end:
-    BIO_free(crbio);
-    BIO_free(cwbio);
-    BIO_free(srbio);
-    BIO_free(swbio);
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_SESSION_free(clientpsk);
