@@ -33,6 +33,9 @@ in this release is Low.
 
 This release incorporates the following bug fixes and mitigations:
 
+  * Fixed excessive memory allocation in DTLS handshake message reassembly.
+    ([CVE-2026-95690])
+
   * Fixed integer overflow in `EVP_EncodeBlock()` with very large input
     lengths.
     ([CVE-2026-121481])
@@ -2754,6 +2757,7 @@ OpenSSL 0.9.x
 [CVE-2026-84786]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84786
 [CVE-2026-88822]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88822
 [CVE-2026-88823]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-88823
+[CVE-2026-95690]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95690
 [CVE-2026-95691]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95691
 [CVE-2026-95692]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95692
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
