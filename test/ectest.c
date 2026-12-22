@@ -3261,6 +3261,105 @@ err:
     return ret;
 }
 
+/*
+ * Nothing stops a private key at or above the group order being imported.
+ * ECDH with such a key must give the same secret as with the key reduced
+ * modulo the order, in cofactor mode as well as without it.
+ */
+static int ecdh_out_of_range_key_derive(const char *curve, const BIGNUM *priv,
+    EVP_PKEY *peer, int cofactor_mode, unsigned char *out, size_t *outlen)
+{
+    OSSL_PARAM_BLD *bld = NULL;
+    OSSL_PARAM *params = NULL;
+    EVP_PKEY_CTX *ctx = NULL, *dctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(bld = OSSL_PARAM_BLD_new())
+        || !TEST_true(OSSL_PARAM_BLD_push_utf8_string(bld,
+            OSSL_PKEY_PARAM_GROUP_NAME, curve, 0))
+        || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PRIV_KEY,
+            priv))
+        || !TEST_ptr(params = OSSL_PARAM_BLD_to_param(bld))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(NULL, "EC", NULL))
+        || !TEST_int_eq(EVP_PKEY_fromdata_init(ctx), 1)
+        || !TEST_int_eq(EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_KEYPAIR,
+                            params),
+            1)
+        || !TEST_ptr(dctx = EVP_PKEY_CTX_new(pkey, NULL))
+        || !TEST_int_eq(EVP_PKEY_derive_init(dctx), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_ecdh_cofactor_mode(dctx,
+                            cofactor_mode),
+            1)
+        || !TEST_int_eq(EVP_PKEY_derive_set_peer(dctx, peer), 1)
+        || !TEST_int_eq(EVP_PKEY_derive(dctx, out, outlen), 1))
+        goto err;
+    ret = 1;
+err:
+    EVP_PKEY_CTX_free(dctx);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    OSSL_PARAM_free(params);
+    OSSL_PARAM_BLD_free(bld);
+    return ret;
+}
+
+static int ecdh_out_of_range_key_test(int id)
+{
+    const char *curve = OBJ_nid2sn(curves[id].nid);
+    EC_GROUP *group = NULL;
+    EVP_PKEY *peer = NULL;
+    BIGNUM *d = NULL, *big = NULL;
+    unsigned char ref[256], got[256];
+    size_t reflen, gotlen;
+    int mode, shift, ret = 0;
+
+    if (!TEST_ptr(group = EC_GROUP_new_by_curve_name(curves[id].nid)))
+        goto err;
+    /*
+     * The key-exchange path under test serves prime-field groups only, and an
+     * "EC" key cannot be imported on the SM2 curve.
+     */
+    if (EC_GROUP_get_field_type(group) != NID_X9_62_prime_field
+        || curves[id].nid == NID_sm2) {
+        ret = 1;
+        goto err;
+    }
+    if (!TEST_ptr(d = BN_new())
+        || !TEST_ptr(big = BN_new())
+        || !TEST_true(BN_rand_range(d, EC_GROUP_get0_order(group)))
+        || !TEST_true(BN_add_word(d, 1))
+        || !TEST_ptr(peer = EVP_PKEY_Q_keygen(NULL, NULL, "EC", curve)))
+        goto err;
+
+    for (mode = 0; mode <= 1; mode++) {
+        reflen = sizeof(ref);
+        if (!TEST_true(ecdh_out_of_range_key_derive(curve, d, peer, mode,
+                ref, &reflen)))
+            goto err;
+        /* big = d + order * 2^shift, which is d modulo the order */
+        for (shift = 0; shift <= EC_GROUP_order_bits(group); shift += 64) {
+            gotlen = sizeof(got);
+            if (!TEST_true(BN_lshift(big, EC_GROUP_get0_order(group), shift))
+                || !TEST_true(BN_add(big, big, d))
+                || !TEST_true(ecdh_out_of_range_key_derive(curve, big, peer,
+                    mode, got, &gotlen))
+                || !TEST_mem_eq(ref, reflen, got, gotlen)) {
+                TEST_info("%s, cofactor mode %d, key = d + order * 2^%d",
+                    curve, mode, shift);
+                goto err;
+            }
+        }
+    }
+    ret = 1;
+err:
+    EVP_PKEY_free(peer);
+    BN_free(big);
+    BN_clear_free(d);
+    EC_GROUP_free(group);
+    return ret;
+}
+
 int setup_tests(void)
 {
     crv_len = EC_get_builtin_curves(NULL, 0);
@@ -3289,6 +3388,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(check_named_curve_test, (int)crv_len);
     ADD_ALL_TESTS(check_named_curve_lookup_test, (int)crv_len);
     ADD_ALL_TESTS(check_ec_key_field_public_range_test, (int)crv_len);
+    ADD_ALL_TESTS(ecdh_out_of_range_key_test, (int)crv_len);
     ADD_TEST(keygen_invalid_order_test);
     ADD_ALL_TESTS(check_named_curve_from_ecparameters, (int)crv_len);
     ADD_ALL_TESTS(ec_point_hex2point_test, (int)crv_len);
