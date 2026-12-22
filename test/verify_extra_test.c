@@ -736,6 +736,81 @@ static int test_store_ctx(void)
     return test_self_signed(bad_f, 0, 0);
 }
 
+static STACK_OF(X509) *fail_leaf_lookup(const X509_STORE_CTX *ctx,
+    const X509_NAME *name)
+{
+    return NULL;
+}
+
+/*
+ * Exercise the store lookup with a distinct local copy of the leaf.
+ * The issuer stays at depth one even if a local copy of the leaf exists.
+ */
+static const struct {
+    int reject_nid;
+    int check_leaf;
+    X509_STORE_CTX_lookup_certs_fn lookup;
+    int expected_error;
+} leaf_reject_tests[] = {
+    { NID_server_auth, 0, NULL, X509_V_OK },
+    { NID_server_auth, 1, NULL, X509_V_ERR_CERT_REJECTED },
+    { NID_client_auth, 1, NULL, X509_V_OK },
+    { NID_anyExtendedKeyUsage, 1, NULL, X509_V_ERR_CERT_REJECTED },
+    { NID_server_auth, 0, fail_leaf_lookup, X509_V_OK },
+    { NID_server_auth, 1, fail_leaf_lookup, X509_V_ERR_STORE_LOOKUP },
+};
+
+static int test_leaf_reject(int idx)
+{
+    X509 *leaf = load_cert_from_file(ee_cert);
+    X509 *ca = load_cert_from_file(ca_cert);
+    X509 *local = NULL;
+    X509_STORE *store = X509_STORE_new();
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    unsigned long flags = X509_V_FLAG_PARTIAL_CHAIN;
+    int expected = leaf_reject_tests[idx].expected_error;
+    int result = expected == X509_V_OK ? 1 : 0;
+    int ret = 0;
+
+    if (expected == X509_V_ERR_STORE_LOOKUP)
+        result = -1;
+    if (leaf_reject_tests[idx].check_leaf)
+        flags |= X509_V_FLAG_CHECK_LEAF_REJECT;
+    if (!TEST_ptr(leaf) || !TEST_ptr(ca)
+        || !TEST_ptr(store) || !TEST_ptr(ctx)
+        || !TEST_ptr(local = X509_dup(leaf))
+        || !TEST_true(X509_add1_reject_object(local,
+            OBJ_nid2obj(leaf_reject_tests[idx].reject_nid)))
+        || !TEST_true(X509_STORE_add_cert(store, ca))
+        || !TEST_true(X509_STORE_add_cert(store, local)))
+        goto end;
+    if (leaf_reject_tests[idx].lookup != NULL)
+        X509_STORE_set_lookup_certs(store, leaf_reject_tests[idx].lookup);
+    if (!TEST_true(X509_STORE_CTX_init(ctx, store, leaf, NULL))
+        || !TEST_true(X509_STORE_CTX_set_purpose(ctx, X509_PURPOSE_SSL_SERVER))
+        || !TEST_true(X509_VERIFY_PARAM_set_flags(X509_STORE_CTX_get0_param(ctx),
+            flags)))
+        goto end;
+
+    if (!TEST_int_eq(X509_verify_cert(ctx), result)
+        || !TEST_int_eq(X509_STORE_CTX_get_error(ctx), expected)
+        || !TEST_int_eq(sk_X509_num(X509_STORE_CTX_get0_chain(ctx)), 2)
+        || !TEST_int_eq(X509_STORE_CTX_get_num_untrusted(ctx), 1))
+        goto end;
+    if (expected == X509_V_ERR_CERT_REJECTED
+        && (!TEST_int_eq(X509_STORE_CTX_get_error_depth(ctx), 0)
+            || !TEST_ptr_eq(X509_STORE_CTX_get_current_cert(ctx), leaf)))
+        goto end;
+    ret = 1;
+end:
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    X509_free(local);
+    X509_free(ca);
+    X509_free(leaf);
+    return ret;
+}
+
 static int do_test_purpose(int purpose, int expected)
 {
     X509 *eecert = load_cert_from_file(ee_cert); /* may result in NULL */
@@ -1101,6 +1176,7 @@ int setup_tests(void)
 
     ADD_TEST(test_alt_chains_cert_forgery);
     ADD_TEST(test_store_ctx);
+    ADD_ALL_TESTS(test_leaf_reject, OSSL_NELEM(leaf_reject_tests));
     ADD_TEST(test_distinguishing_id);
     ADD_TEST(test_req_distinguishing_id);
     ADD_TEST(test_self_signed_good);
