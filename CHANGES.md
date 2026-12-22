@@ -32,6 +32,25 @@ OpenSSL 4.0
 
 ### Changes between 4.0.4 and 4.0.5 [xx XXX xxxx]
 
+ * Fixed excessive memory allocation for incomplete DTLS handshake messages.
+
+   Severity: Low
+
+   Issue summary: A DTLS peer can make a server allocate a buffer of the
+   length claimed in a handshake message header, up to `max_cert_list` bytes,
+   for each of the ten future messages the receive window allows, by sending
+   a few small fragments.
+
+   Impact summary: A remote, unauthenticated peer can cause significant
+   memory pressure on a DTLS server, and possibly a Denial of Service.
+
+   Reported by: Yuqi Qiu (Nankai University AOSP Lab), Xiang Li (Nankai
+   University AOSP Lab) and Joel Sing.
+
+   ([CVE-2026-95690])
+
+   *Ryan Hooper*
+
  * Fixed integer overflow in `EVP_EncodeBlock()` with very large input lengths.
 
    Severity: Low
@@ -51,25 +70,6 @@ OpenSSL 4.0
    <!-- https://github.com/openssl/openssl/pull/33652 -->
 
    *Nicky Mouha*
-
- * Fixed excessive memory allocation for incomplete DTLS handshake messages.
-
-   Severity: Low
-
-   Issue summary: A DTLS peer can make a server allocate a buffer of the
-   length claimed in a handshake message header, up to `max_cert_list` bytes,
-   for each of the ten future messages the receive window allows, by sending
-   a few small fragments.
-
-   Impact summary: A remote, unauthenticated peer can cause significant
-   memory pressure on a DTLS server, and possibly a Denial of Service.
-
-   Reported by: Yuqi Qiu (Nankai University AOSP Lab), Xiang Li (Nankai
-   University AOSP Lab) and Joel Sing.
-
-   ([CVE-2026-95690])
-
-   *Ryan Hooper*
 
 ### Changes between 4.0.3 and 4.0.4 [1 Dec 2026]
 
@@ -24328,10 +24328,10 @@ ndif
 [CVE-2026-120665]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120665
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-120667]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120667
+[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
-[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
