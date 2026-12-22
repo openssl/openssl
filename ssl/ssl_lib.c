@@ -700,12 +700,10 @@ int ossl_ssl_connection_reset(SSL *s)
              * The record layer may hold a datagram taken from rx, and can
              * only return it while rx is still attached. If ssl_init fails
              * below, rx is freed and the datagram could not be returned.
-             * The current write record layer may also be retained by sent
-             * messages, so hand its free to RECORD_LAYER_clear() alone.
+             * Only the records are released: the record layers must stay in
+             * place for ssl_init, and for the caller if it fails.
              */
-            if (sc->rlayer.wrl != NULL)
-                dtls1_clear_current_wrl_from_sent_buffer(sc);
-            RECORD_LAYER_clear(&sc->rlayer);
+            RECORD_LAYER_release_records(&sc->rlayer);
             /*
              * Prevent dtls1_free from freeing rx and releasing the listener
              * reference - we'll restore them after ssl_init.

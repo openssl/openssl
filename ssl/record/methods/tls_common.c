@@ -277,6 +277,18 @@ int tls_release_read_buffer(OSSL_RECORD_LAYER *rl)
 }
 
 #if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+static void tls_release_urxe(OSSL_RECORD_LAYER *rl)
+{
+    /*
+     * Records are decrypted in place, and not every one reaches
+     * tls_release_record(), which cleanses what it releases.
+     */
+    if ((rl->options & SSL_OP_CLEANSE_PLAINTEXT) != 0)
+        OPENSSL_cleanse(rl->urxe_data, rl->urxe_len);
+    rl->release_urxe_packet(rl->cbarg, rl->packet_handle);
+    rl->packet_handle = NULL;
+}
+
 /*
  * Read path for DTLS listener-created connections, which pull datagrams
  * from a per-connection URXE queue instead of a BIO. A whole datagram
@@ -297,8 +309,7 @@ static int tls_default_read_n_urxe(OSSL_RECORD_LAYER *rl, size_t n, int extend,
              * Nothing left in this datagram - hand it back before moving
              * on.
              */
-            rl->release_urxe_packet(rl->cbarg, rl->packet_handle);
-            rl->packet_handle = NULL;
+            tls_release_urxe(rl);
         }
 
         if (rl->packet_handle == NULL) {
@@ -312,6 +323,8 @@ static int tls_default_read_n_urxe(OSSL_RECORD_LAYER *rl, size_t n, int extend,
             }
 
             rl->packet_handle = pkt_handle;
+            rl->urxe_data = pkt_data;
+            rl->urxe_len = pkt_len;
             rl->urxe_next = pkt_data;
             rl->urxe_left = pkt_len;
         }
@@ -500,11 +513,8 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
                          * so tls_default_read_n_urxe() doesn't mistake it
                          * for an in-progress datagram.
                          */
-                        if (rl->packet_handle != NULL) {
-                            rl->release_urxe_packet(rl->cbarg,
-                                rl->packet_handle);
-                            rl->packet_handle = NULL;
-                        }
+                        if (rl->packet_handle != NULL)
+                            tls_release_urxe(rl);
                         /*
                          * Reset alongside packet_handle: if extend == 1
                          * here (the header came from the now-exhausted
@@ -1248,10 +1258,8 @@ int tls_release_record(OSSL_RECORD_LAYER *rl, void *rechandle, size_t length)
          * still be relying on rl->urxe_left > 0 to know there's more to
          * come.
          */
-        if (rl->packet_handle != NULL && rl->urxe_left == 0) {
-            rl->release_urxe_packet(rl->cbarg, rl->packet_handle);
-            rl->packet_handle = NULL;
-        }
+        if (rl->packet_handle != NULL && rl->urxe_left == 0)
+            tls_release_urxe(rl);
 #endif
     }
 
@@ -1563,8 +1571,7 @@ int tls_forward_urxe_remainder(OSSL_RECORD_LAYER *rl)
             && written == rl->urxe_left;
 
     /* Relinquish ownership even on failure; the caller propagates the error. */
-    rl->release_urxe_packet(rl->cbarg, rl->packet_handle);
-    rl->packet_handle = NULL;
+    tls_release_urxe(rl);
     rl->urxe_next = NULL;
     rl->urxe_left = 0;
     rl->packet = NULL;

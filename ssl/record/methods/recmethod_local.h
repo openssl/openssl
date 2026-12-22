@@ -395,6 +395,14 @@ struct ossl_record_layer_st {
     size_t urxe_left;
 
     /*
+     * The whole of the held datagram. Records are decrypted inside it, so it
+     * has to be cleansed before it is handed back, as it is shared with the
+     * other connections of the listener.
+     */
+    unsigned char *urxe_data;
+    size_t urxe_len;
+
+    /*
      * Whether we are currently in a handshake or not. Only maintained for DTLS
      */
     int in_init;

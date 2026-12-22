@@ -433,9 +433,7 @@ void dtls1_free(SSL *ssl)
      * return it while rx is attached. SSL_free() has already done this, but
      * SSL_set_ssl_method() and SSL_copy_session_id() reach here directly.
      */
-    if (s->d1 != NULL && s->rlayer.wrl != NULL)
-        dtls1_clear_current_wrl_from_sent_buffer(s);
-    RECORD_LAYER_clear(&s->rlayer);
+    RECORD_LAYER_release_records(&s->rlayer);
 
     if (s->d1 != NULL)
         dtls1_clear_queues(s);
