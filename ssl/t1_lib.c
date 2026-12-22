@@ -215,6 +215,7 @@ static const unsigned char ecformats_all[] = {
     "?curveSM2 / "                                             \
     "?ffdhe2048:?ffdhe3072"
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
 static const uint16_t suiteb_curves[] = {
     OSSL_TLS_GROUP_ID_secp256r1,
     OSSL_TLS_GROUP_ID_secp384r1,
@@ -231,6 +232,7 @@ static const size_t suiteb_tuples_one[] = { 1 };
 /* Group list string of the built-in pseudo group DEFAULT_SUITE_B */
 #define SUITE_B_GROUP_NAME "DEFAULT_SUITE_B"
 #define SUITE_B_GROUP_LIST "?secp256r1:?secp384r1",
+#endif
 
 struct provider_ctx_data_st {
     SSL_CTX *ctx;
@@ -823,32 +825,32 @@ void tls1_get_supported_groups(SSL_CONNECTION *s, const uint16_t **pgroups,
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
     /* For Suite B mode only include P-256, P-384 */
     switch (tls1_suiteb(s)) {
     case SSL_CERT_FLAG_SUITEB_128_LOS:
         *pgroups = suiteb_curves;
         *pgroupslen = OSSL_NELEM(suiteb_curves);
-        break;
+        return;
 
     case SSL_CERT_FLAG_SUITEB_128_LOS_ONLY:
         *pgroups = suiteb_curves;
         *pgroupslen = 1;
-        break;
+        return;
 
     case SSL_CERT_FLAG_SUITEB_192_LOS:
         *pgroups = suiteb_curves + 1;
         *pgroupslen = 1;
-        break;
+        return;
+    }
+#endif
 
-    default:
-        if (s->ext.supportedgroups == NULL) {
-            *pgroups = sctx->ext.supportedgroups;
-            *pgroupslen = sctx->ext.supportedgroups_len;
-        } else {
-            *pgroups = s->ext.supportedgroups;
-            *pgroupslen = s->ext.supportedgroups_len;
-        }
-        break;
+    if (s->ext.supportedgroups == NULL) {
+	*pgroups = sctx->ext.supportedgroups;
+	*pgroupslen = sctx->ext.supportedgroups_len;
+    } else {
+	*pgroups = s->ext.supportedgroups;
+	*pgroupslen = s->ext.supportedgroups_len;
     }
 }
 
@@ -889,6 +891,7 @@ void tls1_get_group_tuples(SSL_CONNECTION *s, const size_t **ptuples,
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
     if (tls1_suiteb(s)) {
         const uint16_t *groups;
         size_t groupslen;
@@ -904,6 +907,7 @@ void tls1_get_group_tuples(SSL_CONNECTION *s, const size_t **ptuples,
         *ptupleslen = 1;
         return;
     }
+#endif
 
     if (s->ext.supportedgroups == NULL) {
         *ptuples = sctx->ext.tuples;
@@ -1080,6 +1084,7 @@ uint16_t tls1_shared_group(SSL_CONNECTION *s, int nmatch, int groups)
     if (s->server == 0)
         return 0;
     if (nmatch == TLS1_GROUPS_RETURN_TMP_ID) {
+#ifndef OPENSSL_NO_DEPRECATED_4_2
         if (groups != TLS1_GROUPS_FFDHE_GROUPS && tls1_suiteb(s)) {
             /*
              * For Suite B ciphersuite determines curve: we already know
@@ -1094,6 +1099,7 @@ uint16_t tls1_shared_group(SSL_CONNECTION *s, int nmatch, int groups)
             /* Should never happen */
             return 0;
         }
+#endif
         /* If not Suite B just return first preference shared curve */
         nmatch = 0;
     }
@@ -1906,6 +1912,7 @@ int tls1_check_group_id(SSL_CONNECTION *s, uint16_t group_id,
     if (group_id == 0)
         return 0;
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
     /* Check for Suite B compliance */
     if (tls1_suiteb(s) && s->s3.tmp.new_cipher != NULL) {
         unsigned long cid = s->s3.tmp.new_cipher->id;
@@ -1921,6 +1928,7 @@ int tls1_check_group_id(SSL_CONNECTION *s, uint16_t group_id,
             return 0;
         }
     }
+#endif
 
     if (check_own_groups) {
         /* Check group is one of our preferences */
@@ -1955,11 +1963,13 @@ void tls1_get_formatlist(SSL_CONNECTION *s, const unsigned char **pformats,
 {
     if ((s->options & SSL_OP_LEGACY_EC_POINT_FORMATS) != 0) {
         *pformats = ecformats_all;
+#ifndef OPENSSL_NO_DEPRECATED_4_2
         /* For Suite B we don't support char2 fields */
         if (tls1_suiteb(s))
             *num_formats = sizeof(ecformats_all) - 1;
         else
             *num_formats = sizeof(ecformats_all);
+#endif
     } else {
         *pformats = ecformats_default;
         *num_formats = sizeof(ecformats_default);
@@ -1997,6 +2007,8 @@ static int tls1_check_cert_param(SSL_CONNECTION *s, X509 *x, int check_ee_md)
      */
     if (!tls1_check_group_id(s, group_id, !s->server))
         return 0;
+
+#ifndef OPENSSL_NO_DEPRECATED_4_2
     /*
      * Special case for suite B. We *MUST* sign using SHA256+P-256 or
      * SHA384+P-384.
@@ -2018,6 +2030,7 @@ static int tls1_check_cert_param(SSL_CONNECTION *s, X509 *x, int check_ee_md)
         }
         return 0;
     }
+#endif
     return 1;
 }
 
@@ -2074,8 +2087,12 @@ int tls1_check_ffdhe_tmp_key(SSL_CONNECTION *s, unsigned long cid)
 int tls1_check_ec_tmp_key(SSL_CONNECTION *s, unsigned long cid)
 {
     /* If not Suite B just need a shared group */
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    return tls1_shared_group(s, 0, TLS1_GROUPS_NON_FFDHE_GROUPS) != 0;
+#else
     if (!tls1_suiteb(s))
         return tls1_shared_group(s, 0, TLS1_GROUPS_NON_FFDHE_GROUPS) != 0;
+
     /*
      * If Suite B, AES128 MUST use P-256 and AES256 MUST use P-384, no other
      * curves permitted.
@@ -2086,6 +2103,7 @@ int tls1_check_ec_tmp_key(SSL_CONNECTION *s, unsigned long cid)
         return tls1_check_group_id(s, OSSL_TLS_GROUP_ID_secp384r1, 1);
 
     return 0;
+#endif
 }
 
 /* Default sigalg schemes */
@@ -4226,7 +4244,6 @@ int tls1_check_chain(SSL_CONNECTION *s, X509 *x, EVP_PKEY *pk,
     CERT_PKEY *cpk = NULL;
     CERT *c = s->cert;
     uint32_t *pvalid;
-    unsigned int suiteb_flags = tls1_suiteb(s);
 
     /*
      * Meaning of idx:
@@ -4274,6 +4291,8 @@ int tls1_check_chain(SSL_CONNECTION *s, X509 *x, EVP_PKEY *pk,
         strict_mode = 1;
     }
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    unsigned int suiteb_flags = tls1_suiteb(s);
     if (suiteb_flags) {
         int ok;
         if (check_flags)
@@ -4284,6 +4303,7 @@ int tls1_check_chain(SSL_CONNECTION *s, X509 *x, EVP_PKEY *pk,
         else if (!check_flags)
             goto end;
     }
+#endif
 
     /*
      * Check all signature algorithms are consistent with signature
@@ -4869,10 +4889,12 @@ int tls_choose_sigalg(SSL_CONNECTION *s, int fatalerrs)
                 int curve = -1;
                 SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
                 /* For Suite B need to match signature algorithm to curve */
                 if (tls1_suiteb(s))
                     curve = ssl_get_EC_curve_nid(s->cert->pkeys[SSL_PKEY_ECC]
                             .privatekey);
+#endif
 
                 /*
                  * Find highest preference signature algorithm matching
