@@ -1370,7 +1370,7 @@ err:
  * has to be rebound to the new owner or those callbacks keep calling back
  * into the old, soon-to-be-freed connection.
  */
-void ossl_record_layer_set_cbarg(OSSL_RECORD_LAYER *rl, void *cbarg)
+void tls_set_cbarg(OSSL_RECORD_LAYER *rl, void *cbarg)
 {
     /* A retained previous read epoch belongs to the same connection. */
     for (; rl != NULL; rl = rl->prev_epoch_rl)
@@ -2338,5 +2338,6 @@ const OSSL_RECORD_METHOD ossl_tls_record_method = {
     NULL,
     tls_alloc_buffers,
     tls_free_buffers,
-    NULL /* set_prev_epoch_rl: DTLS only */
+    NULL, /* set_prev_epoch_rl: DTLS only */
+    NULL /* set_cbarg: DTLS only */
 };

@@ -2315,27 +2315,35 @@ int ossl_dtls_conn_is_peel_eligible(SSL *ssl)
     return 1;
 }
 
+static void dtls_rebind_record_layer(const OSSL_RECORD_METHOD *method,
+    OSSL_RECORD_LAYER *rl, SSL_CONNECTION *s)
+{
+    if (method != NULL && method->set_cbarg != NULL && rl != NULL)
+        method->set_cbarg(rl, s);
+}
+
 static void dtls_rebind_record_layers(SSL_CONNECTION *s)
 {
     pitem *item;
     piterator iter = pqueue_iterator(&s->d1->sent_messages);
 
     s->rlayer.s = s;
-    ossl_record_layer_set_cbarg(s->rlayer.rrl, s);
-    ossl_record_layer_set_cbarg(s->rlayer.wrl, s);
+    dtls_rebind_record_layer(s->rlayer.rrlmethod, s->rlayer.rrl, s);
+    dtls_rebind_record_layer(s->rlayer.wrlmethod, s->rlayer.wrl, s);
 
     /* Retained write layers must follow their owner when retransmitted. */
     while ((item = pqueue_next(&iter)) != NULL) {
         dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
 
-        ossl_record_layer_set_cbarg(sent_msg->saved_retransmit_state.wrl, s);
+        dtls_rebind_record_layer(sent_msg->saved_retransmit_state.wrlmethod,
+            sent_msg->saved_retransmit_state.wrl, s);
     }
 }
 
 /*
  * dtls_swap_connection_bodies - exchange the entire connection state of a
- * and b, other than each side's own identity (SSL_CTX, reference count,
- * lock, ex_data), which stay put.
+ * and b, other than each side's own identity (type, reference count, lock,
+ * ex_data), which stay put.
  *
  * Neither side has a job or wait context: the caller has rejected a source
  * which uses SSL_MODE_ASYNC or has a job, and an undriven receiving SSL has not
@@ -2343,46 +2351,49 @@ static void dtls_rebind_record_layers(SSL_CONNECTION *s)
  * argument and policy setting that was copied from it at SSL_new() time is
  * already equivalent on both sides and moves with the body.
  *
- * The SSL header's type, defltmeth and method are not exchanged either. They
- * are the same on both sides because a and b share an SSL_CTX; the method the
- * handshake negotiates is held in the SSL_CONNECTION and does move.
+ * The SSL_CTX and the method pointers are exchanged along with the body, as
+ * the method the handshake has negotiated so far is part of the state which
+ * moves. Neither the reference count nor the ex_data is ever copied, so the
+ * atomic reference count is never touched. The body is swapped through a
+ * small buffer, which is cleansed afterwards so that no handshake secret is
+ * left on the stack.
  *
  * Self-inverse: calling this a second time with the same two arguments
  * restores both a and b to exactly what they held before the first call.
  */
 static void dtls_swap_connection_bodies(SSL_CONNECTION *a, SSL_CONNECTION *b)
 {
-    SSL_CONNECTION tmp;
-    SSL_CTX *a_ctx, *b_ctx;
-    CRYPTO_REF_COUNT a_references, b_references;
-    CRYPTO_RWLOCK *a_lock, *b_lock;
-    CRYPTO_EX_DATA a_ex_data, b_ex_data;
+    unsigned char *pa = (unsigned char *)a + offsetof(SSL_CONNECTION, version);
+    unsigned char *pb = (unsigned char *)b + offsetof(SSL_CONNECTION, version);
+    size_t left = sizeof(SSL_CONNECTION) - offsetof(SSL_CONNECTION, version);
+    unsigned char buf[256];
+    SSL_CTX *ctx;
+    const SSL_METHOD *meth;
 
-    a_ctx = a->ssl.ctx;
-    a_references = a->ssl.references;
-    a_lock = a->ssl.lock;
-    a_ex_data = a->ssl.ex_data;
+    ctx = a->ssl.ctx;
+    a->ssl.ctx = b->ssl.ctx;
+    b->ssl.ctx = ctx;
 
-    b_ctx = b->ssl.ctx;
-    b_references = b->ssl.references;
-    b_lock = b->ssl.lock;
-    b_ex_data = b->ssl.ex_data;
+    meth = a->ssl.defltmeth;
+    a->ssl.defltmeth = b->ssl.defltmeth;
+    b->ssl.defltmeth = meth;
 
-    tmp = *a;
-    *a = *b;
-    *b = tmp;
+    meth = a->ssl.method;
+    a->ssl.method = b->ssl.method;
+    b->ssl.method = meth;
 
-    a->ssl.ctx = a_ctx;
-    a->ssl.references = a_references;
-    a->ssl.lock = a_lock;
-    a->ssl.ex_data = a_ex_data;
-    a->user_ssl = SSL_CONNECTION_GET_SSL(a);
+    /* Everything from version on is the body. user_ssl is each side's own. */
+    while (left > 0) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
 
-    b->ssl.ctx = b_ctx;
-    b->ssl.references = b_references;
-    b->ssl.lock = b_lock;
-    b->ssl.ex_data = b_ex_data;
-    b->user_ssl = SSL_CONNECTION_GET_SSL(b);
+        memcpy(buf, pa, n);
+        memcpy(pa, pb, n);
+        memcpy(pb, buf, n);
+        pa += n;
+        pb += n;
+        left -= n;
+    }
+    OPENSSL_cleanse(buf, sizeof(buf));
 
     /*
      * All active and retained record layers must follow their new owner on
@@ -2471,8 +2482,8 @@ int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst)
      * allocate. Nothing has been modified yet if it fails.
      */
     if (!ossl_dgram_conn_lookup_replace_addr(dl->established_conns, &peer_addr, dst)) {
-        SSL_free(listener);
         ossl_crypto_mutex_unlock(dl->mutex);
+        SSL_free(listener);
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return 0;
     }

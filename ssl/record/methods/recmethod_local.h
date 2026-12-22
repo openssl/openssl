@@ -530,6 +530,18 @@ void tls_get_state(OSSL_RECORD_LAYER *rl, const char **shortstr,
 int tls_set_options(OSSL_RECORD_LAYER *rl, const OSSL_PARAM *options);
 const COMP_METHOD *tls_get_compression(OSSL_RECORD_LAYER *rl);
 void tls_set_max_frag_len(OSSL_RECORD_LAYER *rl, size_t max_frag_len);
+
+/**
+ * @brief Rebind the callback argument of a record layer and of any previous
+ * read epoch it retains.
+ *
+ * Backs the set_cbarg entry of OSSL_RECORD_METHOD, used when a live record
+ * layer moves to a new owning SSL_CONNECTION.
+ *
+ * @param rl    the record layer to rebind
+ * @param cbarg the new callback argument
+ */
+void tls_set_cbarg(OSSL_RECORD_LAYER *rl, void *cbarg);
 int tls_setup_read_buffer(OSSL_RECORD_LAYER *rl);
 int tls_release_read_buffer(OSSL_RECORD_LAYER *rl);
 int tls_setup_write_buffer(OSSL_RECORD_LAYER *rl, size_t numwpipes,
