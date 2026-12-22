@@ -592,6 +592,7 @@ static void ssl_connection_clear_tls13_secrets(SSL_CONNECTION *sc)
         sizeof(sc->exporter_master_secret));
     OPENSSL_cleanse(sc->early_exporter_master_secret,
         sizeof(sc->early_exporter_master_secret));
+    sc->tls13_stage_used = 0;
 }
 
 int ossl_ssl_connection_reset(SSL *s)
