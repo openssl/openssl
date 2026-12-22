@@ -214,7 +214,9 @@ else()
   set(OPENSSL_LIBRARIES ${OPENSSL_SSL_LIBRARY} ${OPENSSL_LIBSSL_DEPENDENCIES} ${OPENSSL_LIBCRYPTO_DEPENDENCIES})
 {- output_on() unless $lib_info{libcrypto}->{shared_import};
    output_off() if $lib_info{libcrypto}->{shared_import}; "" -}
-  # Dependencies are assumed to be implied in the shared libraries
+  # Dependencies are assumed to be implied in the shared libraries, but
+  # OpenSSL::SSL names OpenSSL::Crypto as well: given libssl alone, the
+  # Solaris link editor stops with libcrypto's symbols undefined.
   set(OPENSSL_LIBCRYPTO_SHARED "${OPENSSL_LIBRARY_DIR}/{- $lib_info{libcrypto}->{shared} -}")
   set_target_properties(OpenSSL::Crypto PROPERTIES
     IMPORTED_LINK_INTERFACE_LANGUAGES "C"
@@ -224,6 +226,8 @@ else()
   set_target_properties(OpenSSL::SSL PROPERTIES
     IMPORTED_LINK_INTERFACE_LANGUAGES "C"
     IMPORTED_LOCATION ${OPENSSL_LIBSSL_SHARED})
+  set_property(TARGET OpenSSL::SSL
+    PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)
 
   # Directories and names compatible with CMake's FindOpenSSL.cmake
   set(OPENSSL_CRYPTO_LIBRARY ${OPENSSL_LIBCRYPTO_SHARED})
