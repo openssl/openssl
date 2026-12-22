@@ -71,7 +71,6 @@ my %actions = (
     uninstall_docs         => \&uninstall_docs,
     lint                   => \&lint,
     md_nits                => \&md_nits,
-    ordinals               => \&ordinals,
     renumber               => \&renumber,
     tags                   => \&tags,
     tar                    => \&tar,
@@ -321,7 +320,6 @@ sub update {
     generate_crypto_asn1();
     generate_fuzz_oids();
     errors();
-    ordinals();
     generate_doc_buildinfo();
 }
 
@@ -431,28 +429,15 @@ sub errors {
         @rebuild, '-internal');
 }
 
-sub update_ordinals {
-    my $do_renumber = shift;
-    unix_developer_action();
-    my ($cryptoheaders, $sslheaders) = ordinal_headers();
-    my @common = ('--version', $config{version}, '--no-warnings');
-    my @renumber = $do_renumber ? ('--renumber') : ();
-    run($config{PERL}, srcpath(catfile('util', 'mknum.pl')), @common,
-        '--ordinals', srcpath(catfile('util', 'libcrypto.num')),
-        '--symhacks', srcpath(catfile('include', 'openssl', 'symhacks.h')),
-        @renumber, @$cryptoheaders);
-    run($config{PERL}, srcpath(catfile('util', 'mknum.pl')), @common,
-        '--ordinals', srcpath(catfile('util', 'libssl.num')),
-        '--symhacks', srcpath(catfile('include', 'openssl', 'symhacks.h')),
-        @renumber, @$sslheaders);
-}
-
-sub ordinals {
-    update_ordinals(0);
-}
-
 sub renumber {
-    update_ordinals(1);
+    unix_developer_action();
+    foreach my $lib (qw(libcrypto libssl)) {
+        my $release = srcpath(catfile('util', "$lib.release.num"));
+        run($config{PERL}, srcpath(catfile('util', 'mkordinals.pl')),
+            '--allocate', '--version', $config{version},
+            '--symbols', srcpath(catfile('util', "$lib.sym")),
+            '--release', $release, '--out', $release);
+    }
 }
 
 sub test_ordinals {
