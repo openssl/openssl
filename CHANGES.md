@@ -32,6 +32,26 @@ OpenSSL 4.0
 
 ### Changes between 4.0.4 and 4.0.5 [xx XXX xxxx]
 
+ * Fixed integer overflow in `EVP_EncodeBlock()` with very large input lengths.
+
+   Severity: Low
+
+   Issue summary: Calling `EVP_EncodeBlock()` with an input length close to
+   INT_MAX may overflow the calculation of the encoded output size and write
+   past the end of the caller-supplied output buffer.
+
+   Impact summary: No path by which an attacker can trigger this has been
+   identified. An application that passes an input length near INT_MAX to
+   `EVP_EncodeBlock()` could suffer a heap buffer overflow, crashing or
+   corrupting its own memory, but it must itself supply such a length.
+
+   Reported by: Nicky Mouha.
+
+   ([CVE-2026-121481])
+   <!-- https://github.com/openssl/openssl/pull/33652 -->
+
+   *Nicky Mouha*
+
  * Fixed excessive memory allocation for incomplete DTLS handshake messages.
 
    Severity: Low
@@ -24311,6 +24331,7 @@ ndif
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
+[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
