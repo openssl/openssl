@@ -174,16 +174,34 @@ Apart from application ex-data, applications must not rely on configuration
 applied to I<new_conn> before the call being retained. Configure such settings
 on the listener or after SSL_listen_ex() succeeds.
 
-For DTLS, the listener's responsibility ends at address validation, and its
-B<SSL_CTX> defines the configuration of every connection it hands off:
-callbacks and their arguments, certificate selection, verification mode and
-parameters, and security policy. These are all configured once on the
-listener's B<SSL_CTX>, including the cookie generation and verification
-callbacks, which the listener itself uses. The handed-off connection uses that
-configuration. Per-connection settings and callbacks, such as
-L<SSL_set_msg_callback(3)>, are applied to I<new_conn> after SSL_listen_ex()
-returns success and before the handshake is continued. Such settings made on
-I<new_conn> before the call are not retained.
+For DTLS, the listener's B<SSL_CTX> provides the default configuration of
+every connection it hands off: callbacks and their arguments, certificate
+selection, verification mode and parameters, and security policy. These are all
+configured once on the listener's B<SSL_CTX>, including the cookie generation
+and verification callbacks, which the listener itself uses. The handed-off
+connection starts from that configuration, and keeps whatever the pending
+connection has done with it by the time of the handoff, as described in
+L<SSL_CTX_set_new_pending_conn_cb(3)>.
+
+The listener validates the client's address before a connection can be handed
+off, and drives the connection's handshake on its behalf while it does so.
+Callbacks such as the certificate callback have therefore already run, possibly
+more than once, by the time SSL_listen_ex() returns, and are not run again.
+Applications cannot rely on being able to influence certificate selection after
+SSL_listen_ex() returns.
+
+Per-connection settings and callbacks, such as L<SSL_set_msg_callback(3)>, are
+applied to I<new_conn> after SSL_listen_ex() returns success and before the
+handshake is continued. Such settings made on I<new_conn> before the call are
+not retained. The connection's record layers already exist at that point, and
+are only given a message callback or a record padding callback if one was set
+when they were created. A callback first set with L<SSL_set_msg_callback(3)> or
+L<SSL_set_record_padding_callback(3)> after SSL_listen_ex() succeeds does not
+apply to those record layers: a message callback does not see their record
+header notifications, and a padding callback does not pad their records.
+Replacing a callback which I<new_conn> inherited from the listener's B<SSL_CTX>
+does take effect. An application which needs the complete trace, or padding of
+every record, must configure the callback on the listener's B<SSL_CTX>.
 
 Once B<SSL_listen_ex()> returns success, the connection written to I<new_conn>
 is already in the accept (server) state. Use L<SSL_do_handshake(3)> (or
@@ -278,18 +296,17 @@ created using L<DTLS_server_method(3)> or L<DTLS_method(3)>. A DTLS listener
 provides server-side connection demultiplexing, allowing multiple DTLS clients
 to connect to the same UDP socket.
 
-B<SSL_MODE_ASYNC> is not supported by DTLS listeners, because a listener cannot
-service a paused asynchronous cryptographic job from within its own event
-handling and a job cannot be moved to the connection that receives it. The
-mode must not be enabled on the listener's B<SSL_CTX>, and SSL_new_listener()
-fails with B<ERR_R_UNSUPPORTED> if it is. A pending connection that has the mode
-enabled, whether by the pending-connection callback or by a later change to the
-B<SSL_CTX>, is discarded before the listener processes it.
-
-After SSL_accept_connection() returns a connection, or SSL_listen_ex()
-succeeds, the application may enable B<SSL_MODE_ASYNC> on that connection using
-L<SSL_set_mode(3)>. This concerns asynchronous cryptographic jobs, not
-nonblocking network I/O or use of L<SSL_poll(3)>.
+A DTLS listener cannot service a paused asynchronous cryptographic job from
+within its own event handling, so while it processes a pending connection it
+does so without B<SSL_MODE_ASYNC>, even if the mode is enabled on the
+listener's B<SSL_CTX> or on the pending connection. The mode is otherwise left
+as it was, and applies once the application takes the connection with
+SSL_accept_connection(). A job cannot be moved to another connection, so
+SSL_listen_ex() fails with B<ERR_R_UNSUPPORTED> for a pending connection which
+has the mode enabled. The application may also enable B<SSL_MODE_ASYNC> on a
+connection after SSL_accept_connection() returns it, or SSL_listen_ex()
+succeeds, using L<SSL_set_mode(3)>. This concerns asynchronous cryptographic
+jobs, not nonblocking network I/O or use of L<SSL_poll(3)>.
 
 For DTLS listeners, address validation is performed by default: the listener
 sends a HelloVerifyRequest (HVR) with a cookie for DTLS 1.0/1.2 connections and
@@ -419,10 +436,17 @@ lifetime. Subsequent calls to the other function on the same listener fail
 For a DTLS listener, SSL_listen_ex() does not read from the network and does not
 wait. It only takes a connection that is already in the listener's accept
 queue, and returns 0 if there is none. The listener must be driven separately,
-for example by L<SSL_poll(3)> waiting for B<SSL_POLL_EVENT_IC> or by
-L<SSL_handle_events(3)>, which process incoming datagrams and queue connections
-once their address has been validated. SSL_listen_ex() is then called when a
-connection is available.
+by L<SSL_poll(3)> waiting for B<SSL_POLL_EVENT_IC>, which processes incoming
+datagrams and queues connections once their address has been validated.
+SSL_listen_ex() is then called when a connection is available, and again until
+it returns 0. L<SSL_handle_events(3)> does not do this on a listener: for DTLS
+it only services the retransmission timers of a connection.
+
+A listener is committed to SSL_listen_ex() by the first call to it, even if it
+returns 0. A QUIC listener which has a connection arrive first commits to
+SSL_accept_connection() instead. Code which must work with both QUIC and DTLS
+listeners should therefore call SSL_listen_ex() once before it first polls the
+listener.
 
 Once the listener has encountered a permanent network error, SSL_listen_ex()
 fails with -1, as SSL_accept_connection() does, and connections that were
@@ -432,8 +456,9 @@ For DTLS peeloff, application ex-data on B<new_conn> is preserved. Ex-data on
 the pending SSL object is not transferred or merged into B<new_conn>, even
 when both objects use the same index. The pending object is released during
 successful handoff, invoking its ex-data cleanup callbacks with that object
-as their parent. The handed-off connection uses the callbacks and arguments
-configured on the listener's B<SSL_CTX>.
+as their parent. The handed-off connection uses the callbacks and arguments the
+pending connection has at that point: those of the listener's B<SSL_CTX>, unless
+a callback has replaced them on the pending connection.
 
 Application callbacks may already have run on the pending object before
 handoff, as described in L<SSL_CTX_set_new_pending_conn_cb(3)>. SSL_listen_ex()

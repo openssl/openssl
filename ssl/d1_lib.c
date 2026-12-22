@@ -2027,12 +2027,6 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
         return NULL;
     }
 
-    /* The listener cannot service a paused asynchronous job. */
-    if ((ctx->mode & SSL_MODE_ASYNC) != 0) {
-        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
-        return NULL;
-    }
-
     if ((dl = OPENSSL_zalloc(sizeof(*dl))) == NULL) {
         ERR_raise(ERR_LIB_SSL, ERR_R_CRYPTO_LIB);
         goto err;
@@ -2281,8 +2275,9 @@ int ossl_dtls_listener_test_and_set_peeloff(SSL *ssl, int using_peeloff)
  * ossl_dtls_conn_is_peel_eligible - is ssl a valid target for SSL_listen_ex()?
  *
  * A peel-eligible new_conn is an undriven SSL_new(ctx) result on a DTLS
- * SSL_CTX: no handshake role, listener association, or BIOs. Application
- * callbacks, their arguments, and ex-data may be configured before handoff.
+ * SSL_CTX: no handshake role, listener association, or BIOs. Only its ex-data
+ * is kept by the handoff: everything else configured on it is replaced by the
+ * pending connection's state.
  */
 int ossl_dtls_conn_is_peel_eligible(SSL *ssl)
 {
@@ -2414,22 +2409,25 @@ static void dtls_swap_connection_bodies(SSL_CONNECTION *a, SSL_CONNECTION *b)
  * place) but must still be registered in that listener's established_conns
  * table, i.e. mid-handshake, not fresh. This function does not touch
  * incoming_connections itself. dst must have already passed
- * ossl_dtls_conn_is_peel_eligible(): an undriven SSL_new() result on the same
- * SSL_CTX as src, which is the listener's. That SSL_CTX defines the
- * connection's callbacks, verification and security policy.
+ * ossl_dtls_conn_is_peel_eligible(): an undriven SSL_new() result on the
+ * listener's SSL_CTX, the only one the application can know. src may be on
+ * another, if a callback moved it with SSL_set_SSL_CTX(), and dst takes that
+ * SSL_CTX along with the connection, as SSL_accept_connection() would return
+ * it.
  *
- * On success (1), dst keeps its identity (SSL_CTX, reference count, lock,
- * ex_data), while taking src's peer address, in-flight handshake state, and
+ * On success (1), dst keeps its identity (reference count, lock, ex_data),
+ * while taking src's SSL_CTX, peer address, in-flight handshake state, and
  * live record layers (including its DTLS anti-replay bitmap) now addressed to
  * dst instead of src. src has a fresh connection body but retains its original
  * ex-data. The caller must release its reference to src with SSL_free().
  *
  * On failure (0), neither src nor dst is modified.
  *
- * Handoff does not allocate: dst takes over src's existing entry in
+ * The routing change does not allocate: dst takes over src's existing entry in
  * established_conns, so it cannot fail for lack of memory part way through.
  * dl->mutex covers the routing change and the body swap, so packet routing
- * cannot observe a partially transferred connection.
+ * cannot observe a partially transferred connection. Releasing src afterwards
+ * is the caller's, and is not covered by that.
  */
 int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst)
 {
@@ -2444,7 +2442,7 @@ int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst)
     if (src_sc == NULL || dst_sc == NULL || src == dst
         || src_sc->d1 == NULL || dst_sc->d1 == NULL
         || src_sc->d1->listener == NULL
-        || src->ctx != dst->ctx) {
+        || dst->ctx != src_sc->d1->listener->ctx) {
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
         return 0;
     }
@@ -2560,7 +2558,11 @@ int ossl_dtls_listen_ex(SSL *listener, SSL *new_conn)
         return -1;
     }
 
-    /* Release the source shell and its original ex-data. */
+    /*
+     * Release the source shell and its original ex-data. Running the ex-data
+     * cleanup callbacks can allocate, once enough SSL ex-data indices exist,
+     * and if that fails they are skipped. The handoff is already complete.
+     */
     SSL_free(src);
 
     return 1;
@@ -2759,21 +2761,12 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     DRIVE_PENDING_CTX *ctx)
 {
     SSL_CONNECTION *sc;
+    uint32_t async_mode;
     int ret, ssl_err;
 
     sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
     if (sc == NULL)
         return;
-
-    /*
-     * The context or pending callback may have enabled async mode after
-     * listener creation. Reject it before SSL_accept() can start a job.
-     * The drive pass removes the connection after releasing its drive ref.
-     */
-    if ((sc->mode & SSL_MODE_ASYNC) != 0) {
-        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
-        goto failed;
-    }
 
     /*
      * Drive the state machine with SSL_accept().
@@ -2793,7 +2786,15 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
      * waiting for.
      */
     sc->listener_force_nonblocking = 1;
+    /*
+     * The listener cannot service a paused asynchronous job, so it keeps
+     * its own pass synchronous. The mode belongs to the application, which
+     * gets it back untouched when it takes the connection.
+     */
+    async_mode = sc->mode & SSL_MODE_ASYNC;
+    sc->mode &= ~SSL_MODE_ASYNC;
     ret = SSL_accept(ssl);
+    sc->mode |= async_mode;
     sc->listener_force_nonblocking = 0;
     ssl_err = SSL_get_error(ssl, ret);
     sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ;
@@ -2803,12 +2804,6 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
      */
     if (dl->require_hrr_cookie || dl->require_hvr_cookie)
         sc->s3.flags &= ~TLS1_FLAGS_STATELESS;
-
-    /* A handshake callback must not enable async mode for a later drive. */
-    if ((sc->mode & SSL_MODE_ASYNC) != 0) {
-        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
-        goto failed;
-    }
 
     /* Check if connection is ready to move to established */
     if (dtls_listener_conn_ready(ssl, dl)) {
@@ -2830,7 +2825,6 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     if (ssl_err != SSL_ERROR_SYSCALL && ssl_err != SSL_ERROR_SSL)
         return;
 
-failed:
     if (ctx->failed_conns != NULL && sk_SSL_push(ctx->failed_conns, ssl) > 0)
         ctx->error_count++;
 }

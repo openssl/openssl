@@ -72,8 +72,10 @@ possibility.
 
 For DTLS SSL_listen_ex(), callbacks may likewise run on the pending object
 before handoff. After successful handoff, the connection continues with the
-callbacks configured on the listener's B<SSL_CTX>. This does not undo work
-already performed on the pending object.
+callbacks and arguments which the pending object has at that point. The
+callbacks configured on the listener's B<SSL_CTX> are only the defaults it
+started with, so one which was replaced on the pending object stays replaced.
+This does not undo work already performed on the pending object.
 
 In particular no references should be held on SSL objects passed to these
 callbacks until such time as they are returned through a call to

@@ -7788,11 +7788,130 @@ end:
     return testresult;
 }
 
+struct ctx_switch_state {
+    SSL_CTX *target;
+    int switches;
+};
+
+/* Like s_server, select the context of a virtual host from the SNI callback. */
+static int ctx_switch_sni_cb(SSL *s, int *al, void *arg)
+{
+    struct ctx_switch_state *st = arg;
+
+    if (SSL_get_servername(s, TLSEXT_NAMETYPE_host_name) == NULL)
+        return SSL_TLSEXT_ERR_NOACK;
+    if (SSL_get_SSL_CTX(s) != st->target) {
+        if (SSL_set_SSL_CTX(s, st->target) != st->target)
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        st->switches++;
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static int ctx_switch_pending_cb(SSL_CTX *ctx, SSL *s, void *arg)
+{
+    struct ctx_switch_state *st = arg;
+
+    if (SSL_set_SSL_CTX(s, st->target) != st->target)
+        return 0;
+    st->switches++;
+    return 1;
+}
+
+static const struct {
+    int version;
+    int use_pending_cb;
+} ctx_switch_cases[] = {
+    { DTLS1_2_VERSION, 0 },
+    { DTLS1_3_VERSION, 0 },
+    { DTLS1_2_VERSION, 1 },
+    { DTLS1_3_VERSION, 1 },
+};
+
 /*
- * SSL_MODE_ASYNC is not supported for DTLS listeners: the listener cannot
- * service a paused job. Reject it even on platforms without ASYNC job support.
+ * The listener's SSL_CTX is only where a connection starts: a callback can
+ * move the pending connection to another one before it is queued. The
+ * application can only know the listener's SSL_CTX, so a receiving SSL from it
+ * must be accepted, and must end up with the SSL_CTX the connection moved to,
+ * as with SSL_accept_connection().
+ *
+ * idx 0: DTLS 1.2, switched by the SNI callback
+ * idx 1: DTLS 1.3, switched by the SNI callback
+ * idx 2: DTLS 1.2, switched by the new pending connection callback
+ * idx 3: DTLS 1.3, switched by the new pending connection callback
  */
-static int test_dtls_listener_async_context_rejected(void)
+static int test_dtls_listen_ex_ctx_switched_by_callback(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *vctx = NULL, *vcctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    struct ctx_switch_state st = { NULL, 0 };
+    int version = ctx_switch_cases[idx].version;
+    int use_pending_cb = ctx_switch_cases[idx].use_pending_cb;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &vctx, &vcctx, cert, privkey)))
+        goto end;
+    st.target = vctx;
+
+    if (use_pending_cb) {
+        SSL_CTX_set_new_pending_conn_cb(sctx, ctx_switch_pending_cb, &st);
+    } else if (!TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
+                   ctx_switch_sni_cb))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, &st))) {
+        goto end;
+    }
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || (!use_pending_cb
+            && !TEST_true(SSL_set_tlsext_host_name(clientssl, "vhost.example")))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1)
+        || !TEST_int_gt(st.switches, 0))
+        goto end;
+
+    /* The only SSL_CTX the application can create this from is the listener's. */
+    if (!TEST_ptr(new_conn = SSL_new(sctx))
+        || !TEST_int_eq(SSL_listen_ex(listener, new_conn), 1)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 0)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(new_conn), vctx)
+        || !TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(vcctx);
+    SSL_CTX_free(vctx);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * SSL_MODE_ASYNC on the SSL_CTX is no reason to refuse a listener: the
+ * connections it accepts may use it, and it only has to be kept out of the
+ * listener's own handshake passes.
+ */
+static int test_dtls_listener_async_context_accepted(void)
 {
     SSL_CTX *ctx = NULL;
     SSL *listener = NULL;
@@ -7802,14 +7921,8 @@ static int test_dtls_listener_async_context_rejected(void)
         goto end;
     SSL_CTX_set_mode(ctx, SSL_MODE_ASYNC);
     ERR_clear_error();
-    listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD);
-    if (!TEST_ptr_null(listener)
-        || !TEST_int_eq(ERR_GET_LIB(ERR_peek_last_error()), ERR_LIB_SSL)
-        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ERR_R_UNSUPPORTED))
-        goto end;
-    ERR_clear_error();
-    SSL_CTX_clear_mode(ctx, SSL_MODE_ASYNC);
-    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD))
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
         goto end;
     testresult = 1;
 end:
@@ -7863,21 +7976,22 @@ static int listener_enable_async_cb(SSL_CTX *ctx, SSL *ssl, void *arg)
 }
 
 /*
- * Reject async mode before driving the pending handshake, whether enabled by
- * the pending callback or inherited after a change to the listener context.
- * No callback pauses a job: the unfixed implementation can fail safely.
+ * The listener drives a pending handshake without starting an asynchronous job,
+ * whether async mode was enabled by the pending callback or inherited after a
+ * change to the listener context: it could not service a paused job. The
+ * connection is queued as usual, with no error left behind, and keeps the
+ * application's mode for when it is accepted.
+ *
+ * idx 0: enabled by the pending connection callback
+ * idx 1: inherited from the SSL_CTX
  */
-static int test_dtls_listener_async_pending_rejected(int idx)
+static int test_dtls_listener_async_pending_suppressed(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
-    SSL *listener = NULL, *clientssl = NULL;
-    DTLS_LISTENER *dl;
+    SSL *listener = NULL, *clientssl = NULL, *conn = NULL;
     BIO_ADDR *client_addr = NULL;
     LISTENER_ASYNC_PROBE probe = { 0 };
-    SSL_POLL_ITEM item = { 0 };
-    struct timeval timeout = { 0, 0 };
-    size_t result = 0;
-    int ret, err, i, testresult = 0;
+    int testresult = 0;
 #ifndef OPENSSL_NO_ASYNC
     int async_started = 0;
 
@@ -7903,36 +8017,28 @@ static int test_dtls_listener_async_pending_rejected(int idx)
     if (idx == 1)
         SSL_CTX_set_mode(sctx, SSL_MODE_ASYNC);
 
-    /* Send one ClientHello. Rejection must not depend on a cookie round trip. */
-    SSL_set_connect_state(clientssl);
     ERR_clear_error();
-    ret = SSL_connect(clientssl);
-    err = SSL_get_error(clientssl, ret);
-    if (!TEST_int_le(ret, 0)
-        || !TEST_int_eq(err, SSL_ERROR_WANT_READ))
+    if (!TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
         goto end;
-    item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
-    item.desc.value.ssl = listener;
-    item.events = SSL_POLL_EVENT_IC;
-    dl = (DTLS_LISTENER *)listener;
-    for (i = 0; i < 10; i++) {
-        ERR_clear_error();
-        if (!TEST_true(SSL_poll(&item, 1, sizeof(item), &timeout, 0, &result)))
-            goto end;
-        if (probe.destroyed != 0)
-            break;
-    }
-    if (!TEST_uint_eq(probe.async_entries, 0)
-        || !TEST_uint_eq(probe.messages, 0)
+
+    /* The handshake ran, outside any job, and the connection was kept. */
+    if (!TEST_uint_ne(probe.messages, 0)
+        || !TEST_uint_eq(probe.async_entries, 0)
         || !TEST_uint_eq(probe.created, 1)
-        || !TEST_uint_eq(probe.destroyed, 1)
-        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 0)
-        || !TEST_size_t_eq(ossl_dgram_conn_lookup_num_items(dl->pending_conns), 0)
-        || !TEST_size_t_eq(ossl_dgram_conn_lookup_num_items(dl->established_conns), 0))
+        || !TEST_uint_eq(probe.destroyed, 0)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1))
         goto end;
-    ERR_clear_error();
+
+    /* Suppression was only for the listener's own passes. */
+    if (!TEST_ptr(conn = SSL_accept_connection(listener,
+                      SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true((SSL_get_mode(conn) & SSL_MODE_ASYNC) != 0))
+        goto end;
+
     testresult = 1;
 end:
+    SSL_free(conn);
     SSL_free(clientssl);
     SSL_free(listener);
     BIO_ADDR_free(client_addr);
@@ -11931,17 +12037,23 @@ end:
     return testresult;
 }
 /*
- * Handing a queued connection to the receiving SSL must not depend on
- * allocating memory: the connection is already dequeued, so a failure part way
- * would destroy it. Sweep allocation failures across SSL_listen_ex() and
- * require that it still succeeds and the connection still completes.
+ * The routing update which hands a queued connection to the receiving SSL must
+ * not depend on allocating memory: the connection is already dequeued, so a
+ * failure part way would destroy it. Sweep allocation failures across
+ * SSL_listen_ex() and require that it still succeeds and the connection still
+ * completes.
+ *
+ * Releasing the pending object afterwards can allocate, in the cleanup of its
+ * ex-data, once enough SSL ex-data indices have been registered. If that
+ * fails the cleanup callbacks are skipped, but the handoff is already complete.
+ * Register enough indices that the sweep reaches that allocation.
  */
 static int test_dtls_listen_ex_handoff_alloc_failure(void)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
     BIO_ADDR *client_addr = NULL;
-    int ret;
+    int i, ret;
     /* An invariant failure must fail ADD_MFAIL_TEST even during injection. */
     int result = -1;
 
@@ -11953,6 +12065,10 @@ static int test_dtls_listen_ex_handoff_alloc_failure(void)
         || !drive_until_connection_queued(listener, clientssl)
         || !TEST_ptr(new_conn = SSL_new(sctx)))
         goto end;
+
+    for (i = 0; i < 12; i++)
+        if (!TEST_int_ge(SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL), 0))
+            goto end;
 
     MFAIL_start();
     ret = SSL_listen_ex(listener, new_conn);
@@ -12258,8 +12374,10 @@ int setup_tests(void)
     ADD_TEST(test_dtls_listen_ex_mutual_exclusion);
     ADD_TEST(test_dtls_listen_ex_receiving_callback);
     ADD_ALL_TESTS(test_dtls_listen_ex_listener_ctx_config, 2);
-    ADD_TEST(test_dtls_listener_async_context_rejected);
-    ADD_ALL_TESTS(test_dtls_listener_async_pending_rejected, 2);
+    ADD_ALL_TESTS(test_dtls_listen_ex_ctx_switched_by_callback,
+        OSSL_NELEM(ctx_switch_cases));
+    ADD_TEST(test_dtls_listener_async_context_accepted);
+    ADD_ALL_TESTS(test_dtls_listener_async_pending_suppressed, 2);
     ADD_TEST(test_dtls_listen_ex_async_preset_not_retained);
 #ifndef OPENSSL_NO_ASYNC
     ADD_ALL_TESTS(test_dtls_async_after_handoff, 2);
