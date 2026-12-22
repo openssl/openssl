@@ -11,6 +11,11 @@
 #define _DARWIN_C_SOURCE
 #endif
 
+/* SSL_copy_session_id() is deprecated, but still has to release its URXE. */
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+#define OPENSSL_SUPPRESS_DEPRECATED
+#endif
+
 /*
  * Tests for SSL_new_listener() API for DTLS.
  *
@@ -6556,6 +6561,89 @@ end:
     ERR_clear_error();
     return testresult;
 }
+
+/*
+ * A record held by SSL_peek_ex() keeps its datagram checked out of the
+ * demux. Switching the method of the connection tears down its DTLS state,
+ * and the datagram must still find its way back to the demux's free list.
+ *
+ * idx 0: SSL_set_ssl_method()
+ * idx 1: SSL_copy_session_id(), unless it is compiled out
+ */
+static int test_dtls_listener_method_switch_releases_urxe(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL, *other = NULL;
+    BIO_ADDR *client_addr = NULL;
+    DTLS_LISTENER *dl;
+    static const unsigned char warmup[] = "warmup";
+    static const unsigned char secret[] = "held application data";
+    unsigned char buf[sizeof(secret)];
+    size_t len, free_before, free_after;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    dl = (DTLS_LISTENER *)listener;
+
+    /* One exchange first, so the demux free list is populated and quiescent. */
+    if (!TEST_true(SSL_write_ex(clientssl, warmup, sizeof(warmup), &len))
+        || !TEST_true(SSL_read_ex(serverssl, buf, sizeof(buf), &len)))
+        goto end;
+
+    free_before = ossl_dgram_demux_get_free_list_len(dl->demux);
+
+    if (!TEST_true(SSL_write_ex(clientssl, secret, sizeof(secret), &len))
+        || !TEST_true(SSL_peek_ex(serverssl, buf, sizeof(buf), &len))
+        || !TEST_mem_eq(buf, len, secret, sizeof(secret)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_int_ne(SSL_get_ssl_method(serverssl)->version,
+                DTLS_server_method()->version)
+            || !TEST_true(SSL_set_ssl_method(serverssl, DTLS_server_method())))
+            goto end;
+    }
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    else {
+        if (!TEST_ptr(other = SSL_new(sctx))
+            || !TEST_ptr_ne(SSL_get_ssl_method(serverssl),
+                SSL_get_ssl_method(other))
+            || !TEST_true(SSL_copy_session_id(serverssl, other)))
+            goto end;
+    }
+#endif
+
+    SSL_free(serverssl);
+    serverssl = NULL;
+
+    free_after = ossl_dgram_demux_get_free_list_len(dl->demux);
+    if (!TEST_size_t_eq(free_after, free_before))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(other);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
 #endif
 
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
@@ -10297,6 +10385,11 @@ int setup_tests(void)
     ADD_TEST(test_ssl_ownership_pending_timeout_cleanup);
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_MFAIL_ALL_NO_CHECK_TESTS(test_dtls_listener_ssl_clear_mfail, 2);
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    ADD_ALL_TESTS(test_dtls_listener_method_switch_releases_urxe, 2);
+#else
+    ADD_ALL_TESTS(test_dtls_listener_method_switch_releases_urxe, 1);
+#endif
 #endif
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_listener_conn_read_buffer_released,
