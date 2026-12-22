@@ -325,6 +325,12 @@ struct ossl_record_method_st {
     int (*increment_sequence_ctr)(OSSL_RECORD_LAYER *rl);
 
     /*
+     * Returns 1 if a KeyUpdate should be scheduled for this record layer, or
+     * 0 otherwise.
+     */
+    int (*key_update_due)(OSSL_RECORD_LAYER *rl);
+
+    /*
      * Get the Sequence number
      */
     int (*get_sequence)(OSSL_RECORD_LAYER *rl, uint64_t *sequence);

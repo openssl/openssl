@@ -339,6 +339,27 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
         }
     }
 
+    if (s->rlayer.wpend_tot == 0 && SSL_is_init_finished(ssl)
+        && s->key_update == SSL_KEY_UPDATE_NONE
+        && s->rlayer.wrlmethod->key_update_due != NULL
+        && s->rlayer.wrlmethod->key_update_due(s->rlayer.wrl)) {
+        /*
+         * Start the update well before the hard record-layer limit. Do this
+         * after driving existing post-handshake work so a pending message,
+         * such as a CertificateRequest, is not displaced by the KeyUpdate.
+         */
+        s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
+        ossl_statem_set_in_init(s, 1);
+        if (!ossl_statem_get_in_handshake(s)) {
+            i = s->handshake_func(ssl);
+            /* SSLfatal() already called */
+            if (i < 0)
+                return i;
+            if (i == 0)
+                return -1;
+        }
+    }
+
     i = tls_write_check_pending(s, type, buf, len);
     if (i < 0) {
         /* SSLfatal() already called */
