@@ -125,12 +125,19 @@ void ossl_ffc_params_enable_flags(FFC_PARAMS *params, unsigned int flags,
         params->flags &= ~flags;
 }
 
-void ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
+int ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
 {
     OPENSSL_free((char *)params->mdname);
     OPENSSL_free((char *)params->mdprops);
     params->mdname = OPENSSL_strdup(alg);
     params->mdprops = OPENSSL_strdup(props);
+    if ((alg != NULL && params->mdname == NULL)
+        || (props != NULL && params->mdname == NULL)) {
+        OPENSSL_free((char *)params->mdname);
+        OPENSSL_free((char *)params->mdprops);
+        return 0;
+    }
+    return 1;
 }
 
 int ossl_ffc_params_set_validate_params(FFC_PARAMS *params,
