@@ -11104,12 +11104,10 @@ static int test_dtls_listener_bad_peer_leaves_no_error(int idx)
             &sctx, &cctx, cert, privkey)))
         goto end;
 
-    /* The two sides have no cipher in common, whatever the certificate. */
+    /* The two sides have no cipher in common. */
     if (idx == 2
-        && (!TEST_true(SSL_CTX_set_cipher_list(sctx,
-                "ECDHE-ECDSA-AES128-GCM-SHA256"))
-            || !TEST_true(SSL_CTX_set_cipher_list(cctx,
-                "ECDHE-RSA-AES128-GCM-SHA256"))))
+        && (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA"))
+            || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES256-SHA"))))
         goto end;
 
     if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx, flags,
