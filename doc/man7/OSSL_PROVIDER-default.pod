@@ -355,7 +355,7 @@ The OpenSSL default provider supports these operations and algorithms:
 
 =item ML-DSA-87-ECDSA-P521-SHA512, see L<EVP_KEYMGMT-RFC10073-COMPOSITE(7)>
 
-=item MK-KEM-512, see L<EVP_KEYMGMT-ML-KEM-512(7)>
+=item ML-KEM-512, see L<EVP_KEYMGMT-ML-KEM-512(7)>
 
 =item ML-KEM-768, see L<EVP_KEYMGMT-ML-KEM-768(7)>
 
