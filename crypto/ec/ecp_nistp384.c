@@ -1770,7 +1770,7 @@ static int ecp_nistp384_point_get_affine_coords_bytes(const EC_GROUP *group,
         return 0;
     }
     /* Z may be secret; only a bad peer key gives the point at infinity */
-    if (ossl_ec_fxn_is_zero_public(point->Z)) {
+    if (ossl_ec_fxn_is_zero_public(bn_get_ossl_fxn(point->Z))) {
         ERR_raise(ERR_LIB_EC, EC_R_POINT_AT_INFINITY);
         return 0;
     }
