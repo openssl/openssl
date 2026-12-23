@@ -244,7 +244,7 @@ static int trust_compat(X509_TRUST *trust, const X509 *x, int flags)
         return X509_TRUST_UNTRUSTED;
     if ((flags & X509_TRUST_NO_SS_COMPAT) == 0
         && ((x->ex_flags & EXFLAG_SS) != 0
-            || ossl_x509_unsigned_self_issued(x)))
+            || ossl_x509_is_unsigned(x)))
         return X509_TRUST_TRUSTED;
     else
         return X509_TRUST_UNTRUSTED;

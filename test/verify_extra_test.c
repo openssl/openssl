@@ -1084,7 +1084,7 @@ err:
  * one RFC 9925 section 3.1 requirement broken: a different TBSCertificate or
  * outer signature algorithm, NULL parameters in either or both, or a
  * non-empty signature value. Further fixtures, each described where it is
- * defined, cover the authority key identifier and self-issued conditions.
+ * defined, vary the authority key identifier and the issuer name.
  * Every fixture key is an EC P-256 key.
  */
 static const char *unsigned_root[] = {
@@ -1274,8 +1274,21 @@ static const char *unsigned_root_akid_bad_issuer[] = {
     NULL,
 };
 
+/* unsigned_root with the id-rdna-unsigned placeholder issuer */
+static const char *unsigned_root_placeholder[] = {
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBFDCCAQGgAwIBAgIBATAKBggrBgEFBQcGJDAQMQ4wDAYIKwYBBQUHGQEMADAg\n"
+    "Fw0yNjExMjUwMTQ5MjhaGA8yMTI2MTEwMTAxNDkyOFowGDEWMBQGA1UEAwwNVW5z\n"
+    "aWduZWQgUm9vdDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABL95U7XdO+Z/5d9u\n"
+    "PH8ompnJkA0zDuP+JFWkTcKIn2Fg2qticJ0xuAwKOe5YDE7IINyWqV6v+fFe+Iet\n"
+    "JyLeHrKjQjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1Ud\n"
+    "DgQWBBSxeqbvYLhfW/UDi1cCsq2ORfn6CDAKBggrBgEFBQcGJAMBAA==\n"
+    "-----END CERTIFICATE-----\n",
+    NULL,
+};
+
 /* Unsigned, with the key and subject of unsigned_root, issuer signed_root */
-static const char *unsigned_not_self_issued[] = {
+static const char *unsigned_other_issuer[] = {
     "-----BEGIN CERTIFICATE-----\n"
     "MIIBGjCCAQegAwIBAgIBBDAKBggrBgEFBQcGJDAWMRQwEgYDVQQDDAtTaWduZWQg\n"
     "Um9vdDAgFw0yNjExMjUwMjEzMzhaGA8yMTI2MTEwMTAyMTMzOFowGDEWMBQGA1UE\n"
@@ -1287,7 +1300,7 @@ static const char *unsigned_not_self_issued[] = {
     NULL,
 };
 
-/* Self-signed root named as the issuer of unsigned_not_self_issued */
+/* Self-signed root named as the issuer of unsigned_other_issuer */
 static const char *signed_root[] = {
     "-----BEGIN CERTIFICATE-----\n"
     "MIIBYDCCAQWgAwIBAgIBAzAKBggqhkjOPQQDAjAWMRQwEgYDVQQDDAtTaWduZWQg\n"
@@ -1319,16 +1332,19 @@ static const struct {
             | X509_V_FLAG_OCSP_RESP_CHECK | X509_V_FLAG_OCSP_RESP_CHECK_ALL,
         X509_V_OK },
     { unsigned_root_akid, NULL, NULL, 0, X509_V_OK },
-    { unsigned_root_bad_akid, NULL, NULL, 0,
-        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT },
+    { unsigned_root_bad_akid, NULL, NULL, 0, X509_V_OK },
     { unsigned_root_akid_issuer, NULL, NULL, 0, X509_V_OK },
-    { unsigned_root_akid_bad_serial, NULL, NULL, 0,
-        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT },
-    { unsigned_root_akid_bad_issuer, NULL, NULL, 0,
-        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT },
-    { unsigned_not_self_issued, NULL, NULL, 0,
-        X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT },
-    { signed_root, unsigned_not_self_issued, NULL, 0,
+    { unsigned_root_akid_bad_serial, NULL, NULL, 0, X509_V_OK },
+    { unsigned_root_akid_bad_issuer, NULL, NULL, 0, X509_V_OK },
+    { unsigned_root_placeholder, NULL, NULL, 0, X509_V_OK },
+    { unsigned_other_issuer, NULL, NULL, 0, X509_V_OK },
+    { unsigned_other_issuer, NULL, NULL, X509_V_FLAG_PARTIAL_CHAIN, X509_V_OK },
+    { unsigned_other_issuer, NULL, NULL, X509_V_FLAG_CHECK_SS_SIGNATURE,
+        X509_V_ERR_CERT_SIGNATURE_FAILURE },
+    { unsigned_other_issuer, NULL, NULL,
+        X509_V_FLAG_PARTIAL_CHAIN | X509_V_FLAG_CHECK_SS_SIGNATURE,
+        X509_V_ERR_CERT_SIGNATURE_FAILURE },
+    { signed_root, unsigned_other_issuer, NULL, 0,
         X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY },
     { unsigned_root_tbs_alg, NULL, NULL, 0,
         X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT },
@@ -1419,8 +1435,8 @@ static int unsigned_untrusted_cb(int ok, X509_STORE_CTX *ctx)
 }
 
 /*
- * An unsigned self-issued certificate that is not in the trust store is not
- * treated as self-issued, so its missing signature is reported.
+ * An unsigned certificate that is not in the trust store is not a trust
+ * anchor, and its missing signature is reported.
  */
 static int test_unsigned_untrusted(void)
 {
