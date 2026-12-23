@@ -1175,7 +1175,7 @@ poly1305_emit_neon:
 	adc	$h4,$g0,$h4,lsr#24	@ can be partially reduced ...
 
 	and	$g0,$h4,#-4		@ ... so reduce
-	and	$h4,$h3,#3
+	and	$h4,$h4,#3
 	add	$g0,$g0,$g0,lsr#2	@ *= 5
 	adds	$h0,$h0,$g0
 	adcs	$h1,$h1,#0
