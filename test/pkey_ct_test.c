@@ -9,12 +9,13 @@
 
 /*
  * End-to-end constant-time tests for private-key operations, run through the
- * EVP API on provider keys.  Covered so far: DH, DHX, ECDH and ECDSA.
+ * EVP API on provider keys.  Covered so far: DH, DHX, ECDH, ECDSA, and SM2
+ * signing, encryption and decryption.
  *
  * Two kinds of secret are marked with CONSTTIME_SECRET: the limbs of the
  * private key, after it has been loaded, and every byte the private DRBG
  * returns, so that nonces are secret from the moment they are drawn.  The
- * public DRBG is left alone.  When built with enable-ct-validation, any
+ * public DRBG is left alone.  SM2 encryption also marks the message.  When built with enable-ct-validation, any
  * branch or memory index derived from either makes Valgrind's memcheck exit
  * non-zero.  Outside a CT build the macros are no-ops and this is an
  * ordinary functional test.
@@ -32,6 +33,7 @@
 /* Low level APIs are deprecated for public use, but still ok for internal use */
 #include "internal/deprecated.h"
 
+#include <string.h>
 #include <openssl/core_names.h>
 #include <openssl/dh.h>
 #include <openssl/ec.h>
@@ -88,6 +90,9 @@ static const BIGNUM *priv_bn(const EVP_PKEY *pkey)
 #endif
 #ifndef OPENSSL_NO_EC
     case EVP_PKEY_EC:
+#ifndef OPENSSL_NO_SM2
+    case EVP_PKEY_SM2:
+#endif
         return EC_KEY_get0_private_key(pkey->keydata);
 #endif
     }
@@ -369,6 +374,140 @@ err:
     EVP_PKEY_free(pkey);
     return ret;
 }
+
+#ifndef OPENSSL_NO_SM2
+static const unsigned char sm2_dgst[32] = {
+    0x66, 0xc7, 0xf0, 0xf4, 0x62, 0xee, 0xed, 0xd9,
+    0xd1, 0xf2, 0xd4, 0x6b, 0xdc, 0x10, 0xe4, 0xe2,
+    0x41, 0x67, 0xc4, 0x87, 0x5c, 0xf2, 0xf7, 0xa2,
+    0x29, 0x7d, 0xa0, 0x2b, 0x8f, 0x4b, 0xa8, 0xe0
+};
+
+static EVP_PKEY *sm2_keygen(int imported)
+{
+    OSSL_PARAM gparams[2];
+    EVP_PKEY *pkey;
+
+    gparams[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
+        "SM2", 0);
+    gparams[1] = OSSL_PARAM_construct_end();
+    if ((pkey = keygen("SM2", gparams)) != NULL
+        && imported && !import_private_key(pkey)) {
+        EVP_PKEY_free(pkey);
+        pkey = NULL;
+    }
+    return pkey;
+}
+
+/*
+ * SM2 signing has a random nonce only.  |idx| is 1 for an imported key.  Sign
+ * several times: some of the nonce's handling depends on the value drawn,
+ * such as whether r + k carries past the order's width.
+ */
+#define SM2_SIGNATURES 8
+
+static int test_sm2_sign(int idx)
+{
+    unsigned char sig[256];
+    size_t siglen;
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ctx = NULL, *vctx = NULL;
+    int i, ok, ret = 0;
+
+    if (!TEST_ptr(pkey = sm2_keygen(idx))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_sign_init(ctx), 0)
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_verify_init(vctx), 0))
+        goto err;
+
+    for (i = 0; i < SM2_SIGNATURES; i++) {
+        siglen = sizeof(sig);
+        secrets_on(pkey);
+        ok = EVP_PKEY_sign(ctx, sig, &siglen, sm2_dgst, sizeof(sm2_dgst));
+        secrets_off(pkey);
+        CONSTTIME_DECLASSIFY(&ok, sizeof(ok));
+        CONSTTIME_DECLASSIFY(&siglen, sizeof(siglen));
+        CONSTTIME_DECLASSIFY(sig, siglen);
+
+        if (!TEST_int_gt(ok, 0)
+            || !TEST_int_gt(EVP_PKEY_verify(vctx, sig, siglen, sm2_dgst,
+                                sizeof(sm2_dgst)),
+                0))
+            goto err;
+    }
+    ret = 1;
+err:
+    if (!ret)
+        TEST_info("SM2 signing with %s key", idx ? "an imported" : "a generated");
+    EVP_PKEY_CTX_free(vctx);
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
+/*
+ * Encrypt and decrypt a message with SM2.  In encryption the secrets are the
+ * nonce and the message, in decryption the private key; the other direction
+ * runs publicly and checks the result.  idx % 2 is 1 to decrypt in secret,
+ * idx / 2 for an imported key.
+ */
+static int test_sm2_crypt(int idx)
+{
+    int secret_decrypt = idx % 2;
+    int imported = idx / 2;
+    unsigned char ct[256], msg[sizeof(sm2_dgst)], pt[sizeof(sm2_dgst)];
+    size_t ctlen = sizeof(ct), ptlen = sizeof(pt);
+    EVP_PKEY *pkey = NULL;
+    EVP_PKEY_CTX *ectx = NULL, *dctx = NULL;
+    int ok, ret = 0;
+
+    if (!TEST_ptr(pkey = sm2_keygen(imported))
+        || !TEST_ptr(ectx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_encrypt_init(ectx), 0)
+        || !TEST_ptr(dctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
+        || !TEST_int_gt(EVP_PKEY_decrypt_init(dctx), 0))
+        goto err;
+
+    memcpy(msg, sm2_dgst, sizeof(msg));
+    if (!secret_decrypt) {
+        secrets_on(pkey);
+        CONSTTIME_SECRET(msg, sizeof(msg));
+    }
+    ok = EVP_PKEY_encrypt(ectx, ct, &ctlen, msg, sizeof(msg));
+    if (!secret_decrypt) {
+        CONSTTIME_DECLASSIFY(msg, sizeof(msg));
+        secrets_off(pkey);
+    }
+    CONSTTIME_DECLASSIFY(&ok, sizeof(ok));
+    CONSTTIME_DECLASSIFY(&ctlen, sizeof(ctlen));
+    CONSTTIME_DECLASSIFY(ct, ctlen);
+    if (!TEST_int_gt(ok, 0))
+        goto err;
+
+    if (secret_decrypt)
+        secrets_on(pkey);
+    ok = EVP_PKEY_decrypt(dctx, pt, &ptlen, ct, ctlen);
+    if (secret_decrypt)
+        secrets_off(pkey);
+    CONSTTIME_DECLASSIFY(&ok, sizeof(ok));
+    CONSTTIME_DECLASSIFY(&ptlen, sizeof(ptlen));
+    CONSTTIME_DECLASSIFY(pt, ptlen);
+    if (!TEST_int_gt(ok, 0)
+        || !TEST_mem_eq(pt, ptlen, sm2_dgst, sizeof(sm2_dgst)))
+        goto err;
+    ret = 1;
+err:
+    if (!ret)
+        TEST_info("SM2 %s with %s key",
+            secret_decrypt ? "decryption" : "encryption",
+            imported ? "an imported" : "a generated");
+    EVP_PKEY_CTX_free(dctx);
+    EVP_PKEY_CTX_free(ectx);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+#endif
 #endif
 #endif
 
@@ -386,6 +525,10 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_EC
     ADD_ALL_TESTS(test_ecdh, 2 * (int)OSSL_NELEM(ecdh_tests));
     ADD_ALL_TESTS(test_ecdsa, 4 * (int)OSSL_NELEM(ecdsa_curves));
+#ifndef OPENSSL_NO_SM2
+    ADD_ALL_TESTS(test_sm2_sign, 2);
+    ADD_ALL_TESTS(test_sm2_crypt, 4);
+#endif
 #endif
     return 1;
 }
