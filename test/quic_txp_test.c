@@ -1753,14 +1753,6 @@ static int check_nothing_sent(struct helper *h)
         && TEST_size_t_eq(status.sent_pkt, 0);
 }
 
-/* TODO: replace with flush_qtx once #34049 is merged into 3.5 and 4.0 */
-static int pto_flush_qtx(struct helper *h)
-{
-    ossl_qtx_finish_dgram(h->args.qtx);
-    ossl_qtx_flush_net(h->args.qtx);
-    return 1;
-}
-
 /* Initial PTO with four packets of CRYPTO data in flight */
 static unsigned char pto_crypto_1[3600];
 
@@ -1793,7 +1785,7 @@ static const struct script_op pto_script_1[] = {
     { OPK_EXPECT_NO_FRAME },
     /* the rest of pto_crypto_1 stays in flight */
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -1831,7 +1823,7 @@ static const struct script_op pto_script_2[] = {
     /* together, the two probes carry all the CRYPTO data */
     { OPK_CHECK, 0, 0, NULL, 0, check_all_sent_2 },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     /* the probes covered everything, so a second PTO resends from the start */
     { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
@@ -1841,7 +1833,7 @@ static const struct script_op pto_script_2[] = {
     { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
     { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
     { OPK_EXPECT_NO_FRAME },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -1889,7 +1881,7 @@ static const struct script_op pto_script_3[] = {
     { OPK_CHECK, 0, 0, NULL, 0, check_after_gap_3 },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -1930,7 +1922,7 @@ static const struct script_op pto_script_4[] = {
     { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -1981,8 +1973,6 @@ static const struct script_op pto_script_5[] = {
     { OPK_END }
 };
 
-/* TODO: drop the #ifdef once #34049 is merged into 3.5 and 4.0 */
-#ifdef OPK_NO_VALIDATION
 /* Initial PTO probes when anti-amplification credit runs out */
 static int rx_initial_6(struct helper *h)
 {
@@ -2040,8 +2030,6 @@ static const struct script_op pto_script_6[] = {
     { OPK_END }
 };
 
-#endif
-
 /* No Initial CRYPTO in a probe once a CONNECTION_CLOSE is scheduled */
 static const struct script_op pto_script_7[] = {
     { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
@@ -2070,7 +2058,7 @@ static const struct script_op pto_script_7[] = {
     { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_PING },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -2412,16 +2400,13 @@ static const struct script_op pto_script_12[] = {
     { OPK_END }
 };
 
-/* TODO: move these into scripts[] once #34049 is merged into 3.5 and 4.0 */
 static const struct script_op *const pto_scripts[] = {
     pto_script_1,
     pto_script_2,
     pto_script_3,
     pto_script_4,
     pto_script_5,
-#ifdef OPK_NO_VALIDATION
     pto_script_6,
-#endif
     pto_script_7,
     pto_script_8,
     pto_script_9,
