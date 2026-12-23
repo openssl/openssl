@@ -2743,6 +2743,84 @@ end:
         close(sfd);
     return testresult;
 }
+
+/* Remembers the length in the header of the last record that was read */
+static void last_record_len_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    const unsigned char *hdr = buf;
+
+    if (!write_p && content_type == SSL3_RT_HEADER
+        && len == SSL3_RT_HEADER_LENGTH)
+        *(size_t *)arg = ((size_t)hdr[3] << 8) | hdr[4];
+}
+
+/*
+ * Test that padding configured for handshake and alert records only is still
+ * applied after the handshake if kTLS is enabled.
+ */
+static int test_ktls_hs_padding(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0, cfd = -1, sfd = -1, ret;
+    size_t record_len = 0;
+    unsigned char buf[1];
+    const size_t hs_padding = 512;
+
+    /* kTLS requires real sockets */
+    if (!TEST_true(create_test_sockets(&cfd, &sfd, SOCK_STREAM, NULL)))
+        goto end;
+
+    /* Skip if the kernel does not support kTLS */
+    if (!ktls_chk_platform(sfd)) {
+        testresult = TEST_skip("Kernel does not support KTLS");
+        goto end;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx,
+            TLS_server_method(), TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx, "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx, "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_block_padding_ex(sctx, 0, hs_padding)))
+        goto end;
+
+    if (!TEST_true(create_ssl_objects2(sctx, cctx, &serverssl,
+            &clientssl, sfd, cfd))
+        || !TEST_true(SSL_set_options(serverssl, SSL_OP_ENABLE_KTLS)))
+        goto end;
+
+    SSL_set_msg_callback(clientssl, last_record_len_cb);
+    SSL_set_msg_callback_arg(clientssl, &record_len);
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* The close_notify alert is the last record that the client reads */
+    if (!TEST_int_eq(SSL_shutdown(serverssl), 0))
+        goto end;
+    while ((ret = SSL_read(clientssl, buf, sizeof(buf))) <= 0
+        && SSL_get_error(clientssl, ret) == SSL_ERROR_WANT_READ)
+        continue;
+    if (!TEST_int_eq(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_ZERO_RETURN)
+        || !TEST_size_t_eq(record_len, hs_padding + EVP_GCM_TLS_TAG_LEN))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    if (cfd != -1)
+        close(cfd);
+    if (sfd != -1)
+        close(sfd);
+    return testresult;
+}
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 
 static struct ktls_test_cipher {
@@ -21696,6 +21774,7 @@ int setup_tests(void)
 #endif
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_ktls_moving_write_buffer);
+    ADD_TEST(test_ktls_hs_padding);
 #endif
 #endif
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
