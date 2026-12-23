@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 231;
+plan tests => 234;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -223,6 +223,15 @@ ok(make_empty_crl("partial-chain-ca", $ca_cert, $ca_key,
              "-partial_chain", "-crl_check_all", "-CRLfile",
              "partial-chain-ca.crl"),
    "accept trusted partial chain with CRL_CHECK_ALL");
+ok(verify("ee-cert", "sslserver", [qw(ca+serverAuth)], [],
+          "-crl_check_all", "-CRLfile", "partial-chain-ca.crl"),
+   "accept server trust intermediate with CRL_CHECK_ALL");
+ok(!verify("ee-cert", "sslserver", [qw(ca+serverAuth)], [],
+           "-crl_check_all"),
+   "fail server trust intermediate with CRL_CHECK_ALL and no CRL");
+ok(!verify("ee-cert", "sslserver", [qw(root-cert)], [qw(ca-cert)],
+           "-crl_check_all", "-CRLfile", "partial-chain-ca.crl"),
+   "fail untrusted intermediate with CRL_CHECK_ALL and no root CRL");
 ok(!verify("ee-cert", "sslserver", [qw(ca-expired)], [], "-partial_chain"),
    "reject expired trusted partial chain"); # this check is beyond RFC 5280
 ok(!verify("ee-cert", "sslserver", [qw(root-expired)], [qw(ca-cert)]),
