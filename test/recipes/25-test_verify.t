@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 231;
+plan tests => 232;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -93,6 +93,70 @@ SKIP: {
 }
 ok(verify("ee-cert1", "sslserver", ["root-cert"]),
    "accept 2-level chain");
+
+subtest "verify with local OCSP responses" => sub {
+    plan skip_all => "OCSP is not supported by this OpenSSL build"
+        if disabled("ocsp");
+    plan tests => 15;
+
+    my $ee = srctop_file(@certspath, "ee-cert.pem");
+    my $root = srctop_file(@certspath, "root-cert.pem");
+    my $root_key = srctop_file(@certspath, "root-key.pem");
+
+    # Freshness is checked against the wall clock, not -attime.  Sign each
+    # response offline with its issuer.  Both certificates have serial 02.
+    my $respond = sub {
+        my ($file, $cert, $issuer, $key, $revoked) = @_;
+        my $index = "$file.txt";
+        open my $fh, ">", $index or return 0;
+        my $status = $revoked ? "R" : "V";
+        my $when = $revoked ? "210101000000Z" : "";
+        my $expiry = $cert eq $ee ? "21160116081949Z" : "21201213201650Z";
+        print $fh "$status\t$expiry\t$when\t02\tunknown\t/CN=test\n";
+        close $fh or return 0;
+        return run(app(["openssl", "ocsp", "-issuer", $issuer, "-cert", $cert,
+                        "-index", $index, "-CA", $issuer, "-rsigner", $issuer,
+                        "-rkey", $key, "-respout", $file]));
+    };
+
+    ok($respond->("leaf.der", $ee, $ca_cert, $ca_key, 0), "good leaf response");
+    ok($respond->("ca.der", $ca_cert, $root, $root_key, 0), "good CA response");
+    ok($respond->("revoked.der", $ee, $ca_cert, $ca_key, 1),
+       "revoked leaf response");
+
+    my @leaf = ("-ocsp_resp", "leaf.der");
+    my @ca = ("-ocsp_resp", "ca.der");
+    my $check = sub { verify("ee-cert", "", ["root-cert"], ["ca-cert"], @_) };
+
+    ok($check->("-ocsp_check_leaf", @leaf, "-verify_hostname",
+                "server.example"),
+       "check the leaf alone and verify its hostname");
+    ok($check->("-ocsp_check_all", @leaf, @ca), "check the full chain");
+    ok(verify("ee-cert", "", ["ca-cert"], [], "-partial_chain",
+              "-ocsp_check_all", @leaf), "skip the partial-chain trust anchor");
+    ok(run(app(["openssl", "verify", "-CAfile", $root, "-no-CApath",
+                "-no-CAstore", "-untrusted", $ca_cert, "-ocsp_check_all",
+                @leaf, @ca, $ee, $ee])), "reuse responses for each input");
+    ok(make_empty_crl("ocsp-ca", $ca_cert, $ca_key, "ocsp-ca.crl")
+       && $check->("-ocsp_check_leaf", "-crl_check", "-CRLfile", "ocsp-ca.crl"),
+       "explicit CRL fallback when the OCSP response is missing");
+
+    # Distinguish certificate verification failures from option or input errors.
+    with({ exit_checker => sub { return shift == 2; } }, sub {
+        ok($check->("-ocsp_check_leaf"), "missing leaf response");
+        ok($check->("-ocsp_check_leaf", @leaf, "-verify_hostname",
+                    "wrong.example"), "hostname mismatch with a good response");
+        ok($check->("-ocsp_check_all", @leaf), "missing intermediate response");
+        ok($check->("-ocsp_check_all", @ca, @leaf), "wrong response order");
+        ok($check->("-ocsp_check_leaf", "-verify_name", "default",
+                    "-ocsp_resp", "revoked.der"), "revoked leaf");
+    });
+    with({ exit_checker => sub { return shift == 1; } }, sub {
+        ok($check->(@leaf), "response without a check option");
+        ok($check->("-ocsp_check_all", @leaf, "-ocsp_resp", $ee),
+           "non-OCSP file following a valid response");
+    });
+};
 
 # Root CA variants
 ok(!verify("ee-cert", "sslserver", [qw(root-nonca)], [qw(ca-cert)]),
