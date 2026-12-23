@@ -410,8 +410,8 @@ If a valid CRL cannot be found an error occurs.
 
 =item B<-crl_check_all>
 
-Checks the validity of I<all> certificates in the chain by attempting
-to look up valid CRLs.
+Checks the validity of all certificates in the chain except the trust anchor
+by attempting to look up valid CRLs.
 
 =item B<-use_deltas>
 
