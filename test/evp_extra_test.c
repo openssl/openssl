@@ -18,6 +18,7 @@
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/x509.h>
 #include <openssl/pem.h>
 #include <openssl/kdf.h>
@@ -9530,6 +9531,163 @@ err:
     return ret;
 }
 
+/*
+ * Zero-length messages with the AArch64 stitched AES-CBC-HMAC-SHA-ETM ciphers:
+ * the tag must be HMAC(K, "") and must be verified when decrypting.
+ */
+static const struct {
+    const char *name;
+    const char *md;
+    int taglen;
+} etm_empty_cases[] = {
+    { "AES-128-CBC-HMAC-SHA1-ETM", "SHA1", 20 },
+    { "AES-192-CBC-HMAC-SHA1-ETM", "SHA1", 20 },
+    { "AES-256-CBC-HMAC-SHA1-ETM", "SHA1", 20 },
+    { "AES-128-CBC-HMAC-SHA256-ETM", "SHA256", 32 },
+    { "AES-192-CBC-HMAC-SHA256-ETM", "SHA256", 32 },
+    { "AES-256-CBC-HMAC-SHA256-ETM", "SHA256", 32 },
+    { "AES-128-CBC-HMAC-SHA512-ETM", "SHA512", 64 },
+    { "AES-192-CBC-HMAC-SHA512-ETM", "SHA512", 64 },
+    { "AES-256-CBC-HMAC-SHA512-ETM", "SHA512", 64 },
+};
+
+/* How the empty message is passed to the cipher */
+enum etm_empty_mode {
+    ETM_FINAL_ONLY,
+    ETM_UPDATE_FINAL,
+    ETM_ONE_SHOT
+};
+
+static int etm_empty_setup(EVP_CIPHER_CTX *ctx, const EVP_CIPHER *cipher,
+    int enc, const unsigned char *mackey, int maclen)
+{
+    unsigned char key[32] = { 0x42 }, iv[16] = { 0x24 };
+
+    if (!EVP_CipherInit_ex(ctx, cipher, NULL, NULL, NULL, enc)
+        || !EVP_CipherInit_ex(ctx, NULL, NULL, key, iv, -1))
+        return 0;
+    return EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_MAC_KEY, maclen,
+               (void *)mackey)
+        > 0;
+}
+
+/* Run an empty message through ctx; returns the Final/Cipher result */
+static int etm_empty_run(EVP_CIPHER_CTX *ctx, int enc, int mode)
+{
+    unsigned char out[16], in[1] = { 0 };
+    int outl = -1;
+    int ret;
+
+    switch (mode) {
+    case ETM_ONE_SHOT:
+        return EVP_Cipher(ctx, out, in, 0) >= 0;
+    case ETM_UPDATE_FINAL:
+        if (!(enc ? EVP_EncryptUpdate(ctx, out, &outl, in, 0)
+                  : EVP_DecryptUpdate(ctx, out, &outl, in, 0))
+            || outl != 0)
+            return 0;
+        /* FALLTHROUGH */
+    default:
+        outl = -1;
+        ret = enc ? EVP_EncryptFinal_ex(ctx, out, &outl)
+                  : EVP_DecryptFinal_ex(ctx, out, &outl);
+        return ret > 0 && outl == 0;
+    }
+}
+
+static int test_aes_cbc_hmac_etm_empty(int idx)
+{
+    int cidx = idx / 3, mode = idx % 3;
+    const char *name = etm_empty_cases[cidx].name;
+    int taglen = etm_empty_cases[cidx].taglen;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char mackey[32], expected[EVP_MAX_MD_SIZE], tag[EVP_MAX_MD_SIZE];
+    unsigned char data[32] = { 1 }, ct[48];
+    size_t explen = 0;
+    int i, outl, testresult = 0;
+
+    ERR_set_mark();
+    cipher = EVP_CIPHER_fetch(testctx, name, testpropq);
+    ERR_pop_to_mark();
+    if (cipher == NULL) {
+        TEST_info("%s not available, skipping", name);
+        return 1;
+    }
+
+    memset(mackey, 0x5a, sizeof(mackey));
+    if (!TEST_ptr(EVP_Q_mac(testctx, "HMAC", testpropq, etm_empty_cases[cidx].md,
+            NULL, mackey, sizeof(mackey), (const unsigned char *)"", 0,
+            expected, sizeof(expected), &explen))
+        || !TEST_size_t_eq(explen, (size_t)taglen)
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto err;
+
+    /* Encryption: fresh context, then a context that held a real message */
+    for (i = 0; i < 2; i++) {
+        if (!TEST_true(etm_empty_setup(ctx, cipher, 1, mackey, sizeof(mackey))))
+            goto err;
+        if (i == 1) {
+            /* Leave a different tag behind, then start a new message */
+            if (!TEST_true(EVP_EncryptUpdate(ctx, ct, &outl, data, sizeof(data)))
+                || !TEST_int_eq(outl, (int)sizeof(data))
+                || !TEST_true(EVP_EncryptFinal_ex(ctx, ct, &outl))
+                || !TEST_true(etm_empty_setup(ctx, cipher, 1, mackey,
+                    sizeof(mackey))))
+                goto err;
+        }
+        memset(tag, 0xa5, sizeof(tag));
+        memset(ct, 0xcc, sizeof(ct));
+        if (!TEST_true(etm_empty_run(ctx, 1, mode))
+            || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                taglen, tag))
+            || !TEST_mem_eq(tag, taglen, expected, taglen))
+            goto err;
+    }
+
+    /* Decryption: no tag, wrong tag and correct tag */
+    for (i = 0; i < 3; i++) {
+        unsigned char settag[EVP_MAX_MD_SIZE];
+
+        memcpy(settag, expected, taglen);
+        if (i == 1)
+            settag[taglen - 1] ^= 1;
+        if (!TEST_true(etm_empty_setup(ctx, cipher, 0, mackey, sizeof(mackey))))
+            goto err;
+        if (i > 0
+            && !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                taglen, settag)))
+            goto err;
+        ERR_set_mark();
+        if (!TEST_int_eq(etm_empty_run(ctx, 0, mode), i == 2)) {
+            ERR_clear_last_mark();
+            goto err;
+        }
+        ERR_pop_to_mark();
+    }
+
+    /* The context must still verify a real message after an empty one */
+    if (!TEST_true(etm_empty_setup(ctx, cipher, 1, mackey, sizeof(mackey)))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ct, &outl, data, sizeof(data)))
+        || !TEST_int_eq(outl, (int)sizeof(data))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + outl, &outl))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, taglen,
+            tag))
+        || !TEST_true(etm_empty_setup(ctx, cipher, 0, mackey, sizeof(mackey)))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, taglen,
+            tag))
+        || !TEST_true(EVP_DecryptUpdate(ctx, ct + 32, &outl, ct, sizeof(data)))
+        || !TEST_int_eq(outl, (int)sizeof(data))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx, ct + 32, &outl)))
+        goto err;
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     char *config_file = NULL;
@@ -9733,6 +9891,8 @@ int setup_tests(void)
 
     ADD_TEST(test_evp_cipher_pipeline);
 
+    ADD_ALL_TESTS(test_aes_cbc_hmac_etm_empty,
+        (int)OSSL_NELEM(etm_empty_cases) * 3);
     ADD_ALL_TESTS(test_rsasve_degenerate_exponent, 2);
     ADD_ALL_TESTS(test_rsasve_degenerate_ciphertext, 3);
     ADD_ALL_TESTS(test_aes_ctr_vaes, OSSL_NELEM(ctr_vaes_cases));
