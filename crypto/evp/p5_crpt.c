@@ -66,10 +66,12 @@ int PKCS5_PBE_keyivgen_ex(EVP_CIPHER_CTX *cctx, const char *pass, int passlen,
         goto err;
     }
 
-    if (pbe->iter == NULL)
+    if (pbe->iter == NULL) {
         iter = 1;
-    else
-        iter = ASN1_INTEGER_get(pbe->iter);
+    } else if (!ossl_asn1_integer_get_int(&iter, pbe->iter)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_DECODE_ERROR);
+        goto err;
+    }
     salt = pbe->salt->data;
     saltlen = pbe->salt->length;
 

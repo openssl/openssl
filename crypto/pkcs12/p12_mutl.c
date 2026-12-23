@@ -116,7 +116,7 @@ static int PBMAC1_PBKDF2_HMAC(OSSL_LIB_CTX *ctx, const char *propq,
     const ASN1_OBJECT *kdf_hmac_oid;
     int kdf_hmac_nid;
     int ret = -1;
-    int keylen = 0;
+    int keylen = 0, iter;
     EVP_MD *kdf_md = NULL;
     const ASN1_OCTET_STRING *pbkdf2_salt = NULL;
 
@@ -148,8 +148,12 @@ static int PBMAC1_PBKDF2_HMAC(OSSL_LIB_CTX *ctx, const char *propq,
     pbkdf2_salt = pbkdf2_param->salt->value.octet_string;
 
     /* RFC 9879 specifies missing key length as invalid */
-    if (pbkdf2_param->keylength != NULL)
-        keylen = ASN1_INTEGER_get(pbkdf2_param->keylength);
+    if (pbkdf2_param->keylength != NULL
+        && !ossl_asn1_integer_get_int(&keylen, pbkdf2_param->keylength)) {
+        ERR_raise_data(ERR_LIB_PKCS12, PKCS12_R_PARSE_ERROR,
+            "Invalid Key length");
+        goto err;
+    }
     /* RFC 9879 specifies too short key length as untrustworthy too */
     if (keylen < 20 || keylen > EVP_MAX_MD_SIZE) {
         ERR_raise_data(ERR_LIB_PKCS12, PKCS12_R_PARSE_ERROR,
@@ -157,8 +161,14 @@ static int PBMAC1_PBKDF2_HMAC(OSSL_LIB_CTX *ctx, const char *propq,
         goto err;
     }
 
+    if (!ossl_asn1_integer_get_int(&iter, pbkdf2_param->iter)) {
+        ERR_raise_data(ERR_LIB_PKCS12, PKCS12_R_PARSE_ERROR,
+            "Invalid Iteration count");
+        goto err;
+    }
+
     if (PKCS5_PBKDF2_HMAC(pass, passlen, pbkdf2_salt->data, pbkdf2_salt->length,
-            ASN1_INTEGER_get(pbkdf2_param->iter), kdf_md, keylen, key)
+            iter, kdf_md, keylen, key)
         <= 0) {
         ERR_raise(ERR_LIB_PKCS12, ERR_R_INTERNAL_ERROR);
         goto err;
@@ -208,10 +218,12 @@ static int pkcs12_gen_mac(PKCS12 *p12, const char *pass, int passlen,
 
     salt = p12->mac->salt->data;
     saltlen = p12->mac->salt->length;
-    if (p12->mac->iter == NULL)
+    if (p12->mac->iter == NULL) {
         iter = 1;
-    else
-        iter = ASN1_INTEGER_get(p12->mac->iter);
+    } else if (!ossl_asn1_integer_get_int(&iter, p12->mac->iter)) {
+        ERR_raise(ERR_LIB_PKCS12, PKCS12_R_DECODE_ERROR);
+        return 0;
+    }
     X509_SIG_get0(p12->mac->dinfo, &macalg, NULL);
     X509_ALGOR_get0(&macoid, NULL, NULL, macalg);
     if (OBJ_obj2nid(macoid) == NID_pbmac1) {
