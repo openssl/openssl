@@ -338,6 +338,10 @@ int SSL_CTX_add1_credential(SSL_CTX *ctx, SSL_CREDENTIAL *cred)
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
     }
+    if (sk_CRYPTO_BUFFER_num(cred->chain) <= 0 || cred->pkey == NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+        return 0;
+    }
     if (ctx->cert->credentials == NULL
         && (ctx->cert->credentials = sk_SSL_CREDENTIAL_new_null()) == NULL)
         return 0;
