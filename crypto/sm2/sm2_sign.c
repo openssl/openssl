@@ -264,11 +264,17 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
     OSSL_FXN *one = NULL;
     OSSL_FXN *s_acq = NULL;
     int nlimbs;
-    size_t need;
+    size_t need, xlen;
+    unsigned char xbuf[(OPENSSL_ECC_MAX_FIELD_BITS + 7) / 8];
     OSSL_LIB_CTX *libctx = ossl_ec_key_get_libctx(key);
 
     if (dA == NULL) {
         ERR_raise(ERR_LIB_SM2, SM2_R_INVALID_PRIVATE_KEY);
+        goto done;
+    }
+    xlen = (EC_GROUP_get_degree(group) + 7) / 8;
+    if (xlen > sizeof(xbuf)) {
+        ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
         goto done;
     }
     kG = EC_POINT_new(group);
@@ -380,13 +386,19 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
             goto done;
 
         /*
-         * x1 and hence r are public: r is half the signature, and x1 is
-         * recoverable from it.  Only k needs protecting here, which is why
-         * the multiplication goes through EC_POINT_mul_fxn().
+         * k is the secret nonce, so the multiplication goes through
+         * EC_POINT_mul_fxn(), and the projective point is converted at fixed
+         * width.  x1 and hence r are public: r is half the signature, and x1
+         * is recoverable from it.
          */
         if (!EC_POINT_mul_fxn(group, kG, k, NULL, NULL)
-            || !EC_POINT_get_affine_coordinates(group, kG, x1, NULL,
-                ctx)
+            || !EC_POINT_get_affine_coords_bytes(group, kG, xbuf, NULL,
+                xlen)) {
+            ERR_raise(ERR_LIB_SM2, ERR_R_INTERNAL_ERROR);
+            goto done;
+        }
+        CONSTTIME_DECLASSIFY(xbuf, xlen);
+        if (BN_bin2bn(xbuf, (int)xlen, x1) == NULL
             || !BN_mod_add(r, e, x1, order, ctx)) {
             ERR_raise(ERR_LIB_SM2, ERR_R_INTERNAL_ERROR);
             goto done;
@@ -401,7 +413,10 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
             || !OSSL_FXN_add(rk, rf, k))
             goto done;
 
-        if (OSSL_FXN_cmp(rk, order_fxn) == 0)
+        /* Whether r + k is n says nothing of the k finally kept */
+        if (constant_time_declassify_u32(
+                constant_time_is_zero_32((uint32_t)OSSL_FXN_cmp(rk, order_fxn))
+                & 1))
             continue;
 
         /*

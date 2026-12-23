@@ -1,0 +1,21 @@
+# Suppressions for constant-time validation (OSSL_VALGRIND_CT), each an
+# accepted report with its reason.  See
+# doc/designs/constant-time-guarantees.md.
+
+# ecp_nistz256_point_add (and its ADX variant) branches to point doubling
+# when both inputs are the same point.  In the fixed-window multiplication
+# that happens only for a secret scalar within a few dozen of the group
+# order.  The second frame is the windowed multiplication, or its caller
+# when that is inlined and the build has no debug info.
+{
+   nistz256_point_add_doubling_case
+   Memcheck:Cond
+   fun:ecp_nistz256_point_add
+   fun:ecp_nistz256_*mul_str
+}
+{
+   nistz256_point_addx_doubling_case
+   Memcheck:Cond
+   fun:ecp_nistz256_point_addx
+   fun:ecp_nistz256_*mul_str
+}

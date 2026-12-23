@@ -18,6 +18,7 @@
 #include "crypto/fxn.h"
 #include "crypto/fxn_intern.h"
 #include "crypto/fxnerr.h"
+#include "internal/constant_time.h"
 
 /*
  * Convert a Bit String to an Integer (See RFC 6979 Section 2.3.2)
@@ -278,6 +279,18 @@ static int fxn_bits2int_consttime(OSSL_FXN *out, int qlen_bits,
 }
 
 /*
+ * Whether a candidate nonce is 0, 1 or not below q, declassified.  Whether a
+ * candidate is rejected does not depend on the nonce finally returned.
+ */
+static int fxn_nonce_rejected(const OSSL_FXN *k, const OSSL_FXN *q)
+{
+    uint32_t bad = (uint32_t)OSSL_FXN_is_zero(k) | (uint32_t)OSSL_FXN_is_one(k)
+        | (1 & ~((uint32_t)OSSL_FXN_cmp(k, q) >> 31));
+
+    return (int)constant_time_declassify_u32(bad);
+}
+
+/*
  * The OSSL_FXN analogue of ossl_gen_deterministic_nonce_rfc6979(): it returns
  * the deterministic nonce 'k' in constant-width OSSL_FXN form so that DSA and
  * ECDSA never have to hold it (or the private key it is derived from) in a
@@ -362,9 +375,7 @@ int ossl_fxn_gen_deterministic_nonce_rfc6979(OSSL_FXN *out, const BIGNUM *q,
         if (!EVP_KDF_derive(kdfctx, rbits, rlen, NULL)
             || !fxn_bits2int_consttime(out, qlen_bits, rbits, rlen))
             goto end;
-    } while (OSSL_FXN_is_zero(out)
-        || OSSL_FXN_is_one(out)
-        || OSSL_FXN_cmp(out, q_fxn) >= 0);
+    } while (fxn_nonce_rejected(out, q_fxn));
     ret = 1;
 
 end:

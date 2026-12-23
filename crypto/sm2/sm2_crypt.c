@@ -20,6 +20,7 @@
 #include "crypto/ec.h" /* ossl_ecdh_kdf_X9_63(), EC_POINT_mul_fxn() */
 #include "crypto/bn.h" /* bn_get_ossl_fxn(), bn_get_top() */
 #include "crypto/fxn.h"
+#include "internal/constant_time.h"
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/bn.h>
@@ -56,6 +57,10 @@ static int ec_field_size(const EC_GROUP *group)
     return BN_num_bytes(p);
 }
 
+/*
+ * Whether the secret KDF output |msg| is all zero, declassified: in
+ * encryption a nonce is then rejected, and in decryption the ciphertext.
+ */
 static int is_all_zeros(const unsigned char *msg, size_t msglen)
 {
     unsigned char re = 0;
@@ -65,7 +70,7 @@ static int is_all_zeros(const unsigned char *msg, size_t msglen)
         re |= msg[i];
     }
 
-    return re == 0 ? 1 : 0;
+    return (int)constant_time_declassify_u32(constant_time_is_zero_32(re) & 1);
 }
 
 int ossl_sm2_plaintext_size(const unsigned char *ct, size_t ct_size,
@@ -203,10 +208,24 @@ again:
     if (!OSSL_FXN_priv_rand_range(k, order_fxn, 0, libctx))
         goto done;
 
-    /* x1 and y1 become C1 and so are public. */
+    /*
+     * k is the secret nonce, so kG is converted at fixed width, here through
+     * the x2y2 buffer before it takes kP.  x1 and y1 become C1 and so are
+     * public.
+     */
     if (!EC_POINT_mul_fxn(group, kG, k, NULL, NULL)
-        || !EC_POINT_get_affine_coordinates(group, kG, x1, y1, ctx)
-        || !EC_POINT_mul_fxn(group, kP, k, P, NULL)) {
+        || !EC_POINT_get_affine_coords_bytes(group, kG, x2y2,
+            x2y2 + field_size, field_size)) {
+        ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
+        goto done;
+    }
+    CONSTTIME_DECLASSIFY(x2y2, 2 * field_size);
+    if (BN_bin2bn(x2y2, field_size, x1) == NULL
+        || BN_bin2bn(x2y2 + field_size, field_size, y1) == NULL) {
+        ERR_raise(ERR_LIB_SM2, ERR_R_BN_LIB);
+        goto done;
+    }
+    if (!EC_POINT_mul_fxn(group, kP, k, P, NULL)) {
         ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
         goto done;
     }
@@ -414,7 +433,10 @@ int ossl_sm2_decrypt(const EC_KEY *key,
         goto done;
     }
 
-    if (CRYPTO_memcmp(computed_C3, C3, hash_size) != 0) {
+    /* Whether decryption fails is public */
+    if (constant_time_declassify_u32(
+            (uint32_t)CRYPTO_memcmp(computed_C3, C3, hash_size))
+        != 0) {
         ERR_raise(ERR_LIB_SM2, SM2_R_INVALID_DIGEST);
         goto done;
     }
