@@ -384,9 +384,15 @@ static int test_cipher_reinit(int test_id)
     if (!TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, name, NULL)))
         goto err;
 
-    /* ccm fails on the second update on <4.2.0 - this matches OpenSSL 1_1_1 behaviour */
+    /*
+     * ccm fails on the second update with FIPS providers that do not start a
+     * new message on reinit - this matches OpenSSL 1_1_1 behaviour.
+     * Without a FIPS provider the version checks always match.
+     */
     ccm = (EVP_CIPHER_get_mode(cipher) == EVP_CIPH_CCM_MODE
-        && fips_provider_version_match(libctx, "<4.2.0"));
+        && !fips_provider_version_match(libctx, ">=3.5.11 <3.6.0")
+        && !fips_provider_version_match(libctx, ">=4.0.5 <4.1.0")
+        && !fips_provider_version_match(libctx, ">=4.1.2"));
 
     /* siv cannot be called with NULL key as the iv is irrelevant */
     siv = (EVP_CIPHER_get_mode(cipher) == EVP_CIPH_SIV_MODE);
