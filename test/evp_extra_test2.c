@@ -1537,6 +1537,72 @@ static int test_rsa_pss_sign(void)
     return ret;
 }
 
+/* An X9.31 verification of the given signature has to fail. */
+static int rsa_x931_verify_fails(EVP_PKEY *pkey, const unsigned char *sig,
+    size_t sig_len)
+{
+    EVP_PKEY_CTX *pctx = NULL;
+    unsigned char mdbuf[256 / 8] = { 0 };
+    int ret;
+
+    ret = TEST_ptr(pctx = EVP_PKEY_CTX_new_from_pkey(mainctx, pkey, NULL))
+        && TEST_int_gt(EVP_PKEY_verify_init(pctx), 0)
+        && TEST_int_gt(EVP_PKEY_CTX_set_signature_md(pctx, EVP_sha256()), 0)
+        && TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_X931_PADDING), 0)
+        && TEST_int_eq(EVP_PKEY_verify(pctx, sig, sig_len, mdbuf,
+                           sizeof(mdbuf)),
+            0);
+
+    EVP_PKEY_CTX_free(pctx);
+
+    return ret;
+}
+
+/* A zero result is not required to have an allocated low word. */
+static int test_rsa_x931_verify_zero_sig(void)
+{
+    EVP_PKEY *pkey = NULL;
+    const unsigned char *pdata = keydata[0].kder;
+    unsigned char *sig = NULL;
+    size_t sig_len = 0;
+    int ret;
+
+    ret = TEST_ptr(pkey = d2i_AutoPrivateKey_ex(NULL, &pdata, (long)keydata[0].size,
+                       mainctx, NULL))
+        && TEST_size_t_gt(sig_len = EVP_PKEY_get_size(pkey), 0)
+        && TEST_ptr(sig = OPENSSL_zalloc(sig_len))
+        && rsa_x931_verify_fails(pkey, sig, sig_len);
+
+    OPENSSL_free(sig);
+    EVP_PKEY_free(pkey);
+
+    return ret;
+}
+
+/* n = 1, e = 0 leaves the result zero without allocating any words. */
+static int test_rsa_x931_verify_modulus_one(void)
+{
+    /* SubjectPublicKeyInfo containing RSA n = 1, e = 0. */
+    static const unsigned char spki[] = {
+        0x30, 0x1a, 0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86,
+        0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05,
+        0x00, 0x03, 0x09, 0x00, 0x30, 0x06, 0x02, 0x01,
+        0x01, 0x02, 0x01, 0x00
+    };
+    EVP_PKEY *pkey = NULL;
+    const unsigned char *pdata = spki;
+    unsigned char sig[1] = { 0 };
+    int ret;
+
+    ret = TEST_ptr(pkey = d2i_PUBKEY_ex(NULL, &pdata, sizeof(spki), mainctx,
+                       NULL))
+        && rsa_x931_verify_fails(pkey, sig, sizeof(sig));
+
+    EVP_PKEY_free(pkey);
+
+    return ret;
+}
+
 static int test_evp_md_ctx_dup(void)
 {
     EVP_MD_CTX *mdctx;
@@ -1932,6 +1998,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_PEM_read_bio_negative, OSSL_NELEM(keydata));
     ADD_ALL_TESTS(test_PEM_read_bio_negative_wrong_password, 2);
     ADD_TEST(test_rsa_pss_sign);
+    ADD_TEST(test_rsa_x931_verify_zero_sig);
+    ADD_TEST(test_rsa_x931_verify_modulus_one);
     ADD_TEST(test_evp_md_ctx_dup);
     ADD_TEST(test_evp_md_ctx_copy);
     ADD_TEST(test_evp_md_ctx_copy2);
