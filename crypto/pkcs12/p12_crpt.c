@@ -44,10 +44,13 @@ int PKCS12_PBE_keyivgen_ex(EVP_CIPHER_CTX *ctx, const char *pass, int passlen,
         return 0;
     }
 
-    if (pbe->iter == NULL)
+    if (pbe->iter == NULL) {
         iter = 1;
-    else
-        iter = ASN1_INTEGER_get(pbe->iter);
+    } else if (!ossl_asn1_integer_get_int(&iter, pbe->iter)) {
+        ERR_raise(ERR_LIB_PKCS12, PKCS12_R_DECODE_ERROR);
+        PBEPARAM_free(pbe);
+        return 0;
+    }
     salt = pbe->salt->data;
     saltlen = pbe->salt->length;
     if (!PKCS12_key_gen_utf8_ex(pass, passlen, salt, saltlen, PKCS12_KEY_ID,

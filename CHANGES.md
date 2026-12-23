@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * PKCS#12 files and password-encrypted private keys whose iteration count, or
+   PBMAC1 key length, does not fit in an `int` are now rejected. Where `long` is
+   64 bits wide, a value of 2^32 + n was previously used as n.
+
+   *007bsd*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

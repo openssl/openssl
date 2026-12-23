@@ -173,6 +173,15 @@ X509_ALGOR *ossl_x509_algor_mgf1_decode(X509_ALGOR *alg);
 int ossl_x509_algor_md_to_mgf1(X509_ALGOR **palg, const EVP_MD *mgf1md);
 int ossl_asn1_time_print_ex(BIO *bp, const ASN1_TIME *tm, unsigned long flags);
 
+/**
+ * @brief Get the value of an ASN1_INTEGER as an int.
+ * @param pr where to store the value; unchanged on failure
+ * @param a the integer to read
+ * @returns 1 on success, 0 if a is NULL, is not an INTEGER or has a value
+ * outside the range of an int, with an error raised
+ */
+int ossl_asn1_integer_get_int(int *pr, const ASN1_INTEGER *a);
+
 EVP_PKEY *ossl_d2i_PrivateKey_legacy(int keytype, EVP_PKEY **a,
     const unsigned char **pp, long length,
     OSSL_LIB_CTX *libctx, const char *propq);

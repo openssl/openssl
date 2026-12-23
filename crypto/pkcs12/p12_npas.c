@@ -240,7 +240,8 @@ static int alg_get(const X509_ALGOR *alg, int *pnid, int *piter,
             prfnid = OBJ_obj2nid(aoid);
         }
         *psaltlen = kdf->salt->value.octet_string->length;
-        *piter = ASN1_INTEGER_get(kdf->iter);
+        if (!ossl_asn1_integer_get_int(piter, kdf->iter))
+            goto done;
         *pnid = prfnid;
         *cipherid = encnid;
         break;
@@ -249,7 +250,8 @@ static int alg_get(const X509_ALGOR *alg, int *pnid, int *piter,
         if (pbe == NULL)
             goto done;
         *pnid = OBJ_obj2nid(alg->algorithm);
-        *piter = ASN1_INTEGER_get(pbe->iter);
+        if (!ossl_asn1_integer_get_int(piter, pbe->iter))
+            goto done;
         *psaltlen = pbe->salt->length;
         *cipherid = NID_undef;
         ret = 1;

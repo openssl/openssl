@@ -580,6 +580,25 @@ long ASN1_INTEGER_get(const ASN1_INTEGER *a)
     return (long)r;
 }
 
+/* Get the value of |a| as an int, failing if it is out of range */
+int ossl_asn1_integer_get_int(int *pr, const ASN1_INTEGER *a)
+{
+    int64_t r;
+
+    if (!ASN1_INTEGER_get_int64(&r, a))
+        return 0;
+    if (r > INT_MAX) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_LARGE);
+        return 0;
+    }
+    if (r < INT_MIN) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_SMALL);
+        return 0;
+    }
+    *pr = (int)r;
+    return 1;
+}
+
 ASN1_INTEGER *BN_to_ASN1_INTEGER(const BIGNUM *bn, ASN1_INTEGER *ai)
 {
     return bn_to_asn1_string(bn, ai, V_ASN1_INTEGER);

@@ -12,11 +12,11 @@ use warnings;
 use OpenSSL::Test::Utils;
 use File::Copy;
 use File::Compare qw(compare_text compare);
-use OpenSSL::Test qw/:DEFAULT srctop_file ok_nofips is_nofips/;
+use OpenSSL::Test qw/:DEFAULT srctop_file ok_nofips is_nofips with/;
 
 setup("test_pkcs8");
 
-plan tests => 20;
+plan tests => 23;
 
 my $pc5_key = srctop_file('test', 'certs', 'pc5-key.pem');
 
@@ -176,6 +176,36 @@ subtest 'PKCS#8 -nocrypt reads an unencrypted PKCS#8 PEM' => sub {
     is(compare_text($pc5_key, $recovered), 0,
        "recovered key matches the original");
 };
+
+# Encrypted keys with an iteration count of 2^32 + 1
+sub bad_encrypted_key {
+    my ($file, @provs) = @_;
+    my $path = srctop_file("test", "recipes", "25-test_pkcs8_data", $file);
+
+    with({ exit_checker => sub { return shift == 1; } },
+        sub {
+            ok(run(app(["openssl", "pkey", "-inform", "DER", "-in", $path,
+                        "-passin", "pass:1234", "-noout", @provs])),
+               "test encrypted key bad file $file");
+        });
+}
+
+bad_encrypted_key("pbes2-iter-over-int.der");
+
+SKIP: {
+    skip "DES is not supported by this OpenSSL build", 1
+        if disabled("des");
+
+    bad_encrypted_key("pbe-sha1-3des-iter-over-int.der");
+}
+
+SKIP: {
+    skip "legacy provider is not supported by this OpenSSL build", 1
+        if disabled('legacy') || disabled("des");
+
+    bad_encrypted_key("pbe-md5-des-iter-over-int.der",
+                      "-provider", "legacy", "-provider", "default");
+}
 
 SKIP: {
     skip "SM2, SM3 or SM4 is not supported by this OpenSSL build", 3
