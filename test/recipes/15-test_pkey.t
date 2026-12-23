@@ -46,6 +46,7 @@ subtest "=== pkey typical en-/decryption (using AES256-CBC) ===" => sub {
 
 subtest "=== pkey handling of identical input and output files (using 3DES) and -traditional ===" => sub {
     plan skip_all => "DES not supported in this build" if disabled("des");
+    plan skip_all => "Encrypted traditional PEM requires MD5" if disabled("md5");
     plan tests => 4;
 
     my $inout = 'inout.pem';

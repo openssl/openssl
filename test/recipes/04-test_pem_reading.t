@@ -89,7 +89,8 @@ foreach my $input (keys %cert_expected) {
     is((scalar @match > 0 ? 1 : 0), $cert_expected{$input});
 }
 SKIP: {
-    skip "DSA support disabled, skipping...", (scalar keys %dsa_expected) unless !disabled("dsa");
+    skip "Encrypted DSA PEM tests require DSA and MD5", scalar keys %dsa_expected
+        if disabled("dsa") || disabled("md5");
     foreach my $input (keys %dsa_expected) {
         my @common = ($cmd, "pkey", "-inform", "PEM", "-passin", "file:" . data_file("wellknown"), "-noout", "-text", "-in");
         my @data;
