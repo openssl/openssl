@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The optimised 64-bit implementations of the NIST P-224, P-256, P-384 and
+   P-521 elliptic curves are now built by default on little-endian 64-bit
+   platforms where the compiler supports 128-bit integers. Previously they had
+   to be requested with `enable-ec_nistp_64_gcc_128`. They are automatically
+   disabled where they are not supported, and can be disabled explicitly with
+   `no-ec_nistp_64_gcc_128`.
+
+   *Nikola Pajkovsky*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

@@ -642,7 +642,6 @@ our %disabled = ( # "what"         => "comment"
                   "h3demo"              => "default",
                   "hqinterop"           => "default",
                   "ec_explicit_curves" => "default",
-                  "ec_nistp_64_gcc_128" => "default",
                   "egd"                 => "default",
                   "engine"              => "default",
                   "external-tests"      => "default",
@@ -700,7 +699,8 @@ my @disable_cascades = (
     "zstd"              => [ "zstd-dynamic" ],
     "des"               => [ "mdc2" ],
     "deprecated"        => [ "tls-deprecated-ec" ],
-    "ec"                => [ qw(ec2m ec_explicit_curves sm2 gost ecx tls-deprecated-ec) ],
+    "ec"                => [ qw(ec2m ec_explicit_curves ec_nistp_64_gcc_128 sm2 gost ecx
+                                tls-deprecated-ec) ],
     "dgram"             => [ "dtls", "quic", "sctp" ],
     "sock"              => [ "dgram", "tfo" ],
     "dtls"              => [ @dtls ],
@@ -1722,6 +1722,30 @@ unless ($disabled{"fuzz-libfuzzer"} && $disabled{"fuzz-afl"}
         push @{$config{cflags}}, "-fno-omit-frame-pointer", "-g";
         push @{$config{cxxflags}}, "-fno-omit-frame-pointer", "-g" if $config{CXX};
     }
+}
+
+# The 64-bit NIST P-curve implementations need a little-endian 64-bit target
+# and a compiler with a 128-bit integer type.
+unless ($disabled{ec_nistp_64_gcc_128}) {
+    # The target or the user may select an ABI or byte order that isn't the
+    # compiler's default, so the flags doing that must be part of the probe.
+    # Other flags are left out, as they may trigger diagnostics that
+    # compiler_predefined() can't parse.
+    my $cflags = join(' ', $target{cflags} // (),
+                      map { @{$config{$_} // []} }
+                          qw(cppflags cflags CPPFLAGS CFLAGS));
+    my @abi_flags =
+        $cflags =~ /(?<!\S)( -m(?:32|64|x32|abi=\S+|(?:big|little)-endian)
+                           | -E[BL]
+                           | --target=\S+
+                           | -(?:target|arch)\s+\S+ )(?!\S)/gx;
+    my %predefined = compiler_predefined(join(' ', $config{CROSS_COMPILE}.$config{CC},
+                                              @abi_flags));
+
+    disable('unavailable', 'ec_nistp_64_gcc_128')
+        unless ($target{bn_ops} // '') =~ /SIXTY_FOUR_BIT/
+            && ($predefined{__SIZEOF_INT128__} // 0) == 16
+            && ($predefined{__BYTE_ORDER__} // '') eq '__ORDER_LITTLE_ENDIAN__';
 }
 
 # Valgrind-based constant-time validation: marks secret data as "undefined"
