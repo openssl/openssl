@@ -137,6 +137,35 @@ void ossl_statem_clear(SSL_CONNECTION *s)
     s->statem.no_cert_verify = 0;
     s->statem.ack_for_retransmit = 0;
     s->statem.deferred_key_update_state = TLS_ST_BEFORE;
+    /*
+     * Early data bookkeeping belongs to the handshake being abandoned.
+     * Leaving it set would let a reused SSL object (SSL_clear() or
+     * SSL_set_connect/accept_state()) carry an aborted attempt's
+     * early-data state into the next connection, where a stale
+     * SSL_EARLY_DATA_WRITE_RETRY/ACCEPTED could make the record layer
+     * send or accept application data without a write/read key
+     * installed. Reset it, and cleanse the early secret so it cannot
+     * be keyed off by the next connection either (the
+     * early_secret_derived marker is cleared for the same reason).
+     *
+     * CONNECTING/ACCEPTING are preserved: they are set by
+     * SSL_write/read_early_data() immediately before it drives the
+     * handshake, and state_machine() calls SSL_clear() on entry to a
+     * fresh handshake, so clearing them here would cancel the early
+     * data attempt that is just starting. They are not observable
+     * states for an aborted attempt (a failed attempt is left in a
+     * *_RETRY state), so preserving them cannot resurrect stale
+     * bookkeeping.
+     */
+    if (s->early_data_state != SSL_EARLY_DATA_CONNECTING
+        && s->early_data_state != SSL_EARLY_DATA_ACCEPTING)
+        s->early_data_state = SSL_EARLY_DATA_NONE;
+    s->ext.early_data = SSL_EARLY_DATA_NOT_SENT;
+    s->ext.early_data_ok = 0;
+    s->early_data_count = 0;
+    s->ext.early_secret_derived = 0;
+    s->ext.psk_resumption_offered = 0;
+    OPENSSL_cleanse(s->early_secret, sizeof(s->early_secret));
 }
 
 /*
