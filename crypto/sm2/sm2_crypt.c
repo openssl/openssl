@@ -20,6 +20,7 @@
 #include "crypto/ec.h" /* ossl_ecdh_kdf_X9_63(), EC_POINT_mul_fxn() */
 #include "crypto/bn.h" /* bn_get_ossl_fxn(), bn_get_top() */
 #include "crypto/fxn.h"
+#include "internal/constant_time.h"
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/bn.h>
@@ -203,10 +204,24 @@ again:
     if (!OSSL_FXN_priv_rand_range(k, order_fxn, 0, libctx))
         goto done;
 
-    /* x1 and y1 become C1 and so are public. */
+    /*
+     * k is the secret nonce, so kG is converted at fixed width, here through
+     * the x2y2 buffer before it takes kP.  x1 and y1 become C1 and so are
+     * public.
+     */
     if (!EC_POINT_mul_fxn(group, kG, k, NULL, NULL)
-        || !EC_POINT_get_affine_coordinates(group, kG, x1, y1, ctx)
-        || !EC_POINT_mul_fxn(group, kP, k, P, NULL)) {
+        || !EC_POINT_get_affine_coords_bytes(group, kG, x2y2,
+            x2y2 + field_size, field_size)) {
+        ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
+        goto done;
+    }
+    CONSTTIME_DECLASSIFY(x2y2, 2 * field_size);
+    if (BN_bin2bn(x2y2, field_size, x1) == NULL
+        || BN_bin2bn(x2y2 + field_size, field_size, y1) == NULL) {
+        ERR_raise(ERR_LIB_SM2, ERR_R_BN_LIB);
+        goto done;
+    }
+    if (!EC_POINT_mul_fxn(group, kP, k, P, NULL)) {
         ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
         goto done;
     }
