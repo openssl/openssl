@@ -215,6 +215,71 @@ err:
     return testresult;
 }
 
+/* Receives one datagram through tb's BIO and checks what was asked of it. */
+static int pump_expect_local(DGRAM_DEMUX *demux, TEST_BIO *tb, int expect_local)
+{
+    int num_handled = tb->num_handled;
+
+    tb->demux = demux;
+    tb->local_requested = -1;
+    ossl_dgram_demux_set_default_handler(demux, test_handler, tb);
+
+    return TEST_int_eq(ossl_dgram_demux_pump(demux), DGRAM_DEMUX_PUMP_RES_OK)
+        && TEST_int_eq(tb->num_handled, num_handled + 1)
+        && TEST_int_eq(tb->local_requested, expect_local);
+}
+
+/*
+ * Whether the local address is requested follows the BIO currently in use. A
+ * BIO which cannot provide it fails a receive which asks for it, so it must
+ * not inherit the request from a BIO it replaces.
+ */
+static int test_bio_replace_local_addr(void)
+{
+    int testresult = 0;
+    TEST_BIO tb_local = { 0 }, tb_none = { 0 }, tb_no_ctrl = { 0 };
+    BIO *bio_local = NULL, *bio_none = NULL, *bio_no_ctrl = NULL;
+    DGRAM_DEMUX *demux = NULL;
+
+    tb_local.local_ret = 1;
+
+    if (!TEST_ptr(bio_local = test_bio_new(meth_ctrl, &tb_local))
+        || !TEST_ptr(bio_none = test_bio_new(meth_ctrl, &tb_none))
+        || !TEST_ptr(bio_no_ctrl = test_bio_new(meth_no_ctrl, &tb_no_ctrl))
+        || !TEST_ptr(demux = ossl_dgram_demux_new(bio_local, 0, NULL, NULL)))
+        goto err;
+
+    if (!pump_expect_local(demux, &tb_local, 1))
+        goto err;
+
+    ossl_dgram_demux_set_bio(demux, bio_none);
+    if (!pump_expect_local(demux, &tb_none, 0))
+        goto err;
+
+    ossl_dgram_demux_set_bio(demux, bio_local);
+    if (!pump_expect_local(demux, &tb_local, 1))
+        goto err;
+
+    ossl_dgram_demux_set_bio(demux, bio_no_ctrl);
+    if (!pump_expect_local(demux, &tb_no_ctrl, 0))
+        goto err;
+
+    /* Nor does it survive a time with no BIO at all. */
+    ossl_dgram_demux_set_bio(demux, bio_local);
+    ossl_dgram_demux_set_bio(demux, NULL);
+    ossl_dgram_demux_set_bio(demux, bio_none);
+    if (!pump_expect_local(demux, &tb_none, 0))
+        goto err;
+
+    testresult = 1;
+err:
+    ossl_dgram_demux_free(demux);
+    BIO_free(bio_local);
+    BIO_free(bio_none);
+    BIO_free(bio_no_ctrl);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     int type = BIO_get_new_index();
@@ -232,6 +297,7 @@ int setup_tests(void)
 
     ADD_ALL_TESTS(test_bio_mtu, OSSL_NELEM(bio_cases));
     ADD_TEST(test_bio_keeps_last_mtu);
+    ADD_TEST(test_bio_replace_local_addr);
     return 1;
 }
 

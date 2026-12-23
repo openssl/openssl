@@ -171,7 +171,9 @@ void ossl_dgram_demux_free(DGRAM_DEMUX *demux);
  * Changes the BIO which the demuxer reads from. This also sets the MTU if the
  * BIO supports querying the MTU. An MTU the BIO reports is used only if it is
  * at least the minimum ossl_dgram_demux_set_mtu() accepts, and is limited to
- * the largest UDP datagram, 65535 bytes.
+ * the largest UDP datagram, 65535 bytes. The local address of a received
+ * datagram is requested only if this BIO can provide it, whatever an earlier
+ * BIO could do.
  */
 void ossl_dgram_demux_set_bio(DGRAM_DEMUX *demux, BIO *net_bio);
 
