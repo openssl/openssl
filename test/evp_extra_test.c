@@ -9530,6 +9530,131 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_EC
+static int test_verified_ecdsa(int idx)
+{
+    static const struct {
+        const char *group;
+        const char *mdname;
+        size_t mdsize;
+    } cases[] = {
+        { "P-256", "SHA256", 32 },
+        { "P-384", "SHA384", 48 },
+        { "P-521", "SHA512", 64 },
+    };
+    unsigned char digest[64] = { 1, 2, 3, 4 };
+    unsigned char sig[256], ordinary[256], rejected[256], sentinel[256];
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *sign = NULL, *verify = NULL, *copy = NULL, *baseline = NULL;
+    size_t bound = 0, ordinary_bound = 0, len, ordinary_len;
+    unsigned int nonce = idx % 2;
+    char mdname[16];
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, mdname, sizeof(mdname)),
+        OSSL_PARAM_uint(OSSL_SIGNATURE_PARAM_NONCE_TYPE, &nonce),
+        OSSL_PARAM_END
+    };
+    size_t c = (size_t)idx / 2;
+    int ret = 0;
+
+    OPENSSL_strlcpy(mdname, cases[c].mdname, sizeof(mdname));
+    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(testctx, "provider=default", "EC",
+                      cases[c].group))
+        || !TEST_ptr(sign = EVP_PKEY_CTX_new_from_pkey(testctx, key, "provider=default"))
+        || !TEST_ptr(verify = EVP_PKEY_CTX_new_from_pkey(testctx, key, "provider=default"))
+        || !TEST_ptr(baseline = EVP_PKEY_CTX_new_from_pkey(testctx, key, "provider=default"))
+        || !TEST_int_eq(EVP_PKEY_verify_init_ex(verify, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_init_ex(baseline, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_init_verified_ex(sign, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(sign, NULL, &bound, NULL, 0), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(baseline, NULL, &ordinary_bound, NULL, 0), 1)
+        || !TEST_size_t_eq(bound, ordinary_bound)
+        || !TEST_size_t_gt(bound, 0)
+        || !TEST_size_t_le(bound, sizeof(sig)))
+        goto end;
+
+    len = sizeof(sig);
+    ordinary_len = sizeof(ordinary);
+    if (!TEST_int_eq(EVP_PKEY_sign(sign, sig, &len, digest, cases[c].mdsize), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(verify, sig, len, digest, cases[c].mdsize), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(baseline, ordinary, &ordinary_len,
+                            digest, cases[c].mdsize),
+            1)
+        || !TEST_int_eq(EVP_PKEY_verify(verify, ordinary, ordinary_len,
+                            digest, cases[c].mdsize),
+            1)
+        || (nonce != 0 && !TEST_mem_eq(sig, len, ordinary, ordinary_len))
+        || !TEST_ptr(copy = EVP_PKEY_CTX_dup(sign)))
+        goto end;
+
+    memset(rejected, 0xA5, sizeof(rejected));
+    memset(sentinel, 0xA5, sizeof(sentinel));
+    len = bound - 1;
+    if (!TEST_int_eq(EVP_PKEY_sign(copy, rejected, &len, digest, cases[c].mdsize), 0)
+        || !TEST_size_t_eq(len, 0)
+        || !TEST_mem_eq(rejected, sizeof(rejected), sentinel, sizeof(sentinel)))
+        goto end;
+    ERR_clear_error();
+
+    len = sizeof(rejected);
+    if (!TEST_int_eq(EVP_PKEY_sign(copy, rejected, &len, digest,
+                         cases[c].mdsize - 1),
+            0)
+        || !TEST_size_t_eq(len, 0)
+        || !TEST_mem_eq(rejected, sizeof(rejected), sentinel, sizeof(sentinel)))
+        goto end;
+    ERR_clear_error();
+
+    len = sizeof(sig);
+    if (!TEST_int_eq(EVP_PKEY_sign(copy, sig, &len, digest, cases[c].mdsize), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(verify, sig, len, digest, cases[c].mdsize), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_init_ex(sign, params), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_init_verified_ex(sign, params), 1))
+        goto end;
+    len = sizeof(sig);
+    if (!TEST_int_eq(EVP_PKEY_sign(sign, sig, &len, digest, cases[c].mdsize), 1)
+        || !TEST_int_eq(EVP_PKEY_verify(verify, sig, len, digest, cases[c].mdsize), 1))
+        goto end;
+
+    ret = 1;
+end:
+    EVP_PKEY_CTX_free(copy);
+    EVP_PKEY_CTX_free(baseline);
+    EVP_PKEY_CTX_free(sign);
+    EVP_PKEY_CTX_free(verify);
+    EVP_PKEY_free(key);
+    return ret;
+}
+#endif
+
+#ifndef OPENSSL_NO_RSA
+static int test_verified_signing_rejects_rsa(void)
+{
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    size_t len = 0;
+    int ret = 0;
+
+    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(testctx, "provider=default", "RSA",
+                      (size_t)2048))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(testctx, key, "provider=default"))
+        || !TEST_int_eq(EVP_PKEY_sign_init(ctx), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_init_verified_ex(ctx, NULL), -2)
+        || !TEST_int_le(EVP_PKEY_sign(ctx, NULL, &len, NULL, 0), 0))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(EVP_PKEY_sign_init(ctx), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(ctx, NULL, &len, NULL, 0), 1)
+        || !TEST_size_t_gt(len, 0))
+        goto end;
+    ret = 1;
+end:
+    EVP_PKEY_CTX_free(ctx);
+    EVP_PKEY_free(key);
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     char *config_file = NULL;
@@ -9657,8 +9782,12 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_dhx_derive_rejects_bad_peer_q, 2);
 #endif
+#ifndef OPENSSL_NO_RSA
+    ADD_TEST(test_verified_signing_rejects_rsa);
+#endif
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_EC_priv_pub);
+    ADD_ALL_TESTS(test_verified_ecdsa, 6);
     ADD_TEST(test_evp_get_ec_pub);
 #ifndef OPENSSL_NO_DEPRECATED_3_0
     ADD_TEST(test_EC_priv_only_legacy);

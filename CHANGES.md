@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added `EVP_PKEY_sign_init_verified_ex()` for prehashed ECDSA with a
+   key pair from the built-in default provider. It requires each signature
+   to verify before the bytes are returned by `EVP_PKEY_sign()`.
+
+   *Zubair Arshad Raoter*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
