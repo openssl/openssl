@@ -17,6 +17,7 @@
 #include <openssl/cms.h>
 #include "crypto/evp.h"
 #include "internal/bio.h"
+#include "internal/packet.h"
 #include "asn1_local.h"
 
 /*
@@ -53,14 +54,20 @@ static int mime_hdr_cmp(const MIME_HEADER *const *a,
 static int mime_param_cmp(const MIME_PARAM *const *a,
     const MIME_PARAM *const *b);
 static void mime_param_free(MIME_PARAM *param);
-static int mime_bound_check(char *line, int linelen, const char *bound, int blen);
+static int mime_bound_check(const char *line, int linelen,
+    const char *bound, int blen);
 static int multi_split(BIO *bio, int flags, const char *bound, STACK_OF(BIO) **ret);
 static int strip_eol(char *linebuf, int *plen, int flags);
-static MIME_HEADER *mime_hdr_find(STACK_OF(MIME_HEADER) *hdrs, const char *name);
-static MIME_PARAM *mime_param_find(MIME_HEADER *hdr, const char *name);
+static MIME_HEADER *mime_hdr_find_unique(STACK_OF(MIME_HEADER) *hdrs,
+    const char *name, int *is_dup);
+static MIME_PARAM *mime_param_find_unique(MIME_HEADER *hdr,
+    const char *name, int *is_dup);
 static void mime_hdr_free(MIME_HEADER *hdr);
 
 #define MAX_SMLEN 1024
+#define MAX_MIME_HDRS 1024
+#define MAX_MIME_PARAMS 256
+#define MAX_MULTIPART_PARTS 2
 #define mime_debug(x) /* x */
 
 /* Output an ASN1 structure in BER format streaming if necessary */
@@ -423,7 +430,7 @@ ASN1_VALUE *SMIME_read_ASN1_ex(BIO *bio, int flags, BIO **bcont,
     MIME_HEADER *hdr;
     MIME_PARAM *prm;
     ASN1_VALUE *val;
-    int ret;
+    int ret, is_dup = 0;
 
     if (bcont)
         *bcont = NULL;
@@ -433,10 +440,11 @@ ASN1_VALUE *SMIME_read_ASN1_ex(BIO *bio, int flags, BIO **bcont,
         return NULL;
     }
 
-    if ((hdr = mime_hdr_find(headers, "content-type")) == NULL
+    if ((hdr = mime_hdr_find_unique(headers, "content-type", &is_dup)) == NULL
         || hdr->value == NULL) {
         sk_MIME_HEADER_pop_free(headers, mime_hdr_free);
-        ERR_raise(ERR_LIB_ASN1, ASN1_R_NO_CONTENT_TYPE);
+        ERR_raise(ERR_LIB_ASN1,
+            is_dup ? ASN1_R_MIME_PARSE_ERROR : ASN1_R_NO_CONTENT_TYPE);
         return NULL;
     }
 
@@ -444,10 +452,11 @@ ASN1_VALUE *SMIME_read_ASN1_ex(BIO *bio, int flags, BIO **bcont,
 
     if (strcmp(hdr->value, "multipart/signed") == 0) {
         /* Split into two parts */
-        prm = mime_param_find(hdr, "boundary");
+        prm = mime_param_find_unique(hdr, "boundary", &is_dup);
         if (prm == NULL || prm->param_value == NULL) {
             sk_MIME_HEADER_pop_free(headers, mime_hdr_free);
-            ERR_raise(ERR_LIB_ASN1, ASN1_R_NO_MULTIPART_BOUNDARY);
+            ERR_raise(ERR_LIB_ASN1,
+                is_dup ? ASN1_R_MIME_PARSE_ERROR : ASN1_R_NO_MULTIPART_BOUNDARY);
             return NULL;
         }
         ret = multi_split(bio, flags, prm->param_value, &parts);
@@ -469,10 +478,11 @@ ASN1_VALUE *SMIME_read_ASN1_ex(BIO *bio, int flags, BIO **bcont,
 
         /* Get content type */
 
-        if ((hdr = mime_hdr_find(headers, "content-type")) == NULL
+        if ((hdr = mime_hdr_find_unique(headers, "content-type", &is_dup)) == NULL
             || hdr->value == NULL) {
             sk_MIME_HEADER_pop_free(headers, mime_hdr_free);
-            ERR_raise(ERR_LIB_ASN1, ASN1_R_NO_SIG_CONTENT_TYPE);
+            ERR_raise(ERR_LIB_ASN1,
+                is_dup ? ASN1_R_MIME_SIG_PARSE_ERROR : ASN1_R_NO_SIG_CONTENT_TYPE);
             sk_BIO_pop_free(parts, BIO_vfree);
             return NULL;
         }
@@ -596,7 +606,7 @@ err:
 int SMIME_text(BIO *in, BIO *out)
 {
     char iobuf[4096];
-    int len;
+    int len, is_dup = 0;
     STACK_OF(MIME_HEADER) *headers;
     MIME_HEADER *hdr;
 
@@ -604,9 +614,10 @@ int SMIME_text(BIO *in, BIO *out)
         ERR_raise(ERR_LIB_ASN1, ASN1_R_MIME_PARSE_ERROR);
         return 0;
     }
-    if ((hdr = mime_hdr_find(headers, "content-type")) == NULL
+    if ((hdr = mime_hdr_find_unique(headers, "content-type", &is_dup)) == NULL
         || hdr->value == NULL) {
-        ERR_raise(ERR_LIB_ASN1, ASN1_R_MIME_NO_CONTENT_TYPE);
+        ERR_raise(ERR_LIB_ASN1,
+            is_dup ? ASN1_R_MIME_PARSE_ERROR : ASN1_R_MIME_NO_CONTENT_TYPE);
         sk_MIME_HEADER_pop_free(headers, mime_hdr_free);
         return 0;
     }
@@ -634,32 +645,45 @@ static int multi_split(BIO *bio, int flags, const char *bound, STACK_OF(BIO) **r
     int len, blen;
     size_t blen_s = strlen(bound);
     int eol = 0, next_eol = 0;
+    int at_line_start = 1;
+    int state = 0, part = 0, first = 1;
     BIO *bpart = NULL;
     STACK_OF(BIO) *parts;
-    char state, part, first;
 
-    if (blen_s > MAX_SMLEN)
+    /* Closing delimiter "--<bound>--" must fit in linebuf (MAX_SMLEN - 1). */
+    if (blen_s == 0 || blen_s > MAX_SMLEN - 5)
         return 0;
     blen = (int)blen_s;
-    part = 0;
-    state = 0;
-    first = 1;
     parts = sk_BIO_new_null();
     *ret = parts;
     if (*ret == NULL)
         return 0;
     while ((len = BIO_get_line(bio, linebuf, MAX_SMLEN)) > 0) {
-        state = mime_bound_check(linebuf, len, bound, blen);
+        int ends_with_nl = (linebuf[len - 1] == '\n');
+
+        /* Only recognize boundaries at the start of a complete line (or short EOF). */
+        state = (at_line_start && (ends_with_nl || len < MAX_SMLEN - 1))
+            ? mime_bound_check(linebuf, len, bound, blen)
+            : 0;
+        at_line_start = ends_with_nl;
         if (state == 1) {
-            first = 1;
-            part++;
-        } else if (state == 2) {
-            if (bpart == NULL) {
-                bpart = BIO_new(BIO_s_mem());
-                if (bpart == NULL)
-                    return 0;
-                BIO_set_mem_eof_return(bpart, 0);
+            if (bpart != NULL) {
+                if (!sk_BIO_push(parts, bpart))
+                    goto err;
+                bpart = NULL;
             }
+            if (part >= MAX_MULTIPART_PARTS)
+                goto err;
+            part++;
+            first = 1;
+            eol = 0;
+            bpart = BIO_new(BIO_s_mem());
+            if (bpart == NULL)
+                goto err;
+            BIO_set_mem_eof_return(bpart, 0);
+        } else if (state == 2) {
+            if (part == 0 || bpart == NULL)
+                goto err;
             if (!sk_BIO_push(parts, bpart))
                 goto err;
             return 1;
@@ -668,13 +692,6 @@ static int multi_split(BIO *bio, int flags, const char *bound, STACK_OF(BIO) **r
             next_eol = strip_eol(linebuf, &len, flags);
             if (first) {
                 first = 0;
-                if (bpart)
-                    if (!sk_BIO_push(parts, bpart))
-                        goto err;
-                bpart = BIO_new(BIO_s_mem());
-                if (bpart == NULL)
-                    return 0;
-                BIO_set_mem_eof_return(bpart, 0);
             } else if (eol) {
                 if (
 #ifndef OPENSSL_NO_CMS
@@ -718,20 +735,42 @@ static STACK_OF(MIME_HEADER) *mime_parse_hdr(BIO *bio)
     MIME_HEADER *mhdr = NULL, *new_hdr = NULL;
     STACK_OF(MIME_HEADER) *headers;
     int i, len, state, save_state = 0;
+    int hdr_lines = 0;
 
     headers = sk_MIME_HEADER_new(mime_hdr_cmp);
     if (headers == NULL)
         return NULL;
     while ((len = BIO_gets(bio, linebuf, MAX_SMLEN)) > 0) {
-        /* If whitespace at line start then continuation line */
-        if (mhdr && ossl_isspace(linebuf[0]))
+        if (++hdr_lines > MAX_MIME_HDRS)
+            goto err;
+        /*
+         * BIO_gets() reads at most MAX_SMLEN - 1 bytes. Reject lines that did
+         * not fit in linebuf rather than splitting them into synthetic headers
+         * or a premature blank line.
+         */
+        if (len == MAX_SMLEN - 1 && linebuf[len - 1] != '\n')
+            goto err;
+        /* Reject embedded NUL bytes before C-string parsing */
+        if (memchr(linebuf, '\0', (size_t)len) != NULL)
+            goto err;
+        /* Strip trailing LF and optional CR; reject bare CR within line */
+        if (linebuf[len - 1] == '\n')
+            linebuf[--len] = '\0';
+        if (len > 0 && linebuf[len - 1] == '\r')
+            linebuf[--len] = '\0';
+        if (memchr(linebuf, '\r', (size_t)len) != NULL)
+            goto err;
+        if (len == 0)
+            break; /* Blank line means end of headers */
+
+        /* If folding whitespace at line start then continuation line */
+        if (mhdr != NULL && (linebuf[0] == ' ' || linebuf[0] == '\t'))
             state = MIME_NAME;
         else
             state = MIME_START;
         ntmp = NULL;
         /* Go through all characters */
-        for (p = linebuf, q = linebuf; (c = *p) && (c != '\r') && (c != '\n');
-            p++) {
+        for (p = linebuf, q = linebuf; (c = *p) != '\0'; p++) {
 
             /*
              * State machine to handle MIME headers if this looks horrible
@@ -787,7 +826,8 @@ static STACK_OF(MIME_HEADER) *mime_parse_hdr(BIO *bio)
                 if (c == ';') {
                     state = MIME_NAME;
                     *p = 0;
-                    mime_hdr_addparam(mhdr, ntmp, strip_ends(q));
+                    if (!mime_hdr_addparam(mhdr, ntmp, strip_ends(q)))
+                        goto err;
                     ntmp = NULL;
                     q = p + 1;
                 } else if (c == '"') {
@@ -817,11 +857,12 @@ static STACK_OF(MIME_HEADER) *mime_parse_hdr(BIO *bio)
             mhdr = new_hdr;
             new_hdr = NULL;
         } else if (state == MIME_VALUE) {
-            mime_hdr_addparam(mhdr, ntmp, strip_ends(q));
+            if (!mime_hdr_addparam(mhdr, ntmp, strip_ends(q)))
+                goto err;
         }
-        if (p == linebuf)
-            break; /* Blank line means end of headers */
     }
+    if (len < 0 && !BIO_should_retry(bio))
+        goto err;
 
     /* Sort the headers and their params for faster searching */
     sk_MIME_HEADER_sort(headers);
@@ -864,20 +905,22 @@ static char *strip_start(char *name)
 /* As above but strip from end of string : maybe should handle brackets? */
 static char *strip_end(char *name)
 {
-    char *p, c;
-    if (!name || *name == '\0')
+    size_t len;
+
+    if (name == NULL || *name == '\0')
         return NULL;
     /* Look for first non whitespace or quote */
-    for (p = name + strlen(name) - 1; p >= name; p--) {
-        c = *p;
+    for (len = strlen(name); len > 0; len--) {
+        char c = name[len - 1];
+
         if (c == '"') {
-            if (p - 1 == name)
+            if (len == 1)
                 return NULL;
-            *p = 0;
+            name[len - 1] = '\0';
             return name;
         }
         if (ossl_isspace(c))
-            *p = 0;
+            name[len - 1] = '\0';
         else
             return name;
     }
@@ -921,6 +964,9 @@ static int mime_hdr_addparam(MIME_HEADER *mhdr, const char *name, const char *va
 {
     char *tmpname = NULL, *tmpval = NULL, *p;
     MIME_PARAM *mparam = NULL;
+
+    if (mhdr == NULL || sk_MIME_PARAM_num(mhdr->params) >= MAX_MIME_PARAMS)
+        return 0;
 
     if (name) {
         tmpname = OPENSSL_strdup(name);
@@ -967,29 +1013,73 @@ static int mime_param_cmp(const MIME_PARAM *const *a,
     return strcmp((*a)->param_name, (*b)->param_name);
 }
 
-/* Find a header with a given name (if possible) */
-
-static MIME_HEADER *mime_hdr_find(STACK_OF(MIME_HEADER) *hdrs, const char *name)
+/*
+ * Find a unique header with a given name in a sorted stack.
+ * Sets *is_dup to 1 and returns NULL if multiple headers share the same name.
+ */
+static MIME_HEADER *mime_hdr_find_unique(STACK_OF(MIME_HEADER) *hdrs,
+    const char *name, int *is_dup)
 {
     MIME_HEADER htmp;
-    int idx;
+    MIME_HEADER *adj;
+    int idx, num;
 
+    *is_dup = 0;
     htmp.name = (char *)name;
     htmp.value = NULL;
     htmp.params = NULL;
 
     idx = sk_MIME_HEADER_find(hdrs, &htmp);
+    if (idx < 0)
+        return NULL;
+    num = sk_MIME_HEADER_num(hdrs);
+    if (idx > 0) {
+        adj = sk_MIME_HEADER_value(hdrs, idx - 1);
+        if (adj != NULL && adj->name != NULL && strcmp(adj->name, name) == 0) {
+            *is_dup = 1;
+            return NULL;
+        }
+    }
+    if (idx + 1 < num) {
+        adj = sk_MIME_HEADER_value(hdrs, idx + 1);
+        if (adj != NULL && adj->name != NULL && strcmp(adj->name, name) == 0) {
+            *is_dup = 1;
+            return NULL;
+        }
+    }
     return sk_MIME_HEADER_value(hdrs, idx);
 }
 
-static MIME_PARAM *mime_param_find(MIME_HEADER *hdr, const char *name)
+static MIME_PARAM *mime_param_find_unique(MIME_HEADER *hdr,
+    const char *name, int *is_dup)
 {
     MIME_PARAM param;
-    int idx;
+    MIME_PARAM *adj;
+    int idx, num;
 
+    *is_dup = 0;
     param.param_name = (char *)name;
     param.param_value = NULL;
     idx = sk_MIME_PARAM_find(hdr->params, &param);
+    if (idx < 0)
+        return NULL;
+    num = sk_MIME_PARAM_num(hdr->params);
+    if (idx > 0) {
+        adj = sk_MIME_PARAM_value(hdr->params, idx - 1);
+        if (adj != NULL && adj->param_name != NULL
+            && strcmp(adj->param_name, name) == 0) {
+            *is_dup = 1;
+            return NULL;
+        }
+    }
+    if (idx + 1 < num) {
+        adj = sk_MIME_PARAM_value(hdr->params, idx + 1);
+        if (adj != NULL && adj->param_name != NULL
+            && strcmp(adj->param_name, name) == 0) {
+            *is_dup = 1;
+            return NULL;
+        }
+    }
     return sk_MIME_PARAM_value(hdr->params, idx);
 }
 
@@ -1012,22 +1102,51 @@ static void mime_param_free(MIME_PARAM *param)
 }
 
 /*-
- * Check for a multipart boundary. Returns:
+ * Check for a multipart boundary (RFC 2046 section 5.1.1). Returns:
  * 0 : no boundary
  * 1 : part boundary
  * 2 : final boundary
  */
-static int mime_bound_check(char *line, int linelen, const char *bound, int blen)
+static int mime_bound_check(const char *line, int linelen,
+    const char *bound, int blen)
 {
-    if (linelen < 0 || blen < 0)
+    PACKET pkt;
+    const unsigned char *prefix;
+    unsigned int ch;
+    int ret = 1;
+
+    if (linelen < 0 || blen <= 0)
         return 0;
-    /* Quickly eliminate if line length too short */
-    if (blen + 2 > linelen)
+    if (!PACKET_buf_init(&pkt, (const unsigned char *)line, (size_t)linelen))
         return 0;
-    /* Check for part boundary */
-    if ((CHECK_AND_SKIP_PREFIX(line, "--")) && strncmp(line, bound, blen) == 0)
-        return HAS_PREFIX(line + blen, "--") ? 2 : 1;
-    return 0;
+    if (!PACKET_get_bytes(&pkt, &prefix, 2) || memcmp(prefix, "--", 2) != 0)
+        return 0;
+    if (!PACKET_get_bytes(&pkt, &prefix, (size_t)blen)
+        || memcmp(prefix, bound, (size_t)blen) != 0)
+        return 0;
+    if (PACKET_remaining(&pkt) >= 2 && PACKET_peek_bytes(&pkt, &prefix, 2)
+        && memcmp(prefix, "--", 2) == 0) {
+        if (!PACKET_get_bytes(&pkt, &prefix, 2))
+            return 0;
+        ret = 2;
+    }
+    /* RFC 2046 section 5.1.1 allows only transport-padding (LWSP) before EOL */
+    while (PACKET_get_1(&pkt, &ch)) {
+        if (ch == ' ' || ch == '\t')
+            continue;
+        if (ch == '\r') {
+            if (PACKET_remaining(&pkt) == 0)
+                return ret;
+            return PACKET_get_1(&pkt, &ch) && ch == '\n'
+                    && PACKET_remaining(&pkt) == 0
+                ? ret
+                : 0;
+        }
+        if (ch == '\n')
+            return PACKET_remaining(&pkt) == 0 ? ret : 0;
+        return 0;
+    }
+    return ret;
 }
 
 static int strip_eol(char *linebuf, int *plen, int flags)

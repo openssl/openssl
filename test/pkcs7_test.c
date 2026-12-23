@@ -463,7 +463,450 @@ end:
     BIO_free(bio);
     return ret;
 }
+
+static const char smime_sig_b64[] = "MIIDEgYJKoZIhvcNAQcCoIIDAzCCAv8CAQExDzANBglghkgBZQMEAgEFADALBgkq\n"
+                                    "hkiG9w0BBwGgggFVMIIBUTCB96ADAgECAgIDCTAKBggqhkjOPQQDAjAnMQswCQYD\n"
+                                    "VQQGEwJVUzEYMBYGA1UEAwwPY3J5cHRvZ3JhcGh5IENBMB4XDTE3MDEwMTEyMDEw\n"
+                                    "MFoXDTM4MTIzMTA4MzAwMFowJzELMAkGA1UEBhMCVVMxGDAWBgNVBAMMD2NyeXB0\n"
+                                    "b2dyYXBoeSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABBj/z7v5Obj13cPu\n"
+                                    "wECLBnUGq0/N2CxSJE4f4BBGZ7VfFblivTvPDG++Gve0oQ+0uctuhrNQ+WxRv8GC\n"
+                                    "177F+QWjEzARMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIhANES\n"
+                                    "742XWm64tkGnz8DnpG6u2lHkZFQr3oaVvPcemvlbAiEA0WGGzmYx5C9UvfXIK7NE\n"
+                                    "ziT4pQtyESE0uRVKXw4nMqkxggGBMIIBfQIBATAtMCcxCzAJBgNVBAYTAlVTMRgw\n"
+                                    "FgYDVQQDDA9jcnlwdG9ncmFwaHkgQ0ECAgMJMA0GCWCGSAFlAwQCAQUAoIHkMBgG\n"
+                                    "CSqGSIb3DQEJAzELBgkqhkiG9w0BBwEwHAYJKoZIhvcNAQkFMQ8XDTIxMDUyMDE4\n"
+                                    "NTA0OVowLwYJKoZIhvcNAQkEMSIEIOdwMRgQrqcnmMYvag+BVvErcc6bwUXI94Ds\n"
+                                    "QkiyIU9pMHkGCSqGSIb3DQEJDzFsMGowCwYJYIZIAWUDBAEqMAsGCWCGSAFlAwQB\n"
+                                    "FjALBglghkgBZQMEAQIwCgYIKoZIhvcNAwcwDgYIKoZIhvcNAwICAgCAMA0GCCqG\n"
+                                    "SIb3DQMCAgFAMAcGBSsOAwIHMA0GCCqGSIb3DQMCAgEoMAoGCCqGSM49BAMCBEcw\n"
+                                    "RQIhANYMJku1fW9T1MIEcAyREArz9kXCY4tWck5Pt0xzrYhaAiBDSP6e43zj4YtI\n"
+                                    "uvQW+Lzv+dNF8EPuhgoPNe17RuUSLw==\n";
+
+static int smime_read_multipart(const char *msg, size_t msg_len,
+    BIO **bcont_out, int expect_ok,
+    int exp_reason)
+{
+    BIO *bio = NULL;
+    BIO *bcont = NULL;
+    PKCS7 *p7 = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    if (!TEST_ptr(bio = BIO_new_mem_buf(msg, (int)msg_len)))
+        goto end;
+    p7 = SMIME_read_PKCS7(bio, bcont_out != NULL ? &bcont : NULL);
+    if (expect_ok) {
+        if (!TEST_ptr(p7) || !TEST_int_eq(ERR_peek_error(), 0))
+            goto end;
+        if (bcont_out != NULL) {
+            *bcont_out = bcont;
+            bcont = NULL;
+        }
+    } else {
+        if (!TEST_ptr_null(p7))
+            goto end;
+        if (exp_reason != 0
+            && !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), exp_reason))
+            goto end;
+    }
+    ret = 1;
+end:
+    ERR_clear_error();
+    PKCS7_free(p7);
+    BIO_free(bcont);
+    BIO_free(bio);
+    return ret;
+}
+
+static int smime_boundary_hardening_test(void)
+{
+    BIO *bio = NULL, *bcont = NULL;
+    BUF_MEM *bptr = NULL;
+    char *msg = NULL;
+    size_t msg_len = 0;
+    int i, ret = 0;
+
+    /* 1. Single-character quoted boundary (strip_end off-by-one regression) */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"a\"\r\n"
+                            "\r\n"
+                            "--a\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--a\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--a--\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 1, 0)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 2. Prefix-spoofed part boundary (--B-spoof must not match boundary="B") */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B-spoof\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--B-spoof\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B--\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_NO_MULTIPART_BODY_FAILURE)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 3. Suffix-spoofed closing boundary (--B--extra must not close) */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--B\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B--extra\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_NO_MULTIPART_BODY_FAILURE)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 4. Valid LWSP after boundary + body line starting with --B-notbound */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B  \t \r\n"
+                            "line1\r\n"
+                            "--B-notbound\r\n"
+                            "line2\r\n"
+                            "--B\t\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B-- \t",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, &bcont, 1, 0))
+        || !TEST_ptr(bcont))
+        goto end;
+    BIO_get_mem_ptr(bcont, &bptr);
+    if (!TEST_mem_eq(bptr->data, bptr->length,
+            "line1\r\n--B-notbound\r\nline2",
+            sizeof("line1\r\n--B-notbound\r\nline2") - 1))
+        goto end;
+    BIO_free(bcont);
+    bcont = NULL;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 5. Mid-line boundary after 1023-byte chunk must not split the body */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_puts(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B\r\n"),
+            0))
+        goto end;
+    for (i = 0; i < 1023; i++) {
+        if (!TEST_int_eq(BIO_write(bio, "A", 1), 1))
+            goto end;
+    }
+    if (!TEST_int_gt(BIO_printf(bio,
+                         "--B\r\n"
+                         "--B\r\n"
+                         "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                         "%s\r\n"
+                         "--B--\r\n",
+                         smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, &bcont, 1, 0))
+        || !TEST_ptr(bcont))
+        goto end;
+    BIO_get_mem_ptr(bcont, &bptr);
+    if (!TEST_size_t_eq(bptr->length, 1023 + 3)
+        || !TEST_mem_eq(bptr->data + 1023, 3, "--B", 3))
+        goto end;
+    BIO_free(bcont);
+    bcont = NULL;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 6. Leading empty-part smuggling (3 parts total) must be rejected */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B\r\n"
+                            "--B\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--B\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B--\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_NO_MULTIPART_BODY_FAILURE)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 7. Trailing empty-part smuggling (3 parts total) must be rejected */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--B\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B\r\n"
+                            "--B--\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_NO_MULTIPART_BODY_FAILURE)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 8. 256+ repeated boundaries (char part wraparound / DoS) must fail */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_puts(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"),
+            0))
+        goto end;
+    for (i = 0; i < 260; i++) {
+        if (!TEST_int_gt(BIO_puts(bio, "--B\r\n"), 0))
+            goto end;
+    }
+    if (!TEST_int_gt(BIO_printf(bio,
+                         "Content-Type: text/plain\r\n\r\nhello\r\n"
+                         "--B\r\n"
+                         "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                         "%s\r\n"
+                         "--B--\r\n",
+                         smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_NO_MULTIPART_BODY_FAILURE)))
+        goto end;
+    BIO_free(bio);
+    bio = NULL;
+
+    /* 9. Empty quoted boundary and duplicate boundary / Content-Type */
+    {
+        static const char empty_bound[] = "MIME-Version: 1.0\r\n"
+                                          "Content-Type: multipart/signed; boundary=\"\"\r\n\r\n"
+                                          "----\r\n";
+        static const char dup_bound[] = "MIME-Version: 1.0\r\n"
+                                        "Content-Type: multipart/signed; boundary=\"a\"; boundary=\"b\"\r\n\r\n"
+                                        "--a\r\n--a--\r\n";
+        static const char dup_ct[] = "MIME-Version: 1.0\r\n"
+                                     "Content-Type: text/plain\r\n"
+                                     "Content-Type: multipart/signed; boundary=\"a\"\r\n\r\n";
+
+        if (!TEST_true(smime_read_multipart(empty_bound, sizeof(empty_bound) - 1,
+                NULL, 0, ASN1_R_NO_MULTIPART_BOUNDARY))
+            || !TEST_true(smime_read_multipart(dup_bound, sizeof(dup_bound) - 1,
+                NULL, 0, ASN1_R_MIME_PARSE_ERROR))
+            || !TEST_true(smime_read_multipart(dup_ct, sizeof(dup_ct) - 1,
+                NULL, 0, ASN1_R_MIME_PARSE_ERROR)))
+            goto end;
+    }
+
+    /* 10. Duplicate Content-Type inside the signature part must be rejected */
+    if (!TEST_ptr(bio = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_printf(bio,
+                            "MIME-Version: 1.0\r\n"
+                            "Content-Type: multipart/signed; boundary=\"B\"\r\n"
+                            "\r\n"
+                            "--B\r\n"
+                            "Content-Type: text/plain\r\n\r\nhello\r\n"
+                            "--B\r\n"
+                            "Content-Type: text/plain\r\n"
+                            "Content-Type: application/x-pkcs7-signature\r\n\r\n"
+                            "%s\r\n"
+                            "--B--\r\n",
+                            smime_sig_b64),
+            0))
+        goto end;
+    msg_len = (size_t)BIO_get_mem_data(bio, &msg);
+    if (!TEST_true(smime_read_multipart(msg, msg_len, NULL, 0,
+            ASN1_R_MIME_SIG_PARSE_ERROR)))
+        goto end;
+
+    ret = 1;
+end:
+    BIO_free(bcont);
+    BIO_free(bio);
+    return ret;
+}
 #endif /* OPENSSL_NO_EC */
+
+static int smime_header_hardening_test(void)
+{
+    BIO *in = NULL, *out = NULL;
+    char *msg = NULL;
+    size_t msg_len;
+    int i, ret = 0;
+
+    /* 1. Overlong header line splitting into forged Content-Type must fail */
+    if (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_puts(in, "X-Pad: "), 0))
+        goto end;
+    for (i = 0; i < 1016; i++) {
+        if (!TEST_int_eq(BIO_write(in, "A", 1), 1))
+            goto end;
+    }
+    if (!TEST_int_gt(BIO_puts(in, "Content-Type: text/plain\r\n\r\nhello"), 0))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_false(SMIME_text(in, out))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ASN1_R_MIME_PARSE_ERROR))
+        goto end;
+    BIO_free(in);
+    BIO_free(out);
+    in = out = NULL;
+
+    /* 2. Embedded NUL, bare CR, and duplicate Content-Type must fail */
+    {
+        static const char nul_start[] = "\0Content-Type: text/plain\r\n\r\nhello";
+        static const char nul_mid[] = "Content-Type: text/plain\0; evil\r\n\r\nhello";
+        static const char bare_cr[] = "Content-Type: text/plain\r; evil\n\nhello";
+        static const char bare_cr_start[] = "\rContent-Type: text/plain\n\nhello";
+        static const char dup_ct[] = "Content-Type: application/octet-stream\r\n"
+                                     "Content-Type: text/plain\r\n\r\nhello";
+        const struct {
+            const char *data;
+            size_t len;
+        } bad_hdrs[] = {
+            { nul_start, sizeof(nul_start) - 1 },
+            { nul_mid, sizeof(nul_mid) - 1 },
+            { bare_cr, sizeof(bare_cr) - 1 },
+            { bare_cr_start, sizeof(bare_cr_start) - 1 },
+            { dup_ct, sizeof(dup_ct) - 1 },
+        };
+
+        for (i = 0; i < (int)OSSL_NELEM(bad_hdrs); i++) {
+            ERR_clear_error();
+            if (!TEST_ptr(in = BIO_new_mem_buf(bad_hdrs[i].data,
+                              (int)bad_hdrs[i].len))
+                || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+                || !TEST_false(SMIME_text(in, out))
+                || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                    ASN1_R_MIME_PARSE_ERROR))
+                goto end;
+            BIO_free(in);
+            BIO_free(out);
+            in = out = NULL;
+        }
+    }
+
+    /* 3. Excessive MIME header lines (> 1024) must fail */
+    if (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_puts(in, "Content-Type: text/plain\r\n"), 0))
+        goto end;
+    for (i = 0; i < 1030; i++) {
+        if (!TEST_int_gt(BIO_puts(in, "X-H: 1\r\n"), 0))
+            goto end;
+    }
+    if (!TEST_int_gt(BIO_puts(in, "\r\nhello"), 0))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_false(SMIME_text(in, out))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ASN1_R_MIME_PARSE_ERROR))
+        goto end;
+    BIO_free(in);
+    BIO_free(out);
+    in = out = NULL;
+
+    /* 4. Excessive parameters (> 256) on a single header must fail */
+    if (!TEST_ptr(in = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_int_gt(BIO_puts(in, "Content-Type: text/plain\r\n"), 0))
+        goto end;
+    for (i = 0; i < 260; i++) {
+        if (!TEST_int_gt(BIO_printf(in, " p%d=v\r\n", i), 0))
+            goto end;
+    }
+    if (!TEST_int_gt(BIO_puts(in, "\r\nhello"), 0))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_false(SMIME_text(in, out))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ASN1_R_MIME_PARSE_ERROR))
+        goto end;
+    BIO_free(in);
+    BIO_free(out);
+    in = out = NULL;
+
+    /* 5. Multiple non-Content-Type headers (e.g. Received) remain valid */
+    {
+        static const char ok_msg[] = "Received: from a.example\r\n"
+                                     "Received: from b.example\r\n"
+                                     "Content-Type: text/plain; charset=\"utf-8\"\r\n"
+                                     "\r\n"
+                                     "hello";
+
+        ERR_clear_error();
+        if (!TEST_ptr(in = BIO_new_mem_buf(ok_msg, sizeof(ok_msg) - 1))
+            || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+            || !TEST_true(SMIME_text(in, out)))
+            goto end;
+        msg_len = (size_t)BIO_get_mem_data(out, &msg);
+        if (!TEST_mem_eq(msg, msg_len, "hello", 5))
+            goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    BIO_free(in);
+    BIO_free(out);
+    return ret;
+}
 
 static int pkcs7_stream_enveloped_no_content_test(void)
 {
@@ -661,7 +1104,9 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_EC
     ADD_TEST(pkcs7_verify_test);
     ADD_TEST(pkcs7_inner_content_verify_test);
+    ADD_TEST(smime_boundary_hardening_test);
 #endif /* OPENSSL_NO_EC */
+    ADD_TEST(smime_header_hardening_test);
     ADD_TEST(pkcs7_stream_enveloped_no_content_test);
     ADD_TEST(pkcs7_stream_enveloped_signed_no_content_test);
     if (smimecap_cert != NULL && smimecap_privkey != NULL)
