@@ -4,8 +4,8 @@ Constant-time guarantees for private-key operations
 This document states what OpenSSL guarantees about the constant-time
 behaviour of its private-key operations.  For each operation it gives what
 the guarantee covers, what it requires of the caller, what it deliberately
-leaves out, and how it is checked.  It currently covers DH, ECDH and
-ECDSA; see [Known gaps][].
+leaves out, and how it is checked.  It currently covers DH, ECDH, ECDSA
+and SM2; see [Known gaps][].
 
 The guarantees apply to the implementations in libcrypto, as used by the
 default provider.
@@ -94,12 +94,14 @@ on any report.
 The tests are:
 
 - `test_pkey_ct`: the private-key operations end to end, through
-  `EVP_PKEY_derive()` and `EVP_PKEY_sign()`, on provider keys.  The private key's limbs and all
-  private DRBG output are marked secret, so everything from the
-  exponentiation or scalar multiplication to the output encoding is
-  covered, including the random blinding.  Each EC case also runs with the
-  private key set by `EC_KEY_set_private_key()`, as `EVP_PKEY_fromdata()`
-  sets it, which allocates it wider than the group order.
+  `EVP_PKEY_derive()`, `EVP_PKEY_sign()`, `EVP_PKEY_encrypt()` and
+  `EVP_PKEY_decrypt()`, on provider keys.  The private key's limbs, all
+  private DRBG output and the message SM2 encrypts are marked secret, so
+  everything from the exponentiation or scalar multiplication to the
+  output encoding is covered, including the random blinding.  Each EC
+  case also runs with the private key set by `EC_KEY_set_private_key()`,
+  as `EVP_PKEY_fromdata()` sets it, which allocates it wider than the group
+  order.
 - `test_ec_ct` and `test_fxn_ct`: individual EC and `OSSL_FXN` building
   blocks, with chosen inputs that the end-to-end test cannot force.
 
@@ -238,10 +240,56 @@ the inverse uses `ecp_nistz256`'s own where it applies, and
 - s390x, whose P-256, P-384 and P-521 sign with the hardware implementation
 - the digest, which is public
 
+SM2
+---
+
+**In scope:** with an SM2 key on the SM2 curve:
+
+- signing, `sm2_sig_gen()`, as reached by `EVP_PKEY_sign()`: generating the
+  nonce k from the private DRBG, the multiplication of the generator by k,
+  and the computation of s
+- encryption, `ossl_sm2_encrypt()`, as reached by `EVP_PKEY_encrypt()`:
+  generating k, the multiplications of the generator and the public key by
+  k, and the KDF and digest over the shared point and the message
+- decryption, `ossl_sm2_decrypt()`, as reached by `EVP_PKEY_decrypt()`: the
+  multiplication of C1 by the private key, and the KDF and digest over the
+  shared point and the message
+
+The multiplications use the implementations listed under [ECDH][].
+
+**Preconditions:** in decryption, as for [ECDH][], the private key is
+below the group order.  Signing reduces the key modulo the order without
+division, so a larger key is handled in constant time.
+
+**Postconditions:** the signature and the ciphertext are public.  The
+plaintext that decryption returns remains secret.
+
+**Declassified:**
+
+- in the multiplications, everything declassified or accepted for the
+  scalar multiplication in [ECDH][].  k is between 1 and n - 1, so the
+  reasons given there hold for it as for a private key below the order.
+- which candidate nonces are rejected, and in signing whether r + k is n.
+  None of these depends on the nonce kept.
+- the coordinates of k * G, once converted at fixed width: x1 in signing,
+  from which r follows with the public digest, and C1 in encryption
+- s
+- whether the KDF output is all zero, which happens only by negligible
+  chance.  Encryption then rejects the nonce, and decryption fails.
+- whether decryption fails because the C3 digest does not match
+
+**Out of scope:**
+
+- SM2 keys on other curves.  Key generation accepts another group, though
+  import does not.
+- the digest that signing is given, which is public, and the lengths of
+  the message and the ciphertext
+- the parsing of the ciphertext in decryption, which is public
+
 Known gaps
 ----------
 
-- DSA, SM2 and RSA
+- DSA and RSA
 - key generation for every algorithm
 - the FIPS provider
 - a variant of `test_pkey_ct` that also marks the private key's length
