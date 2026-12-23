@@ -1230,8 +1230,7 @@ static void point_add(felem x3, felem y3, felem z3,
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero));
 
     /* Only whether to double is public; see below for why that is safe */
-    CONSTTIME_DECLASSIFY(&points_equal, sizeof(points_equal));
-    if (points_equal) {
+    if (constant_time_declassify_u32((uint32_t)points_equal)) {
         /*
          * This is obviously not constant-time but it will almost-never happen
          * for ECDH / ECDSA. The case where it can happen is during scalar-mult
