@@ -413,7 +413,10 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
             || !OSSL_FXN_add(rk, rf, k))
             goto done;
 
-        if (OSSL_FXN_cmp(rk, order_fxn) == 0)
+        /* Whether r + k is n says nothing of the k finally kept */
+        if (constant_time_declassify_u32(
+                constant_time_is_zero_32((uint32_t)OSSL_FXN_cmp(rk, order_fxn))
+                & 1))
             continue;
 
         /*
