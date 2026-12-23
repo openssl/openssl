@@ -521,7 +521,7 @@ int OSSL_PARAM_set_int32(OSSL_PARAM *p, int32_t val)
         case sizeof(double):
             shift = real_shift();
             if (shift < 8 * sizeof(val) - 1) {
-                u32 = val < 0 ? -val : val;
+                u32 = val < 0 ? UINT32_C(0) - (uint32_t)val : (uint32_t)val;
                 if ((u32 >> shift) != 0) {
                     err_inexact;
                     return 0;
@@ -835,7 +835,7 @@ int OSSL_PARAM_set_int64(OSSL_PARAM *p, int64_t val)
         }
         switch (p->data_size) {
         case sizeof(double):
-            u64 = val < 0 ? -val : val;
+            u64 = val < 0 ? UINT64_C(0) - (uint64_t)val : (uint64_t)val;
             if ((u64 >> real_shift()) == 0) {
                 p->return_size = sizeof(double);
                 *(double *)p->data = (double)val;
@@ -1214,7 +1214,7 @@ int OSSL_PARAM_get_double(const OSSL_PARAM *p, double *val)
             return 1;
         case sizeof(int64_t):
             i64 = *(const int64_t *)p->data;
-            u64 = i64 < 0 ? -i64 : i64;
+            u64 = i64 < 0 ? UINT64_C(0) - (uint64_t)i64 : (uint64_t)i64;
             if ((u64 >> real_shift()) == 0) {
                 *val = 0.0 + i64;
                 return 1;
