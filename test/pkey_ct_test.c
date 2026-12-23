@@ -22,6 +22,11 @@
  * The length of the private key (its BIGNUM's top) is treated as public: it
  * is not marked.  For a key of the size of the group order it reveals
  * nothing in all but a negligible fraction of keys.
+ *
+ * The EC tests run each case twice: with the key as generated, and with
+ * its private key set again with EC_KEY_set_private_key(), as
+ * EVP_PKEY_fromdata() sets it.  That allocates it two limbs wider than
+ * the group order, with the extra limbs zero.
  */
 
 /* Low level APIs are deprecated for public use, but still ok for internal use */
@@ -117,6 +122,26 @@ static EVP_PKEY *keygen(const char *alg, const OSSL_PARAM *gparams)
     EVP_PKEY_CTX_free(gctx);
     return pkey;
 }
+
+#ifndef OPENSSL_NO_EC
+/*
+ * Set the private key of |pkey| again with EC_KEY_set_private_key(), as
+ * EVP_PKEY_fromdata() does.  That allocates it two limbs wider than the
+ * group order, so that BIGNUM arithmetic on it never has to reallocate.
+ */
+static int import_private_key(EVP_PKEY *pkey)
+{
+    EC_KEY *ec = pkey->keydata;
+    int dmax = bn_get_dmax(EC_KEY_get0_private_key(ec));
+    BIGNUM *priv = BN_dup(EC_KEY_get0_private_key(ec));
+    int ret = TEST_ptr(priv)
+        && TEST_true(EC_KEY_set_private_key(ec, priv))
+        && TEST_int_gt(bn_get_dmax(EC_KEY_get0_private_key(ec)), dmax);
+
+    BN_free(priv);
+    return ret;
+}
+#endif
 
 /*
  * Derive with |pkey| secret against |peer|, and compare with the publicly
@@ -239,10 +264,13 @@ static const struct {
 static int test_ecdh(int idx)
 {
     OSSL_PARAM gparams[2];
-    int cofactor_mode = ecdh_tests[idx].cofactor_mode;
+    int imported = idx % 2;
+    int cofactor_mode;
     EVP_PKEY *pkey = NULL, *peer = NULL;
     int ret = 0;
 
+    idx /= 2;
+    cofactor_mode = ecdh_tests[idx].cofactor_mode;
     gparams[0] = OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_GROUP_NAME,
         (char *)ecdh_tests[idx].curve, 0);
     gparams[1] = OSSL_PARAM_construct_end();
@@ -250,13 +278,15 @@ static int test_ecdh(int idx)
     /* Cofactor mode only has an effect on a curve whose cofactor is not 1 */
     if (!TEST_ptr(pkey = keygen("EC", gparams))
         || !TEST_ptr(peer = keygen("EC", gparams))
+        || (imported && !import_private_key(pkey))
         || !TEST_true(EVP_PKEY_set_int_param(pkey,
             OSSL_PKEY_PARAM_USE_COFACTOR_ECDH, cofactor_mode))
         || !TEST_true(EVP_PKEY_set_int_param(peer,
             OSSL_PKEY_PARAM_USE_COFACTOR_ECDH, cofactor_mode))
         || !TEST_true(derive_check(pkey, peer, NULL)))
-        TEST_info("ECDH %s%s", ecdh_tests[idx].curve,
-            cofactor_mode ? " in cofactor mode" : "");
+        TEST_info("ECDH %s%s with %s key", ecdh_tests[idx].curve,
+            cofactor_mode ? " in cofactor mode" : "",
+            imported ? "an imported" : "a generated");
     else
         ret = 1;
     EVP_PKEY_free(pkey);
@@ -267,7 +297,8 @@ static int test_ecdh(int idx)
 /*
  * The curves of the ECDH test, apart from SM2, whose signature scheme is
  * separate, and the cofactor-mode case.  Each is signed with a random nonce
- * and with an RFC 6979 deterministic one.
+ * and with an RFC 6979 deterministic one, with a generated and an imported
+ * key.
  */
 static const char *ecdsa_curves[] = {
     "P-192",
@@ -282,8 +313,9 @@ static const char *ecdsa_curves[] = {
 
 static int test_ecdsa(int idx)
 {
-    const char *curve = ecdsa_curves[idx / 2];
+    const char *curve = ecdsa_curves[idx / 4];
     unsigned int nonce_type = idx % 2;
+    int imported = (idx / 2) % 2;
     static const unsigned char dgst[32] = {
         0x5e, 0x88, 0x48, 0x98, 0xda, 0x28, 0x04, 0x71,
         0x51, 0xd0, 0xe5, 0x6f, 0x8d, 0xc6, 0x29, 0x27,
@@ -305,6 +337,7 @@ static int test_ecdsa(int idx)
     params[1] = OSSL_PARAM_construct_end();
 
     if (!TEST_ptr(pkey = keygen("EC", gparams))
+        || (imported && !import_private_key(pkey))
         || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(libctx, pkey, NULL))
         || !TEST_int_gt(EVP_PKEY_sign_init(ctx), 0)
         || !TEST_int_gt(EVP_PKEY_CTX_set_signature_md(ctx, EVP_sha256()), 0)
@@ -328,8 +361,9 @@ static int test_ecdsa(int idx)
     ret = 1;
 err:
     if (!ret)
-        TEST_info("ECDSA %s with %s nonce", curve,
-            nonce_type ? "deterministic" : "random");
+        TEST_info("ECDSA %s with %s nonce and %s key", curve,
+            nonce_type ? "a deterministic" : "a random",
+            imported ? "an imported" : "a generated");
     EVP_PKEY_CTX_free(vctx);
     EVP_PKEY_CTX_free(ctx);
     EVP_PKEY_free(pkey);
@@ -350,8 +384,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dh, (int)OSSL_NELEM(dh_tests));
 #endif
 #ifndef OPENSSL_NO_EC
-    ADD_ALL_TESTS(test_ecdh, (int)OSSL_NELEM(ecdh_tests));
-    ADD_ALL_TESTS(test_ecdsa, 2 * (int)OSSL_NELEM(ecdsa_curves));
+    ADD_ALL_TESTS(test_ecdh, 2 * (int)OSSL_NELEM(ecdh_tests));
+    ADD_ALL_TESTS(test_ecdsa, 4 * (int)OSSL_NELEM(ecdsa_curves));
 #endif
     return 1;
 }

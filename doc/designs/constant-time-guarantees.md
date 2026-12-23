@@ -97,7 +97,9 @@ The tests are:
   `EVP_PKEY_derive()` and `EVP_PKEY_sign()`, on provider keys.  The private key's limbs and all
   private DRBG output are marked secret, so everything from the
   exponentiation or scalar multiplication to the output encoding is
-  covered, including the random blinding.
+  covered, including the random blinding.  Each EC case also runs with the
+  private key set by `EC_KEY_set_private_key()`, as `EVP_PKEY_fromdata()`
+  sets it, which allocates it wider than the group order.
 - `test_ec_ct` and `test_fxn_ct`: individual EC and `OSSL_FXN` building
   blocks, with chosen inputs that the end-to-end test cannot force.
 
