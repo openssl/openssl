@@ -57,6 +57,10 @@ static int ec_field_size(const EC_GROUP *group)
     return BN_num_bytes(p);
 }
 
+/*
+ * Whether the secret KDF output |msg| is all zero, declassified: in
+ * encryption a nonce is then rejected, and in decryption the ciphertext.
+ */
 static int is_all_zeros(const unsigned char *msg, size_t msglen)
 {
     unsigned char re = 0;
@@ -66,7 +70,7 @@ static int is_all_zeros(const unsigned char *msg, size_t msglen)
         re |= msg[i];
     }
 
-    return re == 0 ? 1 : 0;
+    return (int)constant_time_declassify_u32(constant_time_is_zero_32(re) & 1);
 }
 
 int ossl_sm2_plaintext_size(const unsigned char *ct, size_t ct_size,
@@ -429,7 +433,10 @@ int ossl_sm2_decrypt(const EC_KEY *key,
         goto done;
     }
 
-    if (CRYPTO_memcmp(computed_C3, C3, hash_size) != 0) {
+    /* Whether decryption fails is public */
+    if (constant_time_declassify_u32(
+            (uint32_t)CRYPTO_memcmp(computed_C3, C3, hash_size))
+        != 0) {
         ERR_raise(ERR_LIB_SM2, SM2_R_INVALID_DIGEST);
         goto done;
     }
