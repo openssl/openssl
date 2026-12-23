@@ -548,41 +548,49 @@ err:
     return ret;
 }
 
-#ifndef OPENSSL_NO_ECX
-/*
+#if !defined(OPENSSL_NO_ECX)
+/**
  * The CRL scope check compares the names of each distribution point of a
  * certificate with those of the IDP of each candidate CRL.  The number of
  * comparisons per certificate, over all candidate CRLs, is bounded; a check
  * that would exceed the bound fails with X509_V_ERR_UNSPECIFIED.
  */
 static const struct {
-    int dps; /* number of the certificate's distribution points */
-    int dp_names; /* names in each distribution point */
-    int ian_names; /* names in the certificate's issuerAltName */
-    int idp_names; /* names in the IDP of each CRL, -1 for none */
-    int match; /* whether the last IDP name is the last DP or IAN name */
-    int crls; /* number of identical candidate CRLs */
-    int expected_err;
+    int dps; /**< number of the certificate's distribution points */
+    int dp_names; /**< names in each distribution point */
+    int crlissuer_names; /**< names in the cRLIssuer of each distribution point */
+    int ian_names; /**< names in the certificate's issuerAltName */
+    int idp_names; /**< names in the IDP of each CRL, -1 for none */
+    int match; /**< whether the last IDP name is the last DP or IAN name */
+    int crls; /**< number of identical candidate CRLs */
+    int expected_err; /**< expected verification result */
 } crl_scope_tests[] = {
-    { 1, 10, 0, 10, 0, 1, X509_V_ERR_DIFFERENT_CRL_SCOPE },
-    { 1, 200, 0, 200, 1, 1, X509_V_OK },
-    { 1, 300, 0, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
-    { 1, 300, 0, 300, 1, 1, X509_V_ERR_UNSPECIFIED },
-    { 0, 0, 200, 200, 1, 1, X509_V_OK },
-    { 0, 0, 300, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
+    { 1, 10, 0, 0, 10, 0, 1, X509_V_ERR_DIFFERENT_CRL_SCOPE },
+    { 1, 200, 0, 0, 200, 1, 1, X509_V_OK },
+    { 1, 300, 0, 0, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
+    { 1, 300, 0, 0, 300, 1, 1, X509_V_ERR_UNSPECIFIED },
+    { 0, 0, 0, 200, 200, 1, 1, X509_V_OK },
+    { 0, 0, 0, 300, 300, 0, 1, X509_V_ERR_UNSPECIFIED },
     /* Within the bound for each CRL, but not for all of them together */
-    { 1, 200, 0, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
-    { 0, 0, 200, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
+    { 1, 200, 0, 0, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
+    { 0, 0, 0, 200, 200, 0, 2, X509_V_ERR_UNSPECIFIED },
     /* An IDP without a distribution point name needs no name comparisons */
-    { 1, 300, 0, -1, 0, 300, X509_V_OK },
+    { 1, 300, 0, 0, -1, 0, 300, X509_V_OK },
     /* Each pair of a distribution point and a CRL counts by itself */
-    { 150, 1, 0, 1, 0, 150, X509_V_ERR_DIFFERENT_CRL_SCOPE },
-    { 200, 1, 0, 1, 0, 200, X509_V_ERR_UNSPECIFIED },
+    { 150, 1, 0, 0, 1, 0, 150, X509_V_ERR_DIFFERENT_CRL_SCOPE },
+    { 200, 1, 0, 0, 1, 0, 200, X509_V_ERR_UNSPECIFIED },
+    /* The cRLIssuer names alone exceed the bound */
+    { 1, 1, 300, 0, -1, 0, 300, X509_V_ERR_UNSPECIFIED },
 };
 
-/*
- * Return |n| names: dNSNames "n<i>.example", or URIs for them if |uri| is set.
- * If |last_dns| is set the last name is a dNSName even when |uri| is set.
+/**
+ * @brief Make a list of distinct names: "n<i>.example" or URIs for them.
+ *
+ * @param[in] n         Number of names.
+ * @param[in] uri       Whether to make URIs rather than dNSNames.
+ * @param[in] last_dns  Whether the last name is a dNSName even if @p uri is set.
+ *
+ * @returns The names, or NULL on error.
  */
 static GENERAL_NAMES *make_names(int n, int uri, int last_dns)
 {
@@ -609,6 +617,13 @@ static GENERAL_NAMES *make_names(int n, int uri, int last_dns)
     return gens;
 }
 
+/**
+ * @brief Make a distribution point name of the fullName form.
+ *
+ * @param[in] gens  Names to use, may be NULL; ownership is always taken.
+ *
+ * @returns The distribution point name, or NULL on error.
+ */
 static DIST_POINT_NAME *make_dpname(GENERAL_NAMES *gens)
 {
     DIST_POINT_NAME *dpn = DIST_POINT_NAME_new();
@@ -622,8 +637,25 @@ static DIST_POINT_NAME *make_dpname(GENERAL_NAMES *gens)
     return dpn;
 }
 
+/**
+ * @brief Make a certificate for the CRL scope tests.
+ *
+ * @param[in] key              Subject key, also used to sign.
+ * @param[in] issuer           Issuer name.
+ * @param[in] subject          Subject name.
+ * @param[in] ca               Whether to make a CA certificate.
+ * @param[in] dps              Number of CRL distribution points.
+ * @param[in] dp_names         Number of names in each distribution point.
+ * @param[in] crlissuer_names  Number of names in each cRLIssuer, 0 to omit it.
+ *                             They are dNSNames, so they match no CRL issuer.
+ * @param[in] ian_names        Number of names in the issuerAltName extension,
+ *                             0 to omit it.
+ *
+ * @returns The certificate, or NULL on error.
+ */
 static X509 *make_crl_scope_cert(EVP_PKEY *key, const X509_NAME *issuer,
-    const X509_NAME *subject, int ca, int dps, int dp_names, int ian_names)
+    const X509_NAME *subject, int ca, int dps, int dp_names,
+    int crlissuer_names, int ian_names)
 {
     X509 *x = X509_new();
     X509V3_CTX v3ctx;
@@ -662,6 +694,8 @@ static X509 *make_crl_scope_cert(EVP_PKEY *key, const X509_NAME *issuer,
         for (i = 0; i < dps; i++) {
             if ((dp = DIST_POINT_new()) == NULL
                 || (dp->distpoint = make_dpname(make_names(dp_names, 0, 0))) == NULL
+                || (crlissuer_names > 0
+                    && (dp->CRLissuer = make_names(crlissuer_names, 0, 0)) == NULL)
                 || !sk_DIST_POINT_push(crldp, dp))
                 goto end;
             dp = NULL;
@@ -689,6 +723,18 @@ end:
     return x;
 }
 
+/**
+ * @brief Make a CRL with an IDP extension for the CRL scope tests.
+ *
+ * @param[in] key        Key to sign with.
+ * @param[in] issuer     Issuer name.
+ * @param[in] idp_names  Number of names in the IDP, -1 for an IDP without a
+ *                       distribution point name.
+ * @param[in] match      Whether the last name is a dNSName, as in the
+ *                       certificates, rather than a URI.
+ *
+ * @returns The CRL, or NULL on error.
+ */
 static X509_CRL *make_crl_scope_crl(EVP_PKEY *key, const X509_NAME *issuer,
     int idp_names, int match)
 {
@@ -726,6 +772,13 @@ end:
     return ret;
 }
 
+/**
+ * @brief Verify a certificate against CRLs as described in crl_scope_tests.
+ *
+ * @param[in] idx  Index into crl_scope_tests.
+ *
+ * @returns 1 if the verification result is the expected one, 0 otherwise.
+ */
 static int test_crl_scope_names(int idx)
 {
     EVP_PKEY *key = NULL;
@@ -744,10 +797,11 @@ static int test_crl_scope_names(int idx)
         || !TEST_ptr(leaf_name = X509_NAME_new())
         || !TEST_true(X509_NAME_add_entry_by_txt(leaf_name, "CN", MBSTRING_ASC,
             (const unsigned char *)"Scope Leaf", -1, -1, 0))
-        || !TEST_ptr(root = make_crl_scope_cert(key, root_name, root_name, 1, 0, 0, 0))
+        || !TEST_ptr(root = make_crl_scope_cert(key, root_name, root_name, 1, 0, 0, 0, 0))
         || !TEST_ptr(leaf = make_crl_scope_cert(key, root_name, leaf_name, 0,
                          crl_scope_tests[idx].dps,
                          crl_scope_tests[idx].dp_names,
+                         crl_scope_tests[idx].crlissuer_names,
                          crl_scope_tests[idx].ian_names))
         || !TEST_ptr(crls = sk_X509_CRL_new_null()))
         goto err;
@@ -787,7 +841,7 @@ err:
     EVP_PKEY_free(key);
     return ret;
 }
-#endif /* OPENSSL_NO_ECX */
+#endif /* !defined(OPENSSL_NO_ECX) */
 
 static int yolo_name_validation(const char *name, size_t len)
 {
@@ -1353,9 +1407,9 @@ int setup_tests(void)
     ADD_TEST(test_purpose_ssl_server);
     ADD_TEST(test_purpose_any);
     ADD_TEST(test_multiname_selfsigned);
-#ifndef OPENSSL_NO_ECX
+#if !defined(OPENSSL_NO_ECX)
     ADD_ALL_TESTS(test_crl_scope_names, OSSL_NELEM(crl_scope_tests));
-#endif
+#endif /* !defined(OPENSSL_NO_ECX) */
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
     ADD_ALL_TESTS(test_pathlen_chain, OSSL_NELEM(pathlen_chains));

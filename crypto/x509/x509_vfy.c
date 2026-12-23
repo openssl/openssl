@@ -37,7 +37,8 @@
  */
 #define MAX_DP_NAMES 16
 
-/*
+/**
+ * @def CRL_SCOPE_CHECK_MAX
  * Maximum number of name comparisons the CRL scope checks of one
  * certificate may perform, over all candidate CRLs.  The product of two
  * counts clamped to CRL_SCOPE_CHECK_MAX + 1 must fit in an unsigned int.
@@ -1448,7 +1449,15 @@ err:
     return NULL;
 }
 
-/* Sadly, returns 0 also on internal error. */
+/**
+ * @brief Check the revocation status of the current certificate using CRLs.
+ *
+ * @param[in,out] ctx  Verification context; the certificate is the one at
+ *                     error_depth in its chain.
+ *
+ * @returns 1 on success or if the verify callback accepts the failure, 0
+ *          otherwise; sadly, also 0 on internal error.
+ */
 static int check_cert_crl(X509_STORE_CTX *ctx)
 {
     X509_CRL *crl = NULL, *dcrl = NULL;
@@ -1600,6 +1609,24 @@ int ossl_x509_check_crl_time(X509_STORE_CTX *ctx, X509_CRL *crl, int notify)
     return 1;
 }
 
+/**
+ * @brief Find the best CRL for the current certificate in a list of CRLs.
+ *
+ * @param[in,out] ctx           Verification context.
+ * @param[in,out] pcrl          Best CRL so far, replaced if a better one is
+ *                              found.
+ * @param[in,out] pdcrl         Delta CRL for @p pcrl, replaced along with it.
+ * @param[out]    pissuer       Issuer of the CRL, set if @p pcrl is replaced.
+ * @param[in,out] pscore        Score of @p pcrl.
+ * @param[in,out] preasons      Reasons covered, updated if @p pcrl is replaced.
+ * @param[in]     crls          Candidate CRLs.
+ * @param[in,out] crldp_names   See get_crl_score().
+ * @param[in,out] issuer_names  See get_crl_score().
+ * @param[out]    vfy_cb_err    See get_crl_score(); if it is set, the search is
+ *                              abandoned.
+ *
+ * @returns 1 if the best CRL meets all criteria, 0 otherwise.
+ */
 static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509_CRL **pdcrl,
     X509 **pissuer, int *pscore, unsigned int *preasons,
     STACK_OF(X509_CRL) *crls, STACK_OF(X509_NAME) **crldp_names,
@@ -2121,12 +2148,17 @@ static int crldp_check_crlissuer(DIST_POINT *dp, X509_CRL *crl, int crl_score)
     return 0;
 }
 
-/*
- * Return the number of items |n| for use in a CRL scope check cost, with a
- * negative count (from sk_*_num(NULL)) taken as 0.  Any count above
- * CRL_SCOPE_CHECK_MAX exceeds the budget by itself, so it is clamped to
- * CRL_SCOPE_CHECK_MAX + 1: the costs computed from such counts then cannot
- * overflow.
+/**
+ * @brief Convert a number of items for use in a CRL scope check cost.
+ *
+ * Any count above CRL_SCOPE_CHECK_MAX exceeds the budget by itself, so it is
+ * clamped to CRL_SCOPE_CHECK_MAX + 1: the costs computed from such counts then
+ * cannot overflow.
+ *
+ * @param[in] n  Number of items; a negative count (from sk_*_num(NULL)) is
+ *               taken as 0.
+ *
+ * @returns The clamped count.
  */
 static unsigned int crl_scope_count(int n)
 {
@@ -2135,12 +2167,13 @@ static unsigned int crl_scope_count(int n)
     return n > CRL_SCOPE_CHECK_MAX ? CRL_SCOPE_CHECK_MAX + 1 : (unsigned int)n;
 }
 
-/*
- * Number of names idp_check_dp() may compare on behalf of the distribution
- * point name |dpn|: a relative name, like an absent one, counts as one.
- * Any count above CRL_SCOPE_CHECK_MAX exceeds the budget by itself, so it
- * is clamped to CRL_SCOPE_CHECK_MAX + 1: the costs computed from such counts
- * then cannot overflow.
+/**
+ * @brief Count the names idp_check_dp() may compare for a distribution point.
+ *
+ * @param[in] dpn  Distribution point name; a relative name, like an absent
+ *                 one, counts as one.
+ *
+ * @returns The number of names, at least 1, clamped as by crl_scope_count().
  */
 static unsigned int dp_name_count(const DIST_POINT_NAME *dpn)
 {
@@ -2152,14 +2185,21 @@ static unsigned int dp_name_count(const DIST_POINT_NAME *dpn)
     return n > 0 ? n : 1;
 }
 
-/*
- * Account for |cost| more name comparisons in the CRL scope check of the
- * current certificate.  Both the certificate's distribution points and the
- * candidate CRLs can come from an unauthenticated source, such as a CMS
- * message, and every distribution point is matched against every CRL before
- * any signature has been checked, so the total is bounded much as
- * NAME_CHECK_MAX bounds the name constraints check.  On failure sets
- * |*vfy_cb_err| and returns 0.
+/**
+ * @brief Account for more name comparisons in the CRL scope check of the
+ * current certificate.
+ *
+ * Both the certificate's distribution points and the candidate CRLs can come
+ * from an unauthenticated source, such as a CMS message, and every
+ * distribution point is matched against every CRL before any signature has
+ * been checked, so the total is bounded much as NAME_CHECK_MAX bounds the name
+ * constraints check.
+ *
+ * @param[in,out] ctx         Verification context holding the running total.
+ * @param[in]     cost        Number of comparisons about to be made.
+ * @param[out]    vfy_cb_err  Set to X509_V_ERR_UNSPECIFIED on failure.
+ *
+ * @returns 1 on success, 0 if the comparisons would exceed the budget.
  */
 static int crl_scope_charge(X509_STORE_CTX *ctx, unsigned int cost,
     int *vfy_cb_err)
@@ -2174,12 +2214,17 @@ static int crl_scope_charge(X509_STORE_CTX *ctx, unsigned int cost,
     return 1;
 }
 
-/*
- * Return the fullName of the default distribution point that RFC 5280,
- * section 6.3.3, assumes for CRLs not specified in any of the distribution
- * points of the certificate |x|: the names in its issuerAltName extension
- * followed by its issuer name.  An undecodable issuerAltName extension is
- * treated as an absent one.  Returns NULL on error.
+/**
+ * @brief Build the fullName of the default distribution point of a certificate.
+ *
+ * This is the distribution point that RFC 5280, section 6.3.3, assumes for
+ * CRLs not specified in any of the certificate's distribution points: the
+ * names in its issuerAltName extension followed by its issuer name.  An
+ * undecodable issuerAltName extension is treated as an absent one.
+ *
+ * @param[in] x  Certificate to build the names for.
+ *
+ * @returns The names, to be freed by the caller, or NULL on error.
  */
 static GENERAL_NAMES *get_issuer_names(const X509 *x)
 {
@@ -2210,14 +2255,27 @@ err:
     return NULL;
 }
 
-/*
- * Check whether the distribution point name |idpname| of a CRL's IDP extension
- * matches the default distribution point that RFC 5280, section 6.3.3, assumes
- * for CRLs not specified in any of the distribution points of the certificate
- * |x|.  The fullName of that distribution point is built by get_issuer_names()
- * when first needed and kept in |*issuer_names| for the other candidate CRLs,
- * so that decoding the certificate's extensions is not repeated for each of
- * them and only the comparisons have to be paid for.
+/**
+ * @brief Match a CRL's IDP against the default distribution point of a
+ * certificate.
+ *
+ * The default distribution point is the one that RFC 5280, section 6.3.3,
+ * assumes for CRLs not specified in any of the certificate's distribution
+ * points.  Its fullName is built by get_issuer_names() when first needed and
+ * kept for the other candidate CRLs, so that decoding the certificate's
+ * extensions is not repeated for each of them and only the comparisons have
+ * to be paid for.
+ *
+ * @param[in,out] ctx           Verification context, charged for the
+ *                              comparisons.
+ * @param[in]     idpname       Distribution point name of the CRL's IDP.
+ * @param[in]     x             Certificate being checked.
+ * @param[in,out] issuer_names  Names of the default distribution point, built
+ *                              here if NULL; freed by the caller.
+ * @param[out]    vfy_cb_err    Set to an X509_V_ERR_* code on internal error or
+ *                              if the comparisons would exceed the budget.
+ *
+ * @returns 1 if the names match, 0 if they do not or on failure.
  */
 static int idp_check_issuer(X509_STORE_CTX *ctx, DIST_POINT_NAME *idpname,
     X509 *x, GENERAL_NAMES **issuer_names, int *vfy_cb_err)
@@ -2241,7 +2299,27 @@ static int idp_check_issuer(X509_STORE_CTX *ctx, DIST_POINT_NAME *idpname,
     return idp_check_dp(&dpname, NULL, idpname);
 }
 
-/* Check CRLDP and IDP */
+/**
+ * @brief Check whether a certificate is within the scope of a CRL.
+ *
+ * Matches the certificate's CRL distribution points against the CRL's IDP
+ * extension.
+ *
+ * @param[in,out] ctx           Verification context, charged for the name
+ *                              comparisons.
+ * @param[in]     x             Certificate being checked.
+ * @param[in]     crl           Candidate CRL.
+ * @param[in]     crl_score     CRL_SCORE_* flags established so far.
+ * @param[out]    preasons      Reasons covered by the CRL for this certificate.
+ * @param[in,out] crldp_names   Full names of the relative distribution points,
+ *                              built when first needed; freed by the caller.
+ * @param[in,out] issuer_names  Names of the default distribution point, built
+ *                              when first needed; freed by the caller.
+ * @param[out]    vfy_cb_err    Set to an X509_V_ERR_* code on internal error or
+ *                              if the comparisons would exceed the budget.
+ *
+ * @returns 1 if the certificate is in scope, 0 if it is not or on failure.
+ */
 static int crl_crldp_check(X509_STORE_CTX *ctx, X509 *x, X509_CRL *crl,
     int crl_score, unsigned int *preasons, STACK_OF(X509_NAME) **crldp_names,
     GENERAL_NAMES **issuer_names, int *vfy_cb_err)
@@ -2311,9 +2389,19 @@ static int crl_crldp_check(X509_STORE_CTX *ctx, X509 *x, X509_CRL *crl,
                 vfy_cb_err));
 }
 
-/*
- * Retrieve CRL corresponding to current certificate. If deltas enabled try
- * to find a delta CRL too
+/**
+ * @brief Retrieve the CRL corresponding to the current certificate.
+ *
+ * If deltas are enabled, try to find a delta CRL too.
+ *
+ * @param[in,out] ctx         Verification context; its current issuer, CRL
+ *                            score and reasons are updated on success.
+ * @param[out]    pcrl        The CRL found.
+ * @param[out]    pdcrl       The delta CRL found, if any.
+ * @param[in]     x           Certificate being checked.
+ * @param[out]    vfy_cb_err  See get_crl_score().
+ *
+ * @returns 1 if a CRL was found, 0 otherwise.
  */
 static int get_crl_delta(X509_STORE_CTX *ctx,
     X509_CRL **pcrl, X509_CRL **pdcrl, X509 *x,
