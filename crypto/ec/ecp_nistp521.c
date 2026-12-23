@@ -42,6 +42,7 @@
 #include <string.h>
 #include <openssl/err.h>
 #include "ec_local.h"
+#include "internal/constant_time.h"
 #include "crypto/bn.h" /* bn_get_ossl_fxn() */
 #include "crypto/fxn.h" /* OSSL_FXN_CTX_SIZE_NONE, OSSL_FXN_to_bytes_be() */
 
@@ -1228,7 +1229,8 @@ static void point_add(felem x3, felem y3, felem z3,
      */
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero));
 
-    if (points_equal) {
+    /* Only whether to double is public; see below for why that is safe */
+    if (constant_time_declassify_u32((uint32_t)points_equal)) {
         /*
          * This is obviously not constant-time but it will almost-never happen
          * for ECDH / ECDSA. The case where it can happen is during scalar-mult
@@ -1472,8 +1474,8 @@ static void select_point(const limb idx, unsigned int size,
         mask |= mask >> 4;
         mask |= mask >> 2;
         mask |= mask >> 1;
-        mask &= 1;
-        mask--;
+        /* The barrier stops clang from making the select a branch */
+        mask = value_barrier_64(mask & 1) - 1;
         for (j = 0; j < NLIMBS * 3; j++)
             outlimbs[j] |= inlimbs[j] & mask;
     }
@@ -1856,7 +1858,8 @@ static int ecp_nistp521_point_get_affine_coords_bytes(const EC_GROUP *group,
         ERR_raise(ERR_LIB_EC, EC_R_INVALID_ARGUMENT);
         return 0;
     }
-    if (EC_POINT_is_at_infinity(group, point)) {
+    /* Z may be secret; only a bad peer key gives the point at infinity */
+    if (ossl_ec_fxn_is_zero_public(bn_get_ossl_fxn(point->Z))) {
         ERR_raise(ERR_LIB_EC, EC_R_POINT_AT_INFINITY);
         return 0;
     }
@@ -1982,6 +1985,7 @@ static int nistp521_points_mul_bytes(const EC_GROUP *group, EC_POINT *r,
     const EC_POINT *points[],
     felem_bytearray *scalars[], BN_CTX *ctx)
 {
+    felem_bytearray bx, by, bz;
     int ret = 0;
     int j;
     int mixed = 0;
@@ -2117,14 +2121,19 @@ static int nistp521_points_mul_bytes(const EC_GROUP *group, EC_POINT *r,
     felem_contract(x_in, x_out);
     felem_contract(y_in, y_out);
     felem_contract(z_in, z_out);
-    if ((!felem_to_BN(x, x_in)) || (!felem_to_BN(y, y_in)) || (!felem_to_BN(z, z_in))) {
-        ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
-        goto err;
-    }
-    ret = ossl_ec_GFp_simple_set_Jprojective_coordinates_GFp(group, r, x, y, z,
-        ctx);
+    /*
+     * The result may be secret (an ECDH shared point): store it without
+     * reducing it again through BIGNUM, which would divide by p.
+     */
+    felem_to_be66(bx, x_in);
+    felem_to_be66(by, y_in);
+    felem_to_be66(bz, z_in);
+    ret = ossl_ec_GFp_nistp_set_Jprojective_bytes(r, bx, by, bz, sizeof(bx));
 
 err:
+    OPENSSL_cleanse(bx, sizeof(bx));
+    OPENSSL_cleanse(by, sizeof(by));
+    OPENSSL_cleanse(bz, sizeof(bz));
     BN_CTX_end(ctx);
     EC_POINT_free(generator);
     /* 'secrets' holds copies of the (possibly secret) scalars. */

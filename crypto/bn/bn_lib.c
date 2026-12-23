@@ -346,14 +346,17 @@ void bn_release(BIGNUM *b, int limbs)
     if (ossl_unlikely(b == NULL || b->data == NULL))
         return;
 
-    int fixed_top = (b->flags & BN_FLG_FIXED_TOP) != 0;
-
-    bn_set_top(b, limbs);
-
-    /* Don't correct top if BN_FLG_FIXED_TOP was set */
-    if (fixed_top)
+    /*
+     * The OSSL_FXN functions worked on all dmax limbs, so derive top from
+     * those rather than from |limbs| or the old top, which an earlier
+     * release may have computed from secret limbs.  A fixed-top BIGNUM keeps
+     * the public width its caller gave.
+     */
+    if ((b->flags & BN_FLG_FIXED_TOP) != 0) {
+        b->top = limbs;
         return;
-
+    }
+    b->top = b->dmax;
     bn_correct_top_consttime(b);
 }
 

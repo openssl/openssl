@@ -1195,7 +1195,9 @@ __owur static int ecp_nistz256_points_mul_str(const EC_GROUP *group,
         if (!ok)
             goto err;
     }
-    r->Z_is_one = is_one(r->Z) & 1;
+    /* Z is one only by negligible chance, so whether it is can be public */
+    r->Z_is_one = (int)constant_time_declassify_u32(
+        (uint32_t)(is_equal(p.p.Z, ONE) & 1));
 
     ret = 1;
 
@@ -1411,7 +1413,8 @@ __owur static int ecp_nistz256_point_get_affine_coords_bytes(
         ERR_raise(ERR_LIB_EC, EC_R_INVALID_ARGUMENT);
         return 0;
     }
-    if (EC_POINT_is_at_infinity(group, point)) {
+    /* Z may be secret; only a bad peer key gives the point at infinity */
+    if (ossl_ec_fxn_is_zero_public(bn_get_ossl_fxn(point->Z))) {
         ERR_raise(ERR_LIB_EC, EC_R_POINT_AT_INFINITY);
         return 0;
     }
