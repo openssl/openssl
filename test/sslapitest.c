@@ -17700,6 +17700,61 @@ end:
     return testresult;
 }
 
+/*
+ * A duplicate verifies as the original does.  SSL_new() takes the
+ * verification parameters of the SSL_CTX, so a setting made on the SSL
+ * itself has to replace the one the duplicate starts with rather than
+ * be passed over as already set.
+ */
+static int test_ssl_dup_verify_param(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *dupssl = NULL;
+    X509_VERIFY_PARAM *param;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /* the context asks for one thing ... */
+    param = SSL_CTX_get0_param(cctx);
+    X509_VERIFY_PARAM_set_auth_level(param, 3);
+    X509_VERIFY_PARAM_set_purpose(param, X509_PURPOSE_SSL_SERVER);
+    X509_VERIFY_PARAM_set_upki_check(param, 1);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    /* ... and the connection for another */
+    param = SSL_get0_param(clientssl);
+    X509_VERIFY_PARAM_set_auth_level(param, 1);
+    X509_VERIFY_PARAM_set_purpose(param, X509_PURPOSE_SSL_CLIENT);
+    X509_VERIFY_PARAM_set_upki_check(param, 0);
+
+    if (!TEST_ptr(dupssl = SSL_dup(clientssl)))
+        goto end;
+
+    param = SSL_get0_param(dupssl);
+    if (!TEST_int_eq(X509_VERIFY_PARAM_get_auth_level(param), 1)
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_purpose(param),
+            X509_PURPOSE_SSL_CLIENT)
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(param), 0))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(dupssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
 static int secret_cb(SSL *s, void *secretin, int *secret_len,
     STACK_OF(SSL_CIPHER) *peer_ciphers,
     const SSL_CIPHER **cipher, void *arg)
@@ -21934,6 +21989,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(test_ssl_dup);
+    ADD_TEST(test_ssl_dup_verify_param);
     ADD_ALL_TESTS(test_session_secret_cb, 2);
 #ifndef OPENSSL_NO_DH
     ADD_ALL_TESTS(test_set_tmp_dh, 11);
