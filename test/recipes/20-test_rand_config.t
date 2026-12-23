@@ -10,7 +10,7 @@
 use strict;
 use warnings;
 
-use OpenSSL::Test qw/:DEFAULT result_dir with/;
+use OpenSSL::Test qw/:DEFAULT result_dir srctop_file with/;
 use OpenSSL::Test::Utils;
 
 setup("test_rand_config");
@@ -90,7 +90,7 @@ if (disabled("fips-jitter")) {
           desc => 'recursive strict seed source fails cleanly' };
 }
 
-plan tests => scalar @rand_tests * 2 + scalar @seed_tests
+plan tests => scalar @rand_tests * 2 + scalar @seed_tests + (disabled("fips-jitter") ? 3 : 0)
     + scalar grep { defined $_->{stderr_re} } @seed_tests;
 
 my $contents =<<'CONFIGEND';
@@ -157,6 +157,22 @@ foreach (@seed_tests) {
     } else {
         my $ok = run(app(["openssl", "rand", @args]));
         ok(!$ok == !$_->{expected_ok}, $_->{desc});
+    }
+}
+
+
+# Ensure [random] seed/seed_strict are honoured when RAND_status(),
+# RAND_bytes(), or RAND_priv_bytes() is the first libcrypto call
+# (without an explicit OPENSSL_INIT_LOAD_CONFIG call).
+if (disabled("fips-jitter")) {
+    local $ENV{OPENSSL_CONF} = srctop_file("test", "rand_strict.cnf");
+    foreach my $mode (qw(status bytes priv_bytes)) {
+        local $ENV{OPENSSL_TEST_RAND_FIRST} = $mode;
+        with({ exit_checker => sub { return shift != 0; } },
+            sub {
+                ok(run(test(["rand_status_test"])),
+                   "$mode as first libcrypto call honours seed_strict");
+            });
     }
 }
 
