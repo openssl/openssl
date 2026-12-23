@@ -659,6 +659,7 @@ static int test_cipher_tdes_randkey(void)
     unsigned char key[24] = { 0 };
     OSSL_PARAM params[2];
     int check = 0;
+    int is_fips_lt_3_5_11 = is_fips && fips_provider_version_lt(libctx, 3, 5, 11);
 
     params[0] = OSSL_PARAM_construct_int("encrypt-check", &check);
     params[1] = OSSL_PARAM_construct_end();
@@ -672,7 +673,7 @@ static int test_cipher_tdes_randkey(void)
     /*
      * FIPS TDES ciphers don't support the RAND_KEY param
      */
-    if (!TEST_int_eq(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY, is_fips ? 0 : EVP_CIPH_RAND_KEY))
+    if (!TEST_int_eq(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY, is_fips && !is_fips_lt_3_5_11 ? 0 : EVP_CIPH_RAND_KEY))
         goto err;
 
     if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
