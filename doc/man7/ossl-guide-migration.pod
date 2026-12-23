@@ -22,6 +22,14 @@ L<crypto(7)>.
 
 =head2 Main Changes from OpenSSL 4.1
 
+=head3 Deprecation of EVP_BytesToKey()
+
+L<EVP_BytesToKey(3)> uses a legacy password-based key derivation scheme
+that can extend beyond the output of a single digest. For new data, use
+a modern password-based KDF such as L<EVP_KDF-PBKDF2(7)> and handle the
+IV separately. Changing the KDF changes the derived key. Existing
+traditional PEM files can still be read with L<PEM_read_bio_PrivateKey(3)>.
+
 =head3 Deprecation of X509_OBJECT_up_ref_count()
 
 This function has been deprecated in OpenSSL 4.2.  Despite its name, it does

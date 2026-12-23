@@ -1,5 +1,5 @@
 #! /usr/bin/env perl
-# Copyright 2017-2020 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2017-2026 The OpenSSL Project Authors. All Rights Reserved.
 # Copyright (c) 2017, Oracle and/or its affiliates.  All rights reserved.
 #
 # Licensed under the Apache License 2.0 (the "License").  You may not use
@@ -41,7 +41,18 @@ my @ciphers =
                       |desx|idea|rc2|rc4|seed)/x} @ciphers
     if disabled("legacy");
 
-plan tests => 2 + scalar @ciphers;
+plan tests => 3 + scalar @ciphers;
+
+# A round trip alone would miss a change to the legacy key derivation.
+my @legacy = run(app([$cmd, "enc", "-aes-256-cbc", "-md", "sha256",
+                      "-S", "0102030405060708", "-pass", "pass:password", "-P"]),
+                 capture => 1);
+chomp @legacy;
+is_deeply(\@legacy, [
+    "salt=0102030405060708",
+    "key=2435177F1410536BAAD2ACC155C0F94783D58384573CB0F72157443606285D3F",
+    "iv =F96EFC044E0F1613BF324245C95E7411"
+], "enc retains the legacy key and IV derivation");
 
 SKIP: {
     skip "Problems getting ciphers...", 1 + scalar(@ciphers)
