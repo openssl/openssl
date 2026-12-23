@@ -19,6 +19,7 @@
 #include <openssl/provider.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
+#include "internal/dane.h"
 #include "internal/nelem.h"
 #include "internal/upki.h"
 #include "testutil.h"
@@ -29,6 +30,9 @@ static char *revoked_ee = NULL;
 static char *revoked_issuer = NULL;
 static char *empty_toml = NULL;
 static char *revoked_toml = NULL;
+static char *appearing_toml = NULL;
+static char *appearing_dir = NULL;
+static char *populated_dir = NULL;
 
 /*
  * Load an OpenSSL configuration held in a string into @libctx, so that
@@ -252,16 +256,6 @@ end:
 }
 
 /*
- * A certificate the revocation data covers is rejected as revoked even
- * where the application has replaced the revocation checking function,
- * which the UPKI check is not part of.
- */
-static int test_upki_survives_replaced_check_revocation(void)
-{
-    return upki_verify_revoked(1);
-}
-
-/*
  * Ask the UPKI library about the chain the recipe built the caches
  * around, in @libctx, reporting the status and the result code.
  *
@@ -387,6 +381,58 @@ end:
 }
 
 /*
+ * Revocation data a distribution installs while a program runs reaches
+ * it once the interval has passed, with no reload of the
+ * configuration.  The files are the index and the one filter the
+ * recipe wrote into the cache it populated.
+ */
+static int test_upki_data_that_appears_is_found(void)
+{
+    static const char *files[] = { "index.bin", "filter" };
+    OSSL_LIB_CTX *libctx = NULL;
+    int status = 0, code = 0;
+    size_t i;
+    int ret = 0;
+
+    if ((libctx = upki_libctx_with_no_data_at(appearing_toml, 1)) == NULL)
+        return 0;
+
+    for (i = 0; i < OSSL_NELEM(files); i++) {
+        char from[1024], to[1024];
+        BIO *in = NULL, *out = NULL;
+        char buf[4096];
+        int len;
+
+        snprintf(from, sizeof(from), "%s/revocation/%s", populated_dir,
+            files[i]);
+        snprintf(to, sizeof(to), "%s/revocation/%s", appearing_dir, files[i]);
+        if (!TEST_ptr(in = BIO_new_file(from, "rb"))
+            || !TEST_ptr(out = BIO_new_file(to, "wb"))) {
+            BIO_free(in);
+            BIO_free(out);
+            goto end;
+        }
+        while ((len = BIO_read(in, buf, sizeof(buf))) > 0)
+            if (!TEST_int_eq(BIO_write(out, buf, len), len))
+                len = -1;
+        BIO_free(out);
+        BIO_free(in);
+        if (!TEST_int_eq(len, 0))
+            goto end;
+    }
+
+    OSSL_sleep(1500);
+
+    ret = TEST_int_eq(upki_verify_in(libctx, &status, &code), 0)
+        && TEST_int_eq(status, X509_UPKI_REVOKED)
+        && TEST_int_ne(code, 0);
+
+end:
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
+}
+
+/*
  * Revocation data that was found and answered with leaves no hold-off
  * behind, so a cache that holds the chain revoked is read every time.
  */
@@ -411,6 +457,92 @@ static int test_upki_answer_leaves_no_hold_off(void)
 end:
     OSSL_LIB_CTX_free(libctx);
     return ret;
+}
+
+/*
+ * Verify the chain the recipe holds revoked as libssl does, optionally
+ * with a DANE-EE(3) TLSA record that matches the end entity
+ * certificate.
+ *
+ * A DANE-EE(3) match authenticates the certificate from the record
+ * alone: no chain is built, internal_verify() does not run, and the
+ * success at depth 0 is signalled by dane_verify() itself.  RFC 7671
+ * has the domain that publishes the record withdraw trust by removing
+ * it, so there is no revocation check to make, and the status says that
+ * none was made.
+ *
+ * The default library context is used, as the recipe points OPENSSL_CONF
+ * at a configuration naming a cache that holds the certificate revoked.
+ */
+static int upki_verify_dane(int with_tlsa, int expected, int expected_status)
+{
+    SSL_CTX *sctx = NULL;
+    SSL *ssl = NULL;
+    X509 *ee = NULL, *issuer = NULL;
+    STACK_OF(X509) *chain = NULL;
+    X509_STORE *store;
+    X509_STORE_CTX *ctx = NULL;
+    unsigned char *der = NULL;
+    int derlen;
+    int ret = 0;
+
+    if (!TEST_ptr(ee = load_cert_pem(revoked_ee, NULL))
+        || !TEST_ptr(issuer = load_cert_pem(revoked_issuer, NULL))
+        || !TEST_ptr(sctx = SSL_CTX_new(TLS_method()))
+        || !TEST_int_gt(SSL_CTX_dane_enable(sctx), 0)
+        || !TEST_ptr(store = SSL_CTX_get_cert_store(sctx))
+        || !TEST_true(X509_STORE_add_cert(store, issuer))
+        || !TEST_ptr(ssl = SSL_new(sctx)))
+        goto end;
+
+    SSL_set_connect_state(ssl);
+    if (with_tlsa) {
+        if (!TEST_int_gt(SSL_dane_enable(ssl, "server.example"), 0))
+            goto end;
+        /* the name of the certificate is not what this is about */
+        SSL_dane_set_flags(ssl, DANE_FLAG_NO_DANE_EE_NAMECHECKS);
+        /* usage DANE-EE(3), selector Cert(0), matching Full(0) */
+        if (!TEST_int_gt(derlen = i2d_X509(ee, &der), 0)
+            || !TEST_int_gt(SSL_dane_tlsa_add(ssl, 3, 0, 0, der, derlen), 0))
+            goto end;
+    }
+
+    if (!TEST_ptr(chain = sk_X509_new_null())
+        || !TEST_true(sk_X509_push(chain, ee))
+        || !TEST_true(sk_X509_push(chain, issuer))
+        || !TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, store, NULL, chain))
+        || !TEST_true(X509_STORE_CTX_set_ex_data(ctx,
+            SSL_get_ex_data_X509_STORE_CTX_idx(), ssl))
+        || !TEST_true(X509_STORE_CTX_set_default(ctx, "ssl_server")))
+        goto end;
+    X509_STORE_CTX_set0_dane(ctx, SSL_get0_dane(ssl));
+
+    ret = TEST_int_eq(X509_STORE_CTX_verify(ctx), expected)
+        && TEST_int_eq(X509_STORE_CTX_get_upki_status(ctx, NULL),
+            expected_status);
+
+end:
+    OPENSSL_free(der);
+    X509_STORE_CTX_free(ctx);
+    sk_X509_free(chain);
+    SSL_free(ssl);
+    SSL_CTX_free(sctx);
+    X509_free(issuer);
+    X509_free(ee);
+    return ret;
+}
+
+/* Without a TLSA record the chain is built and found revoked */
+static int test_upki_dane_chain_is_checked(void)
+{
+    return upki_verify_dane(0, 0, X509_UPKI_REVOKED);
+}
+
+/* A DANE-EE(3) match replaces the PKIX rules, and makes no check */
+static int test_upki_dane_ee_is_not_checked(void)
+{
+    return upki_verify_dane(1, 1, X509_UPKI_NOT_CHECKED);
 }
 
 /*
@@ -733,7 +865,10 @@ int setup_tests(void)
         || !TEST_ptr(revoked_ee = test_get_argument(2))
         || !TEST_ptr(revoked_issuer = test_get_argument(3))
         || !TEST_ptr(empty_toml = test_get_argument(4))
-        || !TEST_ptr(revoked_toml = test_get_argument(5)))
+        || !TEST_ptr(revoked_toml = test_get_argument(5))
+        || !TEST_ptr(appearing_toml = test_get_argument(6))
+        || !TEST_ptr(appearing_dir = test_get_argument(7))
+        || !TEST_ptr(populated_dir = test_get_argument(8)))
         return 0;
 
     ADD_TEST(test_upki_defaults);
@@ -742,7 +877,10 @@ int setup_tests(void)
     ADD_TEST(test_upki_set1_config);
     ADD_TEST(test_upki_survives_replaced_check_revocation);
     ADD_ALL_TESTS(test_upki_retry, 3);
+    ADD_TEST(test_upki_data_that_appears_is_found);
     ADD_TEST(test_upki_answer_leaves_no_hold_off);
+    ADD_TEST(test_upki_dane_chain_is_checked);
+    ADD_TEST(test_upki_dane_ee_is_not_checked);
     ADD_TEST(test_upki_revoked_replaces_depth_0_success);
     ADD_TEST(test_upki_waived_revocation_adds_no_event);
     ADD_TEST(test_upki_replaced_verify_is_not_checked);

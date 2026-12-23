@@ -100,38 +100,24 @@ SKIP: {
         . "upki_section = upki_sect\n\n[upki_sect]\nconfig = $revescaped\n";
     close($fh);
 
-    # The same cache, with the UPKI check deactivated, so that a chain
-    # known to be revoked goes unnoticed until something asks for the
-    # check.
-    my $offcnf = "upki-off.cnf";
-    open($fh, '>', $offcnf) or die "$offcnf: $!";
-    print $fh "openssl_conf = openssl_init\n\n[openssl_init]\n"
-        . "upki_section = upki_sect\n\n[upki_sect]\nactivate = no\n"
-        . "config = $revescaped\n";
-    close($fh);
-
-    # A second cache, with its filter corrupted, so that the UPKI library
-    # can be asked something it has no answer to.
-    my $brokendir = rel2abs(result_dir() . "/upki-broken-cache");
-    my $filter = upki_write_cache($brokendir, upki_spki_hash(join("", @pubkey)),
-                                  pack("H*", $log_hex));
-    open($fh, '+<:raw', $filter) or die "$filter: $!";
-    print $fh pack("C", 0xFF);          # not a format version it knows
-    close($fh);
-
-    my $brokentoml = rel2abs(result_dir() . "/upki-broken.toml");
-    open($fh, '>', $brokentoml) or die "$brokentoml: $!";
-    print $fh "cache-dir = '$brokendir'\n\n[revocation]\n"
-        . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
-    close($fh);
-
-    # A third cache, left empty, for the installation that has fetched no
-    # revocation data.
+    # A second cache, left empty, for the installation that has fetched
+    # no revocation data.
     my $emptydir = rel2abs(result_dir() . "/upki-empty-cache");
     make_path("$emptydir/revocation");
     my $emptytoml = rel2abs(result_dir() . "/upki-empty.toml");
     open($fh, '>', $emptytoml) or die "$emptytoml: $!";
     print $fh "cache-dir = '$emptydir'\n\n[revocation]\n"
+        . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
+    close($fh);
+
+    # A fourth cache directory, left empty like the one above but meant
+    # to gain revocation data while the test runs, so that the probe
+    # made after the retry interval can be seen to find it.
+    my $appeardir = rel2abs(result_dir() . "/upki-appearing-cache");
+    make_path("$appeardir/revocation");
+    my $appeartoml = rel2abs(result_dir() . "/upki-appearing.toml");
+    open($fh, '>', $appeartoml) or die "$appeartoml: $!";
+    print $fh "cache-dir = '$appeardir'\n\n[revocation]\n"
         . "fetch-url = 'https://upki.rustls.dev/revocation/'\n";
     close($fh);
 
@@ -143,7 +129,10 @@ SKIP: {
                  $ee,
                  $issuer,
                  $emptytoml,
-                 $revtoml])),
+                 $revtoml,
+                 $appeartoml,
+                 $appeardir,
+                 $cachedir])),
        "running upki_internal_test");
 
 }

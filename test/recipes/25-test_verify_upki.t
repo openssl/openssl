@@ -9,6 +9,7 @@
 use strict;
 use warnings;
 
+use File::Copy;
 use File::Path qw/make_path/;
 use File::Spec::Functions qw/rel2abs/;
 use OpenSSL::Test qw/:DEFAULT srctop_file result_dir/;
@@ -18,7 +19,7 @@ setup("test_verify_upki");
 
 my $upki = !disabled("upki");
 
-plan tests => 18;
+plan tests => 19;
 
 my @certspath = qw(test certs);
 
@@ -104,7 +105,7 @@ ok($upki ? $warning !~ /upki_check/
     or diag($warning);
 
 SKIP: {
-    skip "UPKI is not supported in this build", 16 unless $upki;
+    skip "UPKI is not supported in this build", 17 unless $upki;
 
 require_ok(srctop_file('test', 'recipes', 'upkicache.pl'));
 
@@ -163,7 +164,7 @@ sub write_conf {
 }
 
 SKIP: {
-    skip "could not read the CT log id out of $ee.pem", 14
+    skip "could not read the CT log id out of $ee.pem", 15
         if length($log_hex) != 64;
 
     # A cache that holds the end entity certificate revoked.
@@ -339,6 +340,142 @@ SKIP: {
             or diag("status=$status code=$code");
     }
 
+    # Verifying the issuer of a CRL is a verification libcrypto makes for
+    # itself, in a context that carries the parameters of the one that
+    # needed it, the request for the check among them.  It must not
+    # consult the revocation data: the certificate it is about is a CRL
+    # issuer and not the one being verified.
+    #
+    # The cache here holds no revocation data, so a query made for the
+    # CRL issuer would hold the next probe off and leave this
+    # verification's own query with no result to report.  A result of 0
+    # is what a query that was never made looks like.
+    $ENV{OPENSSL_CONF} = $empty_cnf;
+
+    my ($crl, $crlissuer, $cdpleaf) = make_indirect_crl();
+
+    # The root goes in with -CAfile rather than -trusted: the nested
+    # context is built from the store, which -trusted does not reach.
+    ($ok, $status, $code) = verify_upki($cdpleaf, [], ["ca-cert"],
+                                        "-upki_check", "-crl_check",
+                                        "-extended_crl", "-CRLfile", $crl,
+                                        "-untrusted", $crlissuer,
+                                        "-CAfile",
+                                        srctop_file(@certspath,
+                                                    "root-cert.pem"));
+    ok($ok && $status =~ /unavailable/ && $code != 0,
+       "verifying the issuer of a CRL makes no UPKI query of its own")
+        or diag("status=$status code=$code");
 }
 }
 
+# Generate a CRL whose issuer is not on the certificate path, and a leaf
+# naming that issuer as the CRL issuer of a distribution point, which is
+# what RFC 5280 section 6.3.3 asks for before such a CRL is in scope.
+# Verifying the leaf against the CRL then makes OpenSSL validate the path
+# of the CRL issuer in a nested context.
+#
+# Returns the paths of the CRL, the CRL issuer certificate and the leaf.
+sub make_indirect_crl {
+    my $key = "upki-crlissuer-key.pem";
+    my $csr = "upki-crlissuer.csr";
+    my $cert = rel2abs("upki-crlissuer-cert.pem");
+    my $ext = "upki-crlissuer-ext.cnf";
+
+    open(my $fh, '>', $ext) or die "$ext: $!";
+    print $fh "basicConstraints = critical, CA:TRUE\nkeyUsage = cRLSign\n";
+    close($fh);
+
+    run(app(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", $key, "-out", $csr, "-subj", "/CN=UPKI CRL Issuer"]))
+        or die "could not generate $csr";
+    run(app(["openssl", "x509", "-req", "-in", $csr,
+             "-CA", srctop_file(@certspath, "root-cert.pem"),
+             "-CAkey", srctop_file(@certspath, "root-key.pem"),
+             "-set_serial", "4242", "-days", "3650",
+             "-extfile", $ext, "-out", $cert]))
+        or die "could not generate $cert";
+
+    my $leafkey = "upki-cdp-leaf-key.pem";
+    my $leafcsr = "upki-cdp-leaf.csr";
+    my $leaf = rel2abs("upki-cdp-leaf.pem");
+    my $leafext = "upki-cdp-ext.cnf";
+
+    open($fh, '>', $leafext) or die "$leafext: $!";
+    print $fh <<"EOF";
+basicConstraints = CA:FALSE
+keyUsage = digitalSignature, keyEncipherment
+crlDistributionPoints = cdp_section
+
+[ cdp_section ]
+fullname = dirName:cdp_dn
+CRLissuer = dirName:cdp_crlissuer_dn
+
+[ cdp_dn ]
+CN = CA
+
+[ cdp_crlissuer_dn ]
+CN = UPKI CRL Issuer
+EOF
+    close($fh);
+
+    run(app(["openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", $leafkey, "-out", $leafcsr,
+             "-subj", "/CN=UPKI CDP Leaf"]))
+        or die "could not generate $leafcsr";
+    run(app(["openssl", "x509", "-req", "-in", $leafcsr,
+             "-CA", srctop_file(@certspath, "ca-cert.pem"),
+             "-CAkey", srctop_file(@certspath, "ca-key.pem"),
+             "-set_serial", "4243", "-days", "3650",
+             "-extfile", $leafext, "-out", $leaf]))
+        or die "could not generate $leaf";
+
+    # A CRL that revokes nothing: what the case is about is the nested
+    # verification, not its outcome.
+    my $index = "upki-index.txt";
+    my $serial = "upki-serial.txt";
+    my $cacnf = "upki-ca.cnf";
+    my $crl = rel2abs("upki-indirect.crl");
+
+    open($fh, '>', $index) or die "$index: $!";
+    close($fh);
+    open($fh, '>', $serial) or die "$serial: $!";
+    print $fh "01\n";
+    close($fh);
+    open($fh, '>', $cacnf) or die "$cacnf: $!";
+    print $fh <<"EOF";
+[ ca ]
+default_ca = test_ca
+
+[ test_ca ]
+database = $index
+serial = $serial
+new_certs_dir = .
+certificate = $cert
+private_key = $key
+default_md = sha256
+default_days = 365
+default_crl_days = 365
+policy = policy_any
+
+[ policy_any ]
+commonName = optional
+
+[ crl_ext ]
+issuingDistributionPoint = critical, \@idp_section
+
+[ idp_section ]
+fullname = dirName:idp_dn
+indirectCRL = TRUE
+
+[ idp_dn ]
+CN = CA
+EOF
+    close($fh);
+
+    run(app(["openssl", "ca", "-batch", "-config", $cacnf, "-gencrl",
+             "-crlexts", "crl_ext", "-out", $crl]))
+        or die "could not generate $crl";
+
+    return ($crl, $cert, $leaf);
+}
