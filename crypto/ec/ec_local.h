@@ -579,6 +579,26 @@ int ossl_ec_GFp_mont_field_set_to_one(const EC_GROUP *, BIGNUM *r, BN_CTX *);
 int ossl_ec_fxn_read(OSSL_FXN *dst, const BIGNUM *src);
 
 /**
+ * Tell whether a scalar has more than a given number of significant bits.
+ * The result is public: a reduced secret scalar never does.
+ *
+ * @param[in]   scalar  the scalar.
+ * @param[in]   bits    the maximum number of significant bits.
+ * @returns             1 if the scalar is wider than that, 0 otherwise.
+ */
+int ossl_ec_fxn_scalar_too_wide(const OSSL_FXN *scalar, size_t bits);
+
+/**
+ * Tell whether a secret value is zero, for values whose zeroness is public,
+ * such as whether a point's Z is zero.  Use bn_get_ossl_fxn() for a BIGNUM,
+ * rather than its top, which may have been set from secret limbs.
+ *
+ * @param[in]   a       the value.
+ * @returns             1 if |a| is zero, 0 otherwise.
+ */
+int ossl_ec_fxn_is_zero_public(const OSSL_FXN *a);
+
+/**
  * OSSL_FXN counterpart of ossl_ec_GFp_simple_ladder_step(), used by
  * ossl_ec_scalar_mul_ladder_fxn() for any prime-field (GF(p)) group.
  *
@@ -845,6 +865,24 @@ void ossl_ec_GFp_nistp_points_make_affine_internal(size_t num, void *point_array
  */
 int ossl_ec_GFp_nistp_fxn_scalar_bytes(unsigned char *out, size_t len,
     const OSSL_FXN *scalar);
+/**
+ * Store a point computed by an ecp_nistp* implementation in Jacobian
+ * projective coordinates, without reducing them or deriving anything from
+ * their values but whether Z is one, which is declassified.  The point may be
+ * secret (an ECDH shared point), so unlike
+ * ossl_ec_GFp_simple_set_Jprojective_coordinates_GFp() this never builds a
+ * variable-width BIGNUM or divides by the field modulus.
+ *
+ * @param[out]  r       the point.
+ * @param[in]   x       X, as len big-endian bytes, fully reduced.
+ * @param[in]   y       Y, likewise.
+ * @param[in]   z       Z, likewise.
+ * @param[in]   len     the width of each coordinate, in bytes.
+ * @returns             1 on success, 0 on error.
+ */
+int ossl_ec_GFp_nistp_set_Jprojective_bytes(EC_POINT *r,
+    const unsigned char *x, const unsigned char *y, const unsigned char *z,
+    size_t len);
 void ossl_ec_GFp_nistp_recode_scalar_bits(unsigned char *sign,
     unsigned char *digit,
     unsigned char in);

@@ -46,8 +46,9 @@ OSSL_FXN *bn_acquire_ossl_fxn(BIGNUM *b, int limbs);
  * can again be used with BN_ functions.
  *
  * @param[in]   b       The BIGNUM instance to release
- * @param[in]   limbs   The maximum number of significant limbs.  This sets
- *                      'top'.
+ * @param[in]   limbs   The width to set as 'top' if b has BN_FLG_FIXED_TOP
+ *                      set.  Otherwise 'top' is computed in constant time
+ *                      from all of b's limbs.
  * @pre         b and b->data must not be NULL
  */
 void bn_release(BIGNUM *b, int limbs);

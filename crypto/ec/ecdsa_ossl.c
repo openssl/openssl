@@ -289,7 +289,8 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
     const void *token = NULL;
     const OSSL_FXN *order_fxn, *priv_fxn = NULL;
     OSSL_FXN *kf = NULL, *kinvf = NULL;
-    size_t w, need = 0;
+    size_t w, need = 0, xlen;
+    unsigned char xbuf[(OPENSSL_ECC_MAX_FIELD_BITS + 7) / 8];
 
     if (eckey == NULL || (group = EC_KEY_get0_group(eckey)) == NULL) {
         ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
@@ -333,6 +334,12 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
     /* Check the number of bits here so that an infinite loop is not possible */
     if (order_bits < MIN_ECDSA_SIGN_ORDERBITS)
         goto err;
+
+    xlen = (EC_GROUP_get_degree(group) + 7) / 8;
+    if (xlen > sizeof(xbuf)) {
+        ERR_raise(ERR_LIB_EC, EC_R_INVALID_FIELD);
+        goto err;
+    }
 
     /*
      * The order is public; the secret-scalar work below needs only its
@@ -381,7 +388,10 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
         goto err;
 
     do {
-        /* get random or deterministic value of k */
+        /*
+         * Get a random or deterministic nonce k other than zero.  A rejected
+         * candidate says nothing of the one kept.
+         */
         do {
             if (dgst != NULL) {
                 int res;
@@ -402,17 +412,23 @@ static int ecdsa_sign_setup_fxn(EC_KEY *eckey, BN_CTX *ctx_in,
                 ERR_raise(ERR_LIB_EC, EC_R_RANDOM_NUMBER_GENERATION_FAILED);
                 goto err;
             }
-        } while (OSSL_FXN_is_zero(kf));
+        } while (constant_time_declassify_u32((uint32_t)OSSL_FXN_is_zero(kf)));
 
         /*
          * Compute r, the x-coordinate of k*G reduced mod the order.  k is the
-         * secret nonce, so the multiplication goes through EC_POINT_mul_fxn();
-         * the x-coordinate, and hence r, is public.
+         * secret nonce, so the multiplication goes through EC_POINT_mul_fxn(),
+         * and the projective point is converted at fixed width.  The
+         * x-coordinate is public, as r is part of the signature.
          */
         if (!EC_POINT_mul_fxn(group, tmp_point, kf, NULL, fxnctx)
-            || !EC_POINT_get_affine_coordinates(group, tmp_point, X, NULL,
-                ctx)) {
+            || !EC_POINT_get_affine_coords_bytes(group, tmp_point, xbuf, NULL,
+                xlen)) {
             ERR_raise(ERR_LIB_EC, ERR_R_EC_LIB);
+            goto err;
+        }
+        CONSTTIME_DECLASSIFY(xbuf, xlen);
+        if (BN_bin2bn(xbuf, (int)xlen, X) == NULL) {
+            ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
             goto err;
         }
 

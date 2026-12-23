@@ -13,6 +13,7 @@
 #include <openssl/evp.h>
 #include <openssl/sha.h>
 #include "crypto/fxnerr.h"
+#include "internal/constant_time.h"
 #include "fxn_local.h"
 
 /*
@@ -141,6 +142,18 @@ int OSSL_FXN_priv_rand(OSSL_FXN *rnd, size_t bits, int top, int bottom,
     return ossl_fxn_rand(PRIVATE, rnd, bits, top, bottom, strength, libctx);
 }
 
+/*
+ * Whether r >= range, declassified.  In ossl_fxn_rand_range() it only decides
+ * whether a candidate is rejected or how often range is subtracted from it,
+ * neither of which depends on the value finally returned.
+ */
+static int fxn_ge_public(const OSSL_FXN *r, const OSSL_FXN *range)
+{
+    uint32_t ge = 1 & ~((uint32_t)OSSL_FXN_cmp(r, range) >> 31);
+
+    return (int)constant_time_declassify_u32(ge);
+}
+
 /*-
  * ossl_fxn_rand_range() produces 0 <= r < range by rejection sampling.  The
  * libctx comes directly as an argument, as in ossl_fxn_rand(); sign is never
@@ -198,10 +211,10 @@ static int ossl_fxn_rand_range(enum ossl_fxn_rand_flag flag, OSSL_FXN *r,
              * 3*range = 11..._2, each iteration succeeds with probability >=
              * .75.
              */
-            if (OSSL_FXN_cmp(r, range) >= 0) {
+            if (fxn_ge_public(r, range)) {
                 if (!OSSL_FXN_sub(r, r, range))
                     return 0;
-                if (OSSL_FXN_cmp(r, range) >= 0)
+                if (fxn_ge_public(r, range))
                     if (!OSSL_FXN_sub(r, r, range))
                         return 0;
             }
@@ -211,7 +224,7 @@ static int ossl_fxn_rand_range(enum ossl_fxn_rand_flag flag, OSSL_FXN *r,
                 return 0;
             }
 
-        } while (OSSL_FXN_cmp(r, range) >= 0);
+        } while (fxn_ge_public(r, range));
     } else {
         do {
             /* range = 11..._2  or  range = 101..._2 */
@@ -223,7 +236,7 @@ static int ossl_fxn_rand_range(enum ossl_fxn_rand_flag flag, OSSL_FXN *r,
                 ERR_raise(ERR_LIB_OSSL_FXN, OSSL_FXN_R_TOO_MANY_ITERATIONS);
                 return 0;
             }
-        } while (OSSL_FXN_cmp(r, range) >= 0);
+        } while (fxn_ge_public(r, range));
     }
 
     return 1;
@@ -371,7 +384,8 @@ int ossl_fxn_gen_dsa_nonce(OSSL_FXN *out, const OSSL_FXN *range,
         if (range_bits % 8 != 0 && !OSSL_FXN_mask_bits(out, range_bits))
             goto end;
 
-        if (OSSL_FXN_cmp(out, range) < 0) {
+        /* Whether a candidate is rejected says nothing of the one kept */
+        if (!fxn_ge_public(out, range)) {
             ret = 1;
             goto end;
         }
