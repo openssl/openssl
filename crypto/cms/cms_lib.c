@@ -365,6 +365,18 @@ const X509_ALGOR *CMS_get0_content_enc_alg(const CMS_ContentInfo *cms)
         ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
         return NULL;
     }
+
+    /*
+     * With CMS_PARTIAL or CMS_STREAM the algorithm OID is only set when the
+     * content is encrypted.  Test the OID length rather than its NID, as
+     * ossl_cms_EncryptedContent_init_bio() does, so that a parsed structure
+     * with an OID unknown to OpenSSL still returns its algorithm.
+     */
+    if (ec->contentEncryptionAlgorithm == NULL
+        || OBJ_length(ec->contentEncryptionAlgorithm->algorithm) == 0) {
+        ERR_raise(ERR_LIB_CMS, CMS_R_NO_CIPHER);
+        return NULL;
+    }
     return ec->contentEncryptionAlgorithm;
 }
 

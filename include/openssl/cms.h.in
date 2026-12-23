@@ -112,6 +112,11 @@ CMS_ContentInfo *CMS_ContentInfo_new_ex(OSSL_LIB_CTX *libctx, const char *propq)
 #define CMS_VERIFY_PARTIAL 0x800000
 
 const ASN1_OBJECT *CMS_get0_type(const CMS_ContentInfo *cms);
+/**
+ * @brief Get the content-encryption algorithm of an EnvelopedData,
+ * AuthEnvelopedData or EncryptedData structure.
+ * @see CMS_get0_content_enc_alg(3)
+ */
 const X509_ALGOR *CMS_get0_content_enc_alg(const CMS_ContentInfo *cms);
 
 BIO *CMS_dataInit(CMS_ContentInfo *cms, BIO *icont);

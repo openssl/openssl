@@ -422,8 +422,9 @@ static int test_CMS_get0_content_enc_alg_unsupported(void)
         goto end;
     CMS_ContentInfo_free(cms);
 
-    /* Neither has plain Data */
-    if (!TEST_ptr(cms = CMS_data_create(msgbio, CMS_BINARY))
+    /* Neither has plain Data; CMS_sign() has read msgbio to its end */
+    if (!TEST_int_gt(BIO_reset(msgbio), 0)
+        || !TEST_ptr(cms = CMS_data_create(msgbio, CMS_BINARY))
         || !TEST_ptr_null(CMS_get0_content_enc_alg(cms))
         || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
             CMS_R_UNSUPPORTED_CONTENT_TYPE))
@@ -432,6 +433,58 @@ static int test_CMS_get0_content_enc_alg_unsupported(void)
     ret = 1;
 end:
     CMS_ContentInfo_free(cms);
+    BIO_free(msgbio);
+    return ret && TEST_int_eq(ERR_peek_error(), 0);
+}
+
+/*
+ * With CMS_PARTIAL or CMS_STREAM the content is not encrypted yet, so
+ * CMS_get0_content_enc_alg() must fail with CMS_R_NO_CIPHER until
+ * CMS_final() sets the algorithm.
+ */
+static int test_CMS_get0_content_enc_alg_partial(int idx)
+{
+    const char *msg = "Hello world";
+    BIO *msgbio = BIO_new_mem_buf(msg, (int)strlen(msg));
+    STACK_OF(X509) *certstack = sk_X509_new_null();
+    uint8_t key[16] = { 0 };
+    const EVP_CIPHER *cipher = EVP_aes_128_cbc();
+    CMS_ContentInfo *cms = NULL;
+    int ctype_nid = NID_undef;
+    int ret = 0;
+
+    if (!TEST_ptr(msgbio) || !TEST_ptr(certstack)
+        || !TEST_int_gt(sk_X509_push(certstack, cert), 0))
+        goto end;
+
+    switch (idx) {
+    case 0:
+        ctype_nid = NID_pkcs7_enveloped;
+        cms = CMS_encrypt(certstack, NULL, cipher, CMS_BINARY | CMS_PARTIAL);
+        break;
+    case 1:
+        ctype_nid = NID_pkcs7_enveloped;
+        cms = CMS_encrypt(certstack, msgbio, cipher, CMS_BINARY | CMS_STREAM);
+        break;
+    case 2:
+        ctype_nid = NID_pkcs7_encrypted;
+        cms = CMS_EncryptedData_encrypt(NULL, cipher, key, sizeof(key),
+            CMS_BINARY | CMS_PARTIAL);
+        break;
+    default:
+        goto end;
+    }
+    if (!TEST_ptr(cms)
+        || !TEST_ptr_null(CMS_get0_content_enc_alg(cms))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()), CMS_R_NO_CIPHER)
+        || !TEST_true(CMS_final(cms, msgbio, NULL, CMS_BINARY))
+        || !check_content_enc_alg(cms, ctype_nid, EVP_CIPHER_get_nid(cipher)))
+        goto end;
+
+    ret = 1;
+end:
+    CMS_ContentInfo_free(cms);
+    sk_X509_free(certstack);
     BIO_free(msgbio);
     return ret && TEST_int_eq(ERR_peek_error(), 0);
 }
@@ -2337,6 +2390,7 @@ int setup_tests(void)
     ADD_TEST(test_encrypt_decrypt_empty_aes_gcm);
     ADD_ALL_TESTS(test_CMS_get0_content_enc_alg, 3);
     ADD_TEST(test_CMS_get0_content_enc_alg_unsupported);
+    ADD_ALL_TESTS(test_CMS_get0_content_enc_alg_partial, 3);
     ADD_TEST(test_non_aead_on_auth_envelope_enc);
     ADD_TEST(test_non_aead_on_auth_envelope_dec);
     ADD_TEST(test_short_mac_on_auth_envelope_data);
