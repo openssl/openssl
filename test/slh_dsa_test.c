@@ -30,6 +30,7 @@ typedef enum OPTION_choice {
 static OSSL_LIB_CTX *lib_ctx = NULL;
 static OSSL_PROVIDER *null_prov = NULL;
 static OSSL_PROVIDER *lib_prov = NULL;
+static int use_old_immutable_code = 0;
 
 static EVP_PKEY *slh_dsa_key_from_data(const char *alg,
     const unsigned char *data, size_t datalen,
@@ -123,9 +124,11 @@ end:
 static int slh_dsa_import_must_fail(EVP_KEYMGMT *keymgmt, void *keydata,
     int selection, const OSSL_PARAM params[])
 {
+    int expected_error = use_old_immutable_code ? PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE : PROV_R_KEY_IMMUTABLE_ONCE_SET;
+
     int ret = TEST_false(evp_keymgmt_import(keymgmt, keydata, selection, params))
         && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+            expected_error);
 
     ERR_clear_error();
     return ret;
@@ -736,10 +739,17 @@ int setup_tests(void)
     ADD_TEST(slh_dsa_key_validate_failure_test);
     ADD_TEST(slh_dsa_key_eq_test);
     /*
-     * Older FIPS providers do not enforce the immutability checks, so only
-     * run this test where the provider (if any) is at least 4.2.0.
+     * Between 4.0 and 4.1 we disallow key mutability with an error code of
+     * of PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE.  After 4.1,
+     * That error code became PROV_R_KEY_IMMUTABLE_ONCE_SET.
+     * Prior to that we allowed mutability.  So check the fips provider here
+     * And select the right error code for providers 4.0.0 and later, and
+     * skip the test for anything prior to that
      */
-    if (fips_provider_version_ge(lib_ctx, 4, 2, 0))
+    if (fips_provider_version_lt(lib_ctx, 4, 1, 0))
+        use_old_immutable_code = 1;
+
+    if (fips_provider_version_ge(lib_ctx, 4, 0, 0))
         ADD_TEST(slh_dsa_key_immutable_test);
     ADD_TEST(slh_dsa_usage_test);
     ADD_TEST(slh_dsa_deterministic_usage_test);
