@@ -123,9 +123,11 @@ end:
 static int slh_dsa_import_must_fail(EVP_KEYMGMT *keymgmt, void *keydata,
     int selection, const OSSL_PARAM params[])
 {
+    const int error = fips_provider_version_ge(lib_ctx, 4, 0, 5)
+        ? PROV_R_KEY_IMMUTABLE_ONCE_SET
+        : PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE;
     int ret = TEST_false(evp_keymgmt_import(keymgmt, keydata, selection, params))
-        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            PROV_R_KEY_IMMUTABLE_ONCE_SET);
+        && TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), error);
 
     ERR_clear_error();
     return ret;
@@ -737,9 +739,12 @@ int setup_tests(void)
     ADD_TEST(slh_dsa_key_eq_test);
     /*
      * Older FIPS providers do not enforce the immutability checks, so only
-     * run this test where the provider (if any) is at least 4.2.0.
+     * run this test where the provider (if any) has them: 3.5.11 and later
+     * 3.5 releases, 4.0.5 and later 4.0 releases, or 4.1.2 and later.
      */
-    if (fips_provider_version_ge(lib_ctx, 4, 2, 0))
+    if (fips_provider_version_match(lib_ctx, ">=3.5.11 <3.6.0")
+        || fips_provider_version_match(lib_ctx, ">=4.0.5 <4.1.0")
+        || fips_provider_version_ge(lib_ctx, 4, 1, 2))
         ADD_TEST(slh_dsa_key_immutable_test);
     ADD_TEST(slh_dsa_usage_test);
     ADD_TEST(slh_dsa_deterministic_usage_test);
