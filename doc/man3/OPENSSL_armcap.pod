@@ -161,6 +161,7 @@ implementation.
 
 Effect: Enables the 8x loop unrolling utilising EOR3 implementation of AES-CTR
 on platforms that support the SHA3 extension and have enough vector bandwidth.
+This bit has no effect on big-endian builds.
 
 =item 0x02000
 
