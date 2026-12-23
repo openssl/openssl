@@ -19,9 +19,9 @@ setup($test_name);
 plan skip_all => "$test_name requires SSLKEYLOGFILE support"
     if disabled("sslkeylog");
 
-my $tests = 1;
+my $tests = 2;
 if ($^O =~ /^(linux)$/) {
-    $tests = 2;
+    $tests = 3;
 }
 
 plan tests => $tests;
@@ -86,3 +86,12 @@ if ($^O =~ /^(linux)$/) {
     my $mode = sprintf("%04o", (stat($sslkeylogfile))[2] & 07777);
     ok($mode eq "0600");
 }
+
+# Test 3: a failed SSL_CTX_new_ex() must not stop key logging for the
+# SSL_CTXs that are still alive
+my $ctx_fail_keylog = "$resultdir/ctx_new_fail.keys";
+unlink $ctx_fail_keylog;
+$ENV{SSLKEYLOGFILE} = $ctx_fail_keylog;
+ok(run(test(["sslkeylogfile_test", $server_pem, $server_key,
+             $ctx_fail_keylog])),
+   "running sslkeylogfile_test");
