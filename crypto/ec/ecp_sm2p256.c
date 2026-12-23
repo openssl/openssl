@@ -601,7 +601,7 @@ static int ecp_sm2p256_points_mul(const EC_GROUP *group,
 
     if ((num + 1) == 0 || (num + 1) > OPENSSL_MALLOC_MAX_NELEMS(void *)) {
         ECerr(ERR_LIB_EC, ERR_R_MALLOC_FAILURE);
-        goto err;
+        return 0;
     }
 
     BN_CTX_start(ctx);
