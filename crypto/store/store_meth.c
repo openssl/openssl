@@ -352,10 +352,15 @@ inner_loader_fetch(struct loader_data_st *methdata,
              * is a correct scheme_id, since those have already been calculated
              * in get_loader_from_store() and put_loader_in_store() above.
              */
-            if (id == 0)
+            if (id == 0 && scheme != NULL)
                 id = ossl_namemap_name2num(namemap, scheme);
-            if (id != 0
-                && ((OSSL_STORE_LOADER *)method)->no_store == 0) {
+            if (id == 0) {
+                methdata->flag_construct_error_occurred = 1;
+#ifdef OPENSSL_NO_CACHED_FETCH
+                free_loader(method);
+#endif
+                method = NULL;
+            } else if (((OSSL_STORE_LOADER *)method)->no_store == 0) {
                 ossl_method_store_cache_set(store, prov, id, propq, method,
                     up_ref_loader, free_loader);
             } else {
@@ -365,7 +370,10 @@ inner_loader_fetch(struct loader_data_st *methdata,
                  * lives beyond the freeing of that tmp_store
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
-                OSSL_STORE_LOADER_up_ref((OSSL_STORE_LOADER *)method);
+                if (!OSSL_STORE_LOADER_up_ref((OSSL_STORE_LOADER *)method)) {
+                    methdata->flag_construct_error_occurred = 1;
+                    method = NULL;
+                }
 #endif
             }
         }

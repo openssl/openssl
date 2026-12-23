@@ -58,7 +58,7 @@ static OSSL_DECODER *ossl_decoder_new(void)
     if ((decoder = OPENSSL_zalloc(sizeof(*decoder))) == NULL)
         return NULL;
     if (!CRYPTO_NEW_REF(&decoder->base.refcnt, 1)) {
-        ossl_decoder_free(decoder);
+        OPENSSL_free(decoder);
         return NULL;
     }
 
@@ -405,8 +405,18 @@ inner_ossl_decoder_fetch(struct decoder_data_st *methdata,
              */
             if (id == 0 && name != NULL)
                 id = ossl_namemap_name2num(namemap, name);
-            if (id != 0
-                && ((OSSL_DECODER *)method)->base.no_store == 0) {
+            if (id == 0) {
+                /*
+                 * Like inner_evp_generic_fetch(), reject colon-separated
+                 * multi-name strings that ossl_namemap_name2num() does not
+                 * resolve as a single algorithm name.
+                 */
+                methdata->flag_construct_error_occurred = 1;
+#ifdef OPENSSL_NO_CACHED_FETCH
+                ossl_decoder_free(method);
+#endif
+                method = NULL;
+            } else if (((OSSL_DECODER *)method)->base.no_store == 0) {
                 ossl_method_store_cache_set(store, prov, id, propq, method,
                     ossl_decoder_up_ref, ossl_decoder_free);
             } else {
@@ -417,7 +427,7 @@ inner_ossl_decoder_fetch(struct decoder_data_st *methdata,
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
                 if (!OSSL_DECODER_up_ref((OSSL_DECODER *)method)) {
-                    ossl_decoder_free(method);
+                    methdata->flag_construct_error_occurred = 1;
                     method = NULL;
                 }
 #endif

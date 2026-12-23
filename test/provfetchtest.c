@@ -1,5 +1,5 @@
 /*
- * Copyright 2021-2023 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2021-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -42,12 +42,39 @@ static int dummy_encoder_encode(void *ctx, OSSL_CORE_BIO *out,
 }
 
 static const OSSL_DISPATCH dummy_encoder_functions[] = {
-    { OSSL_FUNC_DECODER_DECODE, (void (*)(void))dummy_encoder_encode },
+    { OSSL_FUNC_ENCODER_ENCODE, (void (*)(void))dummy_encoder_encode },
+    OSSL_DISPATCH_END
+};
+
+static void *bad_encoder_newctx(void *provctx)
+{
+    return provctx;
+}
+
+static void *bad_encoder_import_object(void *ctx, int selection,
+    const OSSL_PARAM params[])
+{
+    return ctx;
+}
+
+/* Invalid encoder: provides newctx without freectx */
+static const OSSL_DISPATCH bad_encoder_no_freectx_functions[] = {
+    { OSSL_FUNC_ENCODER_NEWCTX, (void (*)(void))bad_encoder_newctx },
+    { OSSL_FUNC_ENCODER_ENCODE, (void (*)(void))dummy_encoder_encode },
+    OSSL_DISPATCH_END
+};
+
+/* Invalid encoder: provides import_object without free_object */
+static const OSSL_DISPATCH bad_encoder_no_freeobj_functions[] = {
+    { OSSL_FUNC_ENCODER_IMPORT_OBJECT, (void (*)(void))bad_encoder_import_object },
+    { OSSL_FUNC_ENCODER_ENCODE, (void (*)(void))dummy_encoder_encode },
     OSSL_DISPATCH_END
 };
 
 static const OSSL_ALGORITHM dummy_encoders[] = {
     { "DUMMY", "provider=dummy,output=pem", dummy_encoder_functions },
+    { "BAD_NO_FREECTX", "provider=dummy,output=pem", bad_encoder_no_freectx_functions },
+    { "BAD_NO_FREEOBJ", "provider=dummy,output=pem", bad_encoder_no_freeobj_functions },
     { NULL, NULL, NULL }
 };
 
@@ -289,9 +316,62 @@ err:
     return testresult;
 }
 
+static int invalid_and_colon_fetch_test(void)
+{
+    OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
+    OSSL_PROVIDER *dummyprov = NULL;
+    OSSL_PROVIDER *nullprov = NULL;
+    OSSL_DECODER *decoder = NULL;
+    OSSL_ENCODER *encoder = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(libctx))
+        goto err;
+
+    if (!TEST_true(OSSL_PROVIDER_add_builtin(libctx, "dummy-prov",
+            dummy_provider_init))
+        || !TEST_ptr(nullprov = OSSL_PROVIDER_load(libctx, "default"))
+        || !TEST_ptr(dummyprov = OSSL_PROVIDER_load(libctx, "dummy-prov")))
+        goto err;
+
+    /* Encoders missing matching destructor callbacks must fail construction */
+    ERR_clear_error();
+    encoder = OSSL_ENCODER_fetch(libctx, "BAD_NO_FREECTX", "provider=dummy");
+    if (!TEST_ptr_null(encoder))
+        goto err;
+
+    ERR_clear_error();
+    encoder = OSSL_ENCODER_fetch(libctx, "BAD_NO_FREEOBJ", "provider=dummy");
+    if (!TEST_ptr_null(encoder))
+        goto err;
+
+    /* Colon-separated multi-name fetch strings must fail rather than bypass cache */
+    ERR_clear_error();
+    encoder = OSSL_ENCODER_fetch(libctx, "DUMMY:extra", "provider=dummy");
+    if (!TEST_ptr_null(encoder)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ERR_R_FETCH_FAILED))
+        goto err;
+
+    ERR_clear_error();
+    decoder = OSSL_DECODER_fetch(libctx, "DUMMY:extra", "provider=dummy");
+    if (!TEST_ptr_null(decoder)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ERR_R_FETCH_FAILED))
+        goto err;
+
+    testresult = 1;
+err:
+    OSSL_DECODER_free(decoder);
+    OSSL_ENCODER_free(encoder);
+    OSSL_PROVIDER_unload(dummyprov);
+    OSSL_PROVIDER_unload(nullprov);
+    OSSL_LIB_CTX_free(libctx);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(fetch_test, 8);
+    ADD_TEST(invalid_and_colon_fetch_test);
 
     return 1;
 }

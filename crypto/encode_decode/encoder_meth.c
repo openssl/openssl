@@ -59,7 +59,7 @@ static OSSL_ENCODER *ossl_encoder_new(void)
     if ((encoder = OPENSSL_zalloc(sizeof(*encoder))) == NULL)
         return NULL;
     if (!CRYPTO_NEW_REF(&encoder->base.refcnt, 1)) {
-        OSSL_ENCODER_free(encoder);
+        OPENSSL_free(encoder);
         return NULL;
     }
 
@@ -291,10 +291,10 @@ static void *encoder_from_algorithm(int id, const OSSL_ALGORITHM *algodef,
      * If you have a constructor, you must have a destructor and vice versa.
      * You must have the encoding driver functions.
      */
-    if (!((encoder->newctx == NULL && encoder->freectx == NULL)
-            || (encoder->newctx != NULL && encoder->freectx != NULL)
-            || (encoder->import_object != NULL && encoder->free_object != NULL)
-            || (encoder->import_object == NULL && encoder->free_object == NULL))
+    if (!(((encoder->newctx == NULL && encoder->freectx == NULL)
+              || (encoder->newctx != NULL && encoder->freectx != NULL))
+            && ((encoder->import_object != NULL && encoder->free_object != NULL)
+                || (encoder->import_object == NULL && encoder->free_object == NULL)))
         || encoder->encode == NULL) {
         ossl_encoder_free(encoder);
         ERR_raise(ERR_LIB_OSSL_ENCODER, ERR_R_INVALID_PROVIDER_FUNCTIONS);
@@ -402,10 +402,20 @@ inner_ossl_encoder_fetch(struct encoder_data_st *methdata,
              * already been calculated in get_encoder_from_store() and
              * put_encoder_in_store() above.
              */
-            if (id == 0)
+            if (id == 0 && name != NULL)
                 id = ossl_namemap_name2num(namemap, name);
-            if (id != 0
-                && ((OSSL_ENCODER *)method)->base.no_store == 0) {
+            if (id == 0) {
+                /*
+                 * Like inner_evp_generic_fetch(), reject colon-separated
+                 * multi-name strings that ossl_namemap_name2num() does not
+                 * resolve as a single algorithm name.
+                 */
+                methdata->flag_construct_error_occurred = 1;
+#ifdef OPENSSL_NO_CACHED_FETCH
+                ossl_encoder_free(method);
+#endif
+                method = NULL;
+            } else if (((OSSL_ENCODER *)method)->base.no_store == 0) {
                 ossl_method_store_cache_set(store, prov, id, propq, method,
                     ossl_encoder_up_ref, ossl_encoder_free);
             } else {
@@ -415,7 +425,10 @@ inner_ossl_encoder_fetch(struct encoder_data_st *methdata,
                  * lives beyond the freeing of that tmp_store
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
-                OSSL_ENCODER_up_ref((OSSL_ENCODER *)method);
+                if (!OSSL_ENCODER_up_ref((OSSL_ENCODER *)method)) {
+                    methdata->flag_construct_error_occurred = 1;
+                    method = NULL;
+                }
 #endif
             }
         }
