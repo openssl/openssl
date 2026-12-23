@@ -29,6 +29,7 @@ static OSSL_LIB_CTX *libctx = NULL;
 static char *propq = NULL;
 static OSSL_PROVIDER *nullprov = NULL;
 static OSSL_PROVIDER *libprov = NULL;
+static int use_old_immutable_code = 0;
 
 static EVP_PKEY *lms_pubkey_from_data(const unsigned char *data, size_t datalen)
 {
@@ -246,7 +247,7 @@ static int lms_key_immutable_test(void)
     void *keydata = NULL;
     LMS_ACVP_TEST_DATA *td = &lms_testdata[1];
     OSSL_PARAM pub_params[2];
-
+    int expected_error = use_old_immutable_code ? PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE : PROV_R_KEY_IMMUTABLE_ONCE_SET;
     pub_params[0] = OSSL_PARAM_construct_octet_string(
         OSSL_PKEY_PARAM_PUB_KEY, (void *)td->pub, td->publen);
     pub_params[1] = OSSL_PARAM_construct_end();
@@ -261,7 +262,7 @@ static int lms_key_immutable_test(void)
     if (!TEST_false(evp_keymgmt_import(keymgmt, keydata,
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY, pub_params))
         || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE)
+            expected_error)
         || !TEST_true(evp_keymgmt_has(keymgmt, keydata,
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY)))
         goto end;
@@ -634,11 +635,19 @@ int setup_tests(void)
     ADD_TEST(lms_bad_pub_len_test);
     ADD_TEST(lms_key_validate_test);
     ADD_TEST(lms_key_eq_test);
+
     /*
-     * Older FIPS providers do not enforce the immutability checks, so only
-     * run this test where the provider (if any) is at least 4.2.0.
+     * Between 4.0 and 4.1 we disallow key mutability with an error code of
+     * of PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE.  After 4.1,
+     * That error code became PROV_R_KEY_IMMUTABLE_ONCE_SET.
+     * Prior to that we allowed mutability.  So check the fips provider here
+     * And select the right error code for providers 4.0.0 and later, and
+     * skip the test for anything prior to that
      */
-    if (fips_provider_version_ge(libctx, 4, 2, 0))
+    if (fips_provider_version_lt(libctx, 4, 1, 0))
+        use_old_immutable_code = 1;
+
+    if (fips_provider_version_ge(libctx, 4, 0, 0))
         ADD_TEST(lms_key_immutable_test);
     ADD_TEST(lms_key_decode_test);
     ADD_TEST(lms_pubkey_decoder_test);
