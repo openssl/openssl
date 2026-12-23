@@ -2424,7 +2424,13 @@ static int test_rand(void)
         || !TEST_true(BN_rand(bn, 1, -1 /* top */, 1 /* bottom */))
         || !TEST_BN_eq_one(bn)
         || !TEST_true(BN_rand(bn, 2, 1 /* top */, 0 /* bottom */))
-        || !TEST_BN_eq_word(bn, 3))
+        || !TEST_BN_eq_word(bn, 3)
+        /* Test some argument range errors */
+        || !TEST_false(BN_rand(bn, INT_MAX - 7, 0, 0))
+        || !TEST_false(BN_rand(bn, 0, 1, 0))
+        || !TEST_false(BN_rand(bn, 0, 0, 1))
+        || !TEST_false(BN_rand(bn, -1, 0, 0))
+        || !TEST_false(BN_rand(bn, 1, 1, 0)))
         goto err;
 
     st = 1;
