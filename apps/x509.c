@@ -27,6 +27,7 @@
 #include <openssl/dsa.h>
 #endif
 #include "internal/e_os.h" /* For isatty() */
+#include "crypto/x509/x509_local.h" /* ossl_x509_aux_print_alias() */
 
 #undef POSTFIX
 #define POSTFIX ".srl"
@@ -1124,11 +1125,14 @@ cert_loop:
                 BIO_printf(out, "%s\n", sk_OPENSSL_STRING_value(emlst, j));
             X509_email_free(emlst);
         } else if (i == aliasout) {
-            const unsigned char *alstr = X509_alias_get0(x, NULL);
+            int alen;
+            const unsigned char *alstr = X509_alias_get0(x, &alen);
 
-            if (alstr)
-                BIO_printf(out, "%s\n", alstr);
-            else
+            if (alstr) {
+                if (!ossl_x509_aux_print_alias(out, alstr, alen))
+                    goto err;
+                BIO_write(out, "\n", 1);
+            } else
                 BIO_puts(out, "<No Alias>\n");
         } else if (i == subject_hash) {
             BIO_printf(out, "%08lx\n", X509_subject_name_hash(x));
