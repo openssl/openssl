@@ -56,6 +56,21 @@ flagged as "untrusted".
 
 Print extra information about the operations being performed.
 
+In a build configured with B<enable-upki> this reports what the
+revocation check with the UPKI library came to, as a line of the form
+
+ cert.pem: UPKI: not covered by the revocation data (result 1)
+
+Only a revoked certificate shows in the result of the verification, so
+this is the only way to tell the other outcomes apart: a chain that was
+not checked at all, one the revocation data has nothing to say about,
+and one whose status could not be established because the data was
+missing or unreadable.  The result is the numeric code the UPKI library
+gave, which serves diagnostic purposes only, and is 0 when the library
+was not called.  See
+L<X509_STORE_CTX_get_upki_status(3)>, which is what a program reads
+instead.
+
 =item B<-trusted> I<filename>|I<uri>
 
 A file or URI of (more or less) trusted certificates.

@@ -176,6 +176,7 @@
                                 @{$config{lflags}});
      my $cnf_ex_libs = join(' ', $target{ex_libs} || (),
                                  @{$config{ex_libs}});
+     my $cnf_upki_ex_libs = $target{upki_ex_libs} || '';
 
      our $lib_asflags =
          join(' ', $target{lib_asflags} || (),
@@ -212,7 +213,7 @@
          join(' ', $target{shared_ldflag} || (),
                    $config{shared_ldflag} || (),
                    $cnf_lflags, @{$config{LDFLAGS}});
-     our $lib_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $lib_ex_libs = join(' ', $cnf_ex_libs, $cnf_upki_ex_libs, @{$config{LDLIBS}});
 
      our $dso_asflags =
          join(' ', $target{dso_asflags} || (),
@@ -249,6 +250,7 @@
                    @{$config{module_ldflags}},
                    $cnf_lflags, @{$config{LDFLAGS}});
      our $dso_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $dso_upki_ex_libs = $cnf_upki_ex_libs;
 
      our $bin_asflags =
          join(' ', $target{bin_asflags} || (),
@@ -267,7 +269,7 @@
          join(' ', $target{bin_lflags} || (),
                    @{$config{bin_lflags}},
                    $cnf_lflags, @{$config{LDFLAGS}});
-     our $bin_ex_libs = join(' ', $cnf_ex_libs, @{$config{LDLIBS}});
+     our $bin_ex_libs = join(' ', $cnf_ex_libs, $cnf_upki_ex_libs, @{$config{LDLIBS}});
 
      our $cppflags_q = do {
          my $x = join(' ', $lib_cppflags_base || (), $cppflags2 || (),
@@ -924,12 +926,19 @@ build reconfigure reconf: run_console
                  grep { platform->isdef($_) } @{$args{objs}};
       my @deps = compute_lib_depends(@{$args{deps}});
       die "More than one exported symbols list" if scalar @defs > 1;
+      # A module that links libcrypto as an archive takes on the
+      # libraries libcrypto itself needs; one that links the import
+      # library is given them by it.  providers/fips links neither.
+      my $upki_ex_libs =
+          ($disabled{shared} && grep { $_ eq 'libcrypto' } @{$args{deps}})
+          ? $dso_upki_ex_libs : '';
       my $rsp = "$dso.rsp";
       my $shared_def = @defs ? $target{lddefflag}.wq($defs[0]) : '';
       my $rsp_content =
           join(' ', (map { wq($_) } @objs),
                     $ldoutflag.wq($dso).$ldpostoutflag,
                     (map { wq($_) } @deps),
+                    $upki_ex_libs,
                     $dso_ex_libs,
                     $shared_def,
                     (map { wq($_) } @ress));

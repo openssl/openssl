@@ -1077,6 +1077,84 @@ err:
     return ret;
 }
 
+/*
+ * X509_VERIFY_PARAM_inherit() merges verification flags by OR, so an
+ * ordinary flag that is off in the source leaves the destination as it
+ * was.  The UPKI check is not a flag for that reason: it is a field
+ * with an unset state, like purpose and auth_level, so that a source
+ * which was told to turn it off is inherited as off.
+ */
+static int test_vpm_upki_check_inherit(void)
+{
+    X509_VERIFY_PARAM *src = NULL, *dest = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(src = X509_VERIFY_PARAM_new())
+        || !TEST_ptr(dest = X509_VERIFY_PARAM_new()))
+        goto err;
+
+    /* a new parameter has said nothing about it */
+    if (!TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(src), -1)
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), -1))
+        goto err;
+
+    /* an ordinary flag the destination has keeps its value */
+    X509_VERIFY_PARAM_set_flags(dest, X509_V_FLAG_CRL_CHECK);
+    X509_VERIFY_PARAM_clear_flags(src, X509_V_FLAG_CRL_CHECK);
+    if (!TEST_true(X509_VERIFY_PARAM_set1(dest, src))
+        || !TEST_ulong_eq(X509_VERIFY_PARAM_get_flags(dest)
+                & X509_V_FLAG_CRL_CHECK,
+            X509_V_FLAG_CRL_CHECK))
+        goto err;
+
+    /* turning the check off in the source turns it off in the destination */
+    X509_VERIFY_PARAM_set_upki_check(dest, 1);
+    X509_VERIFY_PARAM_set_upki_check(src, 0);
+    if (!TEST_true(X509_VERIFY_PARAM_set1(dest, src))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), 0))
+        goto err;
+
+    /* and turning it on turns it back on */
+    X509_VERIFY_PARAM_set_upki_check(src, 1);
+    if (!TEST_true(X509_VERIFY_PARAM_set1(dest, src))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), 1))
+        goto err;
+
+    /*
+     * A source that has said nothing leaves the destination alone, so a
+     * parameter built by an application that does not know about UPKI
+     * cannot silently turn the check off.
+     */
+    X509_VERIFY_PARAM_set_upki_check(dest, 0);
+    X509_VERIFY_PARAM_set_upki_check(src, -1);
+    if (!TEST_true(X509_VERIFY_PARAM_set1(dest, src))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), 0))
+        goto err;
+
+    /*
+     * Plain X509_VERIFY_PARAM_inherit() fills only a destination that
+     * was given no value, as it does for the purpose and the
+     * authentication security level.
+     */
+    X509_VERIFY_PARAM_set_upki_check(dest, 1);
+    X509_VERIFY_PARAM_set_upki_check(src, 0);
+    if (!TEST_true(X509_VERIFY_PARAM_inherit(dest, src))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), 1))
+        goto err;
+
+    X509_VERIFY_PARAM_set_upki_check(dest, -1);
+    if (!TEST_true(X509_VERIFY_PARAM_inherit(dest, src))
+        || !TEST_int_eq(X509_VERIFY_PARAM_get_upki_check(dest), 0))
+        goto err;
+
+    ret = 1;
+
+err:
+    X509_VERIFY_PARAM_free(src);
+    X509_VERIFY_PARAM_free(dest);
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("certs-dir\n")
 
 int setup_tests(void)
@@ -1114,6 +1192,7 @@ int setup_tests(void)
     ADD_TEST(test_multiname_selfsigned);
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
+    ADD_TEST(test_vpm_upki_check_inherit);
     ADD_ALL_TESTS(test_pathlen_chain, OSSL_NELEM(pathlen_chains));
     return 1;
 err:

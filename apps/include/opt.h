@@ -31,6 +31,7 @@
     OPT_V_SUITEB_128_ONLY, OPT_V_SUITEB_128, OPT_V_SUITEB_192,          \
     OPT_V_PARTIAL_CHAIN, OPT_V_NO_ALT_CHAINS, OPT_V_NO_CHECK_TIME,      \
     OPT_V_VERIFY_AUTH_LEVEL, OPT_V_ALLOW_PROXY_CERTS,                   \
+    OPT_V_NO_UPKI_CHECK, OPT_V_UPKI_CHECK,                              \
     OPT_V__LAST
 
 #define OPT_V_OPTIONS                                                                      \
@@ -55,6 +56,10 @@
         { "issuer_checks", OPT_V_ISSUER_CHECKS, '-', "(deprecated)" },                     \
         { "crl_check", OPT_V_CRL_CHECK, '-', "check leaf certificate revocation" },        \
         { "crl_check_all", OPT_V_CRL_CHECK_ALL, '-', "check full chain revocation" },      \
+        { "no_upki_check", OPT_V_NO_UPKI_CHECK, '-',                                       \
+            "do not check revocation with the UPKI library" },                             \
+        { "upki_check", OPT_V_UPKI_CHECK, '-',                                             \
+            "check revocation with the UPKI library" },                                    \
         { "policy_check", OPT_V_POLICY_CHECK, '-', "perform rfc5280 policy checks" },      \
         { "explicit_policy", OPT_V_EXPLICIT_POLICY, '-',                                   \
             "set policy variable require-explicit-policy" },                               \
@@ -101,6 +106,8 @@
     case OPT_V_ISSUER_CHECKS:     \
     case OPT_V_CRL_CHECK:         \
     case OPT_V_CRL_CHECK_ALL:     \
+    case OPT_V_NO_UPKI_CHECK:     \
+    case OPT_V_UPKI_CHECK:        \
     case OPT_V_POLICY_CHECK:      \
     case OPT_V_EXPLICIT_POLICY:   \
     case OPT_V_INHIBIT_ANY:       \

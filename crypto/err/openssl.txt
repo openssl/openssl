@@ -497,6 +497,8 @@ CRYPTO_R_INTEGER_OVERFLOW:127:integer overflow
 CRYPTO_R_INVALID_NEGATIVE_VALUE:122:invalid negative value
 CRYPTO_R_INVALID_NULL_ARGUMENT:109:invalid null argument
 CRYPTO_R_INVALID_OSSL_PARAM_TYPE:110:invalid ossl param type
+CRYPTO_R_INVALID_UPKI_ACTIVATE:133:invalid upki activate
+CRYPTO_R_INVALID_UPKI_RETRY:137:invalid upki retry
 CRYPTO_R_NO_PARAMS_TO_MERGE:131:no params to merge
 CRYPTO_R_NO_SPACE_FOR_TERMINATING_NULL:128:no space for terminating null
 CRYPTO_R_ODD_NUMBER_OF_DIGITS:103:odd number of digits
@@ -520,6 +522,9 @@ CRYPTO_R_TOO_MANY_NAMES:132:too many names
 CRYPTO_R_TOO_MANY_RECORDS:114:too many records
 CRYPTO_R_TOO_SMALL_BUFFER:116:too small buffer
 CRYPTO_R_UNKNOWN_NAME_IN_RANDOM_SECTION:120:unknown name in random section
+CRYPTO_R_UNKNOWN_NAME_IN_UPKI_SECTION:136:unknown name in upki section
+CRYPTO_R_UPKI_CONFIG_FAILURE:135:upki config failure
+CRYPTO_R_UPKI_SECTION_ERROR:134:upki section error
 CRYPTO_R_ZERO_LENGTH_NUMBER:115:zero length number
 CT_R_BASE64_DECODE_ERROR:108:base64 decode error
 CT_R_INVALID_LOG_ID_LENGTH:100:invalid log id length

@@ -478,6 +478,10 @@ CNF_LDFLAGS={- join(' ', $target{lflags} || (),
                          @{$config{lflags}}) -}
 CNF_EX_LIBS={- join(' ', $target{ex_libs} || (),
                          @{$config{ex_libs}}) -}
+# Not linked into the loadable modules: the code that calls it is in
+# libcrypto, which they get it from.  A static libcrypto has no such
+# dependencies of its own, so there they need it named as well.
+CNF_UPKI_EX_LIBS={- $target{upki_ex_libs} || '' -}
 
 # Variables starting with LIB_ are used to build library object files
 # and shared libraries.
@@ -518,7 +522,7 @@ LIB_CXXFLAGS={- join(' ', $target{lib_cxxflags} || (),
 LIB_LDFLAGS={- join(' ', $target{shared_ldflag} || (),
                          $config{shared_ldflag} || (),
                          '$(CNF_LDFLAGS)', '$(LDFLAGS)') -}
-LIB_EX_LIBS=$(CNF_EX_LIBS) $(EX_LIBS)
+LIB_EX_LIBS=$(CNF_EX_LIBS) $(CNF_UPKI_EX_LIBS) $(EX_LIBS)
 DSO_CPPFLAGS={- join(' ', $target{dso_cppflags} || (),
                           $target{module_cppflags} || (),
                           (map { '-D'.$_ }
@@ -563,7 +567,7 @@ BIN_CXXFLAGS={- join(' ', $target{bin_cxxflags} || (),
 BIN_LDFLAGS={- join(' ', $target{bin_lflags} || (),
                          @{$config{bin_lflags}},
                          '$(CNF_LDFLAGS)', '$(LDFLAGS)') -}
-BIN_EX_LIBS=$(CNF_EX_LIBS) $(EX_LIBS)
+BIN_EX_LIBS=$(CNF_EX_LIBS) $(CNF_UPKI_EX_LIBS) $(EX_LIBS)
 
 # Extra flags appended only to the two s390x VX vector source files
 # (ml_kem_vec128.c and ml_dsa_ntt_vec128.c).  For GCC this is empty
@@ -2103,6 +2107,12 @@ EOF
       }
       my $linkflags = join("", map { $_." " } @linkdirs);
       my $linklibs = join("", map { $_." " } @linklibs);
+      # A module that links libcrypto as an archive takes on the
+      # libraries libcrypto itself needs; one that links the shared
+      # library is given them by it.  providers/fips links neither.
+      my $upki_ex_libs =
+          ($disabled{shared} && grep { $_ eq 'libcrypto' } @{$args{deps}})
+          ? '$(CNF_UPKI_EX_LIBS) ' : '';
       my @objs = map { platform->convertext($_) }
                  grep { !platform->isdef($_) }
                  @{$args{objs}};
@@ -2123,7 +2133,7 @@ $dso: $deps
 	\$(CC) \$(DSO_CFLAGS) $linkflags\$(DSO_LDFLAGS) \\
 		-o $dso$shared_def \\
 		$objs \\
-		$linklibs\$(DSO_EX_LIBS)
+		$linklibs$upki_ex_libs\$(DSO_EX_LIBS)
 EOF
   }
   sub obj2lib {

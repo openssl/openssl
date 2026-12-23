@@ -302,6 +302,10 @@ struct x509_store_ctx_st { /* X509_STORE_CTX */
     unsigned int current_reasons;
     /* For CRL path validation: parent context */
     X509_STORE_CTX *parent;
+    /* Outcome of the UPKI revocation check, one of the X509_UPKI_* values */
+    int upki_status;
+    /* The result the UPKI library gave, or 0 if it was not called */
+    int upki_code;
     CRYPTO_EX_DATA ex_data;
     SSL_DANE *dane;
     /* signed via bare TA public key, rather than CA certificate */

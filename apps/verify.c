@@ -19,6 +19,9 @@
 #include <openssl/pem.h>
 
 static int cb(int ok, X509_STORE_CTX *ctx);
+#ifndef OPENSSL_NO_UPKI
+static void print_upki_status(const X509_STORE_CTX *ctx, const char *name);
+#endif
 static int check(X509_STORE *ctx, const char *file,
     STACK_OF(X509) *uchain, STACK_OF(X509) *tchain,
     STACK_OF(X509_CRL) *crls, int show_chain,
@@ -291,6 +294,10 @@ static int check(X509_STORE *ctx, const char *file,
     if (crls != NULL)
         X509_STORE_CTX_set0_crls(csc, crls);
     i = X509_verify_cert(csc);
+#ifndef OPENSSL_NO_UPKI
+    if (v_verbose)
+        print_upki_status(csc, (file == NULL) ? "stdin" : file);
+#endif
     if (i > 0 && X509_STORE_CTX_get_error(csc) == X509_V_OK) {
         BIO_printf(bio_out, "%s: OK\n", (file == NULL) ? "stdin" : file);
         ret = 1;
@@ -326,6 +333,43 @@ end:
 
     return ret;
 }
+
+#ifndef OPENSSL_NO_UPKI
+/*
+ * Report what the revocation check with the UPKI library came to.  Only
+ * a revoked certificate shows in the result of the verification, so the
+ * other outcomes are visible nowhere else; in particular a chain that
+ * was not checked at all has to be told from one the revocation data
+ * had nothing to say about.
+ */
+static void print_upki_status(const X509_STORE_CTX *ctx, const char *name)
+{
+    const char *desc;
+    int code = 0;
+
+    switch (X509_STORE_CTX_get_upki_status(ctx, &code)) {
+    case X509_UPKI_NOT_CHECKED:
+        desc = "not checked";
+        break;
+    case X509_UPKI_NOT_REVOKED:
+        desc = "not revoked";
+        break;
+    case X509_UPKI_REVOKED:
+        desc = "revoked";
+        break;
+    case X509_UPKI_NOT_COVERED:
+        desc = "not covered by the revocation data";
+        break;
+    case X509_UPKI_UNAVAILABLE:
+        desc = "revocation data unavailable";
+        break;
+    default:
+        desc = "unknown";
+        break;
+    }
+    BIO_printf(bio_out, "%s: UPKI: %s (result %d)\n", name, desc, code);
+}
+#endif
 
 static int cb(int ok, X509_STORE_CTX *ctx)
 {

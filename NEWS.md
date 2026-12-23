@@ -29,6 +29,11 @@ OpenSSL 4.2
 
 ### Major changes between OpenSSL 4.1 and OpenSSL 4.2 [under development]
 
+  * Added certificate revocation checking through the UPKI library, enabled
+    by the new `enable-upki` build option. Such a build checks TLS
+    certificate chains against a locally cached revocation data set rather
+    than over the network.
+
   * TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
   * Added support for Java keytool PKCS#12 files with symmetric keys.

@@ -413,6 +413,31 @@ If a valid CRL cannot be found an error occurs.
 Checks the validity of I<all> certificates in the chain by attempting
 to look up valid CRLs.
 
+=item B<-upki_check>, B<-no_upki_check>
+
+Explicitly request or decline the check of the revocation status of the
+end-entity certificate with the UPKI library.
+
+Builds configured with B<enable-upki> make that check by default for the
+B<sslserver> and B<any> purposes, unless the B<activate> setting of the
+UPKI section in the configuration file turns it off; see
+L<config(5)/UPKI Configuration>.  The revocation data the UPKI library
+works from covers the server certificates of the WebPKI and holds
+nothing else, so certificates verified for another purpose, such as
+B<sslclient>, S/MIME or code signing, are not checked against it until
+it is explicitly requested.  Neither is a verification given no
+B<-purpose> at all, which says nothing about what the chain is for.
+
+The UPKI library answers from a locally cached revocation data set rather
+than from the network, so the check costs no network access.  Only a
+revoked certificate is rejected, and when B<verbose> option is provided, 
+the result of UPKI check is provided. The outcome is
+available to a program that uses the library through
+L<X509_STORE_CTX_get_upki_status(3)>.
+
+Builds not configured with B<enable-upki> never make the UPKI check, so these
+options just emit a warning.
+
 =item B<-use_deltas>
 
 Enable support for delta CRLs.

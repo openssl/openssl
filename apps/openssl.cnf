@@ -62,6 +62,26 @@ tsa_policy3 = 1.2.3.4.5.7
 
 [openssl_init]
 providers = provider_sect
+# Settings for certificate revocation checking through the UPKI library.
+# Acted on by builds configured with enable-upki, which check revocation
+# of TLS server certificates using the configuration file the UPKI
+# library finds for itself; other builds accept the section and ignore
+# it.
+# upki_section = upki_sect
+
+# [upki_sect]
+# Set this to no to stop checking revocation with the UPKI library.  It
+# is only the default: an application can ask for the check whatever
+# this says.  The default is yes.
+# activate = yes
+# Path of the UPKI configuration file.  Run "upki show-config-path" to
+# see which one is used if this is not given.
+# config = /etc/upki/config.toml
+# Seconds to leave the UPKI library alone after it answered that it has
+# no revocation data, so that a host which fetched none does not look
+# for it once per verification.  0 says not to ask again at all.  The
+# default is 300.
+# retry = 300
 
 # List of providers to load
 [provider_sect]

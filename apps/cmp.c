@@ -1551,16 +1551,24 @@ static SSL_CTX *setup_ssl_ctx(OSSL_CMP_CTX *ctx, const char *host)
         {
             X509_VERIFY_PARAM *tls_vpm = NULL;
             unsigned long bak_flags = 0; /* compiler warns without init */
+            int bak_upki = -1;
 
             if (trust_store != NULL) {
                 tls_vpm = X509_STORE_get0_param(trust_store);
                 bak_flags = X509_VERIFY_PARAM_get_flags(tls_vpm);
+                bak_upki = X509_VERIFY_PARAM_get_upki_check(tls_vpm);
                 /* disable any cert status/revocation checking etc. */
                 X509_VERIFY_PARAM_clear_flags(tls_vpm,
                     ~(X509_V_FLAG_USE_CHECK_TIME
                         | X509_V_FLAG_NO_CHECK_TIME
                         | X509_V_FLAG_PARTIAL_CHAIN
                         | X509_V_FLAG_POLICY_CHECK));
+                /*
+                 * Not a verification flag, so the mask above leaves it
+                 * alone.  This store goes on to verify the TLS server
+                 * certificate, so the setting is put back below.
+                 */
+                X509_VERIFY_PARAM_set_upki_check(tls_vpm, 0);
             }
             CMP_debug("Trying to build cert chain for own TLS cert");
             if (SSL_CTX_build_cert_chain(ssl_ctx,
@@ -1572,6 +1580,8 @@ static SSL_CTX *setup_ssl_ctx(OSSL_CMP_CTX *ctx, const char *host)
             }
             if (trust_store != NULL)
                 X509_VERIFY_PARAM_set_flags(tls_vpm, bak_flags);
+            if (trust_store != NULL)
+                X509_VERIFY_PARAM_set_upki_check(tls_vpm, bak_upki);
         }
 
         /* If present we append to the list also the certs from opt_tls_extra */

@@ -339,6 +339,23 @@ void X509_STORE_CTX_set_depth(X509_STORE_CTX *ctx, int depth);
 
 #define X509_V_ERR_DUPLICATE_EXTENSION 104
 
+/*
+ * Outcome of the revocation check made with the UPKI library, reported by
+ * X509_STORE_CTX_get_upki_status().  These are not error codes: a revoked
+ * certificate fails the verification with X509_V_ERR_CERT_REVOKED, and no
+ * other outcome fails it.
+ */
+/* No check was made */
+#define X509_UPKI_NOT_CHECKED 0
+/* The UPKI library holds the certificate as not revoked */
+#define X509_UPKI_NOT_REVOKED 1
+/* The UPKI library holds the certificate as revoked */
+#define X509_UPKI_REVOKED 2
+/* The revocation data does not cover this certificate */
+#define X509_UPKI_NOT_COVERED 3
+/* The revocation data is not available */
+#define X509_UPKI_UNAVAILABLE 4
+
 /* Certificate verify flags */
 #ifndef OPENSSL_NO_DEPRECATED_1_1_0
 #define X509_V_FLAG_CB_ISSUER_CHECK 0x0 /* Deprecated */
@@ -695,6 +712,18 @@ int X509_STORE_CTX_get_error(const X509_STORE_CTX *ctx);
 void X509_STORE_CTX_set_error(X509_STORE_CTX *ctx, int s);
 int X509_STORE_CTX_get_error_depth(const X509_STORE_CTX *ctx);
 void X509_STORE_CTX_set_error_depth(X509_STORE_CTX *ctx, int depth);
+/**
+ * @brief Report the outcome of the UPKI revocation check.
+ *
+ * Writes the result the UPKI library gave to @p upki_code if it is not
+ * NULL, or 0 if it was not called.
+ *
+ * @returns one of X509_UPKI_NOT_CHECKED, X509_UPKI_NOT_REVOKED,
+ *          X509_UPKI_REVOKED, X509_UPKI_NOT_COVERED and
+ *          X509_UPKI_UNAVAILABLE
+ * @see X509_STORE_CTX_get_upki_status(3)
+ */
+int X509_STORE_CTX_get_upki_status(const X509_STORE_CTX *ctx, int *upki_code);
 X509 *X509_STORE_CTX_get_current_cert(const X509_STORE_CTX *ctx);
 void X509_STORE_CTX_set_current_cert(X509_STORE_CTX *ctx, X509 *x);
 X509 *X509_STORE_CTX_get0_current_issuer(const X509_STORE_CTX *ctx);
@@ -753,6 +782,8 @@ int X509_VERIFY_PARAM_get_purpose(const X509_VERIFY_PARAM *param);
 int X509_VERIFY_PARAM_set_trust(X509_VERIFY_PARAM *param, int trust);
 void X509_VERIFY_PARAM_set_depth(X509_VERIFY_PARAM *param, int depth);
 void X509_VERIFY_PARAM_set_auth_level(X509_VERIFY_PARAM *param, int auth_level);
+/* doc-exempt: documented in X509_VERIFY_PARAM_set_flags(3) */
+void X509_VERIFY_PARAM_set_upki_check(X509_VERIFY_PARAM *param, int upki_check);
 time_t X509_VERIFY_PARAM_get_time(const X509_VERIFY_PARAM *param);
 void X509_VERIFY_PARAM_set_time(X509_VERIFY_PARAM *param, time_t t);
 int X509_VERIFY_PARAM_add0_policy(X509_VERIFY_PARAM *param,
@@ -805,6 +836,8 @@ int X509_VERIFY_PARAM_add1_ip_asc(X509_VERIFY_PARAM *param,
 
 int X509_VERIFY_PARAM_get_depth(const X509_VERIFY_PARAM *param);
 int X509_VERIFY_PARAM_get_auth_level(const X509_VERIFY_PARAM *param);
+/* doc-exempt: documented in X509_VERIFY_PARAM_set_flags(3) */
+int X509_VERIFY_PARAM_get_upki_check(const X509_VERIFY_PARAM *param);
 const char *X509_VERIFY_PARAM_get0_name(const X509_VERIFY_PARAM *param);
 
 int X509_VERIFY_PARAM_add0_table(X509_VERIFY_PARAM *param);
