@@ -335,6 +335,51 @@ const ASN1_OBJECT *CMS_get0_eContentType(CMS_ContentInfo *cms)
     return NULL;
 }
 
+const X509_ALGOR *CMS_get0_content_enc_alg(const CMS_ContentInfo *cms)
+{
+    const CMS_EncryptedContentInfo *ec = NULL;
+
+    switch (OBJ_obj2nid(cms->contentType)) {
+
+    case NID_pkcs7_enveloped:
+        if (cms->d.envelopedData != NULL)
+            ec = cms->d.envelopedData->encryptedContentInfo;
+        break;
+
+    case NID_pkcs7_encrypted:
+        if (cms->d.encryptedData != NULL)
+            ec = cms->d.encryptedData->encryptedContentInfo;
+        break;
+
+    case NID_id_smime_ct_authEnvelopedData:
+        if (cms->d.authEnvelopedData != NULL)
+            ec = cms->d.authEnvelopedData->authEncryptedContentInfo;
+        break;
+
+    default:
+        ERR_raise(ERR_LIB_CMS, CMS_R_UNSUPPORTED_CONTENT_TYPE);
+        return NULL;
+    }
+
+    if (ec == NULL) {
+        ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
+        return NULL;
+    }
+
+    /*
+     * With CMS_PARTIAL or CMS_STREAM the algorithm OID is only set when the
+     * content is encrypted.  Test the OID length rather than its NID, as
+     * ossl_cms_EncryptedContent_init_bio() does, so that a parsed structure
+     * with an OID unknown to OpenSSL still returns its algorithm.
+     */
+    if (ec->contentEncryptionAlgorithm == NULL
+        || OBJ_length(ec->contentEncryptionAlgorithm->algorithm) == 0) {
+        ERR_raise(ERR_LIB_CMS, CMS_R_NO_CIPHER);
+        return NULL;
+    }
+    return ec->contentEncryptionAlgorithm;
+}
+
 int CMS_set1_eContentType(CMS_ContentInfo *cms, const ASN1_OBJECT *oid)
 {
     ASN1_OBJECT **petype, *etype;

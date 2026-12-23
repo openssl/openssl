@@ -3296,6 +3296,7 @@ CMS_uncompress                                          CMS
 CMS_compress                                            CMS
 CMS_set1_eContentType                                   CMS
 CMS_get0_eContentType                                   CMS
+CMS_get0_content_enc_alg                                CMS
 CMS_add0_CertificateChoices                             CMS
 CMS_add0_cert                                           CMS
 CMS_add1_cert                                           CMS
