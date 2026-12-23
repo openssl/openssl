@@ -135,18 +135,30 @@ err:
 static int test_ctx_credentials(void)
 {
     SSL_CTX *ctx = NULL;
-    SSL_CREDENTIAL *cred1 = NULL, *cred2 = NULL;
+    SSL_CREDENTIAL *cred1 = NULL, *cred2 = NULL, *partial = NULL;
     CERT *dup = NULL;
     int ret = 0;
 
     if (!TEST_ptr(ctx = SSL_CTX_new(TLS_server_method()))
         || !TEST_ptr(cred1 = make_credential())
-        || !TEST_ptr(cred2 = make_credential()))
+        || !TEST_ptr(cred2 = make_credential())
+        || !TEST_ptr(partial = ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE_X509)))
         goto err;
 
     /* NULL arguments are rejected. */
     if (!TEST_false(SSL_CTX_add1_credential(NULL, cred1))
         || !TEST_false(SSL_CTX_add1_credential(ctx, NULL)))
+        goto err;
+
+    /* A credential without both a chain and a key is rejected. */
+    if (!TEST_false(SSL_CTX_add1_credential(ctx, partial))
+        || !TEST_true(ossl_ssl_credential_set1_cert_chain(partial,
+            cred1->chain))
+        || !TEST_false(SSL_CTX_add1_credential(ctx, partial))
+        || !TEST_true(ossl_ssl_credential_set1_cert_chain(partial, NULL))
+        || !TEST_true(ossl_ssl_credential_set1_private_key(partial,
+            cred1->pkey))
+        || !TEST_false(SSL_CTX_add1_credential(ctx, partial)))
         goto err;
 
     /* Credentials are appended in preference order. */
@@ -170,6 +182,7 @@ err:
     ssl_cert_free(dup);
     SSL_CREDENTIAL_free(cred1);
     SSL_CREDENTIAL_free(cred2);
+    SSL_CREDENTIAL_free(partial);
     SSL_CTX_free(ctx);
     return ret;
 }
