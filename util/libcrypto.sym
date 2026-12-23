@@ -6268,3 +6268,6 @@ ERR_HANDLE_new
 ERR_HANDLE_set_debug
 ERR_HANDLE_set_error
 ERR_HANDLE_vset_error
+BIO_ktls_start
+BIO_ktls_send_ctrl_message
+BIO_ktls_read_record
