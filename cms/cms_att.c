@@ -7,13 +7,13 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include "internal/deprecated.h"
+#include <libcms/names.h>
 #include <openssl/asn1t.h>
 #include <openssl/pem.h>
 #include <openssl/x509v3.h>
 #include <openssl/err.h>
 #include <openssl/cms.h>
-#include "internal/nelem.h"
-#include "crypto/x509.h"
 #include "cms_local.h"
 
 /*-
@@ -53,6 +53,29 @@ static const struct {
 
 /* CMS SignedData Attribute utilities */
 
+/*
+ * Append attr, which this function takes ownership of, to *attrs. An attribute
+ * with the same OID may already be present.
+ */
+static int cms_add0_attr(STACK_OF(X509_ATTRIBUTE) **attrs, X509_ATTRIBUTE *attr)
+{
+    STACK_OF(X509_ATTRIBUTE) *sk = *attrs;
+
+    if (attr == NULL)
+        return 0;
+    if (sk == NULL)
+        sk = sk_X509_ATTRIBUTE_new_null();
+    if (sk == NULL || sk_X509_ATTRIBUTE_push(sk, attr) <= 0) {
+        ERR_raise(ERR_LIB_CMS, ERR_R_CRYPTO_LIB);
+        X509_ATTRIBUTE_free(attr);
+        if (*attrs == NULL)
+            sk_X509_ATTRIBUTE_free(sk);
+        return 0;
+    }
+    *attrs = sk;
+    return 1;
+}
+
 int CMS_signed_get_attr_count(const CMS_SignerInfo *si)
 {
     return X509at_get_attr_count(si->signedAttrs);
@@ -81,36 +104,30 @@ X509_ATTRIBUTE *CMS_signed_delete_attr(CMS_SignerInfo *si, int loc)
 
 int CMS_signed_add1_attr(CMS_SignerInfo *si, X509_ATTRIBUTE *attr)
 {
-    if (ossl_x509at_add1_attr(&si->signedAttrs, attr))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->signedAttrs, X509_ATTRIBUTE_dup(attr));
 }
 
 int CMS_signed_add1_attr_by_OBJ(CMS_SignerInfo *si,
     const ASN1_OBJECT *obj, int type,
     const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_OBJ(&si->signedAttrs, obj, type, bytes, len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->signedAttrs,
+        X509_ATTRIBUTE_create_by_OBJ(NULL, obj, type, bytes, len));
 }
 
 int CMS_signed_add1_attr_by_NID(CMS_SignerInfo *si,
     int nid, int type, const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_NID(&si->signedAttrs, nid, type, bytes, len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->signedAttrs,
+        X509_ATTRIBUTE_create_by_NID(NULL, nid, type, bytes, len));
 }
 
 int CMS_signed_add1_attr_by_txt(CMS_SignerInfo *si,
     const char *attrname, int type,
     const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_txt(&si->signedAttrs, attrname, type, bytes,
-            len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->signedAttrs,
+        X509_ATTRIBUTE_create_by_txt(NULL, attrname, type, bytes, len));
 }
 
 const void *CMS_signed_get0_data_by_OBJ(const CMS_SignerInfo *si,
@@ -149,37 +166,31 @@ X509_ATTRIBUTE *CMS_unsigned_delete_attr(CMS_SignerInfo *si, int loc)
 
 int CMS_unsigned_add1_attr(CMS_SignerInfo *si, X509_ATTRIBUTE *attr)
 {
-    if (ossl_x509at_add1_attr(&si->unsignedAttrs, attr))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->unsignedAttrs, X509_ATTRIBUTE_dup(attr));
 }
 
 int CMS_unsigned_add1_attr_by_OBJ(CMS_SignerInfo *si,
     const ASN1_OBJECT *obj, int type,
     const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_OBJ(&si->unsignedAttrs, obj, type, bytes, len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->unsignedAttrs,
+        X509_ATTRIBUTE_create_by_OBJ(NULL, obj, type, bytes, len));
 }
 
 int CMS_unsigned_add1_attr_by_NID(CMS_SignerInfo *si,
     int nid, int type,
     const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_NID(&si->unsignedAttrs, nid, type, bytes, len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->unsignedAttrs,
+        X509_ATTRIBUTE_create_by_NID(NULL, nid, type, bytes, len));
 }
 
 int CMS_unsigned_add1_attr_by_txt(CMS_SignerInfo *si,
     const char *attrname, int type,
     const void *bytes, int len)
 {
-    if (ossl_x509at_add1_attr_by_txt(&si->unsignedAttrs, attrname,
-            type, bytes, len))
-        return 1;
-    return 0;
+    return cms_add0_attr(&si->unsignedAttrs,
+        X509_ATTRIBUTE_create_by_txt(NULL, attrname, type, bytes, len));
 }
 
 const void *CMS_unsigned_get0_data_by_OBJ(CMS_SignerInfo *si, ASN1_OBJECT *oid,
@@ -257,7 +268,9 @@ int ossl_cms_si_check_attributes(const CMS_SignerInfo *si)
     int have_signed_attrs = (CMS_signed_get_attr_count(si) > 0);
     int have_unsigned_attrs = (CMS_unsigned_get_attr_count(si) > 0);
 
-    for (i = 0; i < (int)OSSL_NELEM(cms_attribute_properties); ++i) {
+    for (i = 0; i < (int)(sizeof(cms_attribute_properties)
+                    / sizeof(cms_attribute_properties[0]));
+        ++i) {
         int nid = cms_attribute_properties[i].nid;
         int flags = cms_attribute_properties[i].flags;
 
