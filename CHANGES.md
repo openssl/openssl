@@ -37,7 +37,7 @@ OpenSSL 4.2
    PBMAC1 key length, does not fit in an `int` are now rejected. Where `long` is
    64 bits wide, a value of 2^32 + n was previously used as n.
 
-   *007bsd*
+   *Bhabani Sankar Das*
 
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
