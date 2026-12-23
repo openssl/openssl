@@ -1066,10 +1066,14 @@ static int ecp_nistz256_fxn_scalar_str(unsigned char p_str[33],
     const OSSL_FXN_ULONG *w = ossl_fxn_get_words(scalar);
     size_t dsize = ossl_fxn_get_dsize(scalar);
     size_t i, j;
+    OSSL_FXN_ULONG hi = 0;
 
     for (i = P256_LIMBS; i < dsize; i++)
-        if (w[i] != 0)
-            return 0;
+        hi |= w[i];
+
+    /* Whether the scalar fits is a validity condition, not a secret */
+    if (!constant_time_declassify_u32((uint32_t)(constant_time_is_zero_bn(hi) & 1)))
+        return 0;
 
     for (j = 0; j < 32; j += OSSL_FXN_BYTES) {
         OSSL_FXN_ULONG d = j / OSSL_FXN_BYTES < dsize ? w[j / OSSL_FXN_BYTES] : 0;

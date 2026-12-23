@@ -177,8 +177,8 @@ secret.
 **Declassified:**
 
 - whether the scalar has more bits than the group's cardinality, and with
-  `ecp_nistp*` whether it is wider than the field.  For a private key below
-  the order, neither happens.
+  `ecp_nistz256` and `ecp_nistp*` whether it is wider than the field.  For
+  a private key below the order, neither happens.
 - which candidate blinding values are rejected, and how often the range is
   subtracted from a candidate.  Neither depends on the value kept.
 - whether either of the ladder's points ends at infinity, which happens only
