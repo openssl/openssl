@@ -166,8 +166,9 @@ static void dtls_unbuffer_record(SSL_CONNECTION *s)
     TLS_RECORD *rdata;
     pitem *item;
 
-    /* If we already have records to handle then do nothing */
-    if (s->rlayer.curr_rec < s->rlayer.num_recs)
+    /* Nothing buffered, or records still pending */
+    if (pqueue_peek(s->rlayer.d->buffered_app_data) == NULL
+        || s->rlayer.curr_rec < s->rlayer.num_recs)
         return;
 
     item = pqueue_pop(s->rlayer.d->buffered_app_data);
@@ -265,7 +266,7 @@ start:
         dtls_unbuffer_record(sc);
 
     /* Check for timeout */
-    if (dtls1_handle_timeout(sc) > 0) {
+    if (dtls1_is_timer_running(sc) && dtls1_handle_timeout(sc) > 0) {
         goto start;
     } else if (ossl_statem_in_error(sc)) {
         /* dtls1_handle_timeout() has failed with a fatal error */
@@ -325,7 +326,8 @@ start:
             }
 
             if (ret <= 0) {
-                ret = dtls1_read_failed(sc, ret);
+                if (dtls1_is_timer_running(sc))
+                    ret = dtls1_read_failed(sc, ret);
                 /*
                  * Anything other than a timeout is an error. SSLfatal() already
                  * called if appropriate.
@@ -371,7 +373,7 @@ start:
         sc->rlayer.alert_count = 0;
 
     /* we now have a packet which can be read and processed */
-    current_state = SSL_get_state(s);
+    current_state = ossl_statem_get_state(sc);
     if ((sc->s3.change_cipher_spec /* set when we receive ChangeCipherSpec,
                                     * reset by ssl3_get_finished */
             && (rr->type != SSL3_RT_HANDSHAKE))
