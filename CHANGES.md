@@ -330,7 +330,7 @@ OpenSSL 4.2
 
    *Alex Gaynor*
 
- * A self-issued [RFC 9925] unsigned certificate in the trust store is
+ * An [RFC 9925] unsigned certificate in the trust store is
    now a trust anchor, in the same way as a self-signed certificate.
    With `X509_V_FLAG_CHECK_SS_SIGNATURE` its signature check fails.
 

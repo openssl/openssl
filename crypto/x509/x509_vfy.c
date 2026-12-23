@@ -1191,12 +1191,12 @@ trusted:
     return X509_TRUST_UNTRUSTED;
 }
 
-/* The certificate at depth is a self-issued unsigned trust anchor */
+/* The certificate at depth is an unsigned trust anchor */
 static int is_unsigned_anchor(const X509_STORE_CTX *ctx, int depth)
 {
     return depth == sk_X509_num(ctx->chain) - 1
         && depth >= ctx->num_untrusted
-        && ossl_x509_unsigned_self_issued(sk_X509_value(ctx->chain, depth));
+        && ossl_x509_is_unsigned(sk_X509_value(ctx->chain, depth));
 }
 
 /*
@@ -2596,66 +2596,15 @@ static int is_alg_unsigned(const X509_ALGOR *alg)
     return OBJ_obj2nid(obj) == NID_id_alg_unsigned && ptype == V_ASN1_UNDEF;
 }
 
-/* The first directoryName in the authorityCertIssuer of akid, or NULL */
-static const X509_NAME *akid_issuer_dirname(const AUTHORITY_KEYID *akid)
+int ossl_x509_is_unsigned(const X509 *x)
 {
-    int i;
-
-    for (i = 0; i < sk_GENERAL_NAME_num(akid->issuer); i++) {
-        const GENERAL_NAME *gen = sk_GENERAL_NAME_value(akid->issuer, i);
-
-        if (gen->type == GEN_DIRNAME)
-            return gen->d.dirn;
-    }
-    return NULL;
-}
-
-int ossl_x509_unsigned_self_issued(const X509 *x)
-{
-    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
-    AUTHORITY_KEYID *akid = NULL;
-    ASN1_OCTET_STRING *skid = NULL;
     const ASN1_BIT_STRING *sig;
     const X509_ALGOR *sig_alg;
-    int crit, ret = 0;
 
     X509_get0_signature(&sig, &sig_alg, x);
-    if (!is_alg_unsigned(sig_alg)
-        || !is_alg_unsigned(X509_get0_tbs_sigalg(x))
-        || ASN1_STRING_get_length(sig) != 0
-        || X509_NAME_cmp(X509_get_subject_name(x),
-               X509_get_issuer_name(x))
-            != 0)
-        return 0;
-
-    /* A malformed or repeated AKID or SKID extension does not match. */
-    ERR_HANDLE_set_mark(&hdl);
-    akid = X509_get_ext_d2i(x, NID_authority_key_identifier, &crit, NULL);
-    if (akid == NULL && crit != -1)
-        goto end;
-    skid = X509_get_ext_d2i(x, NID_subject_key_identifier, &crit, NULL);
-    if (skid == NULL && crit != -1)
-        goto end;
-    if (akid != NULL) {
-        const X509_NAME *dirname = akid_issuer_dirname(akid);
-
-        if (akid->keyid != NULL && skid != NULL
-            && ASN1_OCTET_STRING_cmp(akid->keyid, skid) != 0)
-            goto end;
-        if (akid->serial != NULL
-            && ASN1_INTEGER_cmp(X509_get0_serialNumber(x), akid->serial) != 0)
-            goto end;
-        if (dirname != NULL
-            && X509_NAME_cmp(dirname, X509_get_issuer_name(x)) != 0)
-            goto end;
-    }
-    ret = 1;
-
-end:
-    ERR_HANDLE_pop_to_mark(&hdl);
-    AUTHORITY_KEYID_free(akid);
-    ASN1_OCTET_STRING_free(skid);
-    return ret;
+    return is_alg_unsigned(sig_alg)
+        && is_alg_unsigned(X509_get0_tbs_sigalg(x))
+        && ASN1_STRING_get_length(sig) == 0;
 }
 
 /*
@@ -2725,7 +2674,7 @@ static int internal_verify(X509_STORE_CTX *ctx)
             && (xs != xi
                 || ((ctx->param->flags & X509_V_FLAG_CHECK_SS_SIGNATURE) != 0
                     && ((xi->ex_flags & EXFLAG_SS) != 0
-                        || ossl_x509_unsigned_self_issued(xi))))) {
+                        || ossl_x509_is_unsigned(xi))))) {
             EVP_PKEY *pkey;
             /*
              * If the issuer's public key is not available or its key usage

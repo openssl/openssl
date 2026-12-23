@@ -98,8 +98,8 @@ both to a conventional self-signed trust anchor and, when
 B<X509_V_FLAG_PARTIAL_CHAIN> is in effect, to a non-self-signed
 intermediate promoted to anchor status. B<X509_V_FLAG_CHECK_SS_SIGNATURE>
 requests that the signature on the terminator be verified when it is
-self-signed, or is a self-issued RFC 9925 unsigned certificate acting as a
-trust anchor. For an unsigned certificate this check is expected to fail.
+self-signed, or is an RFC 9925 unsigned certificate acting as a trust anchor.
+For an unsigned certificate this check is expected to fail.
 Validity periods are checked on every certificate, including the
 terminator.
 
