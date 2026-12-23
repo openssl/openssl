@@ -854,8 +854,8 @@ int opt_verify(int opt, X509_VERIFY_PARAM *vpm)
     case OPT_V_SUITEB_128_ONLY:
     case OPT_V_SUITEB_128:
     case OPT_V_SUITEB_192:
-	opt_printf_stderr("%s: Suite B not supported\n", prog);
-	return 0;
+        opt_printf_stderr("%s: Suite B not supported\n", prog);
+        return 0;
 #endif
     case OPT_V_PARTIAL_CHAIN:
         X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_PARTIAL_CHAIN);

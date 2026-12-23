@@ -412,6 +412,7 @@ L<X509_check_email(3)>,
 L<X509_check_ip(3)>,
 L<SSL_set_tlsext_host_name(3)>,
 L<openssl-x509(1)>
+L<https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0__FAQ_v2.2.PDF>
 
 =head1 HISTORY
 
