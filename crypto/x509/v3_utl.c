@@ -1030,7 +1030,7 @@ int ossl_x509_check_smtputf8(X509 *x, const char *chk, size_t chklen,
 int ossl_x509_check_ip(const X509 *x, const unsigned char *chk, size_t chklen,
     unsigned int flags)
 {
-    if (chk == NULL)
+    if (chk == NULL || (chklen != 4 && chklen != 16))
         return -2;
     return do_x509_check(x, (char *)chk, chklen, flags, GEN_IPADD, 0, NULL);
 }
