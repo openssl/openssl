@@ -34,7 +34,6 @@ Usage: release.sh [ options ... ]
                 key (default: use the default e-mail address’ key).
 
 --no-upload     Don't upload to upload@dev.openssl.org.
---no-update     Don't perform 'make update'.
 --verbose       Verbose output.
 --debug         Include debug output.  Implies --no-upload.
 
@@ -58,7 +57,6 @@ warn_branch=false
 
 do_clean=true
 do_upload=true
-do_update=true
 DEBUG=:
 VERBOSE=:
 git_quiet=-q
@@ -76,7 +74,7 @@ upload_address=upload@dev.openssl.org
 
 TEMP=$(getopt -l 'alpha,next-beta,beta,final' \
               -l 'branch' \
-              -l 'no-upload,no-update' \
+              -l 'no-upload' \
               -l 'verbose,debug' \
               -l 'local-user:' \
               -l 'reviewer:' \
@@ -107,10 +105,6 @@ while true; do
         ;;
     --no-upload )
         do_upload=false
-        shift
-        ;;
-    --no-update )
-        do_update=false
         shift
         ;;
     --verbose )
@@ -168,7 +162,6 @@ $DEBUG >&2 "DEBUG: \$next_method2=$next_method2"
 $DEBUG >&2 "DEBUG: \$do_branch=$do_branch"
 
 $DEBUG >&2 "DEBUG: \$do_upload=$do_upload"
-$DEBUG >&2 "DEBUG: \$do_update=$do_update"
 $DEBUG >&2 "DEBUG: \$DEBUG=$DEBUG"
 $DEBUG >&2 "DEBUG: \$VERBOSE=$VERBOSE"
 $DEBUG >&2 "DEBUG: \$git_quiet=$git_quiet"
@@ -325,7 +318,6 @@ echo "== Configuring OpenSSL for update and release.  This may take a bit of tim
 
 $VERBOSE "== Checking source file updates"
 
-make update >&42
 # As long as we're doing an alpha release, we can have symbols without specific
 # numbers assigned. In a beta or final release, all symbols MUST have an
 # assigned number.
@@ -336,7 +328,7 @@ fi
 if [ -n "$(git status --porcelain)" ]; then
     $VERBOSE "== Committing updates"
     git add -u
-    git commit $git_quiet -m $'make update\n\nRelease: yes'
+    git commit $git_quiet -m $'make renumber\n\nRelease: yes'
     if [ -n "$reviewers" ]; then
         addrev --release --nopr $reviewers
     fi
@@ -645,7 +637,6 @@ B<--branch> |
 B<--local-user>=I<keyid> |
 B<--reviewer>=I<id> |
 B<--no-upload> |
-B<--no-update> |
 B<--verbose> |
 B<--debug> |
 B<--help> |
@@ -704,10 +695,6 @@ C<< openssl-I<SERIES> >>.
 =item B<--no-upload>
 
 Don't upload the produced files.
-
-=item B<--no-update>
-
-Don't run C<make update>.
 
 =item B<--verbose>
 

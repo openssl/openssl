@@ -12,7 +12,6 @@ use strict;
 use warnings;
 
 use File::Basename qw(basename dirname);
-use File::Compare qw(compare);
 use File::Copy qw(copy);
 use File::Find;
 use File::Path qw(make_path remove_tree);
@@ -41,16 +40,8 @@ my %actions = (
     check_format_cmd       => \&check_format_cmd,
     check_format           => \&check_format,
     doc_nits               => \&doc_nits,
-    errors                 => \&errors,
     fips_checksums         => \&fips_checksums,
-    generate_apps          => \&generate_apps,
-    generate_crypto_asn1   => \&generate_crypto_asn1,
-    generate_crypto_bn     => \&generate_crypto_bn,
-    generate_crypto_conf   => \&generate_crypto_conf,
-    generate_crypto_objects => \&generate_crypto_objects,
-    generate_doc_buildinfo => \&generate_doc_buildinfo,
     generate_fips_sources  => \&generate_fips_sources,
-    generate_fuzz_oids     => \&generate_fuzz_oids,
     install_ssldirs        => \&install_ssldirs,
     install_dev            => \&install_dev,
     uninstall_dev          => \&uninstall_dev,
@@ -75,7 +66,6 @@ my %actions = (
     tags                   => \&tags,
     tar                    => \&tar,
     test_ordinals          => \&test_ordinals,
-    update                 => \&update,
 );
 
 usage() unless exists $actions{$action};
@@ -223,106 +213,6 @@ sub command_exists {
                   grep { $_ ne '' } split /:/, ($ENV{PATH} // '');
 }
 
-sub generate_apps {
-    unix_developer_action();
-    run_shell('cd ' . shell_quote($srcdir)
-              . ' && ' . shell_quote($config{PERL})
-              . ' VMS/VMSify-conf.pl < apps/openssl.cnf > apps/openssl-vms.cnf');
-}
-
-sub generate_crypto_bn {
-    unix_developer_action();
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    capture_to_file(srcpath(catfile('crypto', 'bn', 'bn_prime.h')),
-                    $config{PERL},
-                    srcpath(catfile('crypto', 'bn', 'bn_prime.pl')));
-}
-
-sub generate_crypto_objects {
-    unix_developer_action();
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    my $objects_dir = srcpath(catdir('crypto', 'objects'));
-    my $objects = catfile($objects_dir, 'objects.pl');
-    my $objects_txt = catfile($objects_dir, 'objects.txt');
-    my $obj_mac_num = catfile($objects_dir, 'obj_mac.num');
-    my $obj_mac_new = catfile($objects_dir, 'obj_mac.new');
-    my $obj_mac_h = srcpath(catfile('include', 'openssl', 'obj_mac.h'));
-
-    capture_to_file($obj_mac_new, $config{PERL}, $objects, '-n',
-                    $objects_txt, $obj_mac_num);
-    rename $obj_mac_new, $obj_mac_num
-        or die "Cannot rename $obj_mac_new to $obj_mac_num: $!\n";
-    capture_to_file($obj_mac_h, $config{PERL}, $objects,
-                    $objects_txt, $obj_mac_num);
-    capture_to_file(catfile($objects_dir, 'obj_dat.h'), $config{PERL},
-                    catfile($objects_dir, 'obj_dat.pl'), $obj_mac_h);
-    capture_to_file(catfile($objects_dir, 'obj_xref.h'), $config{PERL},
-                    catfile($objects_dir, 'objxref.pl'), $obj_mac_num,
-                    catfile($objects_dir, 'obj_xref.txt'));
-
-    open my $compat, '<', catfile($objects_dir, 'obj_compat.h')
-        or die "Cannot open obj_compat.h: $!\n";
-    scalar <$compat> for 1..8;
-    open my $mac, '>>', $obj_mac_h or die "Cannot append to $obj_mac_h: $!\n";
-    while (my $line = <$compat>) {
-        print $mac $line or die "Cannot append to $obj_mac_h: $!\n";
-    }
-    close $compat or die "Cannot close obj_compat.h: $!\n";
-    close $mac or die "Cannot close $obj_mac_h: $!\n";
-}
-
-sub generate_crypto_conf {
-    unix_developer_action();
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    capture_to_file(srcpath(catfile('crypto', 'conf', 'conf_def.h')),
-                    $config{PERL},
-                    srcpath(catfile('crypto', 'conf', 'keysets.pl')));
-}
-
-sub generate_crypto_asn1 {
-    unix_developer_action();
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    capture_to_file(srcpath(catfile('crypto', 'asn1', 'charmap.h')),
-                    $config{PERL},
-                    srcpath(catfile('crypto', 'asn1', 'charmap.pl')));
-}
-
-sub generate_fuzz_oids {
-    unix_developer_action();
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    capture_to_file(srcpath(catfile('fuzz', 'oids.txt')), $config{PERL},
-                    srcpath(catfile('fuzz', 'mkfuzzoids.pl')),
-                    srcpath(catfile('crypto', 'objects', 'obj_dat.h')));
-}
-
-sub generate_doc_buildinfo {
-    unix_developer_action();
-    my $buildinfo = srcpath(catfile('doc', 'build.info'));
-    my $new = "$buildinfo.new";
-    chdir $blddir or die "Cannot change directory to $blddir: $!\n";
-    capture_to_file($new, $config{PERL}, "-I$blddir", '-Mconfigdata',
-                    srcpath(catfile('util', 'dofile.pl')), '-o', $buildfile,
-                    srcpath(catfile('doc', 'build.info.in')));
-    if (-e $buildinfo && compare($new, $buildinfo) == 0) {
-        unlink $new or die "Cannot remove $new: $!\n";
-    } else {
-        rename $new, $buildinfo
-            or die "Cannot rename $new to $buildinfo: $!\n";
-    }
-}
-
-sub update {
-    unix_developer_action();
-    generate_apps();
-    generate_crypto_bn();
-    generate_crypto_objects();
-    generate_crypto_conf();
-    generate_crypto_asn1();
-    generate_fuzz_oids();
-    errors();
-    generate_doc_buildinfo();
-}
-
 sub doc_nits {
     unix_developer_action();
     chdir $blddir or die "Cannot change directory to $blddir: $!\n";
@@ -418,15 +308,6 @@ sub check_format {
     run_shell('cd ' . shell_quote($srcdir)
               . ' && git diff -U0 --no-prefix --no-color | '
               . join(' ', map { shell_quote($_) } @command));
-}
-
-sub errors {
-    unix_developer_action();
-    my @rebuild = shellwords($ENV{ERROR_REBUILD} // '');
-    chdir $srcdir or die "Cannot change directory to $srcdir: $!\n";
-    run($config{PERL}, catfile('util', 'ck_errf.pl'), qw(-strict -internal));
-    run($config{PERL}, "-I$blddir", catfile('util', 'mkerr.pl'),
-        @rebuild, '-internal');
 }
 
 sub renumber {
