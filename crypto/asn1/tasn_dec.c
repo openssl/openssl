@@ -33,6 +33,11 @@ static int asn1_find_end(const unsigned char **in, long len, char inf);
 static int asn1_collect(BUF_MEM *buf, const unsigned char **in, long len,
     char inf, int tag, int aclass, int depth);
 
+typedef int asn1_fragment_fn(const unsigned char **p, long plen, void *arg);
+
+static int asn1_walk_strings(const unsigned char **in, long len, char inf,
+    int tag, int aclass, int depth, asn1_fragment_fn *fn, void *arg);
+
 static int collect_data(BUF_MEM *buf, const unsigned char **p, long plen);
 
 static int asn1_check_tlen(long *olen, int *otag, unsigned char *oclass,
@@ -1085,22 +1090,56 @@ static int asn1_find_end(const unsigned char **in, long len, char inf)
 #define ASN1_MAX_STRING_NEST 5
 #endif
 
+static int count_fragment(const unsigned char **p, long plen, void *arg)
+{
+    size_t *total = arg;
+
+    if ((size_t)plen > (size_t)LONG_MAX - *total) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_LENGTH_TOO_LONG);
+        return 0;
+    }
+    *total += (size_t)plen;
+    *p += plen;
+    return 1;
+}
+
+static int collect_fragment(const unsigned char **p, long plen, void *arg)
+{
+    return collect_data(arg, p, plen);
+}
+
 static int asn1_collect(BUF_MEM *buf, const unsigned char **in, long len,
     char inf, int tag, int aclass, int depth)
+{
+    size_t total = 0, used;
+    const unsigned char *p = *in;
+
+    if (buf == NULL)
+        return asn1_walk_strings(in, len, inf, tag, aclass, depth,
+            collect_fragment, NULL);
+    if (!asn1_walk_strings(&p, len, inf, tag, aclass, depth,
+            count_fragment, &total))
+        return 0;
+    if (total > 0) {
+        used = buf->length;
+        if (!BUF_MEM_grow_clean(buf, used + total + 1)) {
+            ERR_raise(ERR_LIB_ASN1, ERR_R_BUF_LIB);
+            return 0;
+        }
+        buf->length = used;
+    }
+    return asn1_walk_strings(in, len, inf, tag, aclass, depth,
+        collect_fragment, buf);
+}
+
+static int asn1_walk_strings(const unsigned char **in, long len, char inf,
+    int tag, int aclass, int depth, asn1_fragment_fn *fn, void *arg)
 {
     const unsigned char *p, *q;
     long plen;
     char cst, ininf;
     p = *in;
     inf &= 1;
-    /*
-     * If no buffer and not indefinite length constructed just pass over the
-     * encoded data
-     */
-    if (!buf && !inf) {
-        *in += len;
-        return 1;
-    }
     while (len > 0) {
         q = p;
         /* Check for EOC */
@@ -1128,9 +1167,10 @@ static int asn1_collect(BUF_MEM *buf, const unsigned char **in, long len,
                 ERR_raise(ERR_LIB_ASN1, ASN1_R_NESTED_ASN1_STRING);
                 return 0;
             }
-            if (!asn1_collect(buf, &p, plen, ininf, tag, aclass, depth + 1))
+            if (!asn1_walk_strings(&p, plen, ininf, tag, aclass, depth + 1,
+                    fn, arg))
                 return 0;
-        } else if (plen && !collect_data(buf, &p, plen))
+        } else if (plen && !fn(&p, plen, arg))
             return 0;
         len -= (long)(p - q);
     }
@@ -1152,7 +1192,9 @@ static int collect_data(BUF_MEM *buf, const unsigned char **p, long plen)
             ERR_raise(ERR_LIB_ASN1, ASN1_R_LENGTH_TOO_LONG);
             return 0;
         }
-        if (!BUF_MEM_grow_clean(buf, len + plen)) {
+        if ((size_t)(len + plen) <= buf->max) {
+            buf->length = (size_t)(len + plen);
+        } else if (!BUF_MEM_grow_clean(buf, len + plen)) {
             ERR_raise(ERR_LIB_ASN1, ERR_R_BUF_LIB);
             return 0;
         }
