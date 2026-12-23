@@ -11,13 +11,14 @@
 #include <string.h>
 
 #include <openssl/pem.h>
-#include <openssl/cms.h>
+#include <libcms/cms.h>
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/x509.h>
+#include <openssl/pkcs7.h>
 #include <openssl/rsa.h>
 #include <openssl/provider.h>
-#include "../crypto/cms/cms_local.h" /* for d.signedData and d.envelopedData */
+#include "../cms/cms_local.h" /* for d.signedData and d.envelopedData */
 
 #include "testutil.h"
 
@@ -285,6 +286,25 @@ static int test_encrypt_decrypt_aes_256_gcm(void)
     return test_encrypt_decrypt(EVP_aes_256_gcm());
 }
 
+/* AES-CCM is not supported as a content cipher. */
+static int test_encrypt_aes_128_ccm(void)
+{
+    STACK_OF(X509) *certstack = sk_X509_new_null();
+    BIO *msgbio = BIO_new_mem_buf("Hello world", -1);
+    CMS_ContentInfo *content = NULL;
+    int ret;
+
+    ret = TEST_ptr(certstack) && TEST_ptr(msgbio)
+        && TEST_int_gt(sk_X509_push(certstack, cert), 0)
+        && TEST_ptr_null(content = CMS_encrypt(certstack, msgbio,
+                             EVP_aes_128_ccm(), CMS_TEXT));
+    ERR_clear_error();
+    CMS_ContentInfo_free(content);
+    BIO_free(msgbio);
+    sk_X509_free(certstack);
+    return ret;
+}
+
 static int test_encrypt_decrypt_empty(const EVP_CIPHER *cipher)
 {
     int testresult = 0;
@@ -528,6 +548,39 @@ static int test_CMS_add1_cert(void)
         && TEST_ptr(CMS_add1_signer(cms, cert, privkey, NULL, 0))
         && TEST_true(CMS_add1_cert(cms, cert)); /* add cert again */
 
+    CMS_ContentInfo_free(cms);
+    return ret;
+}
+
+/* An attribute whose OID is already present can be added again. */
+static int test_CMS_add1_attr_repeated(void)
+{
+    CMS_ContentInfo *cms = NULL;
+    CMS_SignerInfo *si;
+    X509_ATTRIBUTE *attr = NULL;
+    ASN1_OBJECT *obj;
+    const char *txt = "1.3.6.1.4.1.99999.1";
+    const unsigned char val[] = { 0x01 };
+    int ret = 0;
+
+    if (!TEST_ptr(obj = OBJ_txt2obj(txt, 1))
+        || !TEST_ptr(attr = X509_ATTRIBUTE_create_by_OBJ(NULL, obj,
+                         V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_ptr(cms = CMS_ContentInfo_new())
+        || !TEST_ptr(si = CMS_add1_signer(cms, cert, privkey, NULL, 0)))
+        goto end;
+
+    if (!TEST_true(CMS_unsigned_add1_attr(si, attr))
+        || !TEST_true(CMS_unsigned_add1_attr_by_OBJ(si, obj,
+            V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_true(CMS_unsigned_add1_attr_by_txt(si, txt,
+            V_ASN1_OCTET_STRING, val, sizeof(val)))
+        || !TEST_int_eq(CMS_unsigned_get_attr_count(si), 3))
+        goto end;
+    ret = 1;
+end:
+    X509_ATTRIBUTE_free(attr);
+    ASN1_OBJECT_free(obj);
     CMS_ContentInfo_free(cms);
     return ret;
 }
@@ -2226,6 +2279,7 @@ int setup_tests(void)
     ADD_TEST(test_encrypt_decrypt_aes_128_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_192_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_256_gcm);
+    ADD_TEST(test_encrypt_aes_128_ccm);
     ADD_TEST(test_encrypt_decrypt_empty_aes_ofb);
     ADD_TEST(test_encrypt_decrypt_empty_aes_gcm);
     ADD_TEST(test_non_aead_on_auth_envelope_enc);
@@ -2235,6 +2289,7 @@ int setup_tests(void)
     ADD_TEST(test_decrypt_with_wrong_key);
     ADD_ALL_TESTS(test_decrypt_key_length, 8);
     ADD_TEST(test_CMS_add1_cert);
+    ADD_TEST(test_CMS_add1_attr_repeated);
     ADD_TEST(test_CMS_SignerInfo_verify_sigalg_oid);
     ADD_TEST(test_CMS_verify_result_no_signer_cert);
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
