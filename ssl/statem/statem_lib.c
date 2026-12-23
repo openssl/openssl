@@ -2462,7 +2462,9 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
         return 0;
     }
 
-    if (s->hello_retry_request != SSL_HRR_NONE && s->version != version1_3) {
+    /* Do not accept an older version after a HelloRetryRequest. */
+    if (s->version != version1_3
+        && s->hello_retry_request != SSL_HRR_NONE) {
         s->version = origv;
         SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_WRONG_SSL_VERSION);
         return 0;
@@ -2566,6 +2568,18 @@ int ssl_choose_client_version(SSL_CONNECTION *s, int version,
                 SSL_R_INAPPROPRIATE_FALLBACK);
             return 0;
         }
+    }
+
+    /*
+     * Do not accept an older version after offering early data
+     * (RFC 8446, Appendix D.3 and RFC 9846, Appendix E.3).
+     * Preserve the version-range and downgrade-marker errors above.
+     */
+    if (s->version != version1_3
+        && (s->ext.extflags[TLSEXT_IDX_early_data] & SSL_EXT_FLAG_SENT) != 0) {
+        s->version = origv;
+        SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_WRONG_SSL_VERSION);
+        return 0;
     }
 
     for (vent = table; vent->version != 0; ++vent) {
