@@ -30,6 +30,7 @@
 #include "internal/dane.h"
 #include "crypto/x509.h"
 #include "x509_local.h"
+#include "internal/upki.h"
 
 /*
  * Defines the maximum number of relative dist points
@@ -67,6 +68,10 @@ static int revocation_check_end(X509_STORE_CTX *ctx, int check_all);
 #ifndef OPENSSL_NO_OCSP
 static int check_cert_ocsp_resp(X509_STORE_CTX *ctx);
 #endif
+#if !defined(OPENSSL_NO_UPKI)
+static int upki_check_wanted(const X509_STORE_CTX *ctx);
+#endif /* !defined(OPENSSL_NO_UPKI) */
+static int check_cert_upki(X509_STORE_CTX *ctx);
 static int check_cert_crl(X509_STORE_CTX *ctx);
 static int check_policy(X509_STORE_CTX *ctx);
 static int check_dane_issuer(X509_STORE_CTX *ctx, int depth);
@@ -281,7 +286,10 @@ static int verify_chain(X509_STORE_CTX *ctx)
         ctx->param->flags);
     CB_FAIL_IF(err != X509_V_OK, ctx, NULL, ctx->error_depth, err);
 
-    /* Verify chain signatures and expiration times */
+    /*
+     * Verify chain signatures and expiration times. When UPKI is on,
+     * internal_verify() also makes the UPKI revocation check.
+     */
     ok = ctx->verify != NULL ? ctx->verify(ctx) : internal_verify(ctx);
     if (ok <= 0)
         return ok;
@@ -1204,6 +1212,125 @@ static int revocation_check_end(X509_STORE_CTX *ctx, int check_all)
         ? sk_X509_num(ctx->chain) - 1
         : ctx->num_untrusted - 1;
 }
+
+#if !defined(OPENSSL_NO_UPKI)
+/*
+ * Decide whether the UPKI library should be asked about this chain.
+ *
+ * The revocation data covers the server certificates of the WebPKI, so
+ * the purposes that can reach it are the server one and the purpose
+ * that accepts any use.  A purpose the data holds nothing for is not
+ * asked about.  Note that a verification which named no purpose at all
+ * is not asked about either: it says nothing about what the chain is
+ * for, and X509_VERIFY_PARAM_set_upki_check() is how such a caller asks
+ * for the check.
+ */
+static int upki_check_wanted(const X509_STORE_CTX *ctx)
+{
+    if (ctx->param->upki_check >= 0)
+        return ctx->param->upki_check;
+    if (!ossl_upki_get_activate(ctx->libctx))
+        return 0;
+
+    switch (ctx->param->purpose) {
+    case X509_PURPOSE_SSL_SERVER:
+        /* what libssl asks for when a client verifies a server */
+    case X509_PURPOSE_ANY:
+        /* the caller takes any use, server authentication among them */
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * Check the revocation status of the chain with the UPKI library, which
+ * is given the whole chain, end entity certificate first, and answers for
+ * the end entity certificate.
+ *
+ * The outcome is recorded on the context for
+ * X509_STORE_CTX_get_upki_status() to report, and only a revoked
+ * certificate is an error.  A verification that could not consult the
+ * revocation data continues as one that did not ask for it: an
+ * application that wants more than that reads the status and applies a
+ * policy of its own.
+ *
+ * Called from the last iteration of the loop of internal_verify(), which
+ * has set the current certificate, the current issuer and the depth to
+ * the ones the callback is to be told about, so the error path needs no
+ * code for that.
+ *
+ * Returns 1 if verification should continue, 0 if it should stop, and
+ * -1 on an internal error.
+ */
+static int check_cert_upki(X509_STORE_CTX *ctx)
+{
+    const unsigned char **ders = NULL;
+    size_t *lens = NULL;
+    int i = 0, n = sk_X509_num(ctx->chain);
+    int ret = 0;
+
+    /*
+     * The UPKI library needs the issuer, so it needs two certificates,
+     * and it answers for the end entity certificate of the chain it is
+     * given, which while building a CRL path is not the certificate
+     * being verified.
+     */
+    if (!upki_check_wanted(ctx) || ctx->parent != NULL || n < 2)
+        return 1;
+
+    /*
+     * If UPKI is not configured, we can't perform the check. We distinguish
+     * the case when a configuration that was found and refused,
+     * and report it.
+     */
+    if (!ossl_upki_has_config(ctx->libctx)) {
+        if (ossl_upki_config_failed(ctx->libctx))
+            ctx->upki_status = X509_UPKI_UNAVAILABLE;
+        return 1;
+    }
+
+    ders = OPENSSL_calloc(n, sizeof(*ders));
+    lens = OPENSSL_malloc_array(n, sizeof(*lens));
+    if (ders == NULL || lens == NULL) {
+        ctx->error = X509_V_ERR_OUT_OF_MEM;
+        ret = -1;
+        goto err;
+    }
+
+    for (i = 0; i < n; i++) {
+        unsigned char *der = NULL;
+        int len = i2d_X509(sk_X509_value(ctx->chain, i), &der);
+
+        if (len < 0) {
+            ctx->error = X509_V_ERR_OUT_OF_MEM;
+            ret = -1;
+            goto err;
+        }
+        ders[i] = der;
+        lens[i] = (size_t)len;
+    }
+
+    ctx->upki_status = ossl_upki_check_chain(ctx->libctx, ders, lens,
+        (size_t)n, &ctx->upki_code);
+    ret = ctx->upki_status == X509_UPKI_REVOKED
+        ? verify_cb_cert(ctx, NULL, 0, X509_V_ERR_CERT_REVOKED)
+        : 1;
+
+err:
+    while (i-- > 0)
+        OPENSSL_free((unsigned char *)ders[i]);
+    OPENSSL_free(ders);
+    OPENSSL_free(lens);
+    return ret;
+}
+#else /* !defined(OPENSSL_NO_UPKI) */
+
+static ossl_inline int check_cert_upki(X509_STORE_CTX *ctx)
+{
+    return 1;
+}
+#endif /* !defined(OPENSSL_NO_UPKI) */
 
 /* Sadly, returns 0 also on internal error. */
 static int check_revocation(X509_STORE_CTX *ctx)
@@ -2585,6 +2712,11 @@ static int internal_verify(X509_STORE_CTX *ctx)
     int n;
     X509 *xi;
     X509 *xs;
+    /*
+     * Whether every signature of the chain was checked and held.
+     * UPKI needs a correct chain for verification checks.
+     */
+    int signatures_hold = 1;
 
     /* For RPK: just do the verify callback */
     if (ctx->rpk != NULL) {
@@ -2614,6 +2746,7 @@ static int internal_verify(X509_STORE_CTX *ctx)
         } else {
             CB_FAIL_IF(1, ctx, xi, 0,
                 X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE);
+            signatures_hold = 0; /* the callback waived it */
         }
         /*
          * The below code will certainly not do a
@@ -2667,14 +2800,20 @@ static int internal_verify(X509_STORE_CTX *ctx)
                 : ossl_x509_signing_allowed(xi, xs);
 
             CB_FAIL_IF(ret != X509_V_OK, ctx, xi, issuer_depth, ret);
+            if (ret != X509_V_OK)
+                signatures_hold = 0; /* the callback waived it */
             if ((pkey = X509_get0_pubkey(xi)) == NULL) {
                 CB_FAIL_IF(1, ctx, xi, issuer_depth,
                     X509_V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY);
+                signatures_hold = 0;
             } else {
-                CB_FAIL_IF(ossl_x509_verify_ex(xs, pkey, ctx->libctx,
-                               ctx->propq)
-                        <= 0,
-                    ctx, xs, n, X509_V_ERR_CERT_SIGNATURE_FAILURE);
+                int verified = ossl_x509_verify_ex(xs, pkey, ctx->libctx,
+                    ctx->propq);
+
+                CB_FAIL_IF(verified <= 0, ctx, xs, n,
+                    X509_V_ERR_CERT_SIGNATURE_FAILURE);
+                if (verified <= 0)
+                    signatures_hold = 0;
             }
         }
 
@@ -2683,13 +2822,37 @@ static int internal_verify(X509_STORE_CTX *ctx)
         if (!ossl_x509_check_cert_time(ctx, xs, n))
             return 0;
 
+        ctx->current_issuer = xi;
+        ctx->current_cert = xs;
+        ctx->error_depth = n;
+
+        /*
+         * The revocation check with the UPKI library belongs here, in
+         * the last iteration: the signatures of the chain have been
+         * checked by now, which the UPKI library states the caller has
+         * done, the current certificate and issuer are the ones it
+         * answers about, and the callback has not yet been told that
+         * depth 0 succeeded, so a revoked certificate can replace that
+         * event instead of adding one after it.
+         */
+        if (n == 0 && signatures_hold) {
+            int upki_ok = check_cert_upki(ctx);
+
+            if (upki_ok <= 0)
+                return upki_ok;
+            /*
+             * The callback waived the revocation.  It was told about the
+             * end entity certificate already, so there is no success to
+             * signal for it, and the status stays as it was recorded.
+             */
+            if (ctx->upki_status == X509_UPKI_REVOKED)
+                break;
+        }
+
         /*
          * Signal success at this depth.  However, the previous error (if any)
          * is retained.
          */
-        ctx->current_issuer = xi;
-        ctx->current_cert = xs;
-        ctx->error_depth = n;
         if (!ctx->verify_cb(1, ctx))
             return 0;
 
@@ -2992,6 +3155,13 @@ void X509_STORE_CTX_set_error_depth(X509_STORE_CTX *ctx, int depth)
     ctx->error_depth = depth;
 }
 
+int X509_STORE_CTX_get_upki_status(const X509_STORE_CTX *ctx, int *upki_code)
+{
+    if (upki_code != NULL)
+        *upki_code = ctx->upki_code;
+    return ctx->upki_status;
+}
+
 X509 *X509_STORE_CTX_get_current_cert(const X509_STORE_CTX *ctx)
 {
     return ctx->current_cert;
@@ -3208,6 +3378,8 @@ int X509_STORE_CTX_init(X509_STORE_CTX *ctx, X509_STORE *store, const X509 *x509
     ctx->dane = NULL;
     ctx->bare_ta_signed = 0;
     ctx->rpk = NULL;
+    ctx->upki_status = X509_UPKI_NOT_CHECKED;
+    ctx->upki_code = 0;
     /* Zero ex_data to make sure we're cleanup-safe */
     memset(&ctx->ex_data, 0, sizeof(ctx->ex_data));
     ctx->ocsp_resp = NULL;

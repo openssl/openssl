@@ -11,6 +11,7 @@
 #define OSSL_INTERNAL_UPKI_H
 
 #include <openssl/types.h>
+#include <openssl/x509_vfy.h>
 
 #if !defined(OPENSSL_NO_UPKI)
 
@@ -51,6 +52,46 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path);
  * @returns 1 if there is a UPKI configuration, 0 if not
  */
 int ossl_upki_has_config(OSSL_LIB_CTX *libctx);
+
+/**
+ * @brief Report whether the UPKI configuration of @p libctx is broken.
+ *
+ * True when the UPKI library found a configuration file of its own and
+ * refused it, which is a configuration to repair rather than an
+ * installation that does not use UPKI.
+ *
+ * @param libctx the library context to read from
+ * @returns 1 if the configuration could not be loaded, 0 if not
+ */
+int ossl_upki_config_failed(OSSL_LIB_CTX *libctx);
+
+/**
+ * @brief Ask the UPKI library about the revocation status of a chain.
+ *
+ * The chain is given end entity certificate first, and the answer is
+ * about that certificate.  @p n must be at least 2, as the UPKI library
+ * needs the issuer.
+ *
+ * The configuration of @p libctx is held for the duration of the call,
+ * so that a concurrent reconfiguration cannot free it; this is why the
+ * configuration itself is not handed out.
+ *
+ * @param libctx the library context whose UPKI configuration to use
+ * @param ders the DER encoded certificates of the chain
+ * @param lens the length of each certificate in @p ders
+ * @param n the number of certificates
+ * @param upki_code where to write the result the UPKI library gave, as
+ *                  the numeric value of its enum upki_result, or NULL
+ * @returns X509_UPKI_REVOKED if the certificate is revoked,
+ *          X509_UPKI_NOT_REVOKED if the UPKI library holds that it is
+ *          not, X509_UPKI_NOT_COVERED if the revocation data does not
+ *          cover it, and X509_UPKI_UNAVAILABLE if the data could not be
+ *          consulted, which includes a cache holding no revocation data
+ *          at all, a chain the UPKI library will not parse and a result
+ *          code this build does not know
+ */
+int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
+    const size_t *lens, size_t n, int *upki_code);
 
 /**
  * @brief Return the path the UPKI configuration of @p libctx came from.

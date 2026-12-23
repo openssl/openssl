@@ -810,6 +810,22 @@ int opt_verify(int opt, X509_VERIFY_PARAM *vpm)
         X509_VERIFY_PARAM_set_flags(vpm,
             X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
         break;
+    case OPT_V_NO_UPKI_CHECK:
+#if defined(OPENSSL_NO_UPKI)
+        opt_printf_stderr("%s: Warning: -no_upki_check has nothing to turn "
+                          "off, this build has no UPKI support\n",
+            opt_getprog());
+#endif /* defined(OPENSSL_NO_UPKI) */
+        X509_VERIFY_PARAM_set_upki_check(vpm, 0);
+        break;
+    case OPT_V_UPKI_CHECK:
+#if defined(OPENSSL_NO_UPKI)
+        opt_printf_stderr("%s: Warning: -upki_check has nothing to turn on, "
+                          "this build has no UPKI support\n",
+            opt_getprog());
+#endif /* defined(OPENSSL_NO_UPKI) */
+        X509_VERIFY_PARAM_set_upki_check(vpm, 1);
+        break;
     case OPT_V_POLICY_CHECK:
         X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_POLICY_CHECK);
         break;

@@ -137,6 +137,14 @@ The final chain verification functions must return 0 on failure and 1
 on success.
 I<If no chain verification function is provided, the internal default
 function will be used instead.>
+The default function also makes the revocation check that builds
+configured with B<enable-upki> make through the UPKI library, because
+that check needs the signatures of the chain to hold and has to reach
+the verification callback as the event for the end entity certificate.
+A function given here therefore replaces the check as well, and an
+application that wants it has to make it itself; the verification then
+reports B<X509_UPKI_NOT_CHECKED>, see
+L<X509_STORE_CTX_get_upki_status(3)>.
 
 X509_STORE_CTX_get1_issuer() tries to find a certificate from the I<store>
 component of I<ctx> that has a subject name matching the issuer name of I<x>
@@ -168,6 +176,9 @@ revocation status for each certificate.
 It must return 0 on failure and 1 on success.
 I<If no function to get the issuer is provided, the internal default
 function will be used instead.>
+The revocation check that builds configured with B<enable-upki> make
+through the UPKI library is not part of it and is made whatever this
+function is.
 
 X509_STORE_set_get_crl() sets the function to get the crl for a given
 certificate I<x>.

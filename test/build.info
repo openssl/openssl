@@ -1373,7 +1373,7 @@ IF[{- !$disabled{tests} -}]
     PROGRAMS{noinst}=upki_internal_test
     SOURCE[upki_internal_test]=upki_internal_test.c
     INCLUDE[upki_internal_test]=.. ../include ../apps/include
-    DEPEND[upki_internal_test]=../libcrypto.a libtestutil.a
+    DEPEND[upki_internal_test]=../libcrypto.a ../libssl.a libtestutil.a
   ENDIF
 
   IF[{- !$disabled{zlib} || !$disabled{brotli} || !$disabled{zstd} -}]

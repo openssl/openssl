@@ -6,7 +6,7 @@ X509_STORE_CTX_get_error, X509_STORE_CTX_set_error,
 X509_STORE_CTX_get_error_depth, X509_STORE_CTX_set_error_depth,
 X509_STORE_CTX_get_current_cert, X509_STORE_CTX_set_current_cert,
 X509_STORE_CTX_get0_cert, X509_STORE_CTX_get1_chain,
-X509_STORE_CTX_get0_current_crl,
+X509_STORE_CTX_get0_current_crl, X509_STORE_CTX_get_upki_status,
 X509_verify_cert_error_string - get or set certificate verification status
 information
 
@@ -23,6 +23,9 @@ information
  X509 *X509_STORE_CTX_get0_cert(const X509_STORE_CTX *ctx);
  STACK_OF(X509) *X509_STORE_CTX_get1_chain(const X509_STORE_CTX *ctx);
  X509_CRL *X509_STORE_CTX_get0_current_crl(const X509_STORE_CTX *ctx);
+
+ int   X509_STORE_CTX_get_upki_status(const X509_STORE_CTX *ctx,
+                                      int *upki_code);
 
  const char *X509_verify_cert_error_string(long n);
 
@@ -88,6 +91,26 @@ X509 verification, the values seen and order in which they are seen if
 called during the verification callback should not be relied upon to
 be consistent.
 
+X509_STORE_CTX_get_upki_status() reports the outcome of the revocation
+check that builds configured with B<enable-upki> make with the UPKI
+library; see L<X509_VERIFY_PARAM_set_flags(3)/Revocation checking>.
+I<ctx> B<MUST NOT> be NULL.
+If I<upki_code> is not NULL, the numeric result the UPKI library gave is
+written there, or 0 if it was not called.  That value is the UPKI
+B<enum upki_result> and serves diagnostic purposes only; a build of
+OpenSSL does not know every code a release of the UPKI library can
+return.
+
+Only a revoked certificate fails the verification, with
+B<X509_V_ERR_CERT_REVOKED>.  An application that wants a stricter policy,
+such as one that refuses a certificate whose revocation status could not
+be established, reads this status after the verification and applies that
+policy itself.  A TLS application does so from the callback set with
+L<SSL_CTX_set_cert_verify_callback(3)>, which is given the
+B<X509_STORE_CTX> while it is alive; libssl frees the context before the
+handshake function returns, so the connection cannot be asked
+afterwards.  That page provides an example.
+
 X509_verify_cert_error_string() returns a human readable error string for
 verification error I<n>.
 
@@ -102,6 +125,54 @@ error or NULL if no certificate is relevant to the error.
 
 X509_STORE_CTX_get_current_crl() returns the CRL which caused the error
 or NULL if no CRL is relevant to the error.
+
+X509_STORE_CTX_get_upki_status() returns one of:
+
+=over 4
+
+=item B<X509_UPKI_NOT_CHECKED>
+
+No check was made.  This is the state of a context that has not been used
+to verify a chain, and the result of every verification in a build not
+configured with B<enable-upki>.  A build that has UPKI also gives it when
+the chain holds fewer than two certificates, when a raw public key was
+verified, when the end entity certificate matched a DANE-EE(3) TLSA
+record, when the library context has no UPKI configuration at all, as a
+set-user-ID program has, when the configuration or the verification
+parameters did not ask for the check, for the nested verification of
+the issuer of a CRL, when a signature in the chain did not hold and the
+verification callback waived the failure, and when the application
+replaced the chain verification function with
+L<X509_STORE_set_verify(3)>.
+
+=item B<X509_UPKI_NOT_REVOKED>
+
+The UPKI library holds the certificate as not revoked.
+
+=item B<X509_UPKI_REVOKED>
+
+The UPKI library holds the certificate as revoked.  The verification
+failed with B<X509_V_ERR_CERT_REVOKED> unless the verification callback
+waived it; the callback was given that error in place of the call
+reporting success for the end entity certificate, and not in addition
+to it.
+
+=item B<X509_UPKI_NOT_COVERED>
+
+The revocation data does not cover the certificate.  This is an ordinary
+condition: the data covers a subset of the WebPKI, and a certificate that
+carries no embedded signed certificate timestamp, or whose issuer the
+data does not hold, cannot be looked up in it.
+
+=item B<X509_UPKI_UNAVAILABLE>
+
+The revocation data could not be consulted.  Unlike the previous value
+this is not an ordinary condition: the data is absent, unreadable or not
+parseable, the UPKI configuration file was found and refused, the chain
+is one the UPKI library will not parse, or it returned a result this
+build does not know.
+
+=back
 
 X509_verify_cert_error_string() returns a human readable error string for
 verification error I<n>.
@@ -547,8 +618,14 @@ B<X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY> error codes.
 =head1 SEE ALSO
 
 L<X509_verify_cert(3)>, L<X509_STORE_CTX_verify(3)>,
+L<X509_VERIFY_PARAM_set_flags(3)>,
+L<SSL_CTX_set_cert_verify_callback(3)>,
 L<X509_up_ref(3)>,
 L<X509_free(3)>.
+
+=head1 HISTORY
+
+X509_STORE_CTX_get_upki_status() was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
