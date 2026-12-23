@@ -61,6 +61,10 @@ acceptable or not. The callback will be passed as an argument the value
 previously set via a call to SSL_CTX_set_tlsext_status_arg(). Note that the
 callback will not be called in the event of a handshake where session resumption
 occurs (because there are no Certificates exchanged in such a handshake).
+Nor is it called when the server's certificate is verified through one of its
+alternate certificates, as described in
+L<SSL_CTX_set_max_alternate_issuers(3)>, because the response is for the
+certificate the server sent.
 The callback previously set via SSL_CTX_set_tlsext_status_cb() can be retrieved
 by calling SSL_CTX_get_tlsext_status_cb(), and the argument by calling
 SSL_CTX_get_tlsext_status_arg().
@@ -148,7 +152,7 @@ side if the client requested OCSP stapling. Otherwise -1 is returned.
 
 =head1 SEE ALSO
 
-L<ssl(7)>
+L<ssl(7)>, L<SSL_CTX_set_max_alternate_issuers(3)>
 
 =head1 HISTORY
 

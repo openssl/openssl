@@ -1,0 +1,64 @@
+=pod
+
+=head1 NAME
+
+X509_get_num_alternate_certificates, X509_get_alternate_certificate
+- reconstruct the alternate certificates embedded in a certificate
+
+=head1 SYNOPSIS
+
+ #include <openssl/x509.h>
+
+ size_t X509_get_num_alternate_certificates(const X509 *x);
+ X509 *X509_get_alternate_certificate(const X509 *x, size_t idx);
+
+=head1 DESCRIPTION
+
+A certificate can carry one or more alternate issuers in entries of its
+embedded signed certificate timestamp list. Each entry, combined with the
+rest of the certificate, describes an alternate certificate for the same
+subject, public key and validity period, issued and signed by a different
+issuer. These are described in "Embedded Alternate Issuer Certificates"
+(L<https://datatracker.ietf.org/doc/draft-davidben-lamps-turducken-certs/>).
+
+X509_get_num_alternate_certificates() returns the number of alternate
+issuer entries of B<x>, including malformed ones.
+
+X509_get_alternate_certificate() reconstructs the alternate certificate
+described by entry B<idx> of B<x>, counting alternate issuer entries from
+zero. The alternate certificate is not verified. It uses the library
+context and property query of B<x>.
+
+B<x> must be a certificate as decoded by L<d2i_X509(3)> or
+L<PEM_read_bio_X509(3)>, not modified since.
+
+=head1 RETURN VALUES
+
+X509_get_num_alternate_certificates() returns the number of alternate
+issuer entries of B<x>, or 0 if B<x> carries no alternate issuers or is
+NULL.
+
+X509_get_alternate_certificate() returns a newly allocated B<X509> object
+that the caller must free with L<X509_free(3)>, or NULL if B<idx> is not
+less than X509_get_num_alternate_certificates() of B<x>, the entry is
+malformed, or an error occurs.
+
+=head1 SEE ALSO
+
+L<X509_new(3)>, L<X509_verify_cert(3)>
+
+=head1 HISTORY
+
+X509_get_num_alternate_certificates() and X509_get_alternate_certificate()
+were added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut
