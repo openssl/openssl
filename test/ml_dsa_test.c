@@ -11,6 +11,7 @@
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/proverr.h>
+#include <openssl/rand.h>
 #include "internal/nelem.h"
 #include "testutil.h"
 #include "ml_dsa.inc"
@@ -487,6 +488,50 @@ err:
     return ret;
 }
 
+/*
+ * Key generation must ask the DRBG for the security strength that the
+ * parameter set needs, and fail if the DRBG has less.
+ */
+static const struct {
+    const char *alg;
+    const char *drbg_cipher;
+    int expected;
+} ml_dsa_keygen_strength_tests[] = {
+    { "ML-DSA-44", "AES-128-CTR", 0 },
+    { "ML-DSA-44", "AES-192-CTR", 1 },
+    { "ML-DSA-65", "AES-128-CTR", 0 },
+    { "ML-DSA-65", "AES-192-CTR", 1 },
+    { "ML-DSA-87", "AES-192-CTR", 0 },
+    { "ML-DSA-87", "AES-256-CTR", 1 },
+};
+
+static int ml_dsa_keygen_drbg_strength_test(int tst_id)
+{
+    int ret = 0;
+    OSSL_LIB_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    const char *alg = ml_dsa_keygen_strength_tests[tst_id].alg;
+    const char *cipher = ml_dsa_keygen_strength_tests[tst_id].drbg_cipher;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(RAND_set_DRBG_type(ctx, "CTR-DRBG", NULL, cipher, NULL)))
+        goto err;
+
+    pkey = EVP_PKEY_Q_keygen(ctx, NULL, alg);
+    if (ml_dsa_keygen_strength_tests[tst_id].expected) {
+        if (!TEST_ptr(pkey))
+            goto err;
+    } else {
+        if (!TEST_ptr_null(pkey))
+            goto err;
+    }
+    ret = 1;
+err:
+    EVP_PKEY_free(pkey);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
 static uint8_t msg1[] = "Hello World";
 static uint8_t ctx1[] = "Context Test";
 /* This message size will not fit into the internal buffer - so an alloc occurs */
@@ -903,6 +948,8 @@ int setup_tests(void)
     ADD_TEST(ml_dsa_key_dup_test);
     ADD_TEST(ml_dsa_key_internal_test);
     ADD_TEST(ml_dsa_keygen_drbg_test);
+    ADD_ALL_TESTS(ml_dsa_keygen_drbg_strength_test,
+        OSSL_NELEM(ml_dsa_keygen_strength_tests));
     ADD_ALL_TESTS(ml_dsa_44_sign_verify_test, OSSL_NELEM(sig_params));
     ADD_ALL_TESTS(ml_dsa_65_sign_verify_test, OSSL_NELEM(sig_params));
     ADD_ALL_TESTS(ml_dsa_87_sign_verify_test, OSSL_NELEM(sig_params));

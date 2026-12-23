@@ -529,13 +529,24 @@ err:
 int ossl_ml_dsa_generate_key(ML_DSA_KEY *out)
 {
     size_t seed_len = ML_DSA_SEED_BYTES;
+    /*
+     * FIPS 204 Section 3.6.1: the RBG shall have a security strength of at
+     * least 192 bits for ML-DSA-65 and 256 bits for ML-DSA-87. ML-DSA-44
+     * needs at least 192 bits too, to keep its security category of 2: with
+     * less than 192 bits it is reduced to category 1.
+     */
+    unsigned int strength = out->params->bit_strength < 192
+        ? 192
+        : (unsigned int)out->params->bit_strength;
     uint8_t *sk;
     int ret;
 
     if (out->seed == NULL) {
         if ((out->seed = OPENSSL_secure_malloc(seed_len)) == NULL)
             return 0;
-        if (RAND_priv_bytes_ex(out->libctx, out->seed, seed_len, 0) <= 0) {
+        if (RAND_priv_bytes_ex(out->libctx, out->seed, seed_len,
+                strength)
+            <= 0) {
             OPENSSL_secure_free(out->seed);
             out->seed = NULL;
             return 0;
