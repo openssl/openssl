@@ -1,5 +1,5 @@
 /*
- * Copyright 2020 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2020-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -7,6 +7,8 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <stdlib.h>
+#include <string.h>
 #include <openssl/rand.h>
 #include "testutil.h"
 
@@ -17,6 +19,13 @@
 
 static int test_rand_status(void)
 {
+    const char *mode = getenv("OPENSSL_TEST_RAND_FIRST");
+    unsigned char buf[16];
+
+    if (mode != NULL && strcmp(mode, "bytes") == 0)
+        return TEST_int_eq(RAND_bytes(buf, sizeof(buf)), 1);
+    if (mode != NULL && strcmp(mode, "priv_bytes") == 0)
+        return TEST_int_eq(RAND_priv_bytes(buf, sizeof(buf)), 1);
     return TEST_true(RAND_status());
 }
 
