@@ -9,14 +9,59 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include "internal/deprecated.h"
+#include <libcmp/names.h>
+
 #include <stdio.h>
 
 #include "cmp_local.h"
-#include "crypto/err.h"
 #include <inttypes.h>
 
 #define IS_CREP(t) ((t) == OSSL_CMP_PKIBODY_IP || (t) == OSSL_CMP_PKIBODY_CP \
     || (t) == OSSL_CMP_PKIBODY_KUP)
+
+/* |max_len| excludes NUL terminator and may be 0 to indicate no restriction */
+static char *sk_ASN1_UTF8STRING2text(STACK_OF(ASN1_UTF8STRING) *text,
+    const char *sep, size_t max_len)
+{
+    int i;
+    ASN1_UTF8STRING *current;
+    size_t length = 0, sep_len;
+    char *result = NULL;
+    char *p;
+
+    if (sep == NULL)
+        sep = "";
+    sep_len = strlen(sep);
+
+    for (i = 0; i < sk_ASN1_UTF8STRING_num(text); i++) {
+        current = sk_ASN1_UTF8STRING_value(text, i);
+        if (i > 0)
+            length += sep_len;
+        length += ASN1_STRING_get_length(current);
+        if (max_len != 0 && length > max_len)
+            return NULL;
+    }
+    if ((result = OPENSSL_malloc(length + 1)) == NULL)
+        return NULL;
+
+    p = result;
+    for (i = 0; i < sk_ASN1_UTF8STRING_num(text); i++) {
+        current = sk_ASN1_UTF8STRING_value(text, i);
+        length = ASN1_STRING_get_length(current);
+        if (i > 0 && sep_len > 0) {
+            memcpy(p, sep, sep_len);
+            p += sep_len;
+        }
+        if (length > 0) {
+            memcpy(p, ASN1_STRING_get0_data(current), length);
+            p += length;
+        }
+    }
+    *p = '\0';
+
+    return result;
+}
 
 /*-
  * Evaluate whether there's an exception (violating the standard) configured for
@@ -224,8 +269,9 @@ static int send_receive_check(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req,
     ERR_raise(ERR_LIB_CMP, bt == OSSL_CMP_PKIBODY_ERROR ? CMP_R_RECEIVED_ERROR : CMP_R_UNEXPECTED_PKIBODY); /* in next line for mkerr.pl */
 
     if (bt != OSSL_CMP_PKIBODY_ERROR) {
-        ossl_err_add_error_fmt("message type is '%s'",
-            ossl_cmp_bodytype_to_string(bt));
+        ERR_add_error_txt(NULL, "message type is '");
+        ERR_add_error_txt(NULL, ossl_cmp_bodytype_to_string(bt));
+        ERR_add_error_txt(NULL, "'");
     } else {
         OSSL_CMP_ERRORMSGCONTENT *emc = (*rep)->body->value.error;
         OSSL_CMP_PKISI *si = emc->pKIStatusInfo;
@@ -235,16 +281,20 @@ static int send_receive_check(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req,
             && OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf,
                    sizeof(buf))
                 != NULL)
-            ossl_err_add_error_fmt("%s", buf);
-        if (emc->errorCode != NULL)
-            ossl_err_add_error_fmt("; errorCode: %08lX",
-                ASN1_INTEGER_get(emc->errorCode));
+            ERR_add_error_txt(NULL, buf);
+        if (emc->errorCode != NULL
+            && snprintf(buf, sizeof(buf), "; errorCode: %08lX",
+                   ASN1_INTEGER_get(emc->errorCode))
+                > 0)
+            ERR_add_error_txt(NULL, buf);
         if (emc->errorDetails != NULL) {
-            char *text = ossl_sk_ASN1_UTF8STRING2text(emc->errorDetails, ", ",
+            char *text = sk_ASN1_UTF8STRING2text(emc->errorDetails, ", ",
                 OSSL_CMP_PKISI_BUFLEN - 1);
 
-            if (text != NULL && *text != '\0')
-                ossl_err_add_error_fmt("; errorDetails: %s", text);
+            if (text != NULL && *text != '\0') {
+                ERR_add_error_txt(NULL, "; errorDetails: ");
+                ERR_add_error_txt(NULL, text);
+            }
             OPENSSL_free(text);
         }
         if (ctx->status != OSSL_CMP_PKISTATUS_rejection) {
@@ -325,7 +375,7 @@ static int poll_for_response(OSSL_CMP_CTX *ctx, int sleep, int rid,
                 || (size_t)len >= OSSL_CMP_PKISI_BUFLEN) {
                 *str = '\0';
             } else {
-                char *text = ossl_sk_ASN1_UTF8STRING2text(pollRep->reason, ", ",
+                char *text = sk_ASN1_UTF8STRING2text(pollRep->reason, ", ",
                     sizeof(str) - len - 2);
                 int n;
 
@@ -565,7 +615,7 @@ static X509 *get1_cert_status(OSSL_CMP_CTX *ctx, int bodytype,
 
 err:
     if (OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf, sizeof(buf)) != NULL)
-        ossl_err_add_error_fmt("%s", buf);
+        ERR_add_error_txt(NULL, buf);
     return NULL;
 }
 
@@ -618,7 +668,7 @@ int OSSL_CMP_certConf_cb(OSSL_CMP_CTX *ctx, X509 *cert, int fail_info,
         if (X509_verify_cert(csc) <= 0)
             goto err;
 
-        if (!ossl_x509_add_certs_new(&chain, X509_STORE_CTX_get0_chain(csc),
+        if (!ossl_cmp_x509_add_certs_new(&chain, X509_STORE_CTX_get0_chain(csc),
                 X509_ADD_FLAG_UP_REF | X509_ADD_FLAG_NO_DUP
                     | X509_ADD_FLAG_NO_SS)) {
             sk_X509_free(chain);
@@ -741,7 +791,7 @@ retry:
 
     cert = get1_cert_status(ctx, (*resp)->body->type, crep);
     if (cert == NULL) {
-        ossl_err_add_error_fmt("; cannot extract certificate from response");
+        ERR_add_error_txt(NULL, "; cannot extract certificate from response");
         return 0;
     }
     if (!ossl_cmp_ctx_set0_newCert(ctx, cert)) {
@@ -1030,7 +1080,7 @@ int OSSL_CMP_exec_RR_ses(OSSL_CMP_CTX *ctx)
 err:
     if (ret == 0
         && OSSL_CMP_CTX_snprint_PKIStatus(ctx, buf, sizeof(buf)) != NULL)
-        ossl_err_add_error_fmt("%s", buf);
+        ERR_add_error_txt(NULL, buf);
 
 end:
     OSSL_CMP_MSG_free(rr);
