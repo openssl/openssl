@@ -35,6 +35,13 @@ Applications that need their own reference to the contained object should
 retrieve it with X509_OBJECT_get0_X509() or X509_OBJECT_get0_X509_CRL() and
 call L<X509_up_ref(3)> or X509_CRL_up_ref() on the result.
 
+=head3 Deprecation of support for NSA Suite B
+
+Support for Suite B has been deprecated in OpenSSL 4.2. The US National
+Security Agency requires applications to now use CNSA 2.0 instead.
+For details, see the frequently-asked questions at
+L<https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0__FAQ_v2.2.PDF>.
+
 =head1 OPENSSL 4.1
 
 =head2 Main Changes from OpenSSL 4.0

@@ -846,11 +846,11 @@ void tls1_get_supported_groups(SSL_CONNECTION *s, const uint16_t **pgroups,
 #endif
 
     if (s->ext.supportedgroups == NULL) {
-	*pgroups = sctx->ext.supportedgroups;
-	*pgroupslen = sctx->ext.supportedgroups_len;
+        *pgroups = sctx->ext.supportedgroups;
+        *pgroupslen = sctx->ext.supportedgroups_len;
     } else {
-	*pgroups = s->ext.supportedgroups;
-	*pgroupslen = s->ext.supportedgroups_len;
+        *pgroups = s->ext.supportedgroups;
+        *pgroupslen = s->ext.supportedgroups_len;
     }
 }
 
@@ -1234,7 +1234,9 @@ static const char *DEFAULT_GROUPNAME_FIRST_CHARACTER = "D";
 /* The list of all built-in pseudo-group-name structures */
 static const default_group_string_st default_group_strings[] = {
     { DEFAULT_GROUP_NAME, TLS_DEFAULT_GROUP_LIST },
+#ifndef OPENSSL_NO_DEPRECATED_4_2
     { SUITE_B_GROUP_NAME, SUITE_B_GROUP_LIST }
+#endif
 };
 
 /*
