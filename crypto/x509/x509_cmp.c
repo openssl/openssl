@@ -679,9 +679,7 @@ static int check_suite_b(EVP_PKEY *pkey, int sign_nid, unsigned long *pflags)
     }
     return X509_V_OK;
 }
-#endif
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
 int X509_chain_check_suiteb(int *perror_depth, const X509 *x, STACK_OF(X509) *chain,
     unsigned long flags)
 {
@@ -757,22 +755,20 @@ end:
     }
     return rv;
 }
-#endif
 
 int X509_CRL_check_suiteb(X509_CRL *crl, EVP_PKEY *pk, unsigned long flags)
 {
-#ifndef OPENSSL_NO_DEPRECATED_4_2
     int sign_nid;
     if (!(flags & X509_V_FLAG_SUITEB_128_LOS))
         return X509_V_OK;
     sign_nid = OBJ_obj2nid(crl->crl.sig_alg.algorithm);
     return check_suite_b(pk, sign_nid, &flags);
-#else
-    return X509_V_OK;
-#endif
 }
+#endif
 
 #else
+
+#ifndef OPENSSL_NO_DEPRECATED_4_2
 int X509_chain_check_suiteb(int *perror_depth, const X509 *x, STACK_OF(X509) *chain,
     unsigned long flags)
 {
@@ -783,6 +779,7 @@ int X509_CRL_check_suiteb(X509_CRL *crl, EVP_PKEY *pk, unsigned long flags)
 {
     return 0;
 }
+#endif
 
 #endif
 
