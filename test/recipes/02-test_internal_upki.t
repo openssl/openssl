@@ -142,6 +142,7 @@ SKIP: {
                  $toml,
                  $ee,
                  $issuer,
+                 $emptytoml,
                  $revtoml])),
        "running upki_internal_test");
 

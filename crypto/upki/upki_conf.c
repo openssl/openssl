@@ -7,6 +7,9 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <errno.h>
+#include <stdlib.h>
+
 #include <upki/upki.h>
 
 #include <openssl/conf.h>
@@ -15,6 +18,7 @@
 #include <openssl/trace.h>
 #include "internal/conf.h"
 #include "internal/cryptlib.h"
+#include "internal/time.h"
 #include "internal/upki.h"
 #include "crypto/context.h"
 
@@ -32,6 +36,15 @@ typedef struct upki_global_st {
     int search_failed;
     /* The default the "activate" setting gives a verification */
     int activate;
+    /* The "retry" setting, in seconds; 0 forbids the retry */
+    int retry;
+    /*
+     * When the UPKI library may be asked again, after it answered that
+     * it has no revocation data to answer from.  Zero while there is
+     * nothing to hold off, and infinite once "retry" of 0 has stopped
+     * the probe for good.
+     */
+    OSSL_TIME retry_at;
 } UPKI_GLOBAL;
 
 void *ossl_upki_ctx_new(OSSL_LIB_CTX *libctx)
@@ -50,6 +63,7 @@ void *ossl_upki_ctx_new(OSSL_LIB_CTX *libctx)
      * off deliberately.
      */
     upki->activate = 1;
+    upki->retry = OSSL_UPKI_DEFAULT_RETRY;
     return upki;
 }
 
@@ -183,6 +197,8 @@ int ossl_upki_set1_config(OSSL_LIB_CTX *libctx, const char *path)
     /* Searching again would not add anything, whatever happened here. */
     upki->searched = 1;
     upki->search_failed = failed;
+    /* Another configuration may name another cache, so probe again. */
+    upki->retry_at = ossl_time_zero();
     CRYPTO_THREAD_unlock(upki->lock);
     return 1;
 }
@@ -214,7 +230,26 @@ int ossl_upki_get_activate(OSSL_LIB_CTX *libctx)
     return ret;
 }
 
-static int upki_set_activate(OSSL_LIB_CTX *libctx, int activate)
+int ossl_upki_get_retry(OSSL_LIB_CTX *libctx)
+{
+    UPKI_GLOBAL *upki = upki_get_global(libctx);
+    int ret;
+
+    if (upki == NULL)
+        return 0;
+
+    if (!CRYPTO_THREAD_read_lock(upki->lock))
+        return 0;
+    ret = upki->retry;
+    CRYPTO_THREAD_unlock(upki->lock);
+    return ret;
+}
+
+/*
+ * Apply the settings a UPKI section gave, as a whole: a section that
+ * omits a name gives it its default again.
+ */
+static int upki_apply_settings(OSSL_LIB_CTX *libctx, int activate, int retry)
 {
     UPKI_GLOBAL *upki = upki_get_global(libctx);
 
@@ -224,6 +259,8 @@ static int upki_set_activate(OSSL_LIB_CTX *libctx, int activate)
     if (!CRYPTO_THREAD_write_lock(upki->lock))
         return 0;
     upki->activate = activate;
+    upki->retry = retry;
+    upki->retry_at = ossl_time_zero();
     CRYPTO_THREAD_unlock(upki->lock);
     return 1;
 }
@@ -240,6 +277,46 @@ int ossl_upki_config_failed(OSSL_LIB_CTX *libctx)
     return ret;
 }
 
+/*
+ * Whether the UPKI library may be asked, having answered before that it
+ * has no revocation data to answer from.
+ *
+ * The caller holds a lock.
+ */
+static int upki_may_probe(const UPKI_GLOBAL *upki, OSSL_TIME now)
+{
+    OSSL_TIME left;
+
+    if (ossl_time_is_zero(upki->retry_at))
+        return 1; /* nothing has been held off */
+    if (ossl_time_is_infinite(upki->retry_at))
+        return 0; /* "retry" of 0 stopped the probe for good */
+    if (ossl_time_compare(now, upki->retry_at) >= 0)
+        return 1;
+
+    left = ossl_time_subtract(upki->retry_at, now);
+    return ossl_time_compare(left,
+               ossl_seconds2time((uint64_t)upki->retry))
+        > 0;
+}
+
+/*
+ * Record whether the UPKI library had revocation data to answer from.
+ */
+static void upki_note_data(UPKI_GLOBAL *upki, int no_data)
+{
+    if (!CRYPTO_THREAD_write_lock(upki->lock))
+        return;
+    if (!no_data)
+        upki->retry_at = ossl_time_zero();
+    else if (upki->retry <= 0)
+        upki->retry_at = ossl_time_infinite();
+    else
+        upki->retry_at = ossl_time_add(ossl_time_now(),
+            ossl_seconds2time((uint64_t)upki->retry));
+    CRYPTO_THREAD_unlock(upki->lock);
+}
+
 int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
     const size_t *lens, size_t n, int *upki_code)
 {
@@ -247,6 +324,7 @@ int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
     struct upki_certificate_der *certs;
     enum upki_result res;
     size_t i;
+    int no_data = 0;
     int ret = X509_UPKI_UNAVAILABLE;
 
     if (upki_code != NULL)
@@ -270,7 +348,11 @@ int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
         OPENSSL_free(certs);
         return X509_UPKI_UNAVAILABLE;
     }
-    if (upki->config == NULL) {
+    if (upki->config == NULL || !upki_may_probe(upki, ossl_time_now())) {
+        /*
+         * Nothing is called while the probe is held off, which is the
+         * point of holding it off, so there is no result to report.
+         */
         CRYPTO_THREAD_unlock(upki->lock);
         OPENSSL_free(certs);
         return X509_UPKI_UNAVAILABLE;
@@ -296,9 +378,13 @@ int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
      *
      * Everything else is the data not having been consulted: a cache
      * that holds nothing yet, one that cannot be read, a chain the UPKI
-     * library will not parse, which it does more strictly than OpenSSL
-     * does, or a failure of its own.  An application that wants to tell
-     * these apart has the result code itself.
+     * library will not parse, or a failure of its own.
+     * An application that wants to tell these apart has the result code itself.
+     *
+     * Of those, the ones that are the data rather than the chain hold
+     * the next probe off.  A chain the UPKI library would not parse
+     * says nothing about whether there is data for the chains that come
+     * after it, and must not turn the check off for them.
      */
     switch (res) {
     case UPKI_OK:
@@ -312,9 +398,17 @@ int ossl_upki_check_chain(OSSL_LIB_CTX *libctx, const unsigned char **ders,
     case UPKI_ERR_REVOCATION_NO_ISSUER:
         ret = X509_UPKI_NOT_COVERED;
         break;
+    case UPKI_ERR_REVOCATION_NO_DATA:
+    case UPKI_ERR_REVOCATION_INDEX_DECODE:
+    case UPKI_ERR_REVOCATION_FILE_READ:
+    case UPKI_ERR_REVOCATION_FILE_DECODE:
+    case UPKI_ERR_NO_CACHE_DIR:
+        no_data = 1;
+        break;
     default:
         break;
     }
+    upki_note_data(upki, no_data);
     return ret;
 }
 
@@ -335,6 +429,36 @@ char *ossl_upki_get1_config_path(OSSL_LIB_CTX *libctx)
 }
 
 /*
+ * Parse the "retry" setting: a count of seconds, with 0 saying that the
+ * probe is not to be made again.
+ *
+ * Returns 1 on success, 0 if @value is not a count of seconds this can
+ * hold.
+ */
+static int upki_parse_retry(const char *value, int *result)
+{
+    long seconds;
+    char *end;
+
+    if (value == NULL || *value == '\0')
+        return 0;
+
+    errno = 0;
+    seconds = strtol(value, &end, 10);
+    if (errno != 0 || *end != '\0' || end == value)
+        return 0;
+    /*
+     * An interval is a wait and not a date, so a year is past any use
+     * for one, and the bound keeps the arithmetic on it plain.
+     */
+    if (seconds < 0 || seconds > OSSL_UPKI_MAX_RETRY)
+        return 0;
+
+    *result = (int)seconds;
+    return 1;
+}
+
+/*
  * Read the UPKI section.  A section that is absent leaves the library
  * context as it is, with UPKI activated and the configuration file the
  * UPKI library finds for itself, so a configuration file needs a
@@ -347,6 +471,7 @@ static int upki_conf_init(CONF_IMODULE *md, const CONF *cnf)
     OSSL_LIB_CTX *libctx = NCONF_get0_libctx((CONF *)cnf);
     const char *path = NULL;
     int activate = 1;
+    int retry = OSSL_UPKI_DEFAULT_RETRY;
     int i;
 
     OSSL_TRACE1(CONF, "Loading UPKI module: section %s\n",
@@ -367,6 +492,12 @@ static int upki_conf_init(CONF_IMODULE *md, const CONF *cnf)
             if (!ossl_conf_parse_bool(cval->value, &activate)) {
                 ERR_raise_data(ERR_LIB_CRYPTO, CRYPTO_R_INVALID_UPKI_ACTIVATE,
                     "activate=%s", cval->value);
+                return 0;
+            }
+        } else if (OPENSSL_strcasecmp(cval->name, "retry") == 0) {
+            if (!upki_parse_retry(cval->value, &retry)) {
+                ERR_raise_data(ERR_LIB_CRYPTO, CRYPTO_R_INVALID_UPKI_RETRY,
+                    "retry=%s", cval->value);
                 return 0;
             }
         } else {
@@ -390,7 +521,7 @@ static int upki_conf_init(CONF_IMODULE *md, const CONF *cnf)
     if (path != NULL && !ossl_upki_set1_config(libctx, path))
         return 0;
 
-    return upki_set_activate(libctx, activate);
+    return upki_apply_settings(libctx, activate, retry);
 }
 
 static void upki_conf_deinit(CONF_IMODULE *md)

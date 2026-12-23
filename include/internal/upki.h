@@ -29,6 +29,23 @@ struct upki_config;
  */
 int ossl_upki_get_activate(OSSL_LIB_CTX *libctx);
 
+/* The default of the "retry" setting, in seconds */
+#define OSSL_UPKI_DEFAULT_RETRY 300
+/* The largest "retry" setting accepted, in seconds */
+#define OSSL_UPKI_MAX_RETRY 31536000
+
+/**
+ * @brief Report the "retry" setting of @p libctx, in seconds.
+ *
+ * This is how long the UPKI library is left alone after it answered
+ * that it has no revocation data to answer from.  Zero says that it is
+ * not to be asked again at all.
+ *
+ * @param libctx the library context to read from
+ * @returns the interval in seconds
+ */
+int ossl_upki_get_retry(OSSL_LIB_CTX *libctx);
+
 /**
  * @brief Load a UPKI configuration file and give it to @p libctx.
  *
@@ -75,6 +92,11 @@ int ossl_upki_config_failed(OSSL_LIB_CTX *libctx);
  * The configuration of @p libctx is held for the duration of the call,
  * so that a concurrent reconfiguration cannot free it; this is why the
  * configuration itself is not handed out.
+ *
+ * The UPKI library is not called at all while a previous answer of
+ * having no revocation data holds the probe off; see the "retry"
+ * setting.  X509_UPKI_UNAVAILABLE is then given with a result code of
+ * 0, as nothing was asked.
  *
  * @param libctx the library context whose UPKI configuration to use
  * @param ders the DER encoded certificates of the chain

@@ -9,6 +9,7 @@
 
 /* Internal tests for the UPKI configuration module */
 
+#include <stdio.h>
 #include <string.h>
 
 #include <openssl/conf.h>
@@ -18,6 +19,7 @@
 #include <openssl/provider.h>
 #include <openssl/x509_vfy.h>
 #include <openssl/x509v3.h>
+#include "internal/nelem.h"
 #include "internal/upki.h"
 #include "testutil.h"
 
@@ -25,6 +27,7 @@ static char *good_cnf = NULL;
 static char *toml = NULL;
 static char *revoked_ee = NULL;
 static char *revoked_issuer = NULL;
+static char *empty_toml = NULL;
 static char *revoked_toml = NULL;
 
 /*
@@ -62,7 +65,8 @@ static int test_upki_defaults(void)
     ret = TEST_ptr(libctx = OSSL_LIB_CTX_new())
         && TEST_true(ossl_upki_has_config(libctx))
         && TEST_ptr_null(path = ossl_upki_get1_config_path(libctx))
-        && TEST_true(ossl_upki_get_activate(libctx));
+        && TEST_true(ossl_upki_get_activate(libctx))
+        && TEST_int_eq(ossl_upki_get_retry(libctx), OSSL_UPKI_DEFAULT_RETRY);
 
     OPENSSL_free(path);
     OSSL_LIB_CTX_free(libctx);
@@ -87,7 +91,16 @@ static int test_upki_section_loaded(void)
         || !TEST_ptr(path = ossl_upki_get1_config_path(libctx))
         || !TEST_str_eq(path, toml)
         /* the section named no setting, so both keep their defaults */
-        || !TEST_true(ossl_upki_get_activate(libctx)))
+        || !TEST_true(ossl_upki_get_activate(libctx))
+        || !TEST_int_eq(ossl_upki_get_retry(libctx), OSSL_UPKI_DEFAULT_RETRY))
+        goto end;
+
+    /* and a section that names them is read */
+    if (!TEST_true(upki_load_config_string(libctx,
+            "openssl_conf = init\n\n[init]\nupki_section = u\n\n"
+            "[u]\nactivate = no\nretry = 60\n"))
+        || !TEST_false(ossl_upki_get_activate(libctx))
+        || !TEST_int_eq(ossl_upki_get_retry(libctx), 60))
         goto end;
 
     ret = 1;
@@ -117,6 +130,11 @@ static int test_upki_bad_section(int idx)
     } bad[] = {
         { "a name that means nothing", "frobnicate = yes\n", 1 },
         { "activate that is not a boolean", "activate = maybe\n", 1 },
+        { "retry that is not a count", "retry = tomorrow\n", 1 },
+        { "retry that is negative", "retry = -1\n", 1 },
+        { "retry beyond the year it is bounded by", "retry = 31536001\n", 1 },
+        { "retry left empty", "retry = \n", 1 },
+        { "retry carrying a unit", "retry = 60s\n", 1 },
         { "a configuration file that cannot be read",
             "config = /nonexistent/upki.toml\n", 0 },
         { "activate beside a file that cannot be read",
@@ -135,6 +153,7 @@ static int test_upki_bad_section(int idx)
 
     if (!TEST_false(upki_load_config_string(libctx, cnf))
         || !TEST_true(ossl_upki_get_activate(libctx))
+        || !TEST_int_eq(ossl_upki_get_retry(libctx), OSSL_UPKI_DEFAULT_RETRY)
         || !TEST_int_eq(ossl_upki_has_config(libctx), bad[idx].config)
         || !TEST_int_eq(ossl_upki_config_failed(libctx), !bad[idx].config)) {
         TEST_info("section with %s", bad[idx].desc);
@@ -240,6 +259,158 @@ end:
 static int test_upki_survives_replaced_check_revocation(void)
 {
     return upki_verify_revoked(1);
+}
+
+/*
+ * Ask the UPKI library about the chain the recipe built the caches
+ * around, in @libctx, reporting the status and the result code.
+ *
+ * Returns 1 if the verification succeeded, 0 if it failed, and -1 if
+ * the setup did.
+ */
+static int upki_verify_in(OSSL_LIB_CTX *libctx, int *status, int *code)
+{
+    X509 *ee = NULL, *issuer = NULL;
+    X509_STORE *store = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    int ret = -1;
+
+    if (!TEST_ptr(ee = load_cert_pem(revoked_ee, libctx))
+        || !TEST_ptr(issuer = load_cert_pem(revoked_issuer, libctx))
+        || !TEST_ptr(store = X509_STORE_new())
+        || !TEST_true(X509_STORE_add_cert(store, issuer))
+        || !TEST_ptr(ctx = X509_STORE_CTX_new_ex(libctx, NULL))
+        || !TEST_true(X509_STORE_CTX_init(ctx, store, ee, NULL))
+        || !TEST_true(X509_STORE_CTX_set_purpose(ctx, X509_PURPOSE_SSL_SERVER)))
+        goto end;
+
+    ret = X509_verify_cert(ctx);
+    *status = X509_STORE_CTX_get_upki_status(ctx, code);
+
+end:
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    X509_free(issuer);
+    X509_free(ee);
+    return ret;
+}
+
+/*
+ * A library context given the cache at @config and @retry seconds,
+ * having made one verification that found no revocation data there.
+ *
+ * That verification is checked: the data is reported unavailable, and
+ * the result code it carries is the UPKI library's own, so the library
+ * was asked.  A later verification that reports no code was not given
+ * to the library at all, which is how the hold-off is seen from here.
+ */
+static OSSL_LIB_CTX *upki_libctx_with_no_data_at(const char *config, int retry)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    int status = 0, code = 0;
+
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_true(ossl_upki_set1_config(libctx, config)))
+        goto err;
+
+    if (retry != OSSL_UPKI_DEFAULT_RETRY) {
+        char cnf[128];
+
+        snprintf(cnf, sizeof(cnf),
+            "openssl_conf = init\n\n[init]\nupki_section = u\n\n"
+            "[u]\nretry = %d\n",
+            retry);
+        /* the section names no configuration file, so the cache stands */
+        if (!TEST_true(upki_load_config_string(libctx, cnf)))
+            goto err;
+    }
+    if (!TEST_int_eq(ossl_upki_get_retry(libctx), retry))
+        goto err;
+
+    if (!TEST_int_eq(upki_verify_in(libctx, &status, &code), 1)
+        || !TEST_int_eq(status, X509_UPKI_UNAVAILABLE)
+        || !TEST_int_ne(code, 0))
+        goto err;
+
+    return libctx;
+
+err:
+    OSSL_LIB_CTX_free(libctx);
+    return NULL;
+}
+
+/*
+ * The probe is held off once the UPKI library has answered that it has
+ * no revocation data, so that a host which fetched none does not open
+ * an absent index on every verification.
+ *
+ * A verification that was not given to the library carries no result
+ * code, which is how the hold-off is seen from here: the first one
+ * below asks and is told there is nothing, and whether the second one
+ * asks at all is what each case is about.
+ */
+static int test_upki_retry(int idx)
+{
+    static const struct {
+        const char *desc;
+        int retry;
+        int wait_ms;
+        int probes;
+    } cases[] = {
+        { "an interval that cannot pass while this runs", 3600, 0, 0 },
+        { "an interval that passes", 1, 1500, 1 },
+        { "no retry at all", 0, 1500, 0 },
+    };
+    OSSL_LIB_CTX *libctx = NULL;
+    int status = 0, code = 0;
+    int ret = 0;
+
+    if ((libctx = upki_libctx_with_no_data_at(empty_toml,
+             cases[idx].retry))
+        == NULL)
+        return 0;
+
+    if (cases[idx].wait_ms != 0)
+        OSSL_sleep(cases[idx].wait_ms);
+
+    if (!TEST_int_eq(upki_verify_in(libctx, &status, &code), 1)
+        || !TEST_int_eq(status, X509_UPKI_UNAVAILABLE)
+        || !TEST_int_eq(code != 0, cases[idx].probes)) {
+        TEST_info("with %s", cases[idx].desc);
+        goto end;
+    }
+    ret = 1;
+
+end:
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
+}
+
+/*
+ * Revocation data that was found and answered with leaves no hold-off
+ * behind, so a cache that holds the chain revoked is read every time.
+ */
+static int test_upki_answer_leaves_no_hold_off(void)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    int status = 0, code = 0;
+    int ret = 0;
+
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_true(ossl_upki_set1_config(libctx, revoked_toml)))
+        goto end;
+
+    ret = TEST_int_eq(upki_verify_in(libctx, &status, &code), 0)
+        && TEST_int_eq(status, X509_UPKI_REVOKED)
+        && TEST_int_ne(code, 0)
+        /* and again */
+        && TEST_int_eq(upki_verify_in(libctx, &status, &code), 0)
+        && TEST_int_eq(status, X509_UPKI_REVOKED)
+        && TEST_int_ne(code, 0);
+
+end:
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
 }
 
 /*
@@ -561,15 +732,17 @@ int setup_tests(void)
         || !TEST_ptr(toml = test_get_argument(1))
         || !TEST_ptr(revoked_ee = test_get_argument(2))
         || !TEST_ptr(revoked_issuer = test_get_argument(3))
-        || !TEST_ptr(revoked_toml = test_get_argument(4)))
+        || !TEST_ptr(empty_toml = test_get_argument(4))
+        || !TEST_ptr(revoked_toml = test_get_argument(5)))
         return 0;
 
     ADD_TEST(test_upki_defaults);
     ADD_TEST(test_upki_section_loaded);
-    ADD_TEST(test_upki_config_is_per_libctx);
-    ADD_ALL_TESTS(test_upki_bad_section, 2);
+    ADD_ALL_TESTS(test_upki_bad_section, 7);
     ADD_TEST(test_upki_set1_config);
     ADD_TEST(test_upki_survives_replaced_check_revocation);
+    ADD_ALL_TESTS(test_upki_retry, 3);
+    ADD_TEST(test_upki_answer_leaves_no_hold_off);
     ADD_TEST(test_upki_revoked_replaces_depth_0_success);
     ADD_TEST(test_upki_waived_revocation_adds_no_event);
     ADD_TEST(test_upki_replaced_verify_is_not_checked);

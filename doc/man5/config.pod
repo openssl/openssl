@@ -499,6 +499,38 @@ that a verification that asks for the check with
 X509_VERIFY_PARAM_set_upki_check() uses the configuration file named
 here.
 
+=item B<retry>
+
+How long to leave the UPKI library alone, in seconds, after it answered
+that it has no revocation data to answer from.  The default is 300.
+For example:
+
+ [upki_sect]
+ retry = 60
+
+The UPKI library is configured even where no revocation data was ever
+fetched, as it supplies its own defaults, so without this every
+eligible verification would open an index that is not there.  Instead
+the first one to find no data holds the next off until the interval has
+passed, and those in between are told that the data is unavailable
+without the library being asked.  The first verification after the
+interval asks again, and one that finds data ends the hold-off, so data
+a distribution installs while a program runs reaches it without the
+configuration being loaded again.
+
+A value of 0 says not to ask again at all: the first verification to
+find no data is then the last one to look.  This bounds the cost on a
+host that will never have the data, at the price of not noticing it if
+it arrives.
+
+The interval does not remove the first probe.  A program that must not
+make that one at all, such as a daemon under a seccomp policy that does
+not permit it, needs B<activate> set to off or a policy that permits the
+call.
+
+A value that is not a count of seconds from 0 to 31536000 makes loading
+the section fail.
+
 =back
 
 An unrecognised name in the section makes loading it fail.
