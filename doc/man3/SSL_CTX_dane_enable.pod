@@ -181,6 +181,28 @@ The functions SSL_CTX_dane_set_flags(), SSL_CTX_dane_clear_flags(),
 SSL_dane_set_flags() and SSL_dane_clear_flags() return the B<flags> in effect
 before they were called.
 
+=head1 NOTES
+
+It is expected that the majority of clients employing DANE TLS will be doing
+"opportunistic DANE TLS" in the sense of RFC7672 and RFC7435.
+That is, they will use DANE authentication when DNSSEC-validated TLSA records
+are published for a given peer, and otherwise will use unauthenticated TLS or
+even cleartext.
+
+Such applications should generally treat any TLSA records published by the peer
+with usages PKIX-TA(0) and PKIX-EE(1) as "unusable", and should not include
+them among the TLSA records used to authenticate peer connections.
+In addition, some TLSA records with supported usages may be "unusable" as a
+result of invalid or unsupported parameters.
+
+When a peer has TLSA records, but none are "usable", an opportunistic
+application must avoid cleartext, but cannot authenticate the peer,
+and so should generally proceed with an unauthenticated connection.
+Opportunistic applications need to note the return value of each
+call to SSL_dane_tlsa_add(), and if all return 0 (due to invalid
+or unsupported parameters) disable peer authentication by calling
+L<SSL_set_verify(3)> with B<mode> equal to B<SSL_VERIFY_NONE>.
+
 =head1 EXAMPLES
 
 Suppose "smtp.example.com" is the MX host of the domain "example.com", and has
@@ -326,28 +348,6 @@ the lifetime of the SSL connection.
       * fresh unauthenticated connections.
       */
  }
-
-=head1 NOTES
-
-It is expected that the majority of clients employing DANE TLS will be doing
-"opportunistic DANE TLS" in the sense of RFC7672 and RFC7435.
-That is, they will use DANE authentication when DNSSEC-validated TLSA records
-are published for a given peer, and otherwise will use unauthenticated TLS or
-even cleartext.
-
-Such applications should generally treat any TLSA records published by the peer
-with usages PKIX-TA(0) and PKIX-EE(1) as "unusable", and should not include
-them among the TLSA records used to authenticate peer connections.
-In addition, some TLSA records with supported usages may be "unusable" as a
-result of invalid or unsupported parameters.
-
-When a peer has TLSA records, but none are "usable", an opportunistic
-application must avoid cleartext, but cannot authenticate the peer,
-and so should generally proceed with an unauthenticated connection.
-Opportunistic applications need to note the return value of each
-call to SSL_dane_tlsa_add(), and if all return 0 (due to invalid
-or unsupported parameters) disable peer authentication by calling
-L<SSL_set_verify(3)> with B<mode> equal to B<SSL_VERIFY_NONE>.
 
 =head1 SEE ALSO
 
