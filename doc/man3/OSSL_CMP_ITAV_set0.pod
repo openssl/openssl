@@ -45,6 +45,10 @@ I<itav>.
 
 OSSL_CMP_ITAV_get0_value() returns a direct pointer to the infoValue in
 the I<itav> as generic B<ASN1_TYPE> pointer.
+This is possible only for infoTypes that OpenSSL does not specifically support,
+i.e., which are not held as B<ASN1_TYPE> internally;
+for the other infoTypes, the respective type-specific getter function
+should be used where available, such as L<OSSL_CMP_ITAV_get0_caCerts(3)>.
 
 OSSL_CMP_ITAV_push0_stack_item() pushes I<itav> to the stack pointed to
 by I<*itav_sk_p>. It creates a new stack if I<*itav_sk_p> points to NULL.
@@ -77,6 +81,8 @@ OSSL_CMP_ITAV_set0() does not return a value.
 
 OSSL_CMP_ITAV_get0_type() and OSSL_CMP_ITAV_get0_value()
 return the respective pointer or NULL if their input is NULL.
+OSSL_CMP_ITAV_get0_value() also returns NULL (and raises an error)
+if the infoType of I<itav> is specifically supported by OpenSSL.
 
 OSSL_CMP_ITAV_push0_stack_item() and OSSL_CMP_ITAV_get0_certProfile()
 return 1 on success, 0 on error.
@@ -120,6 +126,9 @@ The OpenSSL CMP support was added in OpenSSL 3.0.
 
 OSSL_CMP_ITAV_new0_certProfile() and OSSL_CMP_ITAV_get0_certProfile()
 were added in OpenSSL 3.3.
+
+Since OpenSSL 4.2, OSSL_CMP_ITAV_get0_value() returns NULL
+for infoTypes that are specifically supported by OpenSSL.
 
 =head1 COPYRIGHT
 

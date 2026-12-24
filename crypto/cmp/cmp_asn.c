@@ -193,10 +193,40 @@ ASN1_OBJECT *OSSL_CMP_ITAV_get0_type(const OSSL_CMP_ITAV *itav)
     return itav->infoType;
 }
 
+/*
+ * Check whether the ANY DEFINED BY table of the given type-and-value item
+ * (OSSL_CMP_ITAV or OSSL_CMP_ATAV) has a specific template for the given type.
+ * If so, the value is not held as a generic ASN1_TYPE.
+ */
+static int has_specific_template(const ASN1_ITEM *it, const ASN1_OBJECT *type)
+{
+    const ASN1_TEMPLATE *tt = it->templates;
+    const ASN1_ADB *adb;
+    int nid = OBJ_obj2nid(type);
+    long i;
+
+    if (nid == NID_undef)
+        return 0;
+    for (i = 0; i < it->tcount; i++, tt++)
+        if ((tt->flags & ASN1_TFLG_ADB_MASK) != 0)
+            break;
+    if (i == it->tcount)
+        return 0;
+    adb = ASN1_ADB_ptr(tt->item);
+    for (i = 0; i < adb->tblcount; i++)
+        if (adb->tbl[i].value == nid)
+            return 1;
+    return 0;
+}
+
 ASN1_TYPE *OSSL_CMP_ITAV_get0_value(const OSSL_CMP_ITAV *itav)
 {
     if (itav == NULL)
         return NULL;
+    if (has_specific_template(ASN1_ITEM_rptr(OSSL_CMP_ITAV), itav->infoType)) {
+        ERR_raise(ERR_LIB_CMP, ERR_R_PASSED_INVALID_ARGUMENT);
+        return NULL;
+    }
     return itav->infoValue.other;
 }
 
@@ -553,6 +583,10 @@ ASN1_TYPE *OSSL_CMP_ATAV_get0_value(const OSSL_CMP_ATAV *atav)
 {
     if (atav == NULL)
         return NULL;
+    if (has_specific_template(ASN1_ITEM_rptr(OSSL_CRMF_ATTRIBUTETYPEANDVALUE), atav->type)) {
+        ERR_raise(ERR_LIB_CMP, ERR_R_PASSED_INVALID_ARGUMENT);
+        return NULL;
+    }
     return atav->value.other;
 }
 
