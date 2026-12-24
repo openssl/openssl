@@ -19,6 +19,7 @@
 #include "internal/core.h"
 #include "internal/common.h"
 #include "crypto/evp.h"
+#include "crypto/objects.h"
 #include "evp_local.h"
 
 #include <crypto/asn1.h>
@@ -787,8 +788,26 @@ static void set_legacy_nid(const char *name, void *vlegacy_nid)
     if (*legacy_nid == -1) /* We found a clash already */
         return;
 
-    if (legacy_method == NULL)
+    if (legacy_method == NULL) {
+        /*
+         * No legacy method registered under this name. Fall back to the
+         * static object tables so that provider-only digests whose
+         * names are known SNs/LNs still get an associated NID. The
+         * static-only lookups are used to avoid triggering implicit
+         * config loading from a fetch path.
+         */
+        nid = ossl_obj_sn2nid_static(name);
+        if (nid == NID_undef)
+            nid = ossl_obj_ln2nid_static(name);
+        if (nid == NID_undef)
+            return;
+        if (*legacy_nid != NID_undef && *legacy_nid != nid) {
+            *legacy_nid = -1;
+            return;
+        }
+        *legacy_nid = nid;
         return;
+    }
     nid = EVP_MD_nid(legacy_method);
     if (*legacy_nid != NID_undef && *legacy_nid != nid) {
         *legacy_nid = -1;
