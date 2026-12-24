@@ -996,6 +996,94 @@ err:
     return testresult;
 }
 
+
+/*
+ * The ChaCha20-Poly1305 provider must reject cipher and final calls after
+ * final, the same way AES-GCM and the other AEAD providers do.
+ */
+static int test_chacha20_poly1305_after_final(void)
+{
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char key[32] = { 0 };
+    unsigned char iv[12] = { 0 };
+    unsigned char tag[16] = { 0 };
+    unsigned char tag2[16] = { 0 };
+    unsigned char ct[64] = { 0 };
+    unsigned char pt[64] = { 0 };
+    static const unsigned char msg[] = "after final regression";
+    OSSL_PARAM tagparams[2], tagparams2[2];
+    int i, len = 0, testresult = 0;
+
+    for (i = 0; i < (int)sizeof(key); i++)
+        key[i] = (unsigned char)(0xA0 + i);
+    for (i = 0; i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, sizeof(tag));
+    tagparams[1] = OSSL_PARAM_construct_end();
+    tagparams2[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag2, sizeof(tag2));
+    tagparams2[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, "ChaCha20-Poly1305", NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &len))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx, tagparams))) {
+        TEST_info("encrypt");
+        goto err;
+    }
+
+    /* a second Final must fail and must not change the tag */
+    if (!TEST_false(EVP_EncryptFinal_ex(ctx, pt, &len))) {
+        TEST_info("encrypt Final after Final");
+        goto err;
+    }
+    if (!TEST_true(EVP_CIPHER_CTX_get_params(ctx, tagparams2))
+        || !TEST_mem_eq(tag, sizeof(tag), tag2, sizeof(tag2))) {
+        TEST_info("tag changed after second Final");
+        goto err;
+    }
+
+    /* EVP_Cipher() after Final must fail as well, and keep the tag */
+    if (!TEST_int_le(EVP_Cipher(ctx, pt, msg, sizeof(msg)), 0)) {
+        TEST_info("EVP_Cipher after Final");
+        goto err;
+    }
+    if (!TEST_true(EVP_CIPHER_CTX_get_params(ctx, tagparams2))
+        || !TEST_mem_eq(tag, sizeof(tag), tag2, sizeof(tag2))) {
+        TEST_info("tag changed after EVP_Cipher");
+        goto err;
+    }
+
+    EVP_CIPHER_CTX_free(ctx);
+    ctx = NULL;
+
+    /* decrypt: the second Final must fail too */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx, tagparams))
+        || !TEST_true(EVP_DecryptUpdate(ctx, pt, &len, ct, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx, pt + len, &len))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("decrypt");
+        goto err;
+    }
+    if (!TEST_false(EVP_DecryptFinal_ex(ctx, pt + len, &len))) {
+        TEST_info("decrypt Final after Final");
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return testresult;
+}
+
 /*-
  * Pairwise consistency of the two documented ways to read the tag from an
  * encrypt context after EVP_EncryptFinal_ex():
@@ -2989,6 +3077,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_empty_payload, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_late_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_finished_ctx, OSSL_NELEM(aead_list));
+#if !defined(OPENSSL_NO_CHACHA) && !defined(OPENSSL_NO_POLY1305)
+    ADD_TEST(test_chacha20_poly1305_after_final);
+#endif
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_get_tag_pairwise, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_reinit, OSSL_NELEM(aead_list));
