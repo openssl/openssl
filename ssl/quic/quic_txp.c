@@ -2376,8 +2376,19 @@ static int txp_has_active_stream(OSSL_QUIC_TX_PACKETISER *txp)
 {
     QUIC_STREAM_ITER it;
 
-    ossl_quic_stream_iter_init(&it, txp->args.qsm, 0);
-    return it.stream != NULL;
+    for (;;) {
+        ossl_quic_stream_iter_init(&it, txp->args.qsm, 0);
+        if (it.stream == NULL)
+            return 0;
+
+        /*
+         * Another stream may have exhausted the connection's flow control
+         * credit. Refresh the stream state to remove inactive streams.
+         */
+        ossl_quic_stream_map_update_state(txp->args.qsm, it.stream);
+        if (it.stream->active)
+            return 1;
+    }
 }
 
 /*
