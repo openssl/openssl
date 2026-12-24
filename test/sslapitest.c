@@ -18963,6 +18963,13 @@ static int test_load_dhfile(void)
     if (!TEST_int_eq(SSL_CONF_cmd(cctx, "DHParameters", dhfile), 2))
         goto end;
 
+    /*
+     * A directory can be opened but not read on some platforms: this must
+     * fail rather than retry forever.
+     */
+    if (!TEST_int_eq(SSL_CONF_cmd(cctx, "DHParameters", certsdir), 0))
+        goto end;
+
     testresult = 1;
 end:
     SSL_CONF_CTX_free(cctx);

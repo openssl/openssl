@@ -618,6 +618,7 @@ static int cmd_DHParameters(SSL_CONF_CTX *cctx, const char *value)
     SSL_CTX *sslctx = (cctx->ssl != NULL) ? cctx->ssl->ctx : cctx->ctx;
     OSSL_DECODER_CTX *decoderctx = NULL;
     ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+    int pos = 0, newpos;
 
     if (cctx->ctx != NULL || cctx->ssl != NULL) {
         in = BIO_new(BIO_s_file());
@@ -635,8 +636,10 @@ static int cmd_DHParameters(SSL_CONF_CTX *cctx, const char *value)
         ERR_HANDLE_set_mark(&hdl);
         while (!OSSL_DECODER_from_bio(decoderctx, in)
             && dhpkey == NULL
-            && !BIO_eof(in))
-            ;
+            && !BIO_eof(in)
+            && (newpos = BIO_tell(in)) >= 0
+            && newpos > pos)
+            pos = newpos;
         OSSL_DECODER_CTX_free(decoderctx);
 
         if (dhpkey == NULL) {
