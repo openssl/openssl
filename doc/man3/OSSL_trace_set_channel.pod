@@ -76,6 +76,11 @@ Calling OSSL_trace_set_channel() with NULL for I<channel> or
 OSSL_trace_set_callback() with NULL for I<cb> disables tracing for
 the given I<category>.
 
+The trace channel of a category cannot be replaced or removed while it is
+being used between OSSL_trace_begin() and OSSL_trace_end(), for example from
+within a tracer callback for that channel.
+OSSL_trace_set_channel() and OSSL_trace_set_callback() fail in that case.
+
 =head2 Trace callback
 
 The tracer callback must return a B<size_t>, which must be zero on

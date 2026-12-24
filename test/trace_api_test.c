@@ -185,6 +185,58 @@ static int test_trace_callback(void)
 end:
     return ret;
 }
+
+static int detach_cb_called;
+static int detach_cb_ret;
+
+/* A tracer callback that tries to remove its own channel while in use */
+static size_t detach_cb(const char *buffer, size_t count,
+    int category, int cmd, void *data)
+{
+    if (cmd == OSSL_TRACE_CTRL_BEGIN && !detach_cb_called) {
+        detach_cb_called = 1;
+        detach_cb_ret = OSSL_trace_set_callback(category, NULL, NULL);
+    }
+    return count;
+}
+
+/*
+ * Removing a channel from within its own callback used to free the BIO
+ * that OSSL_trace_begin() and OSSL_trace_end() were still using (GitHub
+ * issue #34036).  It must fail instead, and the channel must stay usable
+ * until the trace has ended.
+ */
+static int test_trace_callback_detach_self(void)
+{
+    int ret = 0;
+    BIO *channel;
+
+    detach_cb_called = 0;
+    detach_cb_ret = -1;
+    if (!TEST_true(OSSL_trace_set_callback(OSSL_TRACE_CATEGORY_HTTP,
+            detach_cb, NULL)))
+        goto end;
+
+    channel = OSSL_trace_begin(OSSL_TRACE_CATEGORY_HTTP);
+    if (!TEST_ptr(channel))
+        goto end;
+    BIO_puts(channel, OSSL_HELLO);
+    OSSL_trace_end(OSSL_TRACE_CATEGORY_HTTP, channel);
+
+    if (!TEST_true(detach_cb_called)
+        || !TEST_int_eq(detach_cb_ret, 0)
+        || !TEST_true(OSSL_trace_enabled(OSSL_TRACE_CATEGORY_HTTP)))
+        goto end;
+
+    ret = 1;
+end:
+    /* Outside of a trace, removing the channel works */
+    if (!TEST_true(OSSL_trace_set_callback(OSSL_TRACE_CATEGORY_HTTP,
+            NULL, NULL))
+        || !TEST_false(OSSL_trace_enabled(OSSL_TRACE_CATEGORY_HTTP)))
+        ret = 0;
+    return ret;
+}
 #endif
 
 OPT_TEST_DECLARE_USAGE("\n")
@@ -200,6 +252,7 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_TRACE
     ADD_TEST(test_trace_channel);
     ADD_TEST(test_trace_callback);
+    ADD_TEST(test_trace_callback_detach_self);
 #endif
     return 1;
 }
