@@ -57,9 +57,12 @@ chain.
 For all the following methods, unless noted otherwise, I<ctx> is the
 verification context created in advance.
 
-TS_VERIFY_CTX_new() returns an allocated B<TS_VERIFY_CTX> structure.
+TS_VERIFY_CTX_new() allocates and zero-initializes a B<TS_VERIFY_CTX> structure.
+There is no need to call TS_VERIFY_CTX_init() on the new context.
 
-TS_VERIFY_CTX_init() initializes a verification context.
+TS_VERIFY_CTX_init() clears I<ctx> without freeing any resources it owns.
+Use it only on an empty context to avoid memory leaks.
+To reuse a populated context, call TS_VERIFY_CTX_cleanup() instead.
 
 TS_VERIFY_CTX_free() frees up a B<TS_VERIFY_CTX> object. I<ctx> is the
 verification context to be freed. If I<ctx> is NULL, the call is ignored.
@@ -144,7 +147,7 @@ compatibility reasons, but it is deprecated in OpenSSL 3.0.0.
 
 =head1 COPYRIGHT
 
-Copyright 2019-2024 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2019-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License"). You may not use
 this file except in compliance with the License. You can obtain a copy
