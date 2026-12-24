@@ -604,6 +604,7 @@ typedef enum OPTION_choice {
     OPT_IGNORE_UNEXPECTED_EOF,
     OPT_FALLBACKSCSV,
     OPT_GREASE,
+    OPT_KEYSHARE_LEARNING,
     OPT_NOCMDS,
     OPT_ADV,
     OPT_PROXY,
@@ -680,6 +681,8 @@ const OPTIONS s_client_options[] = {
         "Default read buffer size to be used for connections" },
     { "fallback_scsv", OPT_FALLBACKSCSV, '-', "Send the fallback SCSV" },
     { "grease", OPT_GREASE, '-', "Send GREASE values in ClientHello (RFC 8701)" },
+    { "keyshare_learning", OPT_KEYSHARE_LEARNING, '-',
+        "Use a saved session to choose the initial TLS 1.3 or DTLS 1.3 key share" },
 
     OPT_SECTION("Identity"),
     { "cert", OPT_CERT, '<', "Client certificate file to use" },
@@ -1289,6 +1292,7 @@ int s_client_main(int argc, char **argv)
             c_brief = verify_args.quiet = c_quiet = 1;
             break;
         case OPT_S_CASES:
+        case OPT_KEYSHARE_LEARNING:
             if (ssl_args == NULL)
                 ssl_args = sk_OPENSSL_STRING_new_null();
             if (ssl_args == NULL
