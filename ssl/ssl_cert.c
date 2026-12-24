@@ -22,6 +22,7 @@
 #include <openssl/dh.h>
 #include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include "crypto/x509.h"
 #include "internal/refcount.h"
 #include "ssl_local.h"
 #include "ssl_cert_table.h"
@@ -573,6 +574,55 @@ int ssl_verify_rpk(SSL_CONNECTION *s, EVP_PKEY *rpk)
 int ssl_verify_cert_chain(SSL_CONNECTION *s, STACK_OF(X509) *sk)
 {
     return ssl_verify_internal(s, sk, NULL);
+}
+
+/*
+ * True if the session loaded for resumption may be resumed on this
+ * connection, as far as peer identity is concerned. A resumed handshake
+ * presents no certificate, so ssl_verify_cert_chain() never runs and the
+ * verify result of the original handshake is inherited. That must not
+ * bypass the identity configured for this connection: any host, IP or
+ * email set in the verify parameters has to match the certificate from
+ * the original session. Likewise, per RFC 9846 section 4.7.1, a changed
+ * SNI value must be valid for that certificate. The original SNI is
+ * only recorded in the session if the server acknowledged it, so a
+ * change from an unrecorded name cannot be detected here; the identity
+ * check above still applies in that case. When this returns false the
+ * caller discards the session and falls back to a full handshake, which
+ * verifies whatever certificate the server presents for the new name.
+ * An unchanged SNI is not rechecked against the certificate, so
+ * existing sessions keep resuming even if the name was never valid for
+ * it, and dropping the SNI asserts no new name.
+ */
+int ssl_resumption_identity_ok(SSL_CONNECTION *s)
+{
+    SSL_SESSION *sess = s->session;
+    const char *sni = s->ext.hostname;
+    const char *orig_sni;
+
+    if (sess == NULL || s->renegotiate || !SSL_SESSION_is_resumable(sess))
+        return 1;
+
+    if (sess->peer != NULL) {
+        if (!ossl_x509_check_identity(sess->peer, s->param))
+            return 0;
+    } else if (ossl_x509_verify_param_has_identity(s->param)) {
+        /* No original certificate to check the configured identity. */
+        return 0;
+    }
+
+    orig_sni = sess->ext.hostname;
+    if (sni != NULL && orig_sni != NULL
+        && OPENSSL_strcasecmp(sni, orig_sni) != 0) {
+        if (sess->peer == NULL)
+            return 0;
+        if (ossl_x509_check_host(sess->peer, sni, 0,
+                X509_VERIFY_PARAM_get_hostflags(s->param), NULL)
+            <= 0)
+            return 0;
+    }
+
+    return 1;
 }
 
 static void set0_CA_list(STACK_OF(X509_NAME) **ca_list,

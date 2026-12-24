@@ -563,5 +563,7 @@ int ossl_x509_check_host(const X509 *x, const char *chk, size_t chklen,
     unsigned int flags, char **peername);
 int ossl_x509_check_ip(const X509 *x, const unsigned char *chk, size_t chklen,
     unsigned int flags);
+int ossl_x509_verify_param_has_identity(const X509_VERIFY_PARAM *vpm);
+int ossl_x509_check_identity(X509 *x, X509_VERIFY_PARAM *vpm);
 
 #endif /* OSSL_CRYPTO_X509_H */
