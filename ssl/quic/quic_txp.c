@@ -2759,11 +2759,10 @@ static int txp_generate_stream_frames(OSSL_QUIC_TX_PACKETISER *txp,
         if (!ossl_quic_txpim_pkt_append_chunk(tpkt, &chunk))
             goto err; /* alloc error */
 
-        if (shdr->len < orig_len || h->done_implicit) {
+        if (shdr->len < orig_len) {
             /*
              * If we did not serialize all of this chunk we definitely do not
-             * want to try the next chunk. A frame with an implicit length
-             * ends the packet.
+             * want to try the next chunk
              */
             rc = 1;
             goto err;

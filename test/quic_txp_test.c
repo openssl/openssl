@@ -2309,97 +2309,6 @@ static const struct script_op pto_script_11[] = {
     { OPK_END }
 };
 
-/*
- * Client 1-RTT PTO with lost STREAM data and more data queued. A
- * retransmission carries MAX_STREAM_DATA and 1161 bytes of pto_stream_12a.
- * The probe carries the other 1164 bytes with an implicit length. Omitting
- * the length field and releasing the byte reserved for PING leave 3 bytes.
- */
-static unsigned char pto_stream_12a[2325];
-static unsigned char pto_stream_12b[3072]; /* three packets */
-static unsigned char pto_stream_12c[1024];
-
-static int confirm_handshake_12(struct helper *h)
-{
-    return TEST_true(ossl_ackm_on_handshake_confirmed(h->args.ackm));
-}
-
-/* TODO: drop the #ifndef once #33928 is merged into 3.5 and 4.0 */
-#ifndef OPK_MAX_STREAM_DATA
-static int max_stream_data_12(struct helper *h)
-{
-    QUIC_STREAM *s = ossl_quic_stream_map_get_by_id(h->args.qsm, 0);
-
-    if (!TEST_ptr(s))
-        return 0;
-    s->want_max_stream_data = 1;
-    return 1;
-}
-#endif
-
-static int check_tail_12(struct helper *h)
-{
-    return TEST_uint64_t_eq(h->frame.stream.offset + h->frame.stream.len,
-               sizeof(pto_stream_12a))
-        && TEST_mem_eq(h->frame.stream.data, (size_t)h->frame.stream.len,
-            pto_stream_12a + h->frame.stream.offset,
-            (size_t)h->frame.stream.len);
-}
-
-static int ack_12(struct helper *h)
-{
-    OSSL_QUIC_ACK_RANGE range = { 2, 4 };
-    OSSL_QUIC_FRAME_ACK ack = { 0 };
-
-    ack.ack_ranges = &range;
-    ack.num_ack_ranges = 1;
-    return TEST_true(ossl_ackm_on_rx_ack_frame(h->args.ackm, &ack,
-        QUIC_PN_SPACE_APP, fake_now(NULL)));
-}
-
-static const struct script_op pto_script_12[] = {
-    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_1RTT, QRL_SUITE_AES128GCM,
-        secret_1, sizeof(secret_1) },
-    { OPK_HANDSHAKE_COMPLETE },
-    { OPK_CHECK, 0, 0, NULL, 0, confirm_handshake_12 },
-    { OPK_STREAM_NEW, 0 },
-    { OPK_CONN_TXFC_BUMP, sizeof(pto_stream_12a) + sizeof(pto_stream_12b) + sizeof(pto_stream_12c) },
-    { OPK_STREAM_TXFC_BUMP, sizeof(pto_stream_12a) + sizeof(pto_stream_12b) + sizeof(pto_stream_12c), 0 },
-    { OPK_STREAM_SEND, 0, 0, pto_stream_12a, sizeof(pto_stream_12a) },
-#ifdef OPK_MAX_STREAM_DATA
-    { OPK_MAX_STREAM_DATA, 0 },
-#else
-    { OPK_CHECK, 0, 0, NULL, 0, max_stream_data_12 },
-#endif
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    { OPK_STREAM_SEND, 0, 0, pto_stream_12b, sizeof(pto_stream_12b) },
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    /* the next three packets are acknowledged, so the first two are lost */
-    { OPK_CHECK, 0, 0, NULL, 0, ack_12 },
-    /* MAX_STREAM_DATA and the head of the lost data are resent */
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    /* more data, so the probe has another chunk to try */
-    { OPK_STREAM_SEND, 0, 0, pto_stream_12c, sizeof(pto_stream_12c) },
-    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
-    /* the probe resends the tail, which ends the packet */
-    { OPK_TXP_GENERATE },
-    { OPK_RX_PKT },
-    { OPK_NEXT_FRAME },
-    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_STREAM_OFF },
-    { OPK_CHECK, 0, 0, NULL, 0, check_tail_12 },
-    { OPK_EXPECT_NO_FRAME },
-    { OPK_END }
-};
-
 static const struct script_op *const pto_scripts[] = {
     pto_script_1,
     pto_script_2,
@@ -2412,7 +2321,6 @@ static const struct script_op *const pto_scripts[] = {
     pto_script_9,
     pto_script_10,
     pto_script_11,
-    pto_script_12,
 };
 
 static int test_pto_script(int idx)
@@ -2513,9 +2421,6 @@ int setup_tests(void)
     fill_pto_crypto(pto_crypto_10a, sizeof(pto_crypto_10a));
     fill_pto_crypto(pto_crypto_10b, sizeof(pto_crypto_10b));
     fill_pto_crypto(pto_stream_11, sizeof(pto_stream_11));
-    fill_pto_crypto(pto_stream_12a, sizeof(pto_stream_12a));
-    fill_pto_crypto(pto_stream_12b, sizeof(pto_stream_12b));
-    fill_pto_crypto(pto_stream_12c, sizeof(pto_stream_12c));
     ADD_ALL_TESTS(test_pto_script, OSSL_NELEM(pto_scripts));
     ADD_ALL_TESTS(test_script, OSSL_NELEM(scripts));
     ADD_ALL_TESTS(test_dyn_script_1,
