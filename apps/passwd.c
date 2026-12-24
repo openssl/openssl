@@ -445,6 +445,8 @@ static char *md5crypt(const char *passwd, const char *magic, const char *salt)
     EVP_MD_CTX_free(md);
     md2 = NULL;
     md = NULL;
+    OPENSSL_free(ascii_passwd);
+    ascii_passwd = NULL;
 
     {
         /* transform buf into output string */
@@ -706,8 +708,10 @@ static char *shacrypt(const char *passwd, const char *magic, const char *salt)
     md = NULL;
     OPENSSL_free(p_bytes);
     OPENSSL_free(s_bytes);
+    OPENSSL_free(ascii_passwd);
     p_bytes = NULL;
     s_bytes = NULL;
+    ascii_passwd = NULL;
 
     cp = out_buf + strlen(out_buf);
     *cp++ = ascii_dollar[0];
