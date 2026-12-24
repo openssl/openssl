@@ -38,20 +38,39 @@ static int rsa_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
         *pval = NULL;
         return 2;
     } else if (operation == ASN1_OP_D2I_POST) {
-        if (((RSA *)*pval)->version != RSA_ASN1_VERSION_MULTI) {
+        RSA *rsa = (RSA *)*pval;
+
+        /*
+         * RFC 8017 Appendix A.1.2: the version is 0 for a two-prime key
+         * and 1 for a multi-prime key, and otherPrimeInfos is present
+         * only in the latter.  Reject any other combination instead of
+         * silently ignoring the version or the extra prime information.
+         * An RSAPublicKey has no version field, so it reaches this point
+         * with the default version 0 and no prime information.
+         */
+        if (rsa->version == RSA_ASN1_VERSION_DEFAULT) {
+            if (sk_RSA_PRIME_INFO_num(rsa->prime_infos) > 0) {
+                ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_RSA_KEY_VERSION);
+                return 0;
+            }
             /* not a multi-prime key, skip */
             return 1;
+        }
+        if (rsa->version != RSA_ASN1_VERSION_MULTI
+            || sk_RSA_PRIME_INFO_num(rsa->prime_infos) <= 0) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_RSA_KEY_VERSION);
+            return 0;
         }
         /*
          * A product is kept for each extra prime, so refuse more of them
          * than the rest of the RSA code supports before computing any.
          */
-        if (sk_RSA_PRIME_INFO_num(((RSA *)*pval)->prime_infos)
+        if (sk_RSA_PRIME_INFO_num(rsa->prime_infos)
             > RSA_MAX_PRIME_NUM - 2) {
             ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_MULTI_PRIME_KEY);
             return 0;
         }
-        return (ossl_rsa_multip_calc_product((RSA *)*pval) == 1) ? 2 : 0;
+        return (ossl_rsa_multip_calc_product(rsa) == 1) ? 2 : 0;
     }
     return 1;
 }
