@@ -28,6 +28,7 @@
 #include "crypto/cryptlib.h"
 #include "internal/provider.h"
 #include "evp_local.h"
+#include "internal/usdt.h"
 
 #if !defined(FIPS_MODULE)
 #include "crypto/asn1.h"
@@ -881,8 +882,10 @@ void EVP_MD_CTX_set_pkey_ctx(EVP_MD_CTX *ctx, EVP_PKEY_CTX *pctx)
      * it's reasonable to set NULL pctx (a.k.a clear the ctx->pctx), so
      * we have to deal with the cleanup job here.
      */
-    if (!EVP_MD_CTX_test_flags(ctx, EVP_MD_CTX_FLAG_KEEP_PKEY_CTX))
+    if (!EVP_MD_CTX_test_flags(ctx, EVP_MD_CTX_FLAG_KEEP_PKEY_CTX)) {
+        OSSL_USDT_release_context(ctx->pctx);
         EVP_PKEY_CTX_free(ctx->pctx);
+    }
 
     ctx->pctx = pctx;
 

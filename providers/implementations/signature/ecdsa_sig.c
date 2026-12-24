@@ -33,6 +33,7 @@
 #include "prov/der_ec.h"
 #include "crypto/ec.h"
 #include "internal/fips.h"
+#include "internal/usdt.h"
 
 struct ecdsa_all_set_ctx_params_st {
     OSSL_PARAM *digest; /* ecdsa_set_ctx_params */
@@ -295,6 +296,16 @@ err:
     return 0;
 }
 
+#ifndef OPENSSL_NO_USDT
+/* Returns NULL if the curve is not supported */
+static inline const char *ec_curvename_get0(const EC_KEY *ec)
+{
+    const EC_GROUP *group = EC_KEY_get0_group(ec);
+
+    return EC_curve_nid2nist(EC_GROUP_get_curve_name(group));
+}
+#endif
+
 static int
 ecdsa_signverify_init(PROV_ECDSA_CTX *ctx, void *ec,
     OSSL_FUNC_signature_set_ctx_params_fn *set_ctx_params,
@@ -329,6 +340,18 @@ ecdsa_signverify_init(PROV_ECDSA_CTX *ctx, void *ec,
             (operation & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG)) != 0))
         return 0;
 #endif
+
+    /*
+     * Unlike X25519 and X448, ECDSA is a single algorithm for all curves,
+     * so the curve name can't be a literal here and is looked up from the
+     * key instead.  Code further down doesn't help, as the curve-specific
+     * EC_METHODs share the generic ECDSA implementation.
+     */
+    OSSL_USDT_new_context_with_data(ctx,
+        (operation & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG)) != 0 ? "pk::sign" : "pk::verify",
+        { "pk::algorithm", OSSL_USDT_STRING("ECDSA") },
+        { "pk::curve", OSSL_USDT_STRING(ec_curvename_get0(ctx->ec)) },
+        { "pk::hash", OSSL_USDT_STRING(ctx->mdname) });
     return 1;
 }
 
