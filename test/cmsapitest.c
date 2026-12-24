@@ -334,6 +334,83 @@ static int test_CMS_add1_cert(void)
     return ret;
 }
 
+static int test_CMS_verify_duplicate_digest_algorithms(int idx)
+{
+    static const char msg[] = "Hello World!\r\n";
+    BIO *in = NULL, *der = NULL, *out = NULL, *chain = NULL, *b;
+    CMS_ContentInfo *cms = NULL, *decoded = NULL;
+    STACK_OF(X509_ALGOR) *dalgs;
+    X509_ALGOR *alg;
+    char *data;
+    long len;
+    int i, nmd, ret = 0;
+    int ndigests = idx + 1;
+    int nduplicates = 20000;
+
+    if (!TEST_ptr(in = BIO_new_mem_buf(msg, sizeof(msg) - 1))
+        || !TEST_ptr(der = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(cms = CMS_sign(NULL, NULL, NULL, NULL,
+                         CMS_BINARY | CMS_PARTIAL))
+        || !TEST_ptr(CMS_add1_signer(cms, cert, privkey, EVP_sha256(), 0)))
+        goto end;
+    if (ndigests == 2
+        && !TEST_ptr(CMS_add1_signer(cms, cert, privkey, EVP_sha512(),
+            CMS_NOCERTS)))
+        goto end;
+    if (!TEST_true(CMS_final(cms, in, NULL, CMS_BINARY)))
+        goto end;
+
+    /* Changing the outer digest set does not change either signature. */
+    dalgs = cms->d.signedData->digestAlgorithms;
+    if (!TEST_int_eq(sk_X509_ALGOR_num(dalgs), ndigests))
+        goto end;
+    for (i = 0; i < nduplicates; i++) {
+        if (!TEST_ptr(alg = X509_ALGOR_dup(
+                          sk_X509_ALGOR_value(dalgs, i % ndigests))))
+            goto end;
+        if (!TEST_int_gt(sk_X509_ALGOR_push(dalgs, alg), 0)) {
+            X509_ALGOR_free(alg);
+            goto end;
+        }
+    }
+
+    /* Exercise the same decoded representation as a received message. */
+    if (!TEST_true(i2d_CMS_bio(der, cms))
+        || !TEST_ptr(decoded = d2i_CMS_bio(der, NULL)))
+        goto end;
+
+    /* DER encoding sorts the set, so check the interleaved original too. */
+    for (i = 0; i < 2; i++) {
+        if (!TEST_ptr(chain = CMS_dataInit(i == 0 ? cms : decoded, NULL)))
+            goto end;
+        nmd = 0;
+        for (b = chain; b != NULL; b = BIO_next(b))
+            if (BIO_method_type(b) == BIO_TYPE_MD)
+                nmd++;
+        if (!TEST_int_eq(nmd, ndigests))
+            goto end;
+        BIO_free_all(chain);
+        chain = NULL;
+    }
+
+    if (!TEST_true(CMS_verify(decoded, NULL, NULL, NULL, out,
+            CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY)))
+        goto end;
+    len = BIO_get_mem_data(out, &data);
+    if (!TEST_mem_eq(data, len, msg, sizeof(msg) - 1))
+        goto end;
+    ret = 1;
+end:
+    BIO_free_all(chain);
+    BIO_free(in);
+    BIO_free(der);
+    BIO_free(out);
+    CMS_ContentInfo_free(cms);
+    CMS_ContentInfo_free(decoded);
+    return ret;
+}
+
 static int test_d2i_CMS_bio_NULL(void)
 {
     BIO *bio, *content = NULL;
@@ -1488,6 +1565,7 @@ int setup_tests(void)
     ADD_TEST(test_non_aead_on_auth_envelope_dec);
     ADD_TEST(test_short_mac_on_auth_envelope_data);
     ADD_TEST(test_CMS_add1_cert);
+    ADD_ALL_TESTS(test_CMS_verify_duplicate_digest_algorithms, 2);
     ADD_TEST(test_d2i_CMS_bio_NULL);
     ADD_TEST(test_CMS_set1_key_mem_leak);
     ADD_TEST(test_encrypted_data);
