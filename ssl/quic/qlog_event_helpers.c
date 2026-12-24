@@ -226,11 +226,19 @@ static int log_frame_actual(QLOG *qlog_instance, PACKET *pkt,
      * that case we log it as an unknown frame to assist with diagnosis.
      */
     switch (frame_type) {
-    case OSSL_QUIC_FRAME_TYPE_PADDING:
+    case OSSL_QUIC_FRAME_TYPE_PADDING: {
+        /*
+         * A non-minimally encoded frame type (e.g. 0x40 0x00) decodes as
+         * PADDING but has no leading zero byte for us to consume.
+         */
+        size_t len = ossl_quic_wire_decode_padding(pkt);
+
+        if (len == 0)
+            goto unknown;
+
         QLOG_STR("frame_type", "padding");
-        QLOG_U64("payload_length",
-            ossl_quic_wire_decode_padding(pkt));
-        break;
+        QLOG_U64("payload_length", len);
+    } break;
     case OSSL_QUIC_FRAME_TYPE_PING:
         if (!ossl_quic_wire_decode_frame_ping(pkt))
             goto unknown;
