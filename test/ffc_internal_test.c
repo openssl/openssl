@@ -197,7 +197,7 @@ static int ffc_params_validate_g_unverified_test(void)
     p = NULL;
     q = NULL;
     ossl_ffc_params_set_flags(&params, FFC_PARAM_FLAG_VALIDATE_G);
-    if (!ossl_ffc_set_digest(&params, "SHA256", NULL))
+    if (!TEST_true(ossl_ffc_set_digest(&params, "SHA256", NULL)))
         goto err;
 
     if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
