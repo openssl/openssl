@@ -329,6 +329,10 @@ int OSSL_CMP_get1_rootCaKeyUpdate(OSSL_CMP_CTX *ctx,
         goto end;
     /* no root CA cert update available */
     if (*newWithNew == NULL) {
+        if (newWithOld != NULL)
+            *newWithOld = NULL;
+        if (oldWithNew != NULL)
+            *oldWithNew = NULL;
         res = 1;
         goto end;
     }
@@ -363,6 +367,13 @@ free:
     X509_free(*newWithNew);
 
 end:
+    if (!res) {
+        *newWithNew = NULL;
+        if (newWithOld != NULL)
+            *newWithOld = NULL;
+        if (oldWithNew != NULL)
+            *oldWithNew = NULL;
+    }
     OSSL_CMP_ITAV_free(itav);
     X509_free(oldWithOld_copy);
     return res;
