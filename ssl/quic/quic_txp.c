@@ -1469,20 +1469,24 @@ static uint32_t txp_determine_archetype(OSSL_QUIC_TX_PACKETISER *txp,
 }
 
 /*
- * A datagram with an Initial packet is padded to 1200 bytes, so it is not sent
- * until the anti-amplification credit covers that size, and the Initial probe
- * waits for the client (RFC 9002 s. 6.2.2.1). On a Handshake PTO, leave the
- * Initial packet out instead, as the PTO must send a Handshake probe (RFC 9002
- * s. 6.2.4).
+ * A Handshake PTO requires a Handshake probe (RFC 9002 s. 6.2.4). An Initial
+ * packet may fill the first datagram, so include it only if the
+ * anti-amplification credit covers two full datagrams.
+ *
+ * For CONNECTION_CLOSE, prefer Initial whenever the credit covers 1200 bytes,
+ * as the client may not have the Handshake keys.
  */
 static int txp_should_skip_initial(OSSL_QUIC_TX_PACKETISER *txp)
 {
     OSSL_ACKM_PROBE_INFO *probe_info
         = ossl_ackm_get0_probe_request(txp->args.ackm);
+    size_t min_credit = txp->conn_close_scheduled
+        ? QUIC_MIN_INITIAL_DGRAM_LEN
+        : 2 * txp_get_mdpl(txp);
 
     return probe_info->pto_spaces == OSSL_ACKM_PTO_BOTH_ON_HANDSHAKE
-        && !ossl_quic_tx_packetiser_check_unvalidated_credit(txp,
-            QUIC_MIN_INITIAL_DGRAM_LEN);
+        && probe_info->pto[QUIC_PN_SPACE_HANDSHAKE] > 0
+        && !ossl_quic_tx_packetiser_check_unvalidated_credit(txp, min_credit);
 }
 
 static int txp_should_try_staging(OSSL_QUIC_TX_PACKETISER *txp,
@@ -2356,6 +2360,13 @@ static void txp_limit_probes(OSSL_QUIC_TX_PACKETISER *txp,
     if (probe_info->pto[QUIC_PN_SPACE_INITIAL] > 0
         && probe_info->pto[QUIC_PN_SPACE_HANDSHAKE] > 0
         && sstream_is_pending(txp->args.crypto[QUIC_PN_SPACE_HANDSHAKE])) {
+        probe_info->pto[QUIC_PN_SPACE_INITIAL] = 0;
+        txp->crypto_probe_offset[QUIC_PN_SPACE_INITIAL] = 0;
+    }
+
+    /* Cancel any remaining Initial probe after the last Handshake probe. */
+    if (probe_info->pto_spaces == OSSL_ACKM_PTO_BOTH_ON_HANDSHAKE
+        && probe_info->pto[QUIC_PN_SPACE_HANDSHAKE] == 0) {
         probe_info->pto[QUIC_PN_SPACE_INITIAL] = 0;
         txp->crypto_probe_offset[QUIC_PN_SPACE_INITIAL] = 0;
     }
