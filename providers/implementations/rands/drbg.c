@@ -677,6 +677,14 @@ int ossl_prov_drbg_generate(PROV_DRBG *drbg, unsigned char *out, size_t outlen,
             reseed_required = 1;
     }
     if (reseed_time_interval > 0) {
+        /*
+         * |now| was read before taking the lock. If it is older than
+         * |reseed_time|, another thread might have reseeded while this one was
+         * waiting, so read the clock again before concluding that it went
+         * backwards.
+         */
+        if (now < drbg->reseed_time)
+            now = time(NULL);
         if (now < drbg->reseed_time
             || now - drbg->reseed_time >= reseed_time_interval)
             reseed_required = 1;
