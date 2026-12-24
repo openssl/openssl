@@ -313,23 +313,8 @@ static int test_client_hello_sni_offset(int idx)
     TEST_info("%s ClientHello record: %ld bytes, public SNI %s ends at byte %zu",
         idx == 0 ? "Plain" : "ECH outer", len, public_sni, sni_end);
 
-#ifdef OPENSSL_NO_ECH
     if (!TEST_size_t_le(sni_end, SNI_MAX_OFFSET))
         goto end;
-#else
-    /*
-     * Known issue: in ECH-enabled builds tls_construct_extensions() always
-     * writes the extensions that ECH compresses (key_share among them)
-     * first and the rest, the cleartext server_name included, after them.
-     * It does so whether or not ECH is attempted, so three ML-KEM key
-     * shares push the public SNI past SNI_MAX_OFFSET, in a plain
-     * ClientHello and in an ECH outer ClientHello alike. Assert the
-     * current behaviour so that this test starts failing once that is
-     * fixed, and then flip this check.
-     */
-    if (!TEST_size_t_gt(sni_end, SNI_MAX_OFFSET))
-        goto end;
-#endif
 
     testresult = 1;
 
