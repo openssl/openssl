@@ -94,10 +94,12 @@ int ossl_sha3_absorb(KECCAK1600_CTX *ctx, const unsigned char *inp, size_t len)
         ctx->bufsz = 0;
         ctx->xof_state = XOF_STATE_ABSORB;
     }
-    /* Absorb the input - rem = leftover part of the input < blocksize) */
-    rem = ctx->meth.absorb(ctx, inp, len);
-    if (len >= bsz)
+    /* Absorb any whole blocks - rem = leftover part of the input < blocksize */
+    rem = len;
+    if (len >= bsz) {
+        rem = ctx->meth.absorb(ctx, inp, len);
         ctx->xof_state = XOF_STATE_ABSORB;
+    }
     /* Copy the leftover bit of the input into the buffer */
     if (ossl_likely(rem > 0)) {
         memcpy(ctx->buf, inp + len - rem, rem);
@@ -144,11 +146,9 @@ size_t ossl_sha3_absorb_default(KECCAK1600_CTX *ctx, const unsigned char *inp, s
     return SHA3_absorb(ctx->A, inp, len, ctx->block_size);
 }
 
-/*
- * Default version of the final() is a single shot method
- * (Use ossl_sha3_default_squeeze() for multiple calls).
- */
-int ossl_sha3_final_default(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen)
+/* Pad and absorb the buffered input, then squeeze outlen bytes in one call */
+static ossl_inline int keccak_final(KECCAK1600_CTX *ctx, unsigned char *out,
+    size_t outlen, keccak_absorb_fn *absorb, keccak_squeeze_fn *squeeze)
 {
     size_t bsz = ctx->block_size;
     size_t num = ctx->bufsz;
@@ -162,10 +162,19 @@ int ossl_sha3_final_default(KECCAK1600_CTX *ctx, unsigned char *out, size_t outl
     ctx->buf[num] = ctx->pad;
     ctx->buf[bsz - 1] |= 0x80;
 
-    (void)SHA3_absorb(ctx->A, ctx->buf, bsz, bsz);
+    (void)absorb(ctx->A, ctx->buf, bsz, bsz);
 
-    SHA3_squeeze(ctx->A, out, outlen, bsz, 0);
+    squeeze(ctx->A, out, outlen, bsz, 0);
     return 1;
+}
+
+/*
+ * Default version of the final() is a single shot method
+ * (Use ossl_sha3_default_squeeze() for multiple calls).
+ */
+int ossl_sha3_final_default(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen)
+{
+    return keccak_final(ctx, out, outlen, SHA3_absorb, SHA3_squeeze);
 }
 
 /*
@@ -325,18 +334,39 @@ static PROV_SHA3_METHOD shake_s390x_meth = {
 
 size_t SHA3_absorb_cext(uint64_t A[5][5], const unsigned char *inp, size_t len,
     size_t r);
-/*-
- * Hardware-assisted ARMv8.2 SHA3 extension version of the absorb()
+/*
+ * An internal keccak_squeeze_fn, like SHA3_squeeze(). The assembler reads all
+ * five arguments: a nonzero |next| (w4) permutes |A| before the first output.
+ * No offset within a block is kept between calls.
  */
-static size_t sha3_absorb_arm(KECCAK1600_CTX *ctx, const unsigned char *inp, size_t len)
+void SHA3_squeeze_cext(uint64_t A[5][5], unsigned char *out, size_t len,
+    size_t r, int next);
+
+/*-
+ * Hardware-assisted ARMv8.2 SHA3 extension versions of the absorb(), final()
+ * and squeeze()
+ */
+size_t ossl_sha3_absorb_arm(KECCAK1600_CTX *ctx, const unsigned char *inp, size_t len)
 {
     return SHA3_absorb_cext(ctx->A, inp, len, ctx->block_size);
 }
 
+int ossl_sha3_final_arm(KECCAK1600_CTX *ctx, unsigned char *out, size_t outlen)
+{
+    return keccak_final(ctx, out, outlen, SHA3_absorb_cext, SHA3_squeeze_cext);
+}
+
+int ossl_shake_squeeze_arm(KECCAK1600_CTX *ctx, unsigned char *out,
+    size_t outlen)
+{
+    return ossl_keccak_block_squeeze(ctx, out, outlen, SHA3_absorb_cext,
+        SHA3_squeeze_cext);
+}
+
 static PROV_SHA3_METHOD shake_ARMSHA3_meth = {
-    sha3_absorb_arm,
-    ossl_sha3_final_default,
-    ossl_shake_squeeze_default
+    ossl_sha3_absorb_arm,
+    ossl_sha3_final_arm,
+    ossl_shake_squeeze_arm
 };
 #endif
 

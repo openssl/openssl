@@ -831,6 +831,8 @@ SHA3_squeeze_cext:
 	add	x29,sp,#0
 	mov	x9,$ctx
 	mov	x10,$bsz
+	cbz	$len,.Lsqueeze_done_ce
+	cbnz	w4,.Lnext_block_ce		// w4 = 'next' argument
 
 .Loop_squeeze_ce:
 	ldr	x4,[x9],#8
@@ -846,6 +848,7 @@ SHA3_squeeze_cext:
 	subs	x10,x10,#8
 	bhi	.Loop_squeeze_ce
 
+.Lnext_block_ce:
 	bl	KeccakF1600_cext
 	ldr	x30,[sp,#8]
 	mov	x9,$ctx
