@@ -6006,6 +6006,207 @@ end:
 #endif /* OPENSSL_NO_DTLS1_2 */
 #endif /* !OPENSSL_NO_DTLS1_2 || !OPENSSL_NO_DTLS1_3 */
 
+#if !defined(OPENSSL_NO_SCTP) && !defined(OPENSSL_NO_SOCK) \
+    && !defined(OPENSSL_SYS_WINDOWS) && !defined(OPENSSL_NO_DTLS1_2)
+#define SCTP_CAPTURE_MAX_WRITES 32
+#define SCTP_CAPTURE_MAX_LEN 2048
+
+struct sctp_capture {
+    unsigned char data[SCTP_CAPTURE_MAX_WRITES][SCTP_CAPTURE_MAX_LEN];
+    size_t len[SCTP_CAPTURE_MAX_WRITES];
+    size_t num;
+};
+
+/* Keep a copy of everything written to the BIO, one entry per BIO_write(). */
+static long sctp_capture_cb(BIO *bio, int oper, const char *argp, size_t len,
+    int argi, long argl, int ret, size_t *processed)
+{
+    struct sctp_capture *cap = (struct sctp_capture *)BIO_get_callback_arg(bio);
+
+    if (oper == BIO_CB_WRITE && cap != NULL && argp != NULL
+        && cap->num < SCTP_CAPTURE_MAX_WRITES && len <= SCTP_CAPTURE_MAX_LEN) {
+        memcpy(cap->data[cap->num], argp, len);
+        cap->len[cap->num++] = len;
+    }
+    return ret;
+}
+
+/* SCTP needs its socket options set before the association is made. */
+static int sctp_prepare_sock(int sock)
+{
+    BIO *tmpbio = BIO_new_dgram_sctp(sock, BIO_NOCLOSE);
+
+    if (tmpbio == NULL)
+        return 0;
+    BIO_free(tmpbio);
+    return 1;
+}
+
+static int create_sctp_sock_pair(int *ssock, int *csock)
+{
+    BIO_ADDRINFO *res = NULL;
+    BIO_ADDR *addr = NULL;
+    union BIO_sock_info_u info;
+    int lsock = -1, consock = -1, asock = -1, ret = 0;
+
+    if (!TEST_int_eq(BIO_sock_init(), 1)
+        || !TEST_true(BIO_lookup_ex("127.0.0.1", "0", BIO_LOOKUP_SERVER, AF_INET,
+            SOCK_STREAM, IPPROTO_SCTP, &res))
+        || !TEST_ptr(addr = BIO_ADDR_new()))
+        goto err;
+
+    /* The kernel picks the port, so parallel test runs cannot collide. */
+    lsock = BIO_socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP, 0);
+    info.addr = addr;
+    if (!TEST_int_ne(lsock, -1)
+        || !TEST_true(sctp_prepare_sock(lsock))
+        || !TEST_true(BIO_listen(lsock, BIO_ADDRINFO_address(res), BIO_SOCK_REUSEADDR))
+        || !TEST_true(BIO_sock_info(lsock, BIO_SOCK_INFO_ADDRESS, &info)))
+        goto err;
+
+    consock = BIO_socket(AF_INET, SOCK_STREAM, IPPROTO_SCTP, 0);
+    if (!TEST_int_ne(consock, -1)
+        || !TEST_true(sctp_prepare_sock(consock))
+        || !TEST_true(BIO_connect(consock, addr, 0))
+        || !TEST_true(BIO_socket_nbio(consock, 1)))
+        goto err;
+
+    asock = BIO_accept_ex(lsock, NULL, BIO_SOCK_NONBLOCK);
+    if (!TEST_int_ne(asock, -1))
+        goto err;
+
+    *csock = consock;
+    *ssock = asock;
+    consock = asock = -1;
+    ret = 1;
+err:
+    BIO_ADDRINFO_free(res);
+    BIO_ADDR_free(addr);
+    if (lsock != -1)
+        BIO_closesocket(lsock);
+    if (consock != -1)
+        BIO_closesocket(consock);
+    if (asock != -1)
+        BIO_closesocket(asock);
+    return ret;
+}
+
+/*
+ * RFC 6083: DTLS over SCTP does not retransmit, so the connection frees its
+ * init_buf once the handshake is done. The server's last flight is still in
+ * its sent messages queue, and the replay check is off over SCTP, so a
+ * replayed client Finished record decrypts and is taken for a repeated
+ * Finished, which makes the server retransmit its last flight from the freed
+ * init_buf. The peer breaks the RFC here by repeating a Finished, so the server
+ * must fail the connection with an unexpected_message alert instead of
+ * retransmitting.
+ */
+static int test_dtls_sctp_replayed_finished(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    BIO *sbio = NULL, *cbio = NULL;
+    struct sctp_capture *cap = NULL;
+    const unsigned char *finished = NULL;
+    size_t finished_len = 0, i, off, reclen;
+    unsigned char buf[16];
+    int ssock = -1, csock = -1, cfd, sfd, ret, testresult = 0;
+
+    if (!TEST_ptr(cap = OPENSSL_zalloc(sizeof(*cap)))
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_sctp_sock_pair(&ssock, &csock)))
+        goto end;
+
+    if (!TEST_ptr(sbio = BIO_new_dgram_sctp(ssock, BIO_CLOSE))) {
+        BIO_closesocket(ssock);
+        BIO_closesocket(csock);
+        goto end;
+    }
+    if (!TEST_ptr(cbio = BIO_new_dgram_sctp(csock, BIO_CLOSE))) {
+        BIO_free(sbio);
+        BIO_closesocket(csock);
+        goto end;
+    }
+    ssock = csock = -1;
+    BIO_set_nbio(sbio, 1);
+    BIO_set_nbio(cbio, 1);
+
+    if (!TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(clientssl = SSL_new(cctx))) {
+        BIO_free(sbio);
+        BIO_free(cbio);
+        goto end;
+    }
+    /* The SSL objects own the BIOs from here on. */
+    SSL_set_bio(serverssl, sbio, sbio);
+    SSL_set_bio(clientssl, cbio, cbio);
+    SSL_set_accept_state(serverssl);
+    SSL_set_connect_state(clientssl);
+
+    BIO_set_callback_ex(cbio, sctp_capture_cb);
+    BIO_set_callback_arg(cbio, (char *)cap);
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Find the last epoch 1 handshake record the client wrote: its Finished. */
+    for (i = 0; i < cap->num; i++) {
+        for (off = 0; off + DTLS1_RT_HEADER_LENGTH <= cap->len[i]; off += reclen) {
+            const unsigned char *rec = cap->data[i] + off;
+
+            reclen = DTLS1_RT_HEADER_LENGTH + ((rec[11] << 8) | rec[12]);
+            if (off + reclen > cap->len[i])
+                break;
+            if (rec[0] == SSL3_RT_HANDSHAKE && rec[3] == 0 && rec[4] == 1) {
+                finished = rec;
+                finished_len = reclen;
+            }
+        }
+    }
+    if (!TEST_ptr(finished))
+        goto end;
+
+    /* The peer repeats its Finished, on the association the client holds. */
+    if (!TEST_int_gt(BIO_get_fd(cbio, &cfd), -1)
+        || !TEST_size_t_eq((size_t)send(cfd, finished, finished_len, 0),
+            finished_len))
+        goto end;
+
+    if (!TEST_int_gt(BIO_get_fd(SSL_get_rbio(serverssl), &sfd), -1))
+        goto end;
+    wait_until_sock_readable(sfd);
+
+    /* The repeated Finished fails the connection with unexpected_message. */
+    if (!TEST_int_le(ret = SSL_read(serverssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            SSL_R_UNEXPECTED_MESSAGE))
+        goto end;
+
+    /* The client receives the alert. */
+    ERR_clear_error();
+    wait_until_sock_readable(cfd);
+    if (!TEST_int_le(ret = SSL_read(clientssl, buf, sizeof(buf)), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            SSL_R_SSLV3_ALERT_UNEXPECTED_MESSAGE))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(cap);
+    return testresult;
+}
+#endif /* SCTP */
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -6098,6 +6299,10 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
     ADD_ALL_TESTS(test_dtls_fatal_record, FATAL_NUM_TESTS);
+#if !defined(OPENSSL_NO_SCTP) && !defined(OPENSSL_NO_SOCK) \
+    && !defined(OPENSSL_SYS_WINDOWS) && !defined(OPENSSL_NO_DTLS1_2)
+    ADD_TEST(test_dtls_sctp_replayed_finished);
+#endif
 
     return 1;
 }
