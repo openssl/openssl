@@ -34,8 +34,9 @@ then all trusted certificates provided via L<OSSL_CMP_CTX_set0_trusted(3)>.
 A candidate certificate is acceptable only if it is currently valid
 (or the trust store contains a verification callback that overrides the verdict
 that the certificate is expired or not yet valid), its subject DN matches
-the I<msg> sender DN (as far as present), and its subject key identifier
-is present and matches the senderKID (as far as the latter is present).
+the I<msg> sender DN (as far as present), and, if both the certificate's
+subject key identifier and the message's senderKID are present, they match.
+If senderKID is present but no SKID, the certificate is accepted with a warning.
 Each acceptable cert is tried in the given order to see if the message
 signature check succeeds and the cert and its path can be verified
 using any trust store set via L<OSSL_CMP_CTX_set0_trusted(3)>.

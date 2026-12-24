@@ -160,7 +160,12 @@ OSSL_CMP_SRV_CTX_set_send_unprotected_errors() enables sending error messages
 and other forms of negative responses unprotected.
 
 OSSL_CMP_SRV_CTX_set_accept_unprotected() enables acceptance of requests
-without protection of with invalid protection.
+without protection or with invalid protection.
+This setting is ignored for the initial request of a transaction
+that asks for central key generation, i.e., such a request must be protected.
+If that request is not protected using a signature with a client certificate,
+for instance because it is MAC-protected, it is rejected with
+the error reason B<CMP_R_MISSING_ENCRYPTION_CERT>.
 
 OSSL_CMP_SRV_CTX_set_accept_raverified() enables acceptance of ir/cr/kur
 messages with POPO 'RAVerified'.
@@ -176,6 +181,10 @@ Like the OpenSSL CMP client, the CMP server implementation documented here
 focuses on the Lightweight CMP Profile (RFC 9483).
 Among other things, this implies that only commonly used CMP message types are supported
 and that each CMP message may not contain multiple certificate requests or responses.
+
+For central key generation, the server encrypts the returned private key
+using the certificate that protected the client's initial request.
+Encrypting the private key using a shared secret is not supported.
 
 So far, this server implementation is single-threaded and
 should not be called in parallel for any given B<OSSL_CMP_SRV_CTX> I<srv_ctx>.
