@@ -108,6 +108,30 @@ are also available in the default provider.
 
 =item ML-KEM-1024
 
+=item ML-KEM-768-RSA2048-SHA3-256
+
+=item ML-KEM-768-RSA3072-SHA3-256
+
+=item ML-KEM-768-RSA4096-SHA3-256
+
+=item ML-KEM-768-X25519-SHA3-256
+
+=item ML-KEM-768-ECDH-P256-SHA3-256
+
+=item ML-KEM-768-ECDH-P384-SHA3-256
+
+=item ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256
+
+=item ML-KEM-1024-RSA3072-SHA3-256
+
+=item ML-KEM-1024-ECDH-P384-SHA3-256
+
+=item ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256
+
+=item ML-KEM-1024-X448-SHA3-256
+
+=item ML-KEM-1024-ECDH-P521-SHA3-256
+
 =item SLH-DSA-SHA2-128s
 
 =item SLH-DSA-SHA2-128f
@@ -182,6 +206,30 @@ combination with the FIPS provider.
 
 =item ML-KEM-1024
 
+=item ML-KEM-768-RSA2048-SHA3-256
+
+=item ML-KEM-768-RSA3072-SHA3-256
+
+=item ML-KEM-768-RSA4096-SHA3-256
+
+=item ML-KEM-768-X25519-SHA3-256
+
+=item ML-KEM-768-ECDH-P256-SHA3-256
+
+=item ML-KEM-768-ECDH-P384-SHA3-256
+
+=item ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256
+
+=item ML-KEM-1024-RSA3072-SHA3-256
+
+=item ML-KEM-1024-ECDH-P384-SHA3-256
+
+=item ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256
+
+=item ML-KEM-1024-X448-SHA3-256
+
+=item ML-KEM-1024-ECDH-P521-SHA3-256
+
 =item SLH-DSA-SHA2-128s
 
 =item SLH-DSA-SHA2-128f
@@ -242,6 +290,9 @@ Support for B<ML-DSA> and B<ML-KEM> was added in OpenSSL 3.5.
 
 Support for B<LMS> Public Key (SubjectPublicKeyInfo) encoders and decoders
 was added in OpenSSL 4.0.
+
+Support for the composite B<ML-KEM> algorithm encoders and decoders was added in
+OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

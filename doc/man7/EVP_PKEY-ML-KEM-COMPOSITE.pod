@@ -1,0 +1,292 @@
+=pod
+
+=encoding utf-8
+
+=head1 NAME
+
+EVP_PKEY-ML-KEM-COMPOSITE, EVP_KEYMGMT-ML-KEM-COMPOSITE,
+EVP_PKEY-ML-KEM-768-RSA2048-SHA3-256,
+EVP_PKEY-ML-KEM-768-RSA3072-SHA3-256,
+EVP_PKEY-ML-KEM-768-RSA4096-SHA3-256,
+EVP_PKEY-ML-KEM-768-X25519-SHA3-256,
+EVP_PKEY-ML-KEM-768-ECDH-P256-SHA3-256,
+EVP_PKEY-ML-KEM-768-ECDH-P384-SHA3-256,
+EVP_PKEY-ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256,
+EVP_PKEY-ML-KEM-1024-RSA3072-SHA3-256,
+EVP_PKEY-ML-KEM-1024-ECDH-P384-SHA3-256,
+EVP_PKEY-ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256,
+EVP_PKEY-ML-KEM-1024-X448-SHA3-256,
+EVP_PKEY-ML-KEM-1024-ECDH-P521-SHA3-256
+- EVP_PKEY composite ML-KEM keytype and algorithm support
+
+=head1 DESCRIPTION
+
+The composite keytypes combine an B<ML-KEM> post-quantum key with a
+traditional (classical) key, RSA, EC, X25519 or X448, into a single key pair,
+as described in
+L<draft-ietf-lamps-pq-composite-kem|https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/>.
+The intent is to provide protection against attacks on either component
+algorithm: an attacker must break both the post-quantum and the classical
+component to recover a shared secret.
+
+The following composite algorithms are implemented in OpenSSL's default and
+FIPS providers. The brainpool algorithms are available in the default provider
+only.
+
+=over 4
+
+=item B<ML-KEM-768-RSA2048-SHA3-256>
+
+Combines B<ML-KEM-768> with a 2048-bit B<RSA> key, using RSA-OAEP with SHA-256 and MGF1 with
+SHA-256.
+The corresponding OID is C<1.3.6.1.5.5.7.6.55>
+(C<id-MLKEM768-RSA2048-SHA3-256>).
+
+=item B<ML-KEM-768-RSA3072-SHA3-256>
+
+Combines B<ML-KEM-768> with a 3072-bit B<RSA> key, using RSA-OAEP with SHA-256 and MGF1 with
+SHA-256.
+The corresponding OID is C<1.3.6.1.5.5.7.6.56>
+(C<id-MLKEM768-RSA3072-SHA3-256>).
+
+=item B<ML-KEM-768-RSA4096-SHA3-256>
+
+Combines B<ML-KEM-768> with a 4096-bit B<RSA> key, using RSA-OAEP with SHA-256 and MGF1 with
+SHA-256.
+The corresponding OID is C<1.3.6.1.5.5.7.6.57>
+(C<id-MLKEM768-RSA4096-SHA3-256>).
+
+=item B<ML-KEM-768-X25519-SHA3-256>
+
+Combines B<ML-KEM-768> with an B<X25519> key.
+The corresponding OID is C<1.3.6.1.5.5.7.6.58>
+(C<id-MLKEM768-X25519-SHA3-256>).
+
+=item B<ML-KEM-768-ECDH-P256-SHA3-256>
+
+Combines B<ML-KEM-768> with an B<EC> key on the B<P-256> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.59>
+(C<id-MLKEM768-ECDH-P256-SHA3-256>).
+
+=item B<ML-KEM-768-ECDH-P384-SHA3-256>
+
+Combines B<ML-KEM-768> with an B<EC> key on the B<P-384> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.60>
+(C<id-MLKEM768-ECDH-P384-SHA3-256>).
+
+=item B<ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256>
+
+Combines B<ML-KEM-768> with an B<EC> key on the B<brainpoolP256r1> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.61>
+(C<id-MLKEM768-ECDH-brainpoolP256r1-SHA3-256>).
+
+=item B<ML-KEM-1024-RSA3072-SHA3-256>
+
+Combines B<ML-KEM-1024> with a 3072-bit B<RSA> key, using RSA-OAEP with SHA-256 and MGF1 with
+SHA-256.
+The corresponding OID is C<1.3.6.1.5.5.7.6.62>
+(C<id-MLKEM1024-RSA3072-SHA3-256>).
+
+=item B<ML-KEM-1024-ECDH-P384-SHA3-256>
+
+Combines B<ML-KEM-1024> with an B<EC> key on the B<P-384> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.63>
+(C<id-MLKEM1024-ECDH-P384-SHA3-256>).
+
+=item B<ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256>
+
+Combines B<ML-KEM-1024> with an B<EC> key on the B<brainpoolP384r1> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.64>
+(C<id-MLKEM1024-ECDH-brainpoolP384r1-SHA3-256>).
+
+=item B<ML-KEM-1024-X448-SHA3-256>
+
+Combines B<ML-KEM-1024> with an B<X448> key.
+The corresponding OID is C<1.3.6.1.5.5.7.6.65>
+(C<id-MLKEM1024-X448-SHA3-256>).
+
+=item B<ML-KEM-1024-ECDH-P521-SHA3-256>
+
+Combines B<ML-KEM-1024> with an B<EC> key on the B<P-521> curve, using ECDH.
+The corresponding OID is C<1.3.6.1.5.5.7.6.66>
+(C<id-MLKEM1024-ECDH-P521-SHA3-256>).
+
+=back
+
+The composite algorithms need both B<ML-KEM> and B<EC>, so they are all
+disabled together when either B<no-ml-kem> or B<no-ec> is given. The B<X25519>
+and B<X448> variants are also disabled by B<no-ecx>.
+
+=head2 Keygen Parameters
+
+=over 4
+
+=item "priv" (B<OSSL_PKEY_PARAM_PRIV_KEY>) <octet string>
+
+Requests deterministic key generation from a fixed private key instead of
+letting both components be generated randomly using a DRBG.
+The value supplied must be the concatenation of a 64-byte ML-KEM seed
+followed by the encoded classical private key (see L</Wire Format> below).
+
+=item "properties" (B<OSSL_PKEY_PARAM_PROPERTIES>) <UTF8 string>
+
+Sets properties to be used when fetching the algorithm implementations
+needed for the ML-KEM and classical component operations.
+
+=back
+
+Use L<EVP_PKEY_CTX_set_params(3)> after calling L<EVP_PKEY_keygen_init(3)>.
+
+The OpenSSL FIPS provider makes the following parameter available from key
+generation contexts:
+
+=over 4
+
+=item "fips-indicator" (B<OSSL_PKEY_PARAM_FIPS_APPROVED_INDICATOR>) <integer>
+
+Returns 1 for all of the algorithms that the FIPS provider supplies.
+See L<fips_module(7)/FIPS indicators> for more information.
+
+=back
+
+=head2 Common composite ML-KEM parameters
+
+In addition to the common parameters that all keytypes should support (see
+L<provider-keymgmt(7)/Common Information Parameters>), the implementation of
+these key types support the parameters listed below.
+
+=over 4
+
+=item "pub" (B<OSSL_PKEY_PARAM_PUB_KEY>) <octet string>
+
+The encoded public key, being the concatenation of the fixed-size B<ML-KEM>
+public key and the raw-encoded classical public key (see
+L</Wire Format> below).
+
+=item "priv" (B<OSSL_PKEY_PARAM_PRIV_KEY>) <octet string>
+
+The encoded private key, being the concatenation of the 64-byte B<ML-KEM>
+seed and the raw-encoded classical private key (see L</Wire Format> below).
+Unlike B<ML-KEM> (see L<EVP_PKEY-ML-KEM(7)>), composite keys have no
+seedless private key representation.
+
+=item "bits" (B<OSSL_PKEY_PARAM_BITS>) <integer>
+
+The size of the composite key in bits: the size of the B<ML-KEM> public key
+plus the size of the classical key.
+
+=item "security-bits" (B<OSSL_PKEY_PARAM_SECURITY_BITS>) <integer>
+
+The security strength of the composite key in bits, computed as the
+minimum of the security strengths of the two components.
+
+=item "max-size" (B<OSSL_PKEY_PARAM_MAX_SIZE>) <integer>
+
+The size, in bytes, of the composite ciphertext.
+
+=item "properties" (B<OSSL_PKEY_PARAM_PROPERTIES>) <UTF8 string>
+
+Can be used when creating a key or importing raw keys using
+L<EVP_PKEY_fromdata(3)>. The property query is used to fetch the algorithm
+implementations for both components. It is kept with the key.
+
+=back
+
+=head2 Wire Format
+
+The wire format used for the "pub" and "priv" parameters above, and for the
+raw content of the encoded B<SubjectPublicKeyInfo> and B<PrivateKeyInfo>
+structures is:
+
+=over 4
+
+=item Public key: I<mlkemPK> || I<tradPK>
+
+I<mlkemPK> is the fixed-size B<ML-KEM> public key (1184 bytes for
+B<ML-KEM-768>, 1568 bytes for B<ML-KEM-1024>).
+I<tradPK> is the classical public key, encoded as:
+
+=over 4
+
+=item * B<RSA>: the DER encoding of B<RSAPublicKey> (PKCS#1).
+
+=item * B<EC>: the uncompressed B<X9.62> point, C<0x04 || x || y>.
+
+=item * B<X25519> and B<X448>: the raw public key (RFC 7748).
+
+=back
+
+=item Private key: I<mlkemSeed> || I<tradSK>
+
+I<mlkemSeed> is the 64-byte B<ML-KEM> seed.
+I<tradSK> is the classical private key, encoded as:
+
+=over 4
+
+=item * B<RSA>: the DER encoding of B<RSAPrivateKey> (PKCS#1).
+
+=item * B<EC>: the DER encoding of B<ECPrivateKey> (RFC 5915) with a
+C<NamedCurve> parameter, but without the optional C<publicKey> field.
+
+=item * B<X25519> and B<X448>: the raw private key (RFC 7748).
+
+=back
+
+=back
+
+On import (via L<EVP_PKEY_fromdata(3)>, or when decoding B<PKCS#8> or
+B<SubjectPublicKeyInfo> structures), the classical component's actual
+parameters are verified against those required by the composite algorithm
+name. Keys whose classical component does not match are rejected.
+
+=head1 CONFORMING TO
+
+=over 4
+
+=item L<draft-ietf-lamps-pq-composite-kem|https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/>
+
+=item FIPS 203 (for the B<ML-KEM> component)
+
+=back
+
+=head1 EXAMPLES
+
+An B<EVP_PKEY> context can be obtained by calling:
+
+    EVP_PKEY_CTX *pctx =
+        EVP_PKEY_CTX_new_from_name(NULL, "ML-KEM-768-X25519-SHA3-256", NULL);
+
+A composite key can be generated like this:
+
+    pkey = EVP_PKEY_Q_keygen(NULL, NULL, "ML-KEM-768-ECDH-P256-SHA3-256");
+
+To generate an B<ML-KEM-1024-RSA3072-SHA3-256> key and write it out in
+B<PKCS#8> form, you can run:
+
+    $ openssl genpkey -algorithm ML-KEM-1024-RSA3072-SHA3-256 -out priv.pem
+
+=head1 SEE ALSO
+
+L<EVP_KEYMGMT(3)>,
+L<EVP_PKEY(3)>,
+L<provider-keymgmt(7)>,
+L<EVP_PKEY-ML-KEM(7)>,
+L<EVP_PKEY-RSA(7)>,
+L<EVP_PKEY-EC(7)>,
+L<EVP_PKEY-X25519(7)>,
+L<EVP_KEM-ML-KEM-COMPOSITE(7)>
+
+=head1 HISTORY
+
+This functionality was added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut

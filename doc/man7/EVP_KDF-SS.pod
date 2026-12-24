@@ -67,6 +67,13 @@ This parameter sets the shared secret that is used for key derivation.
 
 This parameter sets an optional value for fixedinfo, also known as otherinfo.
 
+=item "use-counter" (B<OSSL_KDF_PARAM_SSKDF_USE_COUNTER>) <integer>
+
+Set to B<0> to use the variation without iteration or counter defined in
+FIPS 140-3 IG D.P, which derives the leftmost bytes of H(secret || info).
+The output can then not be longer than the output of the auxiliary function.
+The default value of B<1> uses the counter.
+
 =back
 
 The OpenSSL FIPS provider also supports the following parameters:
@@ -187,7 +194,7 @@ fixedinfo value "label", salt of "salt" and KMAC outlen of 20:
 
 =head1 CONFORMING TO
 
-NIST SP800-56Cr1.
+NIST SP800-56Cr1, FIPS 140-3 IG D.P.
 
 =head1 SEE ALSO
 
@@ -202,6 +209,8 @@ L<EVP_KDF(3)/PARAMETERS>
 =head1 HISTORY
 
 This functionality was added in OpenSSL 3.0.
+
+The "use-counter" parameter was added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

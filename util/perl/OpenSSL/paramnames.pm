@@ -249,6 +249,7 @@ my %params = (
     'OSSL_KDF_PARAM_SSHKDF_XCGHASH' => "xcghash",                # octet string
     'OSSL_KDF_PARAM_SSHKDF_SESSION_ID' => "session_id",          # octet string
     'OSSL_KDF_PARAM_SSHKDF_TYPE' =>  "type",                     # int
+    'OSSL_KDF_PARAM_SSKDF_USE_COUNTER' => "use-counter",         # int
     'OSSL_KDF_PARAM_SIZE' =>         "size",                     # size_t
     'OSSL_KDF_PARAM_CONSTANT' =>     "constant",                 # octet string
     'OSSL_KDF_PARAM_PKCS12_ID' =>    "id",                       # int
