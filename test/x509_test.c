@@ -1254,6 +1254,170 @@ end:
     return ret;
 }
 
+static int test_x509_attr_set1_data_type_confusion(void)
+{
+    X509_ATTRIBUTE *attr = NULL;
+    ASN1_STRING *s = NULL;
+    ASN1_TYPE *atype = NULL;
+    unsigned char *der = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(attr = X509_ATTRIBUTE_new())
+        || !TEST_true(X509_ATTRIBUTE_set1_object(attr,
+            OBJ_nid2obj(NID_pkcs9_contentType))))
+        goto err;
+
+    /*
+     * Passing non-string or negative ASN.1 tags with len >= 0, or len < -1
+     * (including with MBSTRING_FLAG), must fail rather than storing an
+     * ASN1_STRING under V_ASN1_OBJECT/V_ASN1_ANY/V_ASN1_BOOLEAN/V_ASN1_NULL
+     * or a bogus negative tag.
+     */
+    if (!TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_OBJECT, "abc", 3))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_BOOLEAN, "x", 1))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_NULL, "x", 1))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_ANY, "abc", 3))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_UNDEF, "abc", 3))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, -5000, "abc", 3))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_OCTET_STRING,
+            "abc", -2))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, MBSTRING_UTF8,
+            "abc", -2)))
+        goto err;
+
+    if (!TEST_ptr(s = ASN1_STRING_type_new(V_ASN1_UTF8STRING))
+        || !TEST_true(ASN1_STRING_set(s, "abc", 3))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_ANY, s, -1))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_ANY, NULL, -1))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, V_ASN1_UNDEF, NULL, -1))
+        || !TEST_false(X509_ATTRIBUTE_set1_data(attr, -5000, s, -1))
+        || !TEST_ptr(atype = ASN1_TYPE_new())
+        || !TEST_false(ASN1_TYPE_set1(atype, V_ASN1_ANY, s))
+        || !TEST_false(ASN1_TYPE_set1(atype, -5000, s)))
+        goto err;
+
+    /* Valid empty-SET sentinel (attrtype == 0) and typed OID (len == -1) */
+    if (!TEST_true(X509_ATTRIBUTE_set1_data(attr, 0, NULL, 0))
+        || !TEST_true(X509_ATTRIBUTE_set1_data(attr, V_ASN1_OBJECT,
+            OBJ_nid2obj(NID_commonName), -1))
+        || !TEST_int_gt(i2d_X509_ATTRIBUTE(attr, &der), 0))
+        goto err;
+
+    ret = 1;
+err:
+    OPENSSL_free(der);
+    ASN1_TYPE_free(atype);
+    ASN1_STRING_free(s);
+    X509_ATTRIBUTE_free(attr);
+    return ret;
+}
+
+static int test_x509_name_entry_set_data_type_confusion(void)
+{
+    X509_NAME_ENTRY *ne = NULL;
+    unsigned char *der = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(ne = X509_NAME_ENTRY_new())
+        || !TEST_true(X509_NAME_ENTRY_set_object(ne,
+            OBJ_nid2obj(NID_commonName))))
+        goto err;
+
+    if (!TEST_false(X509_NAME_ENTRY_set_data(ne, V_ASN1_OBJECT,
+            (const unsigned char *)"abc", 3))
+        || !TEST_false(X509_NAME_ENTRY_set_data(ne, V_ASN1_BOOLEAN,
+            (const unsigned char *)"x", 1))
+        || !TEST_false(X509_NAME_ENTRY_set_data(ne, V_ASN1_NULL,
+            (const unsigned char *)"x", 1))
+        || !TEST_false(X509_NAME_ENTRY_set_data(ne, V_ASN1_ANY,
+            (const unsigned char *)"abc", 3))
+        || !TEST_false(X509_NAME_ENTRY_set_data(ne, -5000,
+            (const unsigned char *)"abc", 3)))
+        goto err;
+
+    /* Valid V_ASN1_APP_CHOOSE and V_ASN1_UNDEF still work */
+    if (!TEST_true(X509_NAME_ENTRY_set_data(ne, V_ASN1_APP_CHOOSE,
+            (const unsigned char *)"test", 4))
+        || !TEST_true(X509_NAME_ENTRY_set_data(ne, V_ASN1_UNDEF,
+            (const unsigned char *)"next", 4))
+        || !TEST_int_gt(i2d_X509_NAME_ENTRY(ne, &der), 0))
+        goto err;
+
+    ret = 1;
+err:
+    OPENSSL_free(der);
+    X509_NAME_ENTRY_free(ne);
+    return ret;
+}
+
+static int test_asn1_string_dump_der_type_confusion(void)
+{
+    ASN1_STRING *s = NULL;
+    BIO *bio = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(s = ASN1_STRING_type_new(V_ASN1_OBJECT))
+        || !TEST_true(ASN1_STRING_set(s, "abc", 3))
+        || !TEST_ptr(bio = BIO_new(BIO_s_mem())))
+        goto err;
+
+    if (!TEST_int_lt(ASN1_STRING_print_ex(bio, s,
+            ASN1_STRFLGS_DUMP_ALL | ASN1_STRFLGS_DUMP_DER), 0))
+        goto err;
+
+    s->type = -5000;
+    if (!TEST_int_lt(ASN1_STRING_print_ex(bio, s,
+            ASN1_STRFLGS_DUMP_ALL | ASN1_STRFLGS_DUMP_DER), 0))
+        goto err;
+
+    ret = 1;
+err:
+    BIO_free(bio);
+    ASN1_STRING_free(s);
+    return ret;
+}
+
+static int test_asn1_mstring_print_type_confusion(void)
+{
+    ASN1_STRING *s = NULL;
+    BIO *bio = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(s = ASN1_STRING_type_new(V_ASN1_OBJECT))
+        || !TEST_true(ASN1_STRING_set(s, "abc", 3))
+        || !TEST_ptr(bio = BIO_new(BIO_s_mem())))
+        goto err;
+
+    /*
+     * MSTRING print must not cast ASN1_STRING * to ASN1_OBJECT *,
+     * ASN1_BOOLEAN *, or ASN1_TYPE *.
+     */
+    if (!TEST_false(ASN1_item_print(bio, (ASN1_VALUE *)s, 0,
+            ASN1_ITEM_rptr(DIRECTORYSTRING), NULL)))
+        goto err;
+
+    s->type = V_ASN1_ANY;
+    if (!TEST_false(ASN1_item_print(bio, (ASN1_VALUE *)s, 0,
+            ASN1_ITEM_rptr(DIRECTORYSTRING), NULL)))
+        goto err;
+
+    s->type = V_ASN1_BOOLEAN;
+    if (!TEST_false(ASN1_item_print(bio, (ASN1_VALUE *)s, 0,
+            ASN1_ITEM_rptr(DIRECTORYSTRING), NULL)))
+        goto err;
+
+    s->type = -5000;
+    if (!TEST_false(ASN1_item_print(bio, (ASN1_VALUE *)s, 0,
+            ASN1_ITEM_rptr(DIRECTORYSTRING), NULL)))
+        goto err;
+
+    ret = 1;
+err:
+    BIO_free(bio);
+    ASN1_STRING_free(s);
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("<pss-self-signed-cert.pem>\n")
 
 int setup_tests(void)
@@ -1307,6 +1471,10 @@ int setup_tests(void)
     ADD_MFAIL_TEST(test_x509_attribute_i2d_mfail);
     ADD_MFAIL_TEST(test_pkcs7_digest_set_i2d_mfail);
     ADD_MFAIL_NO_CHECK_TEST(test_pkcs7_digest_set_stream_mfail);
+    ADD_TEST(test_x509_attr_set1_data_type_confusion);
+    ADD_TEST(test_x509_name_entry_set_data_type_confusion);
+    ADD_TEST(test_asn1_string_dump_der_type_confusion);
+    ADD_TEST(test_asn1_mstring_print_type_confusion);
     return 1;
 }
 
