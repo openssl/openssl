@@ -654,7 +654,7 @@ int tls_get_more_records(OSSL_RECORD_LAYER *rl)
         if (more > 0) {
             /* now rl->packet_length == SSL3_RT_HEADER_LENGTH */
 
-            rret = rl->funcs->read_n(rl, more, more, 1, 0, &n);
+            rret = rl->funcs->read_n(rl, more, TLS_BUFFER_get_len(rbuf), 1, 0, &n);
             if (rret < OSSL_RECORD_RETURN_SUCCESS)
                 return rret; /* error or non-blocking io */
         }
