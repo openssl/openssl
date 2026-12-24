@@ -112,8 +112,10 @@ ECX_KEY *ossl_ecx_key_dup(const ECX_KEY *key, int selection)
     ret->keylen = key->keylen;
     ret->type = key->type;
 
-    if (!CRYPTO_NEW_REF(&ret->references, 1))
-        goto err;
+    if (!CRYPTO_NEW_REF(&ret->references, 1)) {
+        OPENSSL_free(ret);
+        return NULL;
+    }
 
     if (key->propq != NULL) {
         ret->propq = OPENSSL_strdup(key->propq);
@@ -139,7 +141,6 @@ ECX_KEY *ossl_ecx_key_dup(const ECX_KEY *key, int selection)
     return ret;
 
 err:
-    CRYPTO_FREE_REF(&ret->references);
     ossl_ecx_key_free(ret);
     return NULL;
 }
