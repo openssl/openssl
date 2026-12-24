@@ -37,9 +37,11 @@ static const unsigned char secret_1[32] = {
     0x01
 };
 
+static OSSL_TIME fake_time; /* use the real time if zero */
+
 static OSSL_TIME fake_now(void *arg)
 {
-    return ossl_time_now(); /* TODO */
+    return ossl_time_is_zero(fake_time) ? ossl_time_now() : fake_time;
 }
 
 struct helper {
@@ -123,7 +125,7 @@ static void demux_default_handler(QUIC_URXE *e, void *arg,
     ossl_qrx_inject_urxe(h->qrx, e);
 }
 
-static int helper_init(struct helper *h, int validated)
+static int helper_init(struct helper *h, int validated, int is_server)
 {
     int rc = 0;
     size_t i;
@@ -175,9 +177,10 @@ static int helper_init(struct helper *h, int validated)
             100, 100,
             fake_now,
             NULL)))
+        goto err;
 
-        if (!TEST_true(ossl_statm_init(&h->statm)))
-            goto err;
+    if (!TEST_true(ossl_statm_init(&h->statm)))
+        goto err;
 
     h->have_statm = 1;
 
@@ -189,7 +192,7 @@ static int helper_init(struct helper *h, int validated)
                       &h->statm,
                       h->cc_method,
                       h->cc_data,
-                      /* is_server */ 0)))
+                      is_server)))
         goto err;
 
     h->client_ch = ossl_quic_channel_alloc(&client_ch_args);
@@ -280,6 +283,8 @@ err:
 #define OPK_ADD_CREDIT 25 /* Add unvalidated path credit */
 #define OPK_MAX_STREAM_DATA 26 /* schedule max stream data frame */
 #define OPK_STREAM_NEW_RX_ONLY 27 /* create stream with rx-only side */
+
+#define OPK_SERVER 28 /* Run as an unvalidated server (must be first op) */
 
 struct script_op {
     uint32_t opcode;
@@ -1507,7 +1512,9 @@ static int run_script(int script_idx, const struct script_op *script)
     QUIC_CHANNEL *ch = NULL;
     QUIC_RSTREAM_QPARM *rsqp = NULL;
 
-    if (!helper_init(&h, script->opcode != OPK_NO_VALIDATION))
+    if (!helper_init(&h,
+            script->opcode != OPK_NO_VALIDATION && script->opcode != OPK_SERVER,
+            script->opcode == OPK_SERVER))
         goto err;
 
     if (!TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL))))
@@ -1814,6 +1821,7 @@ static int run_script(int script_idx, const struct script_op *script)
         case OPK_NOP:
             break;
         case OPK_NO_VALIDATION:
+        case OPK_SERVER:
             /* Handled by run_script() when initialising the helper. */
             break;
         case OPK_ADD_CREDIT:
@@ -1852,7 +1860,7 @@ static int test_script(int idx)
 }
 
 /*
- * Helpers for the Initial PTO scripts. The byte at offset o of their CRYPTO
+ * Helpers for the PTO scripts. The byte at offset o of their CRYPTO
  * data is o % 251, so each probe payload can be checked against its offset.
  * crypto_probe_end is the end of the CRYPTO data carried by the probes so far.
  */
@@ -1914,14 +1922,6 @@ static int check_nothing_sent(struct helper *h)
         && TEST_size_t_eq(status.sent_pkt, 0);
 }
 
-/* TODO: replace with flush_qtx once #34049 is merged into 3.5 and 4.0 */
-static int pto_flush_qtx(struct helper *h)
-{
-    ossl_qtx_finish_dgram(h->args.qtx);
-    ossl_qtx_flush_net(h->args.qtx);
-    return 1;
-}
-
 /* Initial PTO with four packets of CRYPTO data in flight */
 static unsigned char pto_crypto_1[3600];
 
@@ -1954,7 +1954,7 @@ static const struct script_op pto_script_1[] = {
     { OPK_EXPECT_NO_FRAME },
     /* the rest of pto_crypto_1 stays in flight */
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -1992,7 +1992,7 @@ static const struct script_op pto_script_2[] = {
     /* together, the two probes carry all the CRYPTO data */
     { OPK_CHECK, 0, 0, NULL, 0, check_all_sent_2 },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     /* the probes covered everything, so a second PTO resends from the start */
     { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
@@ -2002,7 +2002,7 @@ static const struct script_op pto_script_2[] = {
     { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
     { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
     { OPK_EXPECT_NO_FRAME },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -2050,7 +2050,7 @@ static const struct script_op pto_script_3[] = {
     { OPK_CHECK, 0, 0, NULL, 0, check_after_gap_3 },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -2091,7 +2091,7 @@ static const struct script_op pto_script_4[] = {
     { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
@@ -2142,8 +2142,6 @@ static const struct script_op pto_script_5[] = {
     { OPK_END }
 };
 
-/* TODO: drop the #ifdef once #34049 is merged into 3.5 and 4.0 */
-#ifdef OPK_NO_VALIDATION
 /* Initial PTO probes when anti-amplification credit runs out */
 static int rx_initial_6(struct helper *h)
 {
@@ -2201,8 +2199,6 @@ static const struct script_op pto_script_6[] = {
     { OPK_END }
 };
 
-#endif
-
 /* No Initial CRYPTO in a probe once a CONNECTION_CLOSE is scheduled */
 static const struct script_op pto_script_7[] = {
     { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
@@ -2231,27 +2227,371 @@ static const struct script_op pto_script_7[] = {
     { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_PING },
     { OPK_EXPECT_NO_FRAME },
     { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
-    { OPK_CHECK, 0, 0, NULL, 0, pto_flush_qtx },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
     { OPK_RX_PKT_NONE },
     { OPK_END }
 };
 
-/* TODO: move these into scripts[] once #34049 is merged into 3.5 and 4.0 */
+/* Client Handshake PTO with CRYPTO data in flight */
+static unsigned char pto_crypto_8[52]; /* Handshake flight */
+
+static int check_all_sent_8(struct helper *h)
+{
+    return TEST_uint64_t_eq(crypto_probe_end, sizeof(pto_crypto_8));
+}
+
+static const struct script_op pto_script_8[] = {
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_HANDSHAKE, 0, pto_crypto_8,
+        sizeof(pto_crypto_8) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_all_sent_8 },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
+/* Server PTO with a ServerHello of two packets and Handshake data in flight */
+static unsigned char pto_crypto_9a[1178]; /* ServerHello with X25519MLKEM768 */
+static unsigned char pto_crypto_9b[689]; /* Handshake flight */
+
+static int check_handshake_9(struct helper *h)
+{
+    return TEST_uint64_t_eq(h->frame.crypto.offset, 0)
+        && TEST_uint64_t_eq(h->frame.crypto.len, sizeof(pto_crypto_9b))
+        && check_crypto_data(h);
+}
+
+static int check_all_sent_9(struct helper *h)
+{
+    return TEST_uint64_t_eq(crypto_probe_end, sizeof(pto_crypto_9a));
+}
+
+static const struct script_op pto_script_9[] = {
+    { OPK_SERVER },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    /* a ClientHello in two datagrams of 1200 bytes */
+    { OPK_ADD_CREDIT, 2 * 1200 },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_INITIAL, 0, pto_crypto_9a,
+        sizeof(pto_crypto_9a) },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_HANDSHAKE, 0, pto_crypto_9b,
+        sizeof(pto_crypto_9b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    /* the first probe resends the start of the ServerHello */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_initial },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
+    { OPK_EXPECT_NO_FRAME },
+    /* the second probe resends the ServerHello tail and the Handshake data */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_initial },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_next_probe },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_handshake },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_handshake_9 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_all_sent_9 },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
+/*
+ * Server PTO with a large Handshake flight held back by the
+ * anti-amplification limit
+ */
+static unsigned char pto_crypto_10a[1178]; /* ServerHello with X25519MLKEM768 */
+static unsigned char pto_crypto_10b[7505]; /* Handshake flight with RSA-4096 */
+static uint64_t handshake_end_10;
+
+/* Hold the flight in a channel's CRYPTO send buffer of 16384 bytes */
+static int set_crypto_buf_10(struct helper *h)
+{
+    return TEST_true(ossl_quic_sstream_set_buffer_size(
+        h->args.crypto[QUIC_PN_SPACE_HANDSHAKE], 16384));
+}
+
+static int record_handshake_end_10(struct helper *h)
+{
+    handshake_end_10 = h->frame.crypto.offset + h->frame.crypto.len;
+    return 1;
+}
+
+static int check_queued_handshake_10(struct helper *h)
+{
+    return TEST_uint64_t_eq(h->frame.crypto.offset, handshake_end_10)
+        && check_crypto_data(h);
+}
+
+static const struct script_op pto_script_10[] = {
+    { OPK_SERVER },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    /* a quic-go ClientHello in two datagrams of 1280 bytes */
+    { OPK_ADD_CREDIT, 2 * 1280 },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_INITIAL, 0, pto_crypto_10a,
+        sizeof(pto_crypto_10a) },
+    { OPK_CHECK, 0, 0, NULL, 0, set_crypto_buf_10 },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_HANDSHAKE, 0, pto_crypto_10b,
+        sizeof(pto_crypto_10b) },
+    /* six datagrams leave 480 bytes of credit */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, record_handshake_end_10 },
+    /* the probes wait until a whole padded datagram fits */
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    /* the client resends its ClientHello */
+    { OPK_ADD_CREDIT, 2 * 1280 },
+    /* the first probe resends the start of the ServerHello */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_initial },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
+    { OPK_EXPECT_NO_FRAME },
+    /* the queued Handshake data goes before the rest of the ServerHello */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_handshake },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_queued_handshake_10 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
+/* Server 1-RTT PTO with HANDSHAKE_DONE and STREAM data in flight */
+static unsigned char pto_stream_11[2048];
+
+static int set_validated_11(struct helper *h)
+{
+    ossl_quic_tx_packetiser_set_validated(h->txp);
+    return 1;
+}
+
+static int check_response_11(struct helper *h)
+{
+    return TEST_uint64_t_le(h->frame.stream.offset + h->frame.stream.len,
+               sizeof(pto_stream_11))
+        && TEST_mem_eq(h->frame.stream.data, (size_t)h->frame.stream.len,
+            pto_stream_11 + h->frame.stream.offset,
+            (size_t)h->frame.stream.len);
+}
+
+static int confirm_handshake_11(struct helper *h)
+{
+    return TEST_true(ossl_ackm_on_handshake_confirmed(h->args.ackm));
+}
+
+static const struct script_op pto_script_11[] = {
+    { OPK_SERVER },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_1RTT, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    /* the client's Handshake packets have validated its address */
+    { OPK_CHECK, 0, 0, NULL, 0, set_validated_11 },
+    { OPK_HANDSHAKE_COMPLETE },
+    { OPK_CHECK, 0, 0, NULL, 0, confirm_handshake_11 },
+    { OPK_CHECK, 0, 0, NULL, 0, schedule_handshake_done },
+    /* a response in two packets */
+    { OPK_STREAM_NEW, 0 },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_11, sizeof(pto_stream_11) },
+    { OPK_CONN_TXFC_BUMP, sizeof(pto_stream_11) },
+    { OPK_STREAM_TXFC_BUMP, sizeof(pto_stream_11), 0 },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_STREAM },
+    { OPK_CHECK, 0, 0, NULL, 0, check_response_11 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    /* the first probe resends HANDSHAKE_DONE and sends the rest */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_STREAM_OFF },
+    { OPK_CHECK, 0, 0, NULL, 0, check_response_11 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    /* the second probe resends HANDSHAKE_DONE and the start of the response */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_HANDSHAKE_DONE },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_STREAM },
+    { OPK_CHECK, 0, 0, NULL, 0, check_response_11 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
+/*
+ * Server Handshake PTO with credit for one datagram. Retransmitting the start
+ * of the ServerHello delays the Initial PTO, so the Handshake PTO expires
+ * first.
+ */
+static unsigned char pto_crypto_12a[1178]; /* ServerHello with X25519MLKEM768 */
+static unsigned char pto_crypto_12b[4096]; /* Handshake flight */
+
+static int start_clock_12(struct helper *h)
+{
+    fake_time = ossl_ms2time(10000);
+    return 1;
+}
+
+/* After 100 ms, the client acknowledges only the end of the ServerHello. */
+static int rx_ack_12(struct helper *h)
+{
+    OSSL_QUIC_ACK_RANGE range = { 1, 1 };
+    OSSL_QUIC_FRAME_ACK ack = { 0 };
+
+    fake_time = ossl_time_add(fake_time, ossl_ms2time(100));
+    ack.ack_ranges = &range;
+    ack.num_ack_ranges = 1;
+    return TEST_true(ossl_ackm_on_rx_ack_frame(h->args.ackm, &ack,
+        QUIC_PN_SPACE_INITIAL, fake_time));
+}
+
+static int expire_loss_timer_12(struct helper *h)
+{
+    fake_time = ossl_ackm_get_loss_detection_deadline(h->args.ackm);
+    return trigger_pto(h);
+}
+
+static const struct script_op pto_script_12[] = {
+    { OPK_SERVER },
+    { OPK_CHECK, 0, 0, NULL, 0, start_clock_12 },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_INITIAL, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_HANDSHAKE, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_ADD_CREDIT, 1452 },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_INITIAL, 0, pto_crypto_12a,
+        sizeof(pto_crypto_12a) },
+    { OPK_CRYPTO_SEND, QUIC_PN_SPACE_HANDSHAKE, 0, pto_crypto_12b,
+        sizeof(pto_crypto_12b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_ADD_CREDIT, 1200 },
+    { OPK_CHECK, 0, 0, NULL, 0, rx_ack_12 },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    /* loss detection resends the start of the ServerHello */
+    { OPK_CHECK, 0, 0, NULL, 0, expire_loss_timer_12 },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_initial },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    /* with credit for one datagram, the Handshake probe goes first */
+    { OPK_CHECK, 0, 0, NULL, 0, expire_loss_timer_12 },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_handshake },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_first_probe },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    /* credit for the second Handshake probe */
+    { OPK_ADD_CREDIT, 400 },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_CHECK, 0, 0, NULL, 0, check_is_handshake },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_CRYPTO },
+    { OPK_CHECK, 0, 0, NULL, 0, check_next_probe },
+    { OPK_EXPECT_NO_FRAME },
+    /* no Initial probe remains when more credit arrives */
+    { OPK_ADD_CREDIT, 1200 },
+    { OPK_CHECK, 0, 0, NULL, 0, check_nothing_sent },
+    { OPK_CHECK, 0, 0, NULL, 0, flush_qtx },
+    { OPK_RX_PKT_NONE },
+    { OPK_END }
+};
+
 static const struct script_op *const pto_scripts[] = {
     pto_script_1,
     pto_script_2,
     pto_script_3,
     pto_script_4,
     pto_script_5,
-#ifdef OPK_NO_VALIDATION
     pto_script_6,
-#endif
     pto_script_7,
+    pto_script_8,
+    pto_script_9,
+    pto_script_10,
+    pto_script_11,
+    pto_script_12,
 };
 
 static int test_pto_script(int idx)
 {
-    return run_script(idx, pto_scripts[idx]);
+    int ret = run_script(idx, pto_scripts[idx]);
+
+    fake_time = ossl_time_zero();
+    return ret;
 }
 
 /*
@@ -2437,6 +2777,14 @@ int setup_tests(void)
     fill_pto_crypto(pto_crypto_2, sizeof(pto_crypto_2));
     fill_pto_crypto(pto_crypto_3, sizeof(pto_crypto_3));
     fill_pto_crypto(pto_crypto_4, sizeof(pto_crypto_4));
+    fill_pto_crypto(pto_crypto_8, sizeof(pto_crypto_8));
+    fill_pto_crypto(pto_crypto_9a, sizeof(pto_crypto_9a));
+    fill_pto_crypto(pto_crypto_9b, sizeof(pto_crypto_9b));
+    fill_pto_crypto(pto_crypto_10a, sizeof(pto_crypto_10a));
+    fill_pto_crypto(pto_crypto_10b, sizeof(pto_crypto_10b));
+    fill_pto_crypto(pto_stream_11, sizeof(pto_stream_11));
+    fill_pto_crypto(pto_crypto_12a, sizeof(pto_crypto_12a));
+    fill_pto_crypto(pto_crypto_12b, sizeof(pto_crypto_12b));
     ADD_ALL_TESTS(test_pto_script, OSSL_NELEM(pto_scripts));
     ADD_ALL_TESTS(test_script, OSSL_NELEM(scripts));
     ADD_ALL_TESTS(test_dyn_script_1,
