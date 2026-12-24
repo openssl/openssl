@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * SSL_dup() now keeps the verification parameters of the connection it
+   copies.  It merged them with X509_VERIFY_PARAM_inherit(), which fills
+   only the fields the copy was given no value for, and SSL_new() had
+   already filled them from the SSL_CTX; a purpose, trust or
+   authentication security level set on the connection itself was
+   therefore replaced by the one from the SSL_CTX.
+
+   *Dmitry Belyavskiy*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
