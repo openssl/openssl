@@ -44,9 +44,9 @@ appropriate. These functions cannot be used for TLSv1.2 and below PSKs.
 
 The callback function is given a pointer to the SSL connection in B<ssl>.
 
-The B<SSL_psk_use_session_cb_func> callback is not called when a session
-negotiated with TLSv1.2 or below has been set for resumption via
-L<SSL_set_session(3)>.
+The B<SSL_psk_use_session_cb_func> callback is not called when a resumable
+session negotiated with TLSv1.2 or below is offered for resumption, having
+been set via L<SSL_set_session(3)>.
 Such a connection offers no TLSv1.3 PSK, not even an external one, and sends
 no early data.
 
