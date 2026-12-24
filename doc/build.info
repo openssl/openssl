@@ -118,6 +118,10 @@ DEPEND[man/man1/openssl-gendsa.1]=man1/openssl-gendsa.pod
 GENERATE[man/man1/openssl-gendsa.1]=man1/openssl-gendsa.pod
 DEPEND[man1/openssl-gendsa.pod]{pod}=man1/openssl-gendsa.pod.in
 GENERATE[man1/openssl-gendsa.pod]=man1/openssl-gendsa.pod.in
+DEPEND[html/man1/openssl-generate_tai_chain.html]=man1/openssl-generate_tai_chain.pod
+GENERATE[html/man1/openssl-generate_tai_chain.html]=man1/openssl-generate_tai_chain.pod
+DEPEND[man/man1/openssl-generate_tai_chain.1]=man1/openssl-generate_tai_chain.pod
+GENERATE[man/man1/openssl-generate_tai_chain.1]=man1/openssl-generate_tai_chain.pod
 DEPEND[html/man1/openssl-genpkey.html]=man1/openssl-genpkey.pod
 GENERATE[html/man1/openssl-genpkey.html]=man1/openssl-genpkey.pod
 DEPEND[man/man1/openssl-genpkey.1]=man1/openssl-genpkey.pod
@@ -314,6 +318,12 @@ DEPEND[man/man1/openssl-ts.1]=man1/openssl-ts.pod
 GENERATE[man/man1/openssl-ts.1]=man1/openssl-ts.pod
 DEPEND[man1/openssl-ts.pod]{pod}=man1/openssl-ts.pod.in
 GENERATE[man1/openssl-ts.pod]=man1/openssl-ts.pod.in
+DEPEND[html/man1/openssl-turducken.html]=man1/openssl-turducken.pod
+GENERATE[html/man1/openssl-turducken.html]=man1/openssl-turducken.pod
+DEPEND[man/man1/openssl-turducken.1]=man1/openssl-turducken.pod
+GENERATE[man/man1/openssl-turducken.1]=man1/openssl-turducken.pod
+DEPEND[man1/openssl-turducken.pod]{pod}=man1/openssl-turducken.pod.in
+GENERATE[man1/openssl-turducken.pod]=man1/openssl-turducken.pod.in
 DEPEND[html/man1/openssl-verification-options.html]=man1/openssl-verification-options.pod
 GENERATE[html/man1/openssl-verification-options.html]=man1/openssl-verification-options.pod
 DEPEND[man/man1/openssl-verification-options.1]=man1/openssl-verification-options.pod
@@ -365,6 +375,7 @@ html/man1/openssl-errstr.html \
 html/man1/openssl-fipsinstall.html \
 html/man1/openssl-format-options.html \
 html/man1/openssl-gendsa.html \
+html/man1/openssl-generate_tai_chain.html \
 html/man1/openssl-genpkey.html \
 html/man1/openssl-genrsa.html \
 html/man1/openssl-info.html \
@@ -399,6 +410,7 @@ html/man1/openssl-spkac.html \
 html/man1/openssl-srp.html \
 html/man1/openssl-storeutl.html \
 html/man1/openssl-ts.html \
+html/man1/openssl-turducken.html \
 html/man1/openssl-verification-options.html \
 html/man1/openssl-verify.html \
 html/man1/openssl-version.html \
@@ -427,6 +439,7 @@ man/man1/openssl-errstr.1 \
 man/man1/openssl-fipsinstall.1 \
 man/man1/openssl-format-options.1 \
 man/man1/openssl-gendsa.1 \
+man/man1/openssl-generate_tai_chain.1 \
 man/man1/openssl-genpkey.1 \
 man/man1/openssl-genrsa.1 \
 man/man1/openssl-info.1 \
@@ -461,6 +474,7 @@ man/man1/openssl-spkac.1 \
 man/man1/openssl-srp.1 \
 man/man1/openssl-storeutl.1 \
 man/man1/openssl-ts.1 \
+man/man1/openssl-turducken.1 \
 man/man1/openssl-verification-options.1 \
 man/man1/openssl-verify.1 \
 man/man1/openssl-version.1 \
