@@ -1308,6 +1308,22 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
         return EXT_RETURN_FAIL;
     }
 
+    if (psksess != NULL && psksess->cipher == NULL) {
+        const unsigned char tls13_aes128gcmsha256_id[] = { 0x13, 0x01 };
+        const SSL_CIPHER *cipher = SSL_CIPHER_find(SSL_CONNECTION_GET_SSL(s),
+            tls13_aes128gcmsha256_id);
+
+        /*
+         * RFC 9846 4.3.11: externally established PSKs with no hash
+         * algorithm defined default to SHA-256.
+         */
+        if (cipher == NULL || !SSL_SESSION_set_cipher(psksess, cipher)) {
+            SSL_SESSION_free(psksess);
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+            return EXT_RETURN_FAIL;
+        }
+    }
+
 #ifndef OPENSSL_NO_PSK
     if (psk_wanted && psksess == NULL && s->psk_client_callback != NULL) {
         unsigned char psk[PSK_MAX_PSK_LEN];
@@ -1593,6 +1609,10 @@ dopsksess:
         return EXT_RETURN_NOT_SENT;
 
     if (s->psksession != NULL) {
+        if (s->psksession->cipher == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_PSK);
+            return EXT_RETURN_FAIL;
+        }
         mdpsk = ssl_md(sctx, s->psksession->cipher->algorithm2);
         if (mdpsk == NULL) {
             /*
