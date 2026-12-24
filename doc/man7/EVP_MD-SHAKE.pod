@@ -122,9 +122,9 @@ Sets the function name string used by CSHAKE that can be set to one of
 =item "customization" (B<OSSL_DIGEST_PARAM_CUSTOMIZATION>)<UTF8 string or octet string>
 
 Sets a customisation string used by CSHAKE or KangarooTwelve.
-For CSHAKE, it may be set as a UTF8 string with a length of at most 512
-bytes. For KangarooTwelve, it may be set as an octet string with a length of
-at most 512 bytes. It is empty by default.
+CSHAKE accepts a UTF8 string or an octet string. Use an octet string for binary
+customisation data, including embedded NUL bytes. KangarooTwelve accepts an
+octet string. The maximum length is 512 bytes, and the default is empty.
 
 =item "domain-separator" (B<OSSL_DIGEST_PARAM_DOMAIN_SEPARATOR>) <unsigned integer>
 
