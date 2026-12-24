@@ -1541,7 +1541,14 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             memcpy(sess->sid_ctx, s->sid_ctx, s->sid_ctx_length);
             sess->sid_ctx_length = s->sid_ctx_length;
             sess->psk_external = ext = 1;
-            if (id == 0)
+            /*
+             * External PSKs are not covered by the stateful anti-replay
+             * protection below, which only consumes resumption sessions
+             * from the session cache.  Only accept early data for them if
+             * the application has explicitly turned anti-replay off (and
+             * thereby taken responsibility for replay mitigation itself).
+             */
+            if (id == 0 && !anti_replay)
                 s->ext.early_data_ok = 1;
             s->ext.ticket_expected = 1;
         } else {
