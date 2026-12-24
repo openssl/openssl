@@ -132,9 +132,10 @@ int ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props)
     params->mdname = OPENSSL_strdup(alg);
     params->mdprops = OPENSSL_strdup(props);
     if ((alg != NULL && params->mdname == NULL)
-        || (props != NULL && params->mdname == NULL)) {
+        || (props != NULL && params->mdprops == NULL)) {
         OPENSSL_free(params->mdname);
         OPENSSL_free(params->mdprops);
+        params->mdname = params->mdprops = NULL;
         return 0;
     }
     return 1;
@@ -191,9 +192,8 @@ int ossl_ffc_params_copy(FFC_PARAMS *dst, const FFC_PARAMS *src)
     dst->mdprops = OPENSSL_strdup(src->mdprops);
 
     if ((src->mdname != NULL && dst->mdname == NULL)
-        || (src->mdprops != NULL && dst->mdname == NULL)) {
-        OPENSSL_free(dst->mdname);
-        OPENSSL_free(dst->mdprops);
+        || (src->mdprops != NULL && dst->mdprops == NULL)) {
+        ossl_ffc_params_cleanup(dst);
         return 0;
     }
 
