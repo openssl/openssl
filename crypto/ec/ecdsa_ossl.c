@@ -141,6 +141,7 @@ static int ecdsa_sign_setup(EC_KEY *eckey, BN_CTX *ctx_in,
     EC_POINT *tmp_point = NULL;
     const EC_GROUP *group;
     int ret = 0;
+    int retries = 0;
     int order_bits;
     const BIGNUM *priv_key;
 
@@ -237,6 +238,12 @@ static int ecdsa_sign_setup(EC_KEY *eckey, BN_CTX *ctx_in,
 
         if (!BN_nnmod(r, X, order, ctx)) {
             ERR_raise(ERR_LIB_EC, ERR_R_BN_LIB);
+            goto err;
+        }
+
+        /* Avoid infinite loops with custom group parameters */
+        if (BN_is_zero(r) && retries++ > MAX_ECDSA_SIGN_RETRIES) {
+            ERR_raise(ERR_LIB_EC, EC_R_TOO_MANY_RETRIES);
             goto err;
         }
     } while (BN_is_zero(r));
