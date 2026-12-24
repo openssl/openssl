@@ -120,6 +120,7 @@ static int end_of_early_data = 0;
 
 #ifndef OPENSSL_NO_OCSP
 static int test_tlsext_status_type(void);
+static int test_tlsext_status_type_tls12_ocsp_check(void);
 #ifndef OSSL_NO_USABLE_TLS1_3
 static int test_tlsext_status_type_multi(void);
 #endif
@@ -162,6 +163,7 @@ static int ocsp_verify_cb_called = 0;
 #endif
 static int cdummyarg = 1;
 static X509 *ocspcert = NULL;
+static int ocsp_cert_status = V_OCSP_CERTSTATUS_GOOD;
 static const char *ocsp_signer_key = "subinterCA.key";
 static const char *ocsp_signer_cert = "subinterCA.pem";
 #endif
@@ -3342,6 +3344,10 @@ static int ocsp_server_cb_single(SSL *s, void *arg)
         id = sk_OCSP_RESPID_value(ids, 0);
         if (id == NULL || !OCSP_RESPID_match_ex(id, ocspcert, libctx, NULL))
             return SSL_TLSEXT_ERR_ALERT_FATAL;
+    } else if (*argi == 3) {
+        /* Do not staple a response at all */
+        ocsp_server_called = 1;
+        return SSL_TLSEXT_ERR_NOACK;
     } else if (*argi != 1) {
         return SSL_TLSEXT_ERR_ALERT_FATAL;
     }
@@ -3350,7 +3356,7 @@ static int ocsp_server_cb_single(SSL *s, void *arg)
     SSL_get0_chain_certs(s, &server_certs);
     issuer = sk_X509_value(server_certs, 0);
 
-    ocsp_resp = create_ocsp_resp(ssl_cert, issuer, V_OCSP_CERTSTATUS_GOOD,
+    ocsp_resp = create_ocsp_resp(ssl_cert, issuer, ocsp_cert_status,
         ocsp_signer_key, ocsp_signer_cert);
     if (!TEST_ptr(ocsp_resp))
         return SSL_TLSEXT_ERR_ALERT_FATAL;
@@ -3590,6 +3596,119 @@ end:
     ocspcert = NULL;
 
     return testresult;
+}
+
+/*
+ * In TLSv1.2 and below the CertificateStatus message arrives after the
+ * Certificate message, so a stapled OCSP response can only be checked
+ * once the server's initial flight is complete.  With
+ * X509_V_FLAG_OCSP_RESP_CHECK set (and no status callback registered,
+ * so the library itself must do the checking) a good response must be
+ * accepted, and a revoked or missing response must be rejected.
+ */
+static int test_tlsext_status_type_tls12_ocsp_check(void)
+{
+#ifdef OPENSSL_NO_TLS1_2
+    return TEST_skip("TLSv1.2 is disabled");
+#else
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    char *leaf_chain = test_mk_file_path(certsdir, "leaf-chain.pem");
+    char *skey = test_mk_file_path(certsdir, "leaf.key");
+    char *leaf = test_mk_file_path(certsdir, "leaf.pem");
+    char *root = test_mk_file_path(certsdir, "rootCA.pem");
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int testresult = 0;
+    X509_VERIFY_PARAM *vpm = NULL;
+    OSSL_LIB_CTX *tmpctx = OSSL_LIB_CTX_set0_default(libctx);
+
+    if (!create_ssl_ctx_pair(libctx, TLS_server_method(), TLS_client_method(),
+            TLS1_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, leaf, skey))
+        goto end;
+    if (SSL_CTX_use_certificate_chain_file(sctx, leaf_chain) <= 0)
+        goto end;
+    if (!TEST_true(SSL_CTX_load_verify_locations(cctx, root, NULL)))
+        goto end;
+    if (!TEST_true(SSL_CTX_set_tlsext_status_type(cctx,
+            TLSEXT_STATUSTYPE_ocsp)))
+        goto end;
+
+    /* No client status callback: the library must verify the response. */
+    SSL_CTX_set_tlsext_status_cb(sctx, ocsp_server_cb_single);
+    SSL_CTX_set_tlsext_status_arg(sctx, &cdummyarg);
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, verify_cb_capture_error);
+    if (!TEST_ptr(vpm = X509_VERIFY_PARAM_new()))
+        goto end;
+    X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_OCSP_RESP_CHECK);
+    if (!TEST_true(SSL_CTX_set1_param(cctx, vpm)))
+        goto end;
+
+    /* A good stapled response must be accepted. */
+    cdummyarg = 1;
+    ocsp_cert_status = V_OCSP_CERTSTATUS_GOOD;
+    ocsp_server_called = 0;
+    ocsp_verify_error = X509_V_OK;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_version(clientssl), TLS1_2_VERSION)
+        || !TEST_int_eq(ocsp_server_called, 1)
+        || !TEST_long_eq(SSL_get_verify_result(clientssl), X509_V_OK))
+        goto end;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    /* A revoked stapled response must be rejected. */
+    ocsp_cert_status = V_OCSP_CERTSTATUS_REVOKED;
+    ocsp_server_called = 0;
+    ocsp_verify_error = X509_V_OK;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL))
+        || !TEST_int_eq(ocsp_server_called, 1)
+        || !TEST_int_eq(ocsp_verify_error, X509_V_ERR_OCSP_VERIFY_FAILED)
+        || !TEST_long_eq(SSL_get_verify_result(clientssl),
+            X509_V_ERR_OCSP_VERIFY_FAILED))
+        goto end;
+    ERR_clear_error();
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    /* No stapled response at all must be rejected too. */
+    cdummyarg = 3;
+    ocsp_server_called = 0;
+    ocsp_verify_error = X509_V_OK;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL))
+        || !TEST_int_eq(ocsp_server_called, 1)
+        || !TEST_int_eq(ocsp_verify_error, X509_V_ERR_OCSP_VERIFY_FAILED))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+
+end:
+    cdummyarg = 1;
+    ocsp_cert_status = V_OCSP_CERTSTATUS_GOOD;
+    X509_VERIFY_PARAM_free(vpm);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(leaf_chain);
+    OPENSSL_free(skey);
+    OPENSSL_free(leaf);
+    OPENSSL_free(root);
+    OSSL_LIB_CTX_set0_default(tmpctx);
+
+    return testresult;
+#endif
 }
 
 #ifndef OSSL_NO_USABLE_TLS1_3
@@ -21713,6 +21832,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_OCSP
     ADD_TEST(test_tlsext_status_type);
+    ADD_TEST(test_tlsext_status_type_tls12_ocsp_check);
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_tlsext_status_type_multi);
 #endif
