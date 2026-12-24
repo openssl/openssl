@@ -125,6 +125,7 @@ static int ocsp_resp_cb(SSL *s, void *arg);
 static void print_ocsp_response(BIO *bp, OCSP_RESPONSE *rsp);
 #endif
 static int ldap_ExtendedResponse_parse(const char *buf, long rem);
+static int bio_read_full(BIO *bio, char *buf, int len);
 static int is_dNS_name(const char *host);
 
 static const unsigned char cert_type_both[] = { TLSEXT_cert_type_rpk, TLSEXT_cert_type_x509 };
@@ -926,7 +927,8 @@ typedef enum PROTOCOL_choice {
     PROTO_LMTP,
     PROTO_NNTP,
     PROTO_SIEVE,
-    PROTO_LDAP
+    PROTO_LDAP,
+    PROTO_RPC
 } PROTOCOL_CHOICE;
 
 static const OPT_PAIR services[] = {
@@ -944,6 +946,7 @@ static const OPT_PAIR services[] = {
     { "nntp", PROTO_NNTP },
     { "sieve", PROTO_SIEVE },
     { "ldap", PROTO_LDAP },
+    { "rpc", PROTO_RPC },
     { NULL, 0 }
 };
 
@@ -3243,6 +3246,48 @@ re_start:
         }
         mbuf_len = 0;
     } break;
+    case PROTO_RPC: {
+        /* RFC 9289 AUTH_TLS probe: NULL call to NFSv4 */
+        static const unsigned char rpc_call[] = {
+            /* last fragment, length 40 */
+            0x80, 0x00, 0x00, 0x28,
+            /* xid */
+            0x01, 0x02, 0x03, 0x04,
+            /* CALL, rpcvers 2 */
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+            /* prog NFS, vers 4, proc NULL */
+            0x00, 0x01, 0x86, 0xa3, 0x00, 0x00, 0x00, 0x04,
+            0x00, 0x00, 0x00, 0x00,
+            /* cred AUTH_TLS, length 0 */
+            0x00, 0x00, 0x00, 0x07, 0x00, 0x00, 0x00, 0x00,
+            /* verf AUTH_NONE, length 0 */
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+        };
+        static const unsigned char rpc_reply[] = {
+            /* last fragment, length 32 */
+            0x80, 0x00, 0x00, 0x20,
+            /* xid */
+            0x01, 0x02, 0x03, 0x04,
+            /* REPLY, MSG_ACCEPTED */
+            0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+            /* verf AUTH_NONE, length 8, "STARTTLS" */
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08,
+            'S', 'T', 'A', 'R', 'T', 'T', 'L', 'S',
+            /* SUCCESS */
+            0x00, 0x00, 0x00, 0x00
+        };
+
+        BIO_write(sbio, rpc_call, sizeof(rpc_call));
+        (void)BIO_flush(sbio);
+        /* Check the record marker before reading on, a rejection is shorter */
+        if (!bio_read_full(sbio, mbuf, 4)
+            || memcmp(mbuf, rpc_reply, 4) != 0
+            || !bio_read_full(sbio, mbuf + 4, sizeof(rpc_reply) - 4)
+            || memcmp(mbuf + 4, rpc_reply + 4, sizeof(rpc_reply) - 4) != 0) {
+            BIO_puts(bio_err, "RPC server did not accept AUTH_TLS\n");
+            goto shut;
+        }
+    } break;
     }
 
     if (early_data_file != NULL
@@ -4279,6 +4324,20 @@ static int ldap_ExtendedResponse_parse(const char *buf, long rem)
     /* There is more data, but we don't care... */
 end:
     return ret;
+}
+
+static int bio_read_full(BIO *bio, char *buf, int len)
+{
+    int n;
+
+    while (len > 0) {
+        n = BIO_read(bio, buf, len);
+        if (n <= 0)
+            return 0;
+        buf += n;
+        len -= n;
+    }
+    return 1;
 }
 
 /*
