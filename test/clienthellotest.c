@@ -15,7 +15,12 @@
 #include <openssl/evp.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
-#ifndef OPENSSL_NO_ECH
+/*
+ * Attempting ECH needs an HPKE KEM. The default HPKE suite uses X25519, or
+ * P-256 in no-ecx builds, and no-ec disables both.
+ */
+#if !defined(OPENSSL_NO_ECH) && !defined(OPENSSL_NO_EC)
+#define SNI_TEST_ECH
 #include <openssl/ech.h>
 #include <openssl/hpke.h>
 #endif
@@ -167,7 +172,7 @@ end:
  *
  * Test 0: No ECH configuration, so the client sends a single, unencrypted
  *         ClientHello and the public SNI is SNI_TEST_HOSTNAME.
- * Test 1: (ECH builds only) The client attempts ECH with a freshly made
+ * Test 1: (ECH builds with EC only) The client attempts ECH with a freshly made
  *         ECHConfig. The record on the wire is then the outer ClientHello,
  *         its public SNI is the ECHConfig's public_name, and
  *         SNI_TEST_HOSTNAME is only in the encrypted inner ClientHello.
@@ -176,10 +181,10 @@ end:
 #define SNI_TEST_PUBLIC_NAME "public.example"
 #define SNI_MAX_OFFSET 1200
 
-#ifdef OPENSSL_NO_ECH
-#define SNI_OFFSET_NUM_TESTS 1
-#else
+#ifdef SNI_TEST_ECH
 #define SNI_OFFSET_NUM_TESTS 2
+#else
+#define SNI_OFFSET_NUM_TESTS 1
 #endif
 
 static int test_client_hello_sni_offset(int idx)
@@ -187,7 +192,7 @@ static int test_client_hello_sni_offset(int idx)
     SSL_CTX *ctx = NULL;
     SSL *con = NULL;
     BIO *rbio = NULL, *wbio = NULL;
-#ifndef OPENSSL_NO_ECH
+#ifdef SNI_TEST_ECH
     OSSL_ECHSTORE *es = NULL;
     OSSL_HPKE_SUITE suite = OSSL_HPKE_SUITE_DEFAULT;
 #endif
@@ -214,7 +219,7 @@ static int test_client_hello_sni_offset(int idx)
             "*MLKEM1024:*MLKEM768:*MLKEM512")))
         goto end;
 
-#ifndef OPENSSL_NO_ECH
+#ifdef SNI_TEST_ECH
     if (idx == 1
         && (!TEST_ptr(es = OSSL_ECHSTORE_new(NULL, NULL))
             || !TEST_true(OSSL_ECHSTORE_new_config(es,
@@ -333,7 +338,7 @@ end:
     BIO_free(wbio);
     SSL_free(con);
     SSL_CTX_free(ctx);
-#ifndef OPENSSL_NO_ECH
+#ifdef SNI_TEST_ECH
     OSSL_ECHSTORE_free(es);
 #endif
     return testresult;
