@@ -69,6 +69,12 @@ static int uint64_i2c(const ASN1_VALUE **pval, unsigned char *cont, int *putype,
     return ossl_i2c_uint64_int(cont, utmp, neg);
 }
 
+/*
+ * Absolute value of INT64_MIN: we can't just use -INT64_MIN as it produces
+ * overflow warnings.
+ */
+#define ABS_INT64_MIN ((uint64_t)INT64_MAX + 1)
+
 static int uint64_c2i(ASN1_VALUE **pval, const unsigned char *cont, int len,
     int utype, char *free_cont, const ASN1_ITEM *it)
 {
@@ -96,14 +102,18 @@ static int uint64_c2i(ASN1_VALUE **pval, const unsigned char *cont, int len,
         ERR_raise(ERR_LIB_ASN1, ASN1_R_ILLEGAL_NEGATIVE_VALUE);
         return 0;
     }
-    if ((it->size & INTxx_FLAG_SIGNED) == INTxx_FLAG_SIGNED
-        && !neg && utmp > INT64_MAX) {
+    if (neg) {
+        if (utmp > ABS_INT64_MIN) {
+            ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_SMALL);
+            return 0;
+        }
+        /* ossl_c2i_uint64_int() returns positive values */
+        utmp = 0 - utmp;
+    } else if ((it->size & INTxx_FLAG_SIGNED) == INTxx_FLAG_SIGNED
+        && utmp > INT64_MAX) {
         ERR_raise(ERR_LIB_ASN1, ASN1_R_TOO_LARGE);
         return 0;
     }
-    if (neg)
-        /* ossl_c2i_uint64_int() returns positive values */
-        utmp = 0 - utmp;
 
 long_compat:
     memcpy(cp, &utmp, sizeof(utmp));
@@ -177,7 +187,7 @@ static int uint32_c2i(ASN1_VALUE **pval, const unsigned char *cont, int len,
     char *cp;
     int neg = 0;
 
-    if (*pval == NULL && !uint64_new(pval, it))
+    if (*pval == NULL && !uint32_new(pval, it))
         return 0;
 
     cp = (char *)*pval;
