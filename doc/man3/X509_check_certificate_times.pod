@@ -31,6 +31,9 @@ times in certificate I<x> to check the certificate for temporal validity.
 The time used for the check will be the current system time, unless
 The the reference time included in the verification parameter I<vpm>
 is non NULL and I<vpm> has the flag B<X509_V_FLAG_USE_CHECK_TIME> set.
+If I<vpm> has the flag B<X509_V_FLAG_NO_CHECK_TIME> set and the flag
+B<X509_V_FLAG_USE_CHECK_TIME> is not set, the certificate times are not
+checked at all and the certificate is reported as temporally valid.
 
 The notBefore and notAfter times in the certificate will be accepted
 only if they are either the format of a GeneralizedTime
@@ -116,7 +119,8 @@ NULL, and a valid ASN1_TIME value, otherwise it will be infinitely in
 the past. The end time used will be I<end> if it is non NULL and a
 valid ASN1_TIME value, otherwise it will be infinitely in the
 future. 0 is returned unconditionally if the flag
-I<X509_V_FLAG_NO_CHECK_TIME> is set in I<vpm>. Otherwise 0 will be
+I<X509_V_FLAG_NO_CHECK_TIME> is set in I<vpm> and the flag
+I<X509_V_FLAG_USE_CHECK_TIME> is not. Otherwise 0 will be
 returned if the reference time is in the range of the start time and
 end time as described above. 1 is returned to indicate the reference
 time is after or equal to the end time. -1 is returned to indicate the
