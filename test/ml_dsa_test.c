@@ -726,6 +726,68 @@ err:
     return ret;
 }
 
+/*
+ * Re-initialising an ML-DSA-MU digest context, after a final or in the middle
+ * of an operation, and with or without the digest, must give the same mu as a
+ * fresh context.
+ */
+static int ml_dsa_mu_reinit_test(int tst)
+{
+    int reinit_md = tst & 1;
+    int after_final = tst & 2;
+    int ret = 0;
+    EVP_PKEY *key = NULL;
+    EVP_MD *md = NULL;
+    EVP_MD_CTX *mdctx = NULL;
+    uint8_t pub[ML_DSA_44_PUB_LEN];
+    uint8_t mu[ML_DSA_MU_BYTES], mu2[ML_DSA_MU_BYTES];
+    static const uint8_t msg[] = "ML-DSA-MU re-initialisation";
+    size_t publen = 0;
+    OSSL_PARAM params[2];
+
+    if (!TEST_ptr(key = do_gen_key("ML-DSA-44", NULL, 0))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(key,
+            OSSL_PKEY_PARAM_PUB_KEY, pub, sizeof(pub), &publen)))
+        goto err;
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_DIGEST_PARAM_MU_PUB_KEY,
+        pub, publen);
+    params[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(md = EVP_MD_fetch(lib_ctx, "ML-DSA-MU", NULL))
+        || !TEST_ptr(mdctx = EVP_MD_CTX_new())
+        || !TEST_true(EVP_DigestInit_ex2(mdctx, md, params))
+        || !TEST_true(EVP_DigestUpdate(mdctx, msg, sizeof(msg) - 1)))
+        goto err;
+    if (after_final
+        && !TEST_true(EVP_DigestFinalXOF(mdctx, mu, sizeof(mu))))
+        goto err;
+
+    if (!TEST_true(EVP_DigestInit_ex2(mdctx, reinit_md ? md : NULL, params))
+        || !TEST_true(EVP_DigestUpdate(mdctx, msg, sizeof(msg) - 1))
+        || !TEST_true(EVP_DigestFinalXOF(mdctx, mu2, sizeof(mu2))))
+        goto err;
+
+    if (!after_final) {
+        /* Compute the expected mu with a fresh context. */
+        EVP_MD_CTX_free(mdctx);
+        if (!TEST_ptr(mdctx = EVP_MD_CTX_new())
+            || !TEST_true(EVP_DigestInit_ex2(mdctx, md, params))
+            || !TEST_true(EVP_DigestUpdate(mdctx, msg, sizeof(msg) - 1))
+            || !TEST_true(EVP_DigestFinalXOF(mdctx, mu, sizeof(mu))))
+            goto err;
+    }
+    if (!TEST_mem_eq(mu, sizeof(mu), mu2, sizeof(mu2)))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_MD_CTX_free(mdctx);
+    EVP_MD_free(md);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 static int ml_dsa_priv_pub_bad_t0_test(void)
 {
     int ret = 0;
@@ -920,6 +982,9 @@ int setup_tests(void)
         ADD_ALL_TESTS(ml_dsa_mu_empty_message_final_test,
             2 * OSSL_NELEM(ml_dsa_mu_empty_message_digest));
     }
+
+    if (fips_provider_version_ge(lib_ctx, 4, 2, 0))
+        ADD_ALL_TESTS(ml_dsa_mu_reinit_test, 4);
 
     /*
      * Tested only in the default configuration, with a non-default provider
