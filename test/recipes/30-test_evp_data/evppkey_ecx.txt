@@ -414,6 +414,29 @@ Input = ""
 Output = e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901554c8c7872aa064e049dbb3013fbf29380d25bf5f0595bbe24655141438e7a101b
 Result = VERIFY_ERROR
 
+Title = ED25519 public keys with a non-canonical encoding (RFC8032 section 5.1.3)
+
+# Each key decodes to the neutral element if the encoding is not checked. The
+# signature (R is the neutral element and S = 0) is then valid for any message.
+
+# y = p + 1
+PublicKeyRaw=ED25519-Y-Not-Reduced:ED25519:eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f
+
+OneShotDigestVerify = NULL
+Key = ED25519-Y-Not-Reduced
+Input = ""
+Output = 01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+Result = VERIFY_ERROR
+
+# y = 1, x = 0 with the sign bit set
+PublicKeyRaw=ED25519-X-Zero-Sign-Bit:ED25519:0100000000000000000000000000000000000000000000000000000000000080
+
+OneShotDigestVerify = NULL
+Key = ED25519-X-Zero-Sign-Bit
+Input = ""
+Output = 01000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+Result = VERIFY_ERROR
+
 Title = ED448 tests from RFC8032
 
 PrivateKey=ED448-1

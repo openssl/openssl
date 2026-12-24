@@ -59,9 +59,41 @@ static int test_ed25519_decode_rfc8032(void)
     return TEST_int_eq(ossl_ed25519_pubkey_verify(pub, sizeof(pub)), 1);
 }
 
+/*
+ * Encodings at the edges of what RFC 8032 section 5.1.3 allows. All bytes
+ * between the first and the last one have the same value.
+ */
+static const struct {
+    uint8_t first;
+    uint8_t middle;
+    uint8_t last;
+    int valid;
+} canonical_tests[] = {
+    { 0xec, 0xff, 0x7f, 1 }, /* y = p - 1, x = 0 */
+    { 0xed, 0xff, 0x7f, 0 }, /* y = p, the same point as y = 0 */
+    { 0xed, 0xff, 0xff, 0 }, /* y = p with the sign bit set */
+    { 0xee, 0xff, 0x7f, 0 }, /* y = p + 1, the same point as y = 1 */
+    { 0xf0, 0xff, 0x7f, 0 }, /* y = p + 3, the same point as y = 3 */
+    { 0x00, 0x00, 0x80, 1 }, /* y = 0 with the sign bit set, x != 0 */
+    { 0x01, 0x00, 0x80, 0 }, /* y = 1, x = 0 with the sign bit set */
+    { 0xec, 0xff, 0xff, 0 }, /* y = p - 1, x = 0 with the sign bit set */
+};
+
+static int test_ed25519_decode_canonical(int idx)
+{
+    uint8_t pub[32];
+
+    memset(pub, canonical_tests[idx].middle, sizeof(pub));
+    pub[0] = canonical_tests[idx].first;
+    pub[31] = canonical_tests[idx].last;
+    return TEST_int_eq(ossl_ed25519_pubkey_verify(pub, sizeof(pub)),
+        canonical_tests[idx].valid);
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_ed25519_decode, OSSL_NELEM(decode_tests));
     ADD_TEST(test_ed25519_decode_rfc8032);
+    ADD_ALL_TESTS(test_ed25519_decode_canonical, OSSL_NELEM(canonical_tests));
     return 1;
 }
