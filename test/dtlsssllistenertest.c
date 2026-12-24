@@ -30,6 +30,7 @@
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/conf.h>
+#include <openssl/async.h>
 #include "internal/time.h"
 #include "internal/sockets.h"
 #include "internal/dgram_demux.h"
@@ -2308,39 +2309,6 @@ static int test_dtls_new_listener_from_returns_null(void)
 err:
     SSL_free(listener);
     SSL_free(ssl);
-    SSL_CTX_free(ctx);
-    return success;
-}
-
-/*
- * Test SSL_listen_ex for DTLS.
- * SSL_listen_ex is QUIC-only, so it should reject DTLS objects.
- */
-static int test_dtls_listen_ex_returns_error(void)
-{
-    SSL_CTX *ctx = NULL;
-    SSL *listener = NULL;
-    SSL *new_conn = NULL;
-    int success = 0;
-
-    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
-        goto err;
-
-    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
-        goto err;
-
-    if (!TEST_ptr(new_conn = SSL_new(ctx)))
-        goto err;
-
-    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), -1)
-        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
-            ERR_R_PASSED_INVALID_ARGUMENT))
-        goto err;
-
-    success = 1;
-err:
-    SSL_free(new_conn);
-    SSL_free(listener);
     SSL_CTX_free(ctx);
     return success;
 }
@@ -6683,6 +6651,2102 @@ end:
 #endif
 
 /*
+ * Test ossl_dtls_listener_test_and_set_peeloff(), the mutual-exclusion
+ * trapdoor between SSL_accept_connection() and SSL_listen_ex()
+ * for DTLS listeners.
+ *
+ * Invalid arguments (bad mode value, non-listener SSL, NULL) must fail.
+ * Repeated calls with the same mode must keep succeeding.
+ * Once a mode is latched, a call with the other mode must fail, in both
+ * directions.
+ */
+static int test_dtls_listener_test_and_set_peeloff(void)
+{
+    SSL_CTX *ctx = NULL;
+    SSL *ssl = NULL;
+    SSL *accept_listener = NULL, *listen_listener = NULL;
+    int success = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
+        goto err;
+
+    /* A non-listener SSL must be rejected regardless of mode. */
+    if (!TEST_ptr(ssl = SSL_new(ctx)))
+        goto err;
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(ssl, DTLS_PEELOFF_ACCEPT)))
+        goto err;
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(ssl, DTLS_PEELOFF_LISTEN)))
+        goto err;
+
+    /* NULL must be rejected. */
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(NULL, DTLS_PEELOFF_ACCEPT)))
+        goto err;
+
+    if (!TEST_ptr(accept_listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto err;
+
+    /* A mode other than DTLS_PEELOFF_LISTEN/DTLS_PEELOFF_ACCEPT must be rejected. */
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(accept_listener,
+            DTLS_PEELOFF_UNSET)))
+        goto err;
+
+    /* First claim of ACCEPT succeeds. */
+    if (!TEST_true(ossl_dtls_listener_test_and_set_peeloff(accept_listener,
+            DTLS_PEELOFF_ACCEPT)))
+        goto err;
+
+    /* Repeating the same mode keeps succeeding. */
+    if (!TEST_true(ossl_dtls_listener_test_and_set_peeloff(accept_listener,
+            DTLS_PEELOFF_ACCEPT)))
+        goto err;
+    if (!TEST_true(ossl_dtls_listener_test_and_set_peeloff(accept_listener,
+            DTLS_PEELOFF_ACCEPT)))
+        goto err;
+
+    /* The conflicting mode must now be rejected. */
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(accept_listener,
+            DTLS_PEELOFF_LISTEN)))
+        goto err;
+
+    /* Same sequence again, in the other direction, on a second listener. */
+    if (!TEST_ptr(listen_listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto err;
+
+    if (!TEST_true(ossl_dtls_listener_test_and_set_peeloff(listen_listener,
+            DTLS_PEELOFF_LISTEN)))
+        goto err;
+    if (!TEST_true(ossl_dtls_listener_test_and_set_peeloff(listen_listener,
+            DTLS_PEELOFF_LISTEN)))
+        goto err;
+    if (!TEST_false(ossl_dtls_listener_test_and_set_peeloff(listen_listener,
+            DTLS_PEELOFF_ACCEPT)))
+        goto err;
+
+    success = 1;
+err:
+    SSL_free(listen_listener);
+    SSL_free(accept_listener);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    return success;
+}
+
+/*
+ * Test ossl_dtls_conn_is_peel_eligible(), the new_conn eligibility check
+ * for SSL_listen_ex() support for DTLS listeners.
+ *
+ * A peel-eligible new_conn must be exactly what SSL_new(ctx) on a DTLS
+ * context produces: no handshake started, no listener association, no
+ * BIOs set. Anything else must be rejected.
+ */
+static int test_dtls_conn_is_peel_eligible(void)
+{
+    SSL_CTX *ctx = NULL, *tls_ctx = NULL;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *fresh = NULL, *listener = NULL, *tls_ssl = NULL;
+    SSL *started = NULL, *biod = NULL;
+    SSL *acc_listener = NULL, *acc_clientssl = NULL, *acc_serverssl = NULL;
+    BIO_ADDR *acc_client_addr = NULL;
+    BIO *bio1 = NULL, *bio2 = NULL;
+    int success = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
+        goto err;
+
+    /* Case 1: a bare SSL_new(ctx) on a DTLS context -- must be eligible */
+    if (!TEST_ptr(fresh = SSL_new(ctx)))
+        goto err;
+    if (!TEST_true(ossl_dtls_conn_is_peel_eligible(fresh)))
+        goto err;
+
+    /* Case 2: the listener object itself -- must be rejected */
+    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto err;
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(listener)))
+        goto err;
+
+    /* Case 3: a non-DTLS (TLS) SSL -- must be rejected */
+    if (!TEST_ptr(tls_ctx = SSL_CTX_new(TLS_server_method())))
+        goto err;
+    if (!TEST_ptr(tls_ssl = SSL_new(tls_ctx)))
+        goto err;
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(tls_ssl)))
+        goto err;
+
+    /* Case 4: handshake already started -- must be rejected */
+    if (!TEST_ptr(started = SSL_new(ctx)))
+        goto err;
+    SSL_set_accept_state(started);
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(started)))
+        goto err;
+
+    /* Case 5: BIOs already attached -- must be rejected */
+    if (!TEST_ptr(biod = SSL_new(ctx)))
+        goto err;
+    if (!TEST_true(BIO_new_bio_pair(&bio1, 0, &bio2, 0)))
+        goto err;
+    SSL_set_bio(biod, bio1, bio1); /* SSL now owns bio1 */
+    bio1 = NULL;
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(biod)))
+        goto err;
+
+    /*
+     * Case 6: an SSL already handed back by SSL_accept_connection() on a
+     * listener -- must be rejected. It already has a listener association
+     * and its handshake has already been advanced past the initial state.
+     */
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto err;
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &acc_listener, &acc_clientssl, &acc_client_addr)))
+        goto err;
+    if (!drive_until_connection_queued(acc_listener, acc_clientssl)
+        || !TEST_ptr(acc_serverssl = SSL_accept_connection(acc_listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK)))
+        goto err;
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(acc_serverssl)))
+        goto err;
+
+    success = 1;
+err:
+    SSL_free(acc_serverssl);
+    SSL_free(acc_clientssl);
+    SSL_free(acc_listener);
+    BIO_ADDR_free(acc_client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_free(bio2);
+    SSL_free(biod);
+    SSL_free(started);
+    SSL_free(tls_ssl);
+    SSL_CTX_free(tls_ctx);
+    SSL_free(listener);
+    SSL_free(fresh);
+    SSL_CTX_free(ctx);
+    return success;
+}
+
+/*
+ * Pop the next connection directly off a listener's incoming_connections,
+ * bypassing SSL_accept_connection() so no reference to the listener is
+ * taken. This mirrors exactly what ossl_dtls_listen_ex() does
+ * with the queue, which matters here because
+ * ossl_dtls_transfer_connection_state() itself takes the one reference that
+ * ownership transfer requires -- going through SSL_accept_connection()
+ * first would take that reference a second time.
+ *
+ * Returns the popped SSL, or NULL if the queue was empty.
+ */
+static SSL *pop_incoming_connection(SSL *listener)
+{
+    DTLS_LISTENER *dl = (DTLS_LISTENER *)listener;
+    SSL *conn;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+    conn = sk_SSL_shift(dl->incoming_connections);
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    return conn;
+}
+
+/*
+ * Dispose of a popped, still listener-owned connection after a failed transfer.
+ * Like dtls_listener_connection_free(), do not drop an unowned listener ref.
+ * Remove its nonowning routing entry before clearing the association.
+ */
+static void free_untransferred_connection(SSL *src)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(src);
+
+    if (sc != NULL && sc->d1 != NULL && sc->d1->listener != NULL) {
+        ossl_dtls_listener_unregister_established_conn(sc->d1->listener,
+            &sc->d1->peer_addr);
+        sc->d1->listener = NULL;
+    }
+    SSL_free(src);
+}
+
+/*
+ * Test ossl_dtls_transfer_connection_state(), the state-transfer helper
+ * behind SSL_listen_ex() for DTLS listeners.
+ *
+ * Drives a real connection up to the point SSL_accept_connection() would
+ * hand it back (cookie-validated, mid-handshake, registered in
+ * established_conns), transfers it onto a fresh SSL, and requires that the
+ * destination can actually finish the handshake and exchange data --
+ * mirroring what QUIC PR #32491 found missing from the original QUIC tests.
+ */
+static int test_dtls_transfer_connection_state_basic(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL;
+    SSL *src = NULL, *dst = NULL;
+    SSL_CONNECTION *src_sc, *dst_sc;
+    BIO_ADDR *client_addr = NULL;
+    BIO_ADDR saved_peer_addr;
+    BIO *saved_wbio;
+    OSSL_RECORD_LAYER *saved_rrl;
+    const char msg[] = "hello from the peeled connection's client";
+    const char reply[] = "hello from the peeled connection's server";
+    char buf[64];
+    size_t written, readbytes;
+    int testresult = 0, transferred = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(src = pop_incoming_connection(listener)))
+        goto end;
+
+    if (!TEST_ptr(src_sc = SSL_CONNECTION_FROM_SSL_ONLY(src)))
+        goto end;
+
+    saved_peer_addr = src_sc->d1->peer_addr;
+    saved_wbio = src_sc->wbio;
+    saved_rrl = src_sc->rlayer.rrl;
+
+    if (!TEST_ptr(dst = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_true(ossl_dtls_conn_is_peel_eligible(dst)))
+        goto end;
+
+    if (!TEST_true(ossl_dtls_transfer_connection_state(src, dst)))
+        goto end;
+    transferred = 1;
+
+    if (!TEST_ptr(dst_sc = SSL_CONNECTION_FROM_SSL_ONLY(dst)))
+        goto end;
+
+    /* The peer address, write BIO, and live record layer all moved to dst. */
+    if (!TEST_mem_eq(&dst_sc->d1->peer_addr, sizeof(dst_sc->d1->peer_addr),
+            &saved_peer_addr, sizeof(saved_peer_addr)))
+        goto end;
+    if (!TEST_ptr_eq(dst_sc->wbio, saved_wbio))
+        goto end;
+    /*
+     * Pointer identity, not just non-NULL: this is what proves the record
+     * layer was rebound in place rather than recreated. A recreation would
+     * silently reset per-epoch state, most importantly the DTLS anti-replay
+     * bitmap, so this check stands in for actually staging a replay attack.
+     */
+    if (!TEST_ptr_eq(dst_sc->rlayer.rrl, saved_rrl))
+        goto end;
+    if (!TEST_ptr_eq(dst_sc->d1->listener, listener))
+        goto end;
+    if (!TEST_ptr_eq(dst_sc->rlayer.s, dst_sc))
+        goto end;
+
+    /*
+     * src is left in the state of a fresh, never-touched SSL_new() result:
+     * safe for the caller to free right now, normally, with no special
+     * handling and no double-free of anything dst now owns.
+     */
+    if (!TEST_true(SSL_in_before(src)))
+        goto end;
+    SSL_free(src);
+    src = NULL;
+
+    if (!TEST_true(create_ssl_connection(dst, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(clientssl, msg, sizeof(msg), &written))
+        || !TEST_size_t_eq(written, sizeof(msg)))
+        goto end;
+    if (!TEST_true(SSL_read_ex(dst, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(dst, reply, sizeof(reply), &written))
+        || !TEST_size_t_eq(written, sizeof(reply)))
+        goto end;
+    if (!TEST_true(SSL_read_ex(clientssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply, sizeof(reply)))
+        goto end;
+
+    testresult = 1;
+end:
+    if (transferred)
+        SSL_free(src);
+    else
+        free_untransferred_connection(src);
+    SSL_free(dst);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Each side of a transfer keeps its own identity: SSL_CTX, reference count,
+ * lock, ex-data and user-facing SSL pointer. Only the connection state moves. The two SSLs are told apart
+ * by per-object reference counts and ex-data.
+ */
+static int test_dtls_transfer_connection_state_identity(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL;
+    SSL *src = NULL, *dst = NULL;
+    SSL_CONNECTION *src_sc, *dst_sc;
+    BIO_ADDR *client_addr = NULL;
+    CRYPTO_RWLOCK *src_lock, *dst_lock;
+    CRYPTO_REF_COUNT src_refs, dst_refs;
+    int ex_index, src_marker, dst_marker;
+    int testresult = 0, transferred = 0, extra_ref = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_int_ge(ex_index = SSL_get_ex_new_index(0, NULL, NULL, NULL,
+                            NULL),
+            0)
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(src = pop_incoming_connection(listener))
+        || !TEST_ptr(dst = SSL_new(sctx))
+        || !TEST_ptr(src_sc = SSL_CONNECTION_FROM_SSL_ONLY(src))
+        || !TEST_ptr(dst_sc = SSL_CONNECTION_FROM_SSL_ONLY(dst)))
+        goto end;
+
+    if (!TEST_true(SSL_set_ex_data(src, ex_index, &src_marker))
+        || !TEST_true(SSL_set_ex_data(dst, ex_index, &dst_marker)))
+        goto end;
+
+    /* Give the two references distinct counts so a mix-up is detectable. */
+    if (!TEST_true(SSL_up_ref(dst)))
+        goto end;
+    extra_ref = 1;
+    src_refs = src->references;
+    dst_refs = dst->references;
+    if (!TEST_mem_ne(&src_refs, sizeof(src_refs), &dst_refs, sizeof(dst_refs)))
+        goto end;
+    src_lock = src->lock;
+    dst_lock = dst->lock;
+
+    if (!TEST_true(ossl_dtls_transfer_connection_state(src, dst)))
+        goto end;
+    transferred = 1;
+
+    /* SSL_CTX and reference counts. */
+    if (!TEST_ptr_eq(SSL_get_SSL_CTX(dst), sctx)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(src), sctx)
+        || !TEST_mem_eq(&dst->references, sizeof(dst_refs),
+            &dst_refs, sizeof(dst_refs))
+        || !TEST_mem_eq(&src->references, sizeof(src_refs),
+            &src_refs, sizeof(src_refs)))
+        goto end;
+
+    /* Locks and the user-facing SSL pointers. */
+    if (!TEST_ptr_eq(dst->lock, dst_lock)
+        || !TEST_ptr_eq(src->lock, src_lock)
+        || !TEST_ptr_eq(dst_sc->user_ssl, dst)
+        || !TEST_ptr_eq(src_sc->user_ssl, src))
+        goto end;
+
+    /* Ex-data stays with its object, never merged or exchanged. */
+    if (!TEST_ptr_eq(SSL_get_ex_data(dst, ex_index), &dst_marker)
+        || !TEST_ptr_eq(SSL_get_ex_data(src, ex_index), &src_marker))
+        goto end;
+
+    /* And the handshake state really did move. */
+    if (!TEST_ptr_eq(dst_sc->d1->listener, listener)
+        || !TEST_true(SSL_in_before(src)))
+        goto end;
+
+    testresult = 1;
+end:
+    if (transferred)
+        SSL_free(src);
+    else
+        free_untransferred_connection(src);
+    if (extra_ref)
+        SSL_free(dst); /* drop the extra reference taken above */
+    SSL_free(dst);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * The listener's SSL_CTX defines the configuration of the connection, so the
+ * transfer function itself, not only SSL_listen_ex(), refuses a destination
+ * created from any other SSL_CTX. A refused transfer modifies neither side,
+ * and the same source can still be transferred to a valid destination.
+ */
+static int test_dtls_transfer_connection_state_ctx_mismatch(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *other_ctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL;
+    SSL *src = NULL, *bad_dst = NULL, *dst = NULL;
+    SSL_CONNECTION *src_sc, *bad_sc;
+    BIO_ADDR *client_addr = NULL;
+    CERT *src_cert, *bad_cert;
+    void *src_rrl;
+    int testresult = 0, transferred = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_ptr(other_ctx = SSL_CTX_new_ex(NULL, NULL,
+                         DTLS_server_method()))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(src = pop_incoming_connection(listener))
+        || !TEST_ptr(bad_dst = SSL_new(other_ctx))
+        || !TEST_ptr(src_sc = SSL_CONNECTION_FROM_SSL_ONLY(src))
+        || !TEST_ptr(bad_sc = SSL_CONNECTION_FROM_SSL_ONLY(bad_dst)))
+        goto end;
+
+    src_cert = src_sc->cert;
+    bad_cert = bad_sc->cert;
+    src_rrl = src_sc->rlayer.rrl;
+
+    ERR_clear_error();
+    if (!TEST_false(ossl_dtls_transfer_connection_state(src, bad_dst))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ERR_R_PASSED_INVALID_ARGUMENT))
+        goto end;
+    ERR_clear_error();
+
+    /* Neither side was touched. */
+    if (!TEST_ptr_eq(SSL_get_SSL_CTX(src), sctx)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(bad_dst), other_ctx)
+        || !TEST_ptr_eq(src_sc->cert, src_cert)
+        || !TEST_ptr_eq(bad_sc->cert, bad_cert)
+        || !TEST_ptr_eq(src_sc->rlayer.rrl, src_rrl)
+        || !TEST_ptr_eq(src_sc->d1->listener, listener)
+        || !TEST_true(ossl_dtls_conn_is_peel_eligible(bad_dst)))
+        goto end;
+
+    /* The refused source is still intact and can go to a valid destination. */
+    if (!TEST_ptr(dst = SSL_new(sctx))
+        || !TEST_true(ossl_dtls_transfer_connection_state(src, dst)))
+        goto end;
+    transferred = 1;
+    if (!TEST_true(create_ssl_connection(dst, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    if (transferred)
+        SSL_free(src);
+    else
+        free_untransferred_connection(src);
+    SSL_free(bad_dst);
+    SSL_free(dst);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(other_ctx);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test ossl_dtls_transfer_connection_state()'s argument validation: none of
+ * these calls should touch src or dst at all.
+ */
+static int test_dtls_transfer_connection_state_invalid_args(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL;
+    SSL *src = NULL, *dst = NULL, *fresh_src = NULL;
+    BIO_ADDR *client_addr = NULL;
+    int success = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto err;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto err;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto err;
+
+    if (!TEST_ptr(src = pop_incoming_connection(listener)))
+        goto err;
+
+    if (!TEST_ptr(dst = SSL_new(sctx)))
+        goto err;
+
+    /* NULL src or dst. */
+    if (!TEST_false(ossl_dtls_transfer_connection_state(NULL, dst)))
+        goto err;
+    if (!TEST_false(ossl_dtls_transfer_connection_state(src, NULL)))
+        goto err;
+
+    /* src with no listener association at all -- nothing to transfer from. */
+    if (!TEST_ptr(fresh_src = SSL_new(sctx)))
+        goto err;
+    if (!TEST_false(ossl_dtls_transfer_connection_state(fresh_src, dst)))
+        goto err;
+
+    /* dst not a DTLS connection (no d1) -- rejected before anything moves. */
+    if (!TEST_false(ossl_dtls_transfer_connection_state(src, listener)))
+        goto err;
+
+    /* None of the above should have disturbed src: it's still transferable. */
+    if (!TEST_true(ossl_dtls_transfer_connection_state(src, dst)))
+        goto err;
+    /* src is now an empty, fresh shell; free it like a real caller would. */
+    SSL_free(src);
+    src = NULL;
+
+    success = 1;
+err:
+    SSL_free(fresh_src);
+    free_untransferred_connection(src);
+    SSL_free(dst);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return success;
+}
+
+/*
+ * Test SSL_listen_ex() end-to-end for DTLS listeners: a real connection
+ * queued via cookie validation, peeled via SSL_listen_ex() into a
+ * pre-created new_conn, and required to actually finish its handshake and
+ * exchange data on the peeled object -- not just return a truthy value.
+ */
+static int test_dtls_listen_ex_basic(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    const char msg[] = "hello from SSL_listen_ex's client";
+    const char reply[] = "hello from SSL_listen_ex's server";
+    char buf[64];
+    size_t written, readbytes;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 1))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(clientssl, msg, sizeof(msg), &written))
+        || !TEST_size_t_eq(written, sizeof(msg)))
+        goto end;
+    if (!TEST_true(SSL_read_ex(new_conn, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(new_conn, reply, sizeof(reply), &written))
+        || !TEST_size_t_eq(written, sizeof(reply)))
+        goto end;
+    if (!TEST_true(SSL_read_ex(clientssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply, sizeof(reply)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test SSL_listen_ex() on a DTLS listener with nothing queued: must return
+ * 0, and only 0, not -1.
+ */
+static int test_dtls_listen_ex_no_connection(void)
+{
+    SSL_CTX *ctx = NULL;
+    SSL *listener = NULL, *new_conn = NULL;
+    int success = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
+        goto err;
+
+    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto err;
+
+    if (!TEST_ptr(new_conn = SSL_new(ctx)))
+        goto err;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 0))
+        goto err;
+
+    success = 1;
+err:
+    SSL_free(new_conn);
+    SSL_free(listener);
+    SSL_CTX_free(ctx);
+    return success;
+}
+
+/*
+ * Test SSL_listen_ex() argument validation for DTLS: NULL listener/new_conn
+ * and wrong-typed or ineligible objects must return -1, never 0.
+ */
+static int test_dtls_listen_ex_invalid_args(void)
+{
+    SSL_CTX *ctx = NULL, *tls_ctx = NULL;
+    SSL *listener = NULL, *new_conn = NULL, *tls_ssl = NULL, *started = NULL;
+    int success = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
+        goto err;
+
+    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD)))
+        goto err;
+
+    if (!TEST_ptr(new_conn = SSL_new(ctx)))
+        goto err;
+
+    /* NULL listener or new_conn. */
+    if (!TEST_int_eq(SSL_listen_ex(NULL, new_conn), -1))
+        goto err;
+    if (!TEST_int_eq(SSL_listen_ex(listener, NULL), -1))
+        goto err;
+
+    /* listener argument is not actually a listener. */
+    if (!TEST_int_eq(SSL_listen_ex(new_conn, new_conn), -1))
+        goto err;
+
+    /* new_conn is not DTLS. */
+    if (!TEST_ptr(tls_ctx = SSL_CTX_new(TLS_server_method())))
+        goto err;
+    if (!TEST_ptr(tls_ssl = SSL_new(tls_ctx)))
+        goto err;
+    if (!TEST_int_eq(SSL_listen_ex(listener, tls_ssl), -1))
+        goto err;
+
+    /* new_conn is DTLS but not peel-eligible (handshake role already set). */
+    if (!TEST_ptr(started = SSL_new(ctx)))
+        goto err;
+    SSL_set_accept_state(started);
+    if (!TEST_int_eq(SSL_listen_ex(listener, started), -1))
+        goto err;
+
+    success = 1;
+err:
+    SSL_free(started);
+    SSL_free(tls_ssl);
+    SSL_CTX_free(tls_ctx);
+    SSL_free(new_conn);
+    SSL_free(listener);
+    SSL_CTX_free(ctx);
+    return success;
+}
+
+/*
+ * Test ossl_dtls_conn_is_peel_eligible() after SSL_clear().
+ *
+ * Drive a real connection through SSL_listen_ex() to completion, then call
+ * SSL_clear() on both the client and the peeled server connection. Neither
+ * must look peel-eligible afterward.
+ */
+static int test_dtls_conn_is_peel_eligible_after_clear(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 1))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_clear(new_conn)))
+        goto end;
+    if (!TEST_true(SSL_clear(clientssl)))
+        goto end;
+
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(new_conn)))
+        goto end;
+    if (!TEST_false(ossl_dtls_conn_is_peel_eligible(clientssl)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test mutual exclusion between SSL_accept_connection() and SSL_listen_ex()
+ * end-to-end, in both directions, on two independent listeners.
+ */
+static int test_dtls_listen_ex_mutual_exclusion(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener_a = NULL, *clientssl_a = NULL, *serverssl_a = NULL;
+    SSL *new_conn_a = NULL;
+    SSL *listener_b = NULL, *clientssl_b = NULL, *new_conn_b = NULL;
+    SSL *unexpected_conn = NULL;
+    BIO_ADDR *client_addr_a = NULL, *client_addr_b = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /* Listener A: SSL_accept_connection() first, latching ACCEPT mode. */
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener_a, &clientssl_a, &client_addr_a)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener_a, clientssl_a))
+        goto end;
+
+    if (!TEST_ptr(serverssl_a = SSL_accept_connection(listener_a,
+                      SSL_ACCEPT_CONNECTION_NO_BLOCK)))
+        goto end;
+
+    if (!TEST_ptr(new_conn_a = SSL_new(sctx)))
+        goto end;
+
+    /* SSL_listen_ex() must now be rejected: this listener committed to accept. */
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_listen_ex(listener_a, new_conn_a), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED)
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_true(create_ssl_connection(serverssl_a, clientssl_a, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Listener B: SSL_listen_ex() first, even with nothing queued yet. */
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener_b, &clientssl_b, &client_addr_b)))
+        goto end;
+
+    if (!TEST_ptr(new_conn_b = SSL_new(sctx)))
+        goto end;
+
+    /* Nothing queued yet: returns 0, but the mode is still latched. */
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_listen_ex(listener_b, new_conn_b), 0))
+        goto end;
+
+    if (!drive_until_connection_queued(listener_b, clientssl_b)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener_b), 1))
+        goto end;
+
+    /* SSL_accept_connection() must now be rejected on listener_b. */
+    ERR_clear_error();
+    unexpected_conn = SSL_accept_connection(listener_b,
+        SSL_ACCEPT_CONNECTION_NO_BLOCK);
+    if (!TEST_ptr_null(unexpected_conn)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED)
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener_b), 1))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(SSL_listen_ex(listener_b, new_conn_b), 1)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener_b), 0)
+        || !TEST_true(create_ssl_connection(new_conn_b, clientssl_b, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(unexpected_conn);
+    SSL_free(new_conn_b);
+    SSL_free(clientssl_b);
+    SSL_free(listener_b);
+    BIO_ADDR_free(client_addr_b);
+    SSL_free(new_conn_a);
+    SSL_free(serverssl_a);
+    SSL_free(clientssl_a);
+    SSL_free(listener_a);
+    BIO_ADDR_free(client_addr_a);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+typedef struct {
+    SSL *expected;
+    unsigned int destroyed;
+    unsigned int callbacks;
+    unsigned int wrong_ssl;
+} PEELOFF_LIFETIME_STATE;
+
+typedef struct {
+    int ex_index;
+    unsigned int decorated;
+    PEELOFF_LIFETIME_STATE *state;
+} PEELOFF_LIFETIME_PROBE;
+
+static void peeloff_ex_free(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    PEELOFF_LIFETIME_STATE *state = ptr;
+
+    /* Tombstone only: the test keeps the allocation alive until all SSLs die. */
+    if (state != NULL)
+        state->destroyed++;
+}
+
+/*
+ * The listener's certificate callback, installed on its SSL_CTX. Allow the
+ * cookie flight, then pause before constructing the server flight.
+ */
+static int peeloff_cert_cb(SSL *ssl, void *arg)
+{
+    PEELOFF_LIFETIME_STATE *state = arg;
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+
+    if (!sc->ext.cookieok && !sc->d1->cookie_verified)
+        return 1;
+    if (state->expected != NULL) {
+        state->callbacks++;
+        if (ssl != state->expected)
+            state->wrong_ssl++;
+    }
+    return -1;
+}
+
+/* The pending object is decorated with ex-data only, never with callbacks. */
+static int peeloff_decorate_pending_cb(SSL_CTX *ctx, SSL *ssl, void *arg)
+{
+    PEELOFF_LIFETIME_PROBE *probe = arg;
+    PEELOFF_LIFETIME_STATE *state;
+
+    if (probe->state != NULL)
+        return 0;
+    if ((state = OPENSSL_zalloc(sizeof(*state))) == NULL)
+        return 0;
+    if (!SSL_set_ex_data(ssl, probe->ex_index, state)) {
+        OPENSSL_free(state);
+        return 0;
+    }
+    probe->state = state;
+    probe->decorated++;
+    return 1;
+}
+
+/*
+ * The certificate callback and its argument come from the listener's SSL_CTX,
+ * so they reach the receiving connection with it. Ex-data is per object:
+ * handoff releases the pending object's ex-data, invoking its cleanup, and
+ * leaves the receiving object's ex-data, including a same-index entry, alone.
+ */
+static int test_dtls_listen_ex_receiving_callback(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    PEELOFF_LIFETIME_PROBE probe = { -1, 0, NULL };
+    PEELOFF_LIFETIME_STATE listener_state = { 0 };
+    PEELOFF_LIFETIME_STATE receiving_state = { 0 };
+    SSL_CONNECTION *sc;
+    int ret, testresult = 0;
+
+    if (!TEST_int_ge(probe.ex_index = SSL_get_ex_new_index(0, NULL,
+                         NULL, NULL, peeloff_ex_free),
+            0)
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_cert_cb(sctx, peeloff_cert_cb, &listener_state);
+    SSL_CTX_set_new_pending_conn_cb(sctx, peeloff_decorate_pending_cb, &probe);
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_uint_eq(probe.decorated, 1)
+        || !TEST_ptr(probe.state)
+        || !TEST_uint_eq(probe.state->destroyed, 0)
+        || !TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+    listener_state.expected = new_conn;
+    if (!TEST_true(SSL_set_ex_data(new_conn, probe.ex_index, &receiving_state))
+        || !TEST_int_eq(SSL_listen_ex(listener, new_conn), 1)
+        || !TEST_uint_eq(probe.state->destroyed, 1)
+        || !TEST_uint_eq(receiving_state.destroyed, 0)
+        || !TEST_ptr_eq(SSL_get_ex_data(new_conn, probe.ex_index), &receiving_state))
+        goto end;
+
+    /* Handshake progress invokes the listener's callback on the new object. */
+    ERR_clear_error();
+    ret = SSL_do_handshake(new_conn);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(new_conn, ret), SSL_ERROR_WANT_X509_LOOKUP)
+        || !TEST_uint_eq(listener_state.callbacks, 1)
+        || !TEST_uint_eq(listener_state.wrong_ssl, 0))
+        goto end;
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn);
+    if (!TEST_ptr(sc)
+        || !TEST_ptr(sc->cert)
+        || !TEST_true(sc->cert->cert_cb == peeloff_cert_cb)
+        || !TEST_ptr_eq(sc->cert->cert_cb_arg, &listener_state))
+        goto end;
+
+    SSL_free(new_conn);
+    new_conn = NULL;
+    if (!TEST_uint_eq(probe.state->destroyed, 1)
+        || !TEST_uint_eq(receiving_state.destroyed, 1))
+        goto end;
+    SSL_free(clientssl);
+    clientssl = NULL;
+    SSL_free(listener);
+    listener = NULL;
+    if (!TEST_uint_eq(probe.state->destroyed, 1)
+        || !TEST_uint_eq(receiving_state.destroyed, 1))
+        goto end;
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(probe.state);
+    return testresult;
+}
+
+/*
+ * The listener's SSL_CTX defines the whole server configuration: callbacks,
+ * verification mode and security policy. SSL_listen_ex() therefore requires
+ * the receiving SSL to be created from that same SSL_CTX, and the handed-off
+ * connection uses the listener's configuration. Per-connection overrides are
+ * applied to the receiving SSL after SSL_listen_ex() succeeds.
+ */
+static int listener_cfg_marker, listener_cfg_override;
+
+static void listener_cfg_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+}
+
+static void listener_cfg_override_msg_cb(int write_p, int version,
+    int content_type, const void *buf, size_t len, SSL *ssl, void *arg)
+{
+}
+
+static void listener_cfg_info_cb(const SSL *ssl, int where, int ret)
+{
+}
+
+static int listener_cfg_verify_cb(int ok, X509_STORE_CTX *ctx)
+{
+    return ok;
+}
+
+static int listener_cfg_sec_cb(const SSL *s, const SSL_CTX *ctx, int op,
+    int bits, int nid, void *other, void *ex)
+{
+    return 1;
+}
+
+/* idx 0: receiving SSL from a different SSL_CTX is rejected; 1: same SSL_CTX */
+static int test_dtls_listen_ex_listener_ctx_config(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *other_ctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_ptr(other_ctx = SSL_CTX_new_ex(NULL, NULL,
+                         DTLS_server_method())))
+        goto end;
+
+    SSL_CTX_set_msg_callback(sctx, listener_cfg_msg_cb);
+    SSL_CTX_set_msg_callback_arg(sctx, &listener_cfg_marker);
+    SSL_CTX_set_info_callback(sctx, listener_cfg_info_cb);
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER, listener_cfg_verify_cb);
+    SSL_CTX_set_security_callback(sctx, listener_cfg_sec_cb);
+    SSL_CTX_set0_security_ex_data(sctx, &listener_cfg_marker);
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_ptr(new_conn = SSL_new(other_ctx)))
+            goto end;
+        ERR_clear_error();
+        if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), -1)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                ERR_R_PASSED_INVALID_ARGUMENT))
+            goto end;
+        ERR_clear_error();
+        /* Nothing was consumed or modified: the same call can still succeed. */
+        if (!TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1)
+            || !TEST_true(ossl_dtls_conn_is_peel_eligible(new_conn)))
+            goto end;
+        SSL_free(new_conn);
+        new_conn = NULL;
+    }
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx))
+        || !TEST_int_eq(SSL_listen_ex(listener, new_conn), 1)
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn)))
+        goto end;
+
+    /* The handed-off connection runs with the listener's configuration. */
+    if (!TEST_ptr_eq(SSL_get_SSL_CTX(new_conn), sctx)
+        || !TEST_ptr_eq(sc->session_ctx, sctx)
+        || !TEST_true(sc->msg_callback == listener_cfg_msg_cb)
+        || !TEST_ptr_eq(sc->msg_callback_arg, &listener_cfg_marker)
+        || !TEST_true(SSL_CTX_get_info_callback(sctx) == listener_cfg_info_cb)
+        || !TEST_true(SSL_get_verify_callback(new_conn) == listener_cfg_verify_cb)
+        || !TEST_int_eq(SSL_get_verify_mode(new_conn), SSL_VERIFY_PEER)
+        || !TEST_true(SSL_get_security_callback(new_conn) == listener_cfg_sec_cb)
+        || !TEST_ptr_eq(SSL_get0_security_ex_data(new_conn),
+            &listener_cfg_marker))
+        goto end;
+
+    /* Overrides applied after SSL_listen_ex() take effect on this SSL only. */
+    SSL_set_msg_callback(new_conn, listener_cfg_override_msg_cb);
+    SSL_set_msg_callback_arg(new_conn, &listener_cfg_override);
+    if (!TEST_true(sc->msg_callback == listener_cfg_override_msg_cb)
+        || !TEST_ptr_eq(sc->msg_callback_arg, &listener_cfg_override)
+        || !TEST_true(sctx->msg_callback == listener_cfg_msg_cb)
+        || !TEST_ptr_eq(sctx->msg_callback_arg, &listener_cfg_marker))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(other_ctx);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+struct ctx_switch_state {
+    SSL_CTX *target;
+    int switches;
+};
+
+/* Like s_server, select the context of a virtual host from the SNI callback. */
+static int ctx_switch_sni_cb(SSL *s, int *al, void *arg)
+{
+    struct ctx_switch_state *st = arg;
+
+    if (SSL_get_servername(s, TLSEXT_NAMETYPE_host_name) == NULL)
+        return SSL_TLSEXT_ERR_NOACK;
+    if (SSL_get_SSL_CTX(s) != st->target) {
+        if (SSL_set_SSL_CTX(s, st->target) != st->target)
+            return SSL_TLSEXT_ERR_ALERT_FATAL;
+        st->switches++;
+    }
+    return SSL_TLSEXT_ERR_OK;
+}
+
+static int ctx_switch_pending_cb(SSL_CTX *ctx, SSL *s, void *arg)
+{
+    struct ctx_switch_state *st = arg;
+
+    if (SSL_set_SSL_CTX(s, st->target) != st->target)
+        return 0;
+    st->switches++;
+    return 1;
+}
+
+static const struct {
+    int version;
+    int use_pending_cb;
+} ctx_switch_cases[] = {
+    { DTLS1_2_VERSION, 0 },
+    { DTLS1_3_VERSION, 0 },
+    { DTLS1_2_VERSION, 1 },
+    { DTLS1_3_VERSION, 1 },
+};
+
+/*
+ * The listener's SSL_CTX is only where a connection starts: a callback can
+ * move the pending connection to another one before it is queued. The
+ * application can only know the listener's SSL_CTX, so a receiving SSL from it
+ * must be accepted, and must end up with the SSL_CTX the connection moved to,
+ * as with SSL_accept_connection().
+ *
+ * idx 0: DTLS 1.2, switched by the SNI callback
+ * idx 1: DTLS 1.3, switched by the SNI callback
+ * idx 2: DTLS 1.2, switched by the new pending connection callback
+ * idx 3: DTLS 1.3, switched by the new pending connection callback
+ */
+static int test_dtls_listen_ex_ctx_switched_by_callback(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *vctx = NULL, *vcctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    struct ctx_switch_state st = { NULL, 0 };
+    int version = ctx_switch_cases[idx].version;
+    int use_pending_cb = ctx_switch_cases[idx].use_pending_cb;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (version == DTLS1_2_VERSION)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (version == DTLS1_3_VERSION)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &vctx, &vcctx, cert, privkey)))
+        goto end;
+    st.target = vctx;
+
+    if (use_pending_cb) {
+        SSL_CTX_set_new_pending_conn_cb(sctx, ctx_switch_pending_cb, &st);
+    } else if (!TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
+                   ctx_switch_sni_cb))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_arg(sctx, &st))) {
+        goto end;
+    }
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || (!use_pending_cb
+            && !TEST_true(SSL_set_tlsext_host_name(clientssl, "vhost.example")))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1)
+        || !TEST_int_gt(st.switches, 0))
+        goto end;
+
+    /* The only SSL_CTX the application can create this from is the listener's. */
+    if (!TEST_ptr(new_conn = SSL_new(sctx))
+        || !TEST_int_eq(SSL_listen_ex(listener, new_conn), 1)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 0)
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(new_conn), vctx)
+        || !TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(vcctx);
+    SSL_CTX_free(vctx);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * SSL_MODE_ASYNC on the SSL_CTX is no reason to refuse a listener: the
+ * connections it accepts may use it, and it only has to be kept out of the
+ * listener's own handshake passes.
+ */
+static int test_dtls_listener_async_context_accepted(void)
+{
+    SSL_CTX *ctx = NULL;
+    SSL *listener = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(ctx = SSL_CTX_new(DTLS_server_method())))
+        goto end;
+    SSL_CTX_set_mode(ctx, SSL_MODE_ASYNC);
+    ERR_clear_error();
+    if (!TEST_ptr(listener = SSL_new_listener(ctx, SSL_LISTENER_FLAG_SINGLE_THREAD))
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+    testresult = 1;
+end:
+    SSL_free(listener);
+    SSL_CTX_free(ctx);
+    return testresult;
+}
+
+typedef struct {
+    int ex_index;
+    int enable_in_callback;
+    unsigned int created;
+    unsigned int destroyed;
+    unsigned int messages;
+    unsigned int async_entries;
+} LISTENER_ASYNC_PROBE;
+
+static void listener_async_ex_free(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    LISTENER_ASYNC_PROBE *probe = ptr;
+
+    if (probe != NULL)
+        probe->destroyed++;
+}
+
+static void listener_async_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    LISTENER_ASYNC_PROBE *probe = arg;
+
+    probe->messages++;
+#ifndef OPENSSL_NO_ASYNC
+    if (ASYNC_get_current_job() != NULL)
+        probe->async_entries++;
+#endif
+}
+
+static int listener_enable_async_cb(SSL_CTX *ctx, SSL *ssl, void *arg)
+{
+    LISTENER_ASYNC_PROBE *probe = arg;
+
+    if (!SSL_set_ex_data(ssl, probe->ex_index, probe))
+        return 0;
+    probe->created++;
+    SSL_set_msg_callback(ssl, listener_async_msg_cb);
+    SSL_set_msg_callback_arg(ssl, probe);
+    if (probe->enable_in_callback)
+        SSL_set_mode(ssl, SSL_MODE_ASYNC);
+    return 1;
+}
+
+/*
+ * The listener drives a pending handshake without starting an asynchronous job,
+ * whether async mode was enabled by the pending callback or inherited after a
+ * change to the listener context: it could not service a paused job. The
+ * connection is queued as usual, with no error left behind, and keeps the
+ * application's mode for when it is accepted.
+ *
+ * idx 0: enabled by the pending connection callback
+ * idx 1: inherited from the SSL_CTX
+ */
+static int test_dtls_listener_async_pending_suppressed(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    LISTENER_ASYNC_PROBE probe = { 0 };
+    int testresult = 0;
+#ifndef OPENSSL_NO_ASYNC
+    int async_started = 0;
+
+    if (ASYNC_is_capable()) {
+        if (!TEST_true(ASYNC_init_thread(1, 1)))
+            goto end;
+        async_started = 1;
+    }
+#endif
+
+    probe.enable_in_callback = idx == 0;
+    if (!TEST_int_ge(probe.ex_index = SSL_get_ex_new_index(0, NULL,
+                         NULL, NULL, listener_async_ex_free),
+            0)
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_new_pending_conn_cb(sctx, listener_enable_async_cb, &probe);
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+    if (idx == 1)
+        SSL_CTX_set_mode(sctx, SSL_MODE_ASYNC);
+
+    ERR_clear_error();
+    if (!TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ulong_eq(ERR_peek_error(), 0))
+        goto end;
+
+    /* The handshake ran, outside any job, and the connection was kept. */
+    if (!TEST_uint_ne(probe.messages, 0)
+        || !TEST_uint_eq(probe.async_entries, 0)
+        || !TEST_uint_eq(probe.created, 1)
+        || !TEST_uint_eq(probe.destroyed, 0)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1))
+        goto end;
+
+    /* Suppression was only for the listener's own passes. */
+    if (!TEST_ptr(conn = SSL_accept_connection(listener,
+                      SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true((SSL_get_mode(conn) & SSL_MODE_ASYNC) != 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+#ifndef OPENSSL_NO_ASYNC
+    if (async_started)
+        ASYNC_cleanup_thread();
+#endif
+    return testresult;
+}
+
+static int handoff_async_cb(SSL *ssl, void *arg)
+{
+    return 1;
+}
+
+static int handoff_async_marker, handoff_async_preset_marker;
+
+/*
+ * The async notification callback and argument are part of the listener's
+ * SSL_CTX configuration. A per-SSL callback set on the receiving SSL before
+ * SSL_listen_ex() is not retained, like any other per-SSL setting made before
+ * the call.
+ */
+static int test_dtls_listen_ex_async_preset_not_retained(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_async_callback(sctx, handoff_async_cb))
+        || !TEST_true(SSL_CTX_set_async_callback_arg(sctx, &handoff_async_marker))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(new_conn = SSL_new(sctx))
+        || !TEST_true(SSL_set_async_callback(new_conn, NULL))
+        || !TEST_true(SSL_set_async_callback_arg(new_conn,
+            &handoff_async_preset_marker))
+        || !TEST_int_eq(SSL_listen_ex(listener, new_conn), 1)
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn)))
+        goto end;
+
+    if (!TEST_true(sc->async_cb == handoff_async_cb)
+        || !TEST_ptr_eq(sc->async_cb_arg, &handoff_async_marker))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+#ifndef OPENSSL_NO_ASYNC
+/*
+ * Async is supported on an application-owned connection after handoff, by
+ * either route. The handshake runs as an async job, and its wait context is
+ * bound to the application's SSL with the listener context's callback and
+ * argument. idx 0: SSL_listen_ex(); 1: SSL_accept_connection().
+ */
+static int test_dtls_async_after_handoff(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    ASYNC_callback_fn wait_cb = NULL;
+    void *wait_cb_arg = NULL;
+    int async_started = 0, testresult = 0;
+
+    if (!ASYNC_is_capable())
+        return TEST_skip("ASYNC is not supported on this platform");
+    if (!TEST_true(ASYNC_init_thread(1, 1)))
+        goto end;
+    async_started = 1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_async_callback(sctx, handoff_async_cb))
+        || !TEST_true(SSL_CTX_set_async_callback_arg(sctx, &handoff_async_marker))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_ptr(conn = SSL_new(sctx))
+            || !TEST_int_eq(SSL_listen_ex(listener, conn), 1))
+            goto end;
+    } else if (!TEST_ptr(conn = SSL_accept_connection(listener,
+                             SSL_ACCEPT_CONNECTION_NO_BLOCK))) {
+        goto end;
+    }
+
+    SSL_set_mode(conn, SSL_MODE_ASYNC);
+    if (!TEST_true(create_ssl_connection(conn, clientssl, SSL_ERROR_NONE))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(conn)))
+        goto end;
+
+    if (!TEST_true(sc->async_cb == handoff_async_cb)
+        || !TEST_ptr_eq(sc->async_cb_arg, &handoff_async_marker)
+        || !TEST_ptr(sc->waitctx)
+        || !TEST_ptr_null(sc->job)
+        || !TEST_true(ASYNC_WAIT_CTX_get_callback(sc->waitctx, &wait_cb,
+            &wait_cb_arg))
+        || !TEST_true(wait_cb != NULL)
+        || !TEST_ptr_eq(wait_cb_arg, conn))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    if (async_started)
+        ASYNC_cleanup_thread();
+    return testresult;
+}
+#endif
+
+#ifndef OPENSSL_NO_DTLS1_3
+typedef struct {
+    SSL *expected;
+    unsigned int headers;
+    unsigned int wrong_ssl;
+} PEELOFF_MSG_PROBE;
+
+static void peeloff_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    PEELOFF_MSG_PROBE *probe = arg;
+
+    if (probe->expected == NULL || !write_p || content_type != SSL3_RT_HEADER)
+        return;
+    probe->headers++;
+    if (ssl != probe->expected)
+        probe->wrong_ssl++;
+}
+
+/*
+ * Keep src allocated through retransmission: a stale record-layer cbarg then
+ * produces a wrong-identity assertion instead of a use-after-free. Both fresh
+ * objects inherit the callback, so a stale cbarg cannot silently suppress it.
+ */
+static int test_dtls_listen_ex_retained_wrl_cbarg(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *src = NULL, *new_conn = NULL;
+    SSL_CONNECTION *sc;
+    BIO_ADDR *client_addr = NULL;
+    PEELOFF_MSG_PROBE probe = { 0 };
+    piterator iter, prev_iter;
+    pitem *item, *prev_item;
+    unsigned int retained_layers = 0;
+    int saw_plaintext = 0, saw_handshake = 0;
+    int transferred = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_msg_callback(sctx, peeloff_msg_cb);
+    SSL_CTX_set_msg_callback_arg(sctx, &probe);
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(src = pop_incoming_connection(listener))
+        || !TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(src);
+    if (!TEST_true(sc->ext.cookieok)
+        || !TEST_true(ossl_dtls_transfer_connection_state(src, new_conn)))
+        goto end;
+    transferred = 1;
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn);
+    probe.expected = new_conn;
+
+    /*
+     * Do not step the client (and hence do not ACK the server flight).
+     * Retransmit one unacknowledged message per distinct retained wrl. Each
+     * call restores that saved layer without changing the sent-message queue,
+     * so earlier entries can be used to deduplicate without extra allocations.
+     * No wall-clock timeout or probabilistic packet loss is needed.
+     */
+    iter = pqueue_iterator(&sc->d1->sent_messages);
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *msg = item->data;
+        DTLS1_RECORD_NUMBER *recnum;
+        unsigned int headers_before = probe.headers;
+
+        if (msg->saved_retransmit_state.wrl == sc->rlayer.wrl
+            || ossl_list_record_number_is_empty(&msg->rec_nums))
+            continue;
+        if (!TEST_ptr(msg->saved_retransmit_state.wrl))
+            goto end;
+        prev_iter = pqueue_iterator(&sc->d1->sent_messages);
+        while ((prev_item = pqueue_next(&prev_iter)) != NULL && prev_item != item) {
+            dtls_sent_msg *prev_msg = prev_item->data;
+
+            if (prev_msg->saved_retransmit_state.wrl == msg->saved_retransmit_state.wrl
+                && !ossl_list_record_number_is_empty(&prev_msg->rec_nums))
+                break;
+        }
+        if (!TEST_ptr(prev_item))
+            goto end;
+        if (prev_item != item)
+            continue;
+
+        recnum = ossl_list_record_number_head(&msg->rec_nums);
+        if (recnum->epoch == 0)
+            saw_plaintext = 1;
+        if (recnum->epoch == 2)
+            saw_handshake = 1;
+        if (!TEST_int_gt(dtls1_retransmit_message(sc, msg), 0)
+            || !TEST_uint_gt(probe.headers, headers_before))
+            goto end;
+        retained_layers++;
+    }
+    /* Exercise every retained layer before reporting stale callback identity. */
+    if (!TEST_uint_ge(retained_layers, 2)
+        || !TEST_true(saw_plaintext)
+        || !TEST_true(saw_handshake)
+        || !TEST_uint_eq(probe.wrong_ssl, 0))
+        goto end;
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE))
+        || !TEST_uint_eq(probe.wrong_ssl, 0)
+        || !TEST_true(SSL_is_init_finished(new_conn))
+        || !TEST_true(SSL_is_init_finished(clientssl)))
+        goto end;
+    testresult = 1;
+end:
+    /* All retained record layers are destroyed before their possible cbarg. */
+    SSL_free(new_conn);
+    if (transferred)
+        SSL_free(src);
+    else
+        free_untransferred_connection(src);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test SSL_listen_ex() with a DTLS 1.3 HelloRetryRequest cookie exchange:
+ * the peeled connection must carry ext.cookieok forward and be able to
+ * complete its handshake and exchange data.
+ */
+static int test_dtls_listen_ex_with_hrr(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    const char msg[] = "hello after HRR peel";
+    const char reply[] = "hello back after HRR peel";
+    char buf[64];
+    size_t written, readbytes;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 1))
+        goto end;
+
+    /* The HRR cookie-ok flag must have survived the state transfer. */
+    if (!TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn)))
+        goto end;
+    if (!TEST_true(sc->ext.cookieok))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_version(new_conn), DTLS1_3_VERSION)
+        || !TEST_int_eq(SSL_version(clientssl), DTLS1_3_VERSION))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(clientssl, msg, sizeof(msg), &written))
+        || !TEST_size_t_eq(written, sizeof(msg)))
+        goto end;
+    if (!TEST_true(dtls_read_with_retry(new_conn, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(new_conn, reply, sizeof(reply), &written))
+        || !TEST_size_t_eq(written, sizeof(reply)))
+        goto end;
+    if (!TEST_true(dtls_read_with_retry(clientssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply, sizeof(reply)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test SSL_listen_ex() with multiple concurrent connections: two clients
+ * connect to the same listener; peeling each into a distinct new_conn must
+ * correctly demultiplex by peer address, with no cross-talk between them.
+ *
+ * Uses real sockets (via create_dtls_client_bound()) rather than the
+ * in-memory dgram-pair helper, since two independently-addressed clients
+ * sharing one listener socket is exactly what needs exercising here.
+ */
+static int test_dtls_listen_ex_multiple_connections(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL;
+    SSL *client1 = NULL, *client2 = NULL;
+    SSL *new_conn1 = NULL, *new_conn2 = NULL;
+    SSL *server1 = NULL, *server2 = NULL;
+    BIO_ADDR *server_addr = NULL;
+    BIO_ADDR *client1_local_addr = NULL, *client2_local_addr = NULL;
+    BIO_ADDR *peer_addr = NULL;
+    int server_fd = -1, client1_fd = -1, client2_fd = -1;
+    int peeled1 = 0, peeled2 = 0;
+    const char msg1[] = "Hello from client 1 via listen_ex";
+    const char msg2[] = "Hello from client 2 via listen_ex";
+    const char reply1[] = "Reply to client 1 via listen_ex";
+    const char reply2[] = "Reply to client 2 via listen_ex";
+    char buf[64];
+    size_t written, readbytes;
+    int testresult = 0;
+    int ret, err_code, listen_ret;
+    SSL_POLL_ITEM poll_item;
+    struct timeval poll_timeout;
+    size_t poll_result;
+    int abortctr;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_udp_listener(sctx, SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &server_addr, &server_fd)))
+        goto end;
+
+    if (!TEST_ptr(client1_local_addr = BIO_ADDR_new())
+        || !TEST_ptr(client2_local_addr = BIO_ADDR_new())
+        || !TEST_ptr(peer_addr = BIO_ADDR_new()))
+        goto end;
+
+    if (!TEST_true(create_dtls_client_bound(cctx, server_addr,
+            &client1, &client1_fd, client1_local_addr)))
+        goto end;
+    if (!TEST_true(create_dtls_client_bound(cctx, server_addr,
+            &client2, &client2_fd, client2_local_addr)))
+        goto end;
+
+    if (!TEST_ptr(new_conn1 = SSL_new(sctx)))
+        goto end;
+    if (!TEST_ptr(new_conn2 = SSL_new(sctx)))
+        goto end;
+
+    SSL_set_connect_state(client1);
+    SSL_set_connect_state(client2);
+    abortctr = 0;
+    while (!peeled1 || !peeled2) {
+        if (++abortctr > 500) {
+            TEST_error("Concurrent listen_ex loop did not converge");
+            goto end;
+        }
+
+        ret = SSL_connect(client1);
+        err_code = SSL_get_error(client1, ret);
+        if (ret <= 0 && err_code != SSL_ERROR_WANT_READ
+            && err_code != SSL_ERROR_WANT_WRITE) {
+            TEST_error("SSL_connect (client1) failed: err=%d", err_code);
+            goto end;
+        }
+
+        ret = SSL_connect(client2);
+        err_code = SSL_get_error(client2, ret);
+        if (ret <= 0 && err_code != SSL_ERROR_WANT_READ
+            && err_code != SSL_ERROR_WANT_WRITE) {
+            TEST_error("SSL_connect (client2) failed: err=%d", err_code);
+            goto end;
+        }
+
+        poll_item.desc.type = BIO_POLL_DESCRIPTOR_TYPE_SSL;
+        poll_item.desc.value.ssl = listener;
+        poll_item.events = SSL_POLL_EVENT_IC;
+        poll_item.revents = 0;
+        poll_timeout.tv_sec = 0;
+        poll_timeout.tv_usec = 100000;
+
+        if (!TEST_true(SSL_poll(&poll_item, 1, sizeof(poll_item), &poll_timeout,
+                0, &poll_result)))
+            goto end;
+
+        if (poll_result == 0 || (poll_item.revents & SSL_POLL_EVENT_IC) == 0)
+            continue;
+
+        /* Drain whatever is ready right now into whichever slot is still empty. */
+        while (!peeled1 || !peeled2) {
+            listen_ret = SSL_listen_ex(listener, !peeled1 ? new_conn1 : new_conn2);
+            if (listen_ret == 0)
+                break;
+            if (!TEST_int_eq(listen_ret, 1))
+                goto end;
+            if (!peeled1)
+                peeled1 = 1;
+            else
+                peeled2 = 1;
+        }
+    }
+
+    /* Match peeled connections back to their clients by peer address. */
+    if (!TEST_true(SSL_get_peer_addr(new_conn1, peer_addr)))
+        goto end;
+    if (BIO_ADDR_rawport(peer_addr) == BIO_ADDR_rawport(client1_local_addr)) {
+        server1 = new_conn1;
+        server2 = new_conn2;
+    } else {
+        server1 = new_conn2;
+        server2 = new_conn1;
+    }
+
+    if (!TEST_true(create_ssl_connection(server1, client1, SSL_ERROR_NONE)))
+        goto end;
+    if (!TEST_true(create_ssl_connection(server2, client2, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(client1, msg1, sizeof(msg1), &written))
+        || !TEST_size_t_eq(written, sizeof(msg1)))
+        goto end;
+    if (!TEST_true(SSL_write_ex(client2, msg2, sizeof(msg2), &written))
+        || !TEST_size_t_eq(written, sizeof(msg2)))
+        goto end;
+
+    memset(buf, 0, sizeof(buf));
+    if (!TEST_true(dtls_read_with_retry(server1, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg1, sizeof(msg1)))
+        goto end;
+
+    memset(buf, 0, sizeof(buf));
+    if (!TEST_true(dtls_read_with_retry(server2, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg2, sizeof(msg2)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(server1, reply1, sizeof(reply1), &written))
+        || !TEST_size_t_eq(written, sizeof(reply1)))
+        goto end;
+    if (!TEST_true(SSL_write_ex(server2, reply2, sizeof(reply2), &written))
+        || !TEST_size_t_eq(written, sizeof(reply2)))
+        goto end;
+
+    memset(buf, 0, sizeof(buf));
+    if (!TEST_true(dtls_read_with_retry(client1, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply1, sizeof(reply1)))
+        goto end;
+
+    memset(buf, 0, sizeof(buf));
+    if (!TEST_true(dtls_read_with_retry(client2, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply2, sizeof(reply2)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn1);
+    SSL_free(new_conn2);
+    SSL_free(client1);
+    SSL_free(client2);
+    SSL_free(listener);
+    BIO_ADDR_free(server_addr);
+    BIO_ADDR_free(client1_local_addr);
+    BIO_ADDR_free(client2_local_addr);
+    BIO_ADDR_free(peer_addr);
+    if (server_fd >= 0)
+        BIO_closesocket(server_fd);
+    if (client1_fd >= 0)
+        BIO_closesocket(client1_fd);
+    if (client2_fd >= 0)
+        BIO_closesocket(client2_fd);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_3 */
+
+#ifndef OPENSSL_NO_DTLS1_2
+/*
+ * Test SSL_listen_ex() with a DTLS 1.2 HelloVerifyRequest cookie exchange:
+ * the peeled connection must carry d1->cookie_verified forward and be able
+ * to complete its handshake and exchange data.
+ */
+static int test_dtls_listen_ex_with_hvr(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    const char msg[] = "hello after HVR peel";
+    const char reply[] = "hello back after HVR peel";
+    char buf[64];
+    size_t written, readbytes;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 1))
+        goto end;
+
+    /* The HVR cookie-verified flag must have survived the state transfer. */
+    if (!TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(new_conn)))
+        goto end;
+    if (!TEST_true(sc->d1->cookie_verified))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_version(new_conn), DTLS1_2_VERSION)
+        || !TEST_int_eq(SSL_version(clientssl), DTLS1_2_VERSION))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(clientssl, msg, sizeof(msg), &written))
+        || !TEST_size_t_eq(written, sizeof(msg)))
+        goto end;
+    if (!TEST_true(dtls_read_with_retry(new_conn, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+        goto end;
+
+    if (!TEST_true(SSL_write_ex(new_conn, reply, sizeof(reply), &written))
+        || !TEST_size_t_eq(written, sizeof(reply)))
+        goto end;
+    if (!TEST_true(dtls_read_with_retry(clientssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, reply, sizeof(reply)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
+
+/*
+ * Test: SSL_free(listener) while a connection sits queued in
+ * incoming_connections, on a listener already latched into
+ * DTLS_PEELOFF_LISTEN mode. Teardown must still drain any un-peeled,
+ * queued connection regardless of peeloff mode -- ossl_dtls_listen_ex()
+ * latches the trapdoor before it is known whether anything is even queued,
+ * so this is not a corner case teardown can afford to miss.
+ */
+static int test_ssl_ownership_listen_ex_incoming_conn_leak(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    /* Nothing queued yet, but this latches the listener into LISTEN mode. */
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 0))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    /*
+     * Deliberately do not call SSL_listen_ex() again to peel this connection
+     * off before tearing the listener down. If teardown does not drain
+     * incoming_connections regardless of peeloff mode, ASAN will report a
+     * leak.
+     */
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * Test: SSL_listen_ex() peel followed by freeing the peeled connection
+ * before the listener -- the SSL_listen_ex() counterpart of
+ * test_ssl_ownership_accept_free_no_double_free(). The peeled connection's
+ * nonowning established_conns registration must be removed so subsequent
+ * listener I/O cannot route datagrams to a freed connection.
+ */
+static int test_ssl_ownership_listen_ex_no_double_free(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr)))
+        goto end;
+
+    if (!drive_until_connection_queued(listener, clientssl))
+        goto end;
+
+    if (!TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), 1))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /*
+     * User owns new_conn now. Free it before freeing the listener -- this
+     * must unregister it from the nonowning established_conns table so the
+     * listener cannot route subsequent datagrams to a stale pointer.
+     */
+    SSL_free(new_conn);
+    new_conn = NULL;
+
+    SSL_free(listener);
+    listener = NULL;
+
+    testresult = 1;
+end:
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * Test the blocking mode of a DTLS listener and of the connections it creates.
  *
  * Blocking is the default, as it is for QUIC: a listener which was never
@@ -9901,6 +11965,134 @@ end:
     SSL_CTX_free(sctx);
     return testresult;
 }
+/*
+ * Once a listener has hit a fatal network error, SSL_listen_ex() fails as
+ * SSL_accept_connection() does, even though a connection was queued before the
+ * failure. The queued connection is not consumed and new_conn is not modified.
+ */
+static int test_dtls_listen_ex_fatal_listener(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    BIO_METHOD *meth = NULL;
+    BIO *rbio, *filter = NULL;
+    DTLS_LISTENER *dl;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1)
+        || !TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    dl = (DTLS_LISTENER *)listener;
+
+    /* Make the network BIO fail permanently, then let the listener notice. */
+    if (!TEST_ptr(meth = BIO_meth_new(BIO_TYPE_FAILING_RECV_FILTER,
+                      "Failing datagram recv filter"))
+        || !TEST_true(BIO_meth_set_ctrl(meth, failing_send_ctrl))
+        || !TEST_true(BIO_meth_set_recvmmsg(meth, failing_recv_recvmmsg))
+        || !TEST_ptr(rbio = SSL_get_rbio(listener))
+        || !TEST_ptr(filter = BIO_new(meth)))
+        goto end;
+
+    BIO_set_init(filter, 1);
+    if (!TEST_true(BIO_up_ref(rbio)))
+        goto end;
+
+    BIO_push(filter, rbio);
+    SSL_set0_rbio(listener, filter);
+    filter = NULL;
+    if (!TEST_int_eq(ossl_dtls_tick(dl), -1)
+        || !TEST_true(dl->fatal))
+        goto end;
+
+    ERR_clear_error();
+
+    if (!TEST_int_eq(SSL_listen_ex(listener, new_conn), -1))
+        goto end;
+
+    ERR_clear_error();
+
+    if (!TEST_size_t_eq(SSL_get_accept_connection_queue_len(listener), 1)
+        || !TEST_true(ossl_dtls_conn_is_peel_eligible(new_conn)))
+        goto end;
+
+    testresult = 1;
+end:
+    ERR_clear_error();
+    BIO_free(filter);
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_meth_free(meth);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+/*
+ * The routing update which hands a queued connection to the receiving SSL must
+ * not depend on allocating memory: the connection is already dequeued, so a
+ * failure part way would destroy it. Sweep allocation failures across
+ * SSL_listen_ex() and require that it still succeeds and the connection still
+ * completes.
+ *
+ * Releasing the pending object afterwards can allocate, in the cleanup of its
+ * ex-data, once enough SSL ex-data indices have been registered. If that
+ * fails the cleanup callbacks are skipped, but the handoff is already complete.
+ * Register enough indices that the sweep reaches that allocation.
+ */
+static int test_dtls_listen_ex_handoff_alloc_failure(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *new_conn = NULL;
+    BIO_ADDR *client_addr = NULL;
+    int i, ret;
+    /* An invariant failure must fail ADD_MFAIL_TEST even during injection. */
+    int result = -1;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(new_conn = SSL_new(sctx)))
+        goto end;
+
+    for (i = 0; i < 12; i++)
+        if (!TEST_int_ge(SSL_get_ex_new_index(0, NULL, NULL, NULL, NULL), 0))
+            goto end;
+
+    MFAIL_start();
+    ret = SSL_listen_ex(listener, new_conn);
+    MFAIL_end();
+
+    if (!TEST_int_eq(ret, 1))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(new_conn, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    result = 1;
+end:
+    MFAIL_end();
+    ERR_clear_error();
+    SSL_free(new_conn);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return result;
+}
+
 #endif /* !OPENSSL_NO_DTLS1_2 || !OPENSSL_NO_DTLS1_3 */
 
 #ifndef OPENSSL_NO_DTLS1_3
@@ -10115,7 +12307,6 @@ int setup_tests(void)
     ADD_TEST(test_dtls_new_listener_null_ctx);
     ADD_TEST(test_tls_new_listener_fails);
     ADD_TEST(test_dtls_new_listener_from_returns_null);
-    ADD_TEST(test_dtls_listen_ex_returns_error);
 
     /* DTLS 1.2 connection tests */
 #ifndef OPENSSL_NO_DTLS1_2
@@ -10169,6 +12360,37 @@ int setup_tests(void)
     ADD_TEST(test_dtls_listener_pending_timeout_basic);
     ADD_TEST(test_dtls_listener_pending_timeout_invalid);
 
+    /* Peeloff mode tests */
+    ADD_TEST(test_dtls_listener_test_and_set_peeloff);
+    ADD_TEST(test_dtls_conn_is_peel_eligible);
+    ADD_TEST(test_dtls_transfer_connection_state_basic);
+    ADD_TEST(test_dtls_transfer_connection_state_identity);
+    ADD_TEST(test_dtls_transfer_connection_state_ctx_mismatch);
+    ADD_TEST(test_dtls_transfer_connection_state_invalid_args);
+    ADD_TEST(test_dtls_listen_ex_basic);
+    ADD_TEST(test_dtls_listen_ex_no_connection);
+    ADD_TEST(test_dtls_listen_ex_invalid_args);
+    ADD_TEST(test_dtls_conn_is_peel_eligible_after_clear);
+    ADD_TEST(test_dtls_listen_ex_mutual_exclusion);
+    ADD_TEST(test_dtls_listen_ex_receiving_callback);
+    ADD_ALL_TESTS(test_dtls_listen_ex_listener_ctx_config, 2);
+    ADD_ALL_TESTS(test_dtls_listen_ex_ctx_switched_by_callback,
+        OSSL_NELEM(ctx_switch_cases));
+    ADD_TEST(test_dtls_listener_async_context_accepted);
+    ADD_ALL_TESTS(test_dtls_listener_async_pending_suppressed, 2);
+    ADD_TEST(test_dtls_listen_ex_async_preset_not_retained);
+#ifndef OPENSSL_NO_ASYNC
+    ADD_ALL_TESTS(test_dtls_async_after_handoff, 2);
+#endif
+#ifndef OPENSSL_NO_DTLS1_3
+    ADD_TEST(test_dtls_listen_ex_retained_wrl_cbarg);
+    ADD_TEST(test_dtls_listen_ex_with_hrr);
+    ADD_TEST(test_dtls_listen_ex_multiple_connections);
+#endif
+#ifndef OPENSSL_NO_DTLS1_2
+    ADD_TEST(test_dtls_listen_ex_with_hvr);
+#endif
+
     /* Blocking mode tests */
     ADD_TEST(test_dtls_blocking_mode);
     ADD_TEST(test_dtls_blocking_mode_failed_set_is_inert);
@@ -10200,6 +12422,8 @@ int setup_tests(void)
     ADD_TEST(test_ssl_ownership_set_rbio_incoming_leak);
     ADD_TEST(test_ssl_ownership_multiple_pending_leak);
     ADD_TEST(test_ssl_ownership_pending_timeout_cleanup);
+    ADD_TEST(test_ssl_ownership_listen_ex_incoming_conn_leak);
+    ADD_TEST(test_ssl_ownership_listen_ex_no_double_free);
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_MFAIL_ALL_NO_CHECK_TESTS(test_dtls_listener_ssl_clear_mfail, 2);
 #endif
@@ -10244,6 +12468,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dtls_listener_redrive_driven_earlier, 4);
     ADD_ALL_TESTS(test_dtls_listener_conn_poll_pending_input, 4);
     ADD_TEST(test_dtls_listener_fatal_no_pending_input);
+    ADD_TEST(test_dtls_listen_ex_fatal_listener);
+    ADD_MFAIL_NO_CHECK_TEST(test_dtls_listen_ex_handoff_alloc_failure);
 #endif
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_TEST(test_dtls13_listener_conn_read_timeout);

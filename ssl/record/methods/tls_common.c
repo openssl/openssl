@@ -1362,6 +1362,21 @@ err:
     return OSSL_RECORD_RETURN_FATAL;
 }
 
+/*
+ * Rebind an existing record layer's callback argument. rl->cbarg is set once,
+ * permanently, when the record layer is created, and is handed back verbatim
+ * to every OSSL_FUNC_rlayer_* callback (e.g. the DTLS URXE packet pump). If
+ * the SSL_CONNECTION that owns this record layer changes identity, cbarg
+ * has to be rebound to the new owner or those callbacks keep calling back
+ * into the old, soon-to-be-freed connection.
+ */
+void tls_set_cbarg(OSSL_RECORD_LAYER *rl, void *cbarg)
+{
+    /* A retained previous read epoch belongs to the same connection. */
+    for (; rl != NULL; rl = rl->prev_epoch_rl)
+        rl->cbarg = cbarg;
+}
+
 static int
 tls_new_record_layer(OSSL_LIB_CTX *libctx, const char *propq, int vers,
     int role, int direction, int level, uint64_t epoch,
@@ -2323,5 +2338,6 @@ const OSSL_RECORD_METHOD ossl_tls_record_method = {
     NULL,
     tls_alloc_buffers,
     tls_free_buffers,
-    NULL /* set_prev_epoch_rl: DTLS only */
+    NULL, /* set_prev_epoch_rl: DTLS only */
+    NULL /* set_cbarg: DTLS only */
 };

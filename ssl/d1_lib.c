@@ -2239,6 +2239,336 @@ int ossl_dtls_listen(SSL *ssl)
 }
 
 /*
+ * ossl_dtls_listener_test_and_set_peeloff - set peeloff mode for listener.
+ */
+int ossl_dtls_listener_test_and_set_peeloff(SSL *ssl, int using_peeloff)
+{
+    DTLS_LISTENER *dl;
+
+    /*
+     * Peeloff state must be one of DTLS_PEELOFF_LISTEN or DTLS_PEELOFF_ACCEPT
+     */
+    if (using_peeloff != DTLS_PEELOFF_LISTEN && using_peeloff != DTLS_PEELOFF_ACCEPT) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    if (!IS_DTLS_LISTENER(ssl)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    dl = (DTLS_LISTENER *)ssl;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+    if (dl->peeloff_mode != DTLS_PEELOFF_UNSET && dl->peeloff_mode != using_peeloff) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+        ossl_crypto_mutex_unlock(dl->mutex);
+        return 0;
+    }
+    dl->peeloff_mode = using_peeloff;
+    ossl_crypto_mutex_unlock(dl->mutex);
+    return 1;
+}
+
+/*
+ * ossl_dtls_conn_is_peel_eligible - is ssl a valid target for SSL_listen_ex()?
+ *
+ * A peel-eligible new_conn is an undriven SSL_new(ctx) result on a DTLS
+ * SSL_CTX: no handshake role, listener association, or BIOs. Only its ex-data
+ * is kept by the handoff: everything else configured on it is replaced by the
+ * pending connection's state.
+ */
+int ossl_dtls_conn_is_peel_eligible(SSL *ssl)
+{
+    SSL_CONNECTION *sc;
+
+    if (!IS_DTLS(ssl) || IS_DTLS_LISTENER(ssl))
+        return 0;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
+    if (sc == NULL || sc->d1 == NULL)
+        return 0;
+
+    /*
+     * SSL_in_before() alone is not enough: SSL_set_accept_state() and
+     * SSL_set_connect_state() both call ossl_statem_clear(), which resets
+     * the state machine back to MSG_FLOW_UNINITED/TLS_ST_BEFORE, so
+     * SSL_in_before() stays true even once one of those has been called.
+     * handshake_func is what those functions actually set, and is the only
+     * reliable signal that connect/accept state has been chosen.
+     */
+    if (!SSL_in_before(ssl) || sc->handshake_func != NULL)
+        return 0;
+
+    if (SSL_get0_listener(ssl) != NULL || sc->d1->listener != NULL)
+        return 0;
+
+    if (SSL_get_rbio(ssl) != NULL || SSL_get_wbio(ssl) != NULL)
+        return 0;
+
+    return 1;
+}
+
+static void dtls_rebind_record_layer(const OSSL_RECORD_METHOD *method,
+    OSSL_RECORD_LAYER *rl, SSL_CONNECTION *s)
+{
+    if (method != NULL && method->set_cbarg != NULL && rl != NULL)
+        method->set_cbarg(rl, s);
+}
+
+static void dtls_rebind_record_layers(SSL_CONNECTION *s)
+{
+    pitem *item;
+    piterator iter = pqueue_iterator(&s->d1->sent_messages);
+
+    s->rlayer.s = s;
+    dtls_rebind_record_layer(s->rlayer.rrlmethod, s->rlayer.rrl, s);
+    dtls_rebind_record_layer(s->rlayer.wrlmethod, s->rlayer.wrl, s);
+
+    /* Retained write layers must follow their owner when retransmitted. */
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
+
+        dtls_rebind_record_layer(sent_msg->saved_retransmit_state.wrlmethod,
+            sent_msg->saved_retransmit_state.wrl, s);
+    }
+}
+
+/*
+ * dtls_swap_connection_bodies - exchange the entire connection state of a
+ * and b, other than each side's own identity (type, reference count, lock,
+ * ex_data), which stay put.
+ *
+ * Neither side has a job or wait context: the caller has rejected a source
+ * which uses SSL_MODE_ASYNC or has a job, and an undriven receiving SSL has not
+ * run one. a and b are always created from the same SSL_CTX, so every callback,
+ * argument and policy setting that was copied from it at SSL_new() time is
+ * already equivalent on both sides and moves with the body.
+ *
+ * The SSL_CTX and the method pointers are exchanged along with the body, as
+ * the method the handshake has negotiated so far is part of the state which
+ * moves. Neither the reference count nor the ex_data is ever copied, so the
+ * atomic reference count is never touched. The body is swapped through a
+ * small buffer, which is cleansed afterwards so that no handshake secret is
+ * left on the stack.
+ *
+ * Self-inverse: calling this a second time with the same two arguments
+ * restores both a and b to exactly what they held before the first call.
+ */
+static void dtls_swap_connection_bodies(SSL_CONNECTION *a, SSL_CONNECTION *b)
+{
+    unsigned char *pa = (unsigned char *)a + offsetof(SSL_CONNECTION, version);
+    unsigned char *pb = (unsigned char *)b + offsetof(SSL_CONNECTION, version);
+    size_t left = sizeof(SSL_CONNECTION) - offsetof(SSL_CONNECTION, version);
+    unsigned char buf[256];
+    SSL_CTX *ctx;
+    const SSL_METHOD *meth;
+
+    ctx = a->ssl.ctx;
+    a->ssl.ctx = b->ssl.ctx;
+    b->ssl.ctx = ctx;
+
+    meth = a->ssl.defltmeth;
+    a->ssl.defltmeth = b->ssl.defltmeth;
+    b->ssl.defltmeth = meth;
+
+    meth = a->ssl.method;
+    a->ssl.method = b->ssl.method;
+    b->ssl.method = meth;
+
+    /* Everything from version on is the body. user_ssl is each side's own. */
+    while (left > 0) {
+        size_t n = left < sizeof(buf) ? left : sizeof(buf);
+
+        memcpy(buf, pa, n);
+        memcpy(pa, pb, n);
+        memcpy(pb, buf, n);
+        pa += n;
+        pb += n;
+        left -= n;
+    }
+    OPENSSL_cleanse(buf, sizeof(buf));
+
+    /*
+     * All active and retained record layers must follow their new owner on
+     * both sides. Rebind rather than recreate them to preserve per-epoch
+     * protocol state, especially the anti-replay bitmap.
+     */
+    dtls_rebind_record_layers(a);
+    dtls_rebind_record_layers(b);
+}
+
+/*
+ * ossl_dtls_transfer_connection_state - transplant src's connection state
+ * onto dst, for SSL_listen_ex().
+ *
+ * src must already have been popped off its listener's incoming_connections
+ * by the caller (this is naturally true of any src the caller could have a
+ * pointer to at all -- sk_SSL_shift() is how one is obtained in the first
+ * place) but must still be registered in that listener's established_conns
+ * table, i.e. mid-handshake, not fresh. This function does not touch
+ * incoming_connections itself. dst must have already passed
+ * ossl_dtls_conn_is_peel_eligible(): an undriven SSL_new() result on the
+ * listener's SSL_CTX, the only one the application can know. src may be on
+ * another, if a callback moved it with SSL_set_SSL_CTX(), and dst takes that
+ * SSL_CTX along with the connection, as SSL_accept_connection() would return
+ * it.
+ *
+ * On success (1), dst keeps its identity (reference count, lock, ex_data),
+ * while taking src's SSL_CTX, peer address, in-flight handshake state, and
+ * live record layers (including its DTLS anti-replay bitmap) now addressed to
+ * dst instead of src. src has a fresh connection body but retains its original
+ * ex-data. The caller must release its reference to src with SSL_free().
+ *
+ * On failure (0), neither src nor dst is modified.
+ *
+ * The routing change does not allocate: dst takes over src's existing entry in
+ * established_conns, so it cannot fail for lack of memory part way through.
+ * dl->mutex covers the routing change and the body swap, so packet routing
+ * cannot observe a partially transferred connection. Releasing src afterwards
+ * is the caller's, and is not covered by that.
+ */
+int ossl_dtls_transfer_connection_state(SSL *src, SSL *dst)
+{
+    SSL_CONNECTION *src_sc, *dst_sc;
+    SSL *listener;
+    DTLS_LISTENER *dl;
+    BIO_ADDR peer_addr;
+
+    src_sc = SSL_CONNECTION_FROM_SSL_ONLY(src);
+    dst_sc = SSL_CONNECTION_FROM_SSL_ONLY(dst);
+
+    if (src_sc == NULL || dst_sc == NULL || src == dst
+        || src_sc->d1 == NULL || dst_sc->d1 == NULL
+        || src_sc->d1->listener == NULL
+        || dst->ctx != src_sc->d1->listener->ctx) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
+
+    /*
+     * An asynchronous job is bound to the SSL it was started on and to the
+     * thread which started it, so a connection which uses SSL_MODE_ASYNC
+     * cannot move to another SSL.
+     */
+    if ((src_sc->mode & SSL_MODE_ASYNC) != 0 || src_sc->job != NULL) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_UNSUPPORTED);
+        return 0;
+    }
+
+    listener = src_sc->d1->listener;
+    dl = (DTLS_LISTENER *)listener;
+    /* src_sc->d1 gets overwritten by the swap below; take a copy now. */
+    peer_addr = src_sc->d1->peer_addr;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+
+    /*
+     * src holds no reference on the listener while queued (avoids a
+     * listener->src->listener cycle); dst is about to become the
+     * externally-owned side and needs its own, kept until dst is freed.
+     */
+    if (!SSL_up_ref(listener)) {
+        ossl_crypto_mutex_unlock(dl->mutex);
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+
+    /*
+     * Route the peer to dst. This reuses src's existing entry and does not
+     * allocate. Nothing has been modified yet if it fails.
+     */
+    if (!ossl_dgram_conn_lookup_replace_addr(dl->established_conns, &peer_addr, dst)) {
+        ossl_crypto_mutex_unlock(dl->mutex);
+        SSL_free(listener);
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+
+    /*
+     * Swap the two connections' bodies wholesale: dst takes on src's
+     * mid-handshake state (including the version/method the handshake has
+     * negotiated so far), and src takes on dst's original, never-touched
+     * state. The routing mutex is still held, so routing never sees dst
+     * before it is fully populated.
+     */
+    dtls_swap_connection_bodies(dst_sc, src_sc);
+
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    return 1;
+}
+
+/*
+ * ossl_dtls_listen_ex - DTLS backend for SSL_listen_ex().
+ *
+ * Pulls the next connection (cookie-validated unless address validation was
+ * disabled with SSL_LISTENER_FLAG_NO_VALIDATE) off listener's
+ * incoming_connections (the same queue SSL_accept_connection() drains) and
+ * transplants its state onto new_conn.
+ *
+ * Return value: 1 on success; 0 strictly means "nothing ready yet" -- the
+ * only path that returns 0 is an empty queue; -1 covers everything else
+ */
+int ossl_dtls_listen_ex(SSL *listener, SSL *new_conn)
+{
+    DTLS_LISTENER *dl;
+    SSL *src;
+
+    /*
+     * The listener's SSL_CTX defines the connection's callbacks, verification
+     * and security policy, so new_conn must have been created from it. Reject
+     * before anything is taken off the accept queue.
+     */
+    if (!IS_DTLS_LISTENER(listener) || !ossl_dtls_conn_is_peel_eligible(new_conn)
+        || new_conn->ctx != listener->ctx) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
+        return -1;
+    }
+
+    dl = (DTLS_LISTENER *)listener;
+
+    /* Latches this listener to peeloff mode even if the queue below is empty. */
+    if (!ossl_dtls_listener_test_and_set_peeloff(listener, DTLS_PEELOFF_LISTEN))
+        return -1;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+
+    /* As for SSL_accept_connection(), a fatal listener hands out nothing. */
+    if (dl->fatal) {
+        ossl_crypto_mutex_unlock(dl->mutex);
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        return -1;
+    }
+
+    src = sk_SSL_shift(dl->incoming_connections);
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    if (src == NULL)
+        return 0;
+
+    if (!ossl_dtls_transfer_connection_state(src, new_conn)) {
+        SSL_CONNECTION *src_sc = SSL_CONNECTION_FROM_SSL_ONLY(src);
+
+        /* src is unchanged and still registered; unregister before freeing. */
+        if (src_sc != NULL && src_sc->d1 != NULL)
+            ossl_dtls_listener_unregister_established_conn(listener, &src_sc->d1->peer_addr);
+        dtls_listener_connection_free(src);
+        return -1;
+    }
+
+    /*
+     * Release the source shell and its original ex-data. Running the ex-data
+     * cleanup callbacks can allocate, once enough SSL ex-data indices exist,
+     * and if that fails they are skipped. The handoff is already complete.
+     */
+    SSL_free(src);
+
+    return 1;
+}
+
+/*
  * dtls_listener_conn_ready - check if connection is ready for accept queue.
  *
  * Determines whether the SSL object has completed cookie validation (if required)
@@ -2431,6 +2761,7 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     DRIVE_PENDING_CTX *ctx)
 {
     SSL_CONNECTION *sc;
+    uint32_t async_mode;
     int ret, ssl_err;
 
     sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
@@ -2455,7 +2786,15 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
      * waiting for.
      */
     sc->listener_force_nonblocking = 1;
+    /*
+     * The listener cannot service a paused asynchronous job, so it keeps
+     * its own pass synchronous. The mode belongs to the application, which
+     * gets it back untouched when it takes the connection.
+     */
+    async_mode = sc->mode & SSL_MODE_ASYNC;
+    sc->mode &= ~SSL_MODE_ASYNC;
     ret = SSL_accept(ssl);
+    sc->mode |= async_mode;
     sc->listener_force_nonblocking = 0;
     ssl_err = SSL_get_error(ssl, ret);
     sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ;
@@ -2483,10 +2822,11 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
     }
 
     /* Fatal error on this connection - mark for removal */
-    if (ssl_err == SSL_ERROR_SYSCALL || ssl_err == SSL_ERROR_SSL) {
-        if (ctx->failed_conns != NULL && sk_SSL_push(ctx->failed_conns, ssl) > 0)
-            ctx->error_count++;
-    }
+    if (ssl_err != SSL_ERROR_SYSCALL && ssl_err != SSL_ERROR_SSL)
+        return;
+
+    if (ctx->failed_conns != NULL && sk_SSL_push(ctx->failed_conns, ssl) > 0)
+        ctx->error_count++;
 }
 
 /*
@@ -2742,6 +3082,9 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
     dl = (DTLS_LISTENER *)ssl;
 
     if (!ossl_dtls_listen(ssl))
+        return NULL;
+
+    if (!ossl_dtls_listener_test_and_set_peeloff(ssl, DTLS_PEELOFF_ACCEPT))
         return NULL;
 
     /* If a previous tick produced a fatal BIO error, do not try again. */

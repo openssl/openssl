@@ -1295,5 +1295,6 @@ const OSSL_RECORD_METHOD ossl_dtls_record_method = {
     dtls_unprocessed_records,
     tls_alloc_buffers,
     tls_free_buffers,
-    dtls_set_prev_epoch_rl
+    dtls_set_prev_epoch_rl,
+    tls_set_cbarg
 };
