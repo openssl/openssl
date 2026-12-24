@@ -260,16 +260,16 @@ EVP_SKEY *EVP_KDF_derive_SKEY(EVP_KDF_CTX *ctx, EVP_SKEYMGMT *mgmt,
 
         if (ctx->meth->derive == NULL) {
             ERR_raise(ERR_R_EVP_LIB, ERR_R_UNSUPPORTED);
-            return NULL;
+            goto cleanup;
         }
 
         key = OPENSSL_zalloc(keylen);
         if (!key)
-            return NULL;
+            goto cleanup;
 
         if (!ctx->meth->derive(ctx->algctx, key, keylen, params)) {
             OPENSSL_free(key);
-            return NULL;
+            goto cleanup;
         }
         import_params[0] = OSSL_PARAM_construct_octet_string(OSSL_SKEY_PARAM_raw_bytes,
             key, keylen);
@@ -277,19 +277,13 @@ EVP_SKEY *EVP_KDF_derive_SKEY(EVP_KDF_CTX *ctx, EVP_SKEYMGMT *mgmt,
         ret = EVP_SKEY_import_SKEYMGMT(ossl_provider_libctx(ctx->meth->prov), skeymgmt,
             OSSL_SKEYMGMT_SELECT_SECRET_KEY, import_params);
 
-        if (mgmt != skeymgmt)
-            EVP_SKEYMGMT_free(skeymgmt);
-
         OPENSSL_clear_free(key, keylen);
-        return ret;
+        goto cleanup;
     }
 
     ret = evp_skey_alloc(skeymgmt);
-    if (ret == NULL) {
-        if (mgmt != skeymgmt)
-            EVP_SKEYMGMT_free(skeymgmt);
-        return NULL;
-    }
+    if (ret == NULL)
+        goto cleanup;
 
     ret->keydata = ctx->meth->derive_skey(ctx->algctx, key_type, ossl_provider_ctx(skeymgmt->prov),
         skeymgmt->import, keylen, params);
@@ -298,6 +292,7 @@ EVP_SKEY *EVP_KDF_derive_SKEY(EVP_KDF_CTX *ctx, EVP_SKEYMGMT *mgmt,
         ret = NULL;
     }
 
+cleanup:
     if (mgmt != skeymgmt)
         EVP_SKEYMGMT_free(skeymgmt);
     return ret;
