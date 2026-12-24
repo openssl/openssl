@@ -65,8 +65,10 @@ static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
     OSSL_CMP_CTX *client_ctx;
     OSSL_CMP_CTX *cmp_ctx;
     char *dummy_custom_ctx = "@test_dummy", *custom_ctx;
-    OSSL_CMP_MSG *rsp = NULL;
+    OSSL_CMP_MSG *rsp = NULL, *req2 = NULL;
     OSSL_CMP_ERRORMSGCONTENT *errorContent;
+    ASN1_IA5STRING *email;
+    const GENERAL_NAME *recipient;
     int res = 0;
 
     if (!TEST_ptr(client_ctx = OSSL_CMP_CTX_new(libctx, NULL))
@@ -102,9 +104,30 @@ static int execute_test_handle_request(CMP_SRV_TEST_FIXTURE *fixture)
             ERR_PACK(ERR_LIB_CMP, 0, dummy_errorCode)))
         goto end;
 
+    /*
+     * The error response to a request with a sender name that is not supported
+     * must not be addressed to the sender of the previous request.
+     */
+    OSSL_CMP_MSG_free(rsp);
+    rsp = NULL;
+    if (!TEST_ptr(req2 = OSSL_CMP_MSG_dup(fixture->req))
+        /* no actual email address string is needed here, just the rfc822Name type */
+        || !TEST_ptr(email = ASN1_IA5STRING_new()))
+        goto end;
+    X509_NAME_free(req2->header->sender->d.directoryName);
+    GENERAL_NAME_set0_value(req2->header->sender, GEN_EMAIL, email);
+    if (!TEST_ptr(rsp = OSSL_CMP_CTX_server_perform(client_ctx, req2))
+        || !TEST_int_eq(OSSL_CMP_MSG_get_bodytype(rsp), OSSL_CMP_PKIBODY_ERROR)
+        || !TEST_ptr(recipient = rsp->header->recipient)
+        || !TEST_int_eq(recipient->type, GEN_DIRNAME)
+        /* fallback recipient is NULL-DN since the server has no srvCert nor cert */
+        || !TEST_int_eq(X509_NAME_entry_count(recipient->d.directoryName), 0))
+        goto end;
+
     res = 1;
 
 end:
+    OSSL_CMP_MSG_free(req2);
     OSSL_CMP_MSG_free(rsp);
     OSSL_CMP_CTX_free(client_ctx);
     return res;
