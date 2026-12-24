@@ -197,7 +197,8 @@ static int ffc_params_validate_g_unverified_test(void)
     p = NULL;
     q = NULL;
     ossl_ffc_params_set_flags(&params, FFC_PARAM_FLAG_VALIDATE_G);
-    ossl_ffc_set_digest(&params, "SHA256", NULL);
+    if (!TEST_true(ossl_ffc_set_digest(&params, "SHA256", NULL)))
+        goto err;
 
     if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
             FFC_PARAM_TYPE_DSA,
@@ -212,10 +213,12 @@ static int ffc_params_validate_g_unverified_test(void)
         goto err;
 
     /* Partial validation of p, q and g does not use the digest */
-    ossl_ffc_set_digest(&params, "SHA1", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA1", NULL))
+        goto err;
     if (!TEST_true(ossl_ffc_params_simple_validate(NULL, &params, FFC_PARAM_TYPE_DSA, &res)))
         goto err;
-    ossl_ffc_set_digest(&params, "SHA256", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA256", NULL))
+        goto err;
 
     /* incorrect g */
     BN_add_word(g1, 1);
@@ -267,7 +270,8 @@ static int ffc_params_validate_pq_test(void)
     ossl_ffc_params_set0_pqg(&params, NULL, q, NULL);
     q = NULL;
     ossl_ffc_params_set_flags(&params, FFC_PARAM_FLAG_VALIDATE_PQ);
-    ossl_ffc_set_digest(&params, "SHA224", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA224", NULL))
+        goto err;
 
     if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
             FFC_PARAM_TYPE_DSA,
@@ -286,14 +290,17 @@ static int ffc_params_validate_pq_test(void)
         goto err;
 
     /* Digest output shorter than N is not allowed */
-    ossl_ffc_set_digest(&params, "SHA1", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA1", NULL))
+        goto err;
+
     res = 0;
     if (!TEST_false(ossl_ffc_params_FIPS186_4_validate(NULL, &params,
             FFC_PARAM_TYPE_DSA,
             &res, NULL))
         || !TEST_int_eq(res, FFC_CHECK_INVALID_Q_VALUE))
         goto err;
-    ossl_ffc_set_digest(&params, "SHA224", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA224", NULL))
+        goto err;
 
     /* Bad counter - so p is not prime */
     ossl_ffc_params_set_validate_params(&params, dsa_2048_224_sha224_seed,
@@ -332,7 +339,9 @@ static int ffc_params_validate_pq_test(void)
 
     ossl_ffc_params_set0_pqg(&params, p, q, NULL);
     p = q = NULL;
-    ossl_ffc_set_digest(&params, "SHA512", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA512", NULL))
+        goto err;
+
     ossl_ffc_params_set_validate_params(&params, dsa_3072_256_sha512_seed,
         sizeof(dsa_3072_256_sha512_seed),
         dsa_3072_256_sha512_counter);
@@ -429,7 +438,9 @@ static int ffc_params_gen_short_digest_test(int idx)
     FFC_PARAMS params;
 
     ossl_ffc_params_init(&params);
-    ossl_ffc_set_digest(&params, ffc_short_digest_tests[idx].md, NULL);
+    if (!ossl_ffc_set_digest(&params, ffc_short_digest_tests[idx].md, NULL))
+        goto err;
+
     if (!TEST_false(ossl_ffc_params_FIPS186_4_generate(NULL, &params,
             ffc_short_digest_tests[idx].type,
             ffc_short_digest_tests[idx].L,
@@ -453,7 +464,9 @@ static int ffc_params_gen_long_digest_test(void)
     FFC_PARAMS params;
 
     ossl_ffc_params_init(&params);
-    ossl_ffc_set_digest(&params, "SHA256", NULL);
+    if (!ossl_ffc_set_digest(&params, "SHA256", NULL))
+        goto err;
+
     if (!TEST_true(ossl_ffc_params_FIPS186_4_generate(NULL, &params,
             FFC_PARAM_TYPE_DH,
             2048, 224, &res, NULL)))
