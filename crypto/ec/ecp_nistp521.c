@@ -43,6 +43,7 @@
 #include <openssl/err.h>
 #include "ec_local.h"
 
+#include "internal/constant_time.h"
 #include "internal/numbers.h"
 
 #ifndef INT128_MAX
@@ -1099,6 +1100,8 @@ point_double(felem x_out, felem y_out, felem z_out,
 static void copy_conditional(felem out, const felem in, limb mask)
 {
     unsigned i;
+
+    mask = value_barrier_64(mask);
     for (i = 0; i < NLIMBS; ++i) {
         const limb tmp = mask & (in[i] ^ out[i]);
         out[i] ^= tmp;
@@ -1226,7 +1229,8 @@ static void point_add(felem x3, felem y3, felem z3,
      */
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero));
 
-    if (points_equal) {
+    /* Only whether to double is public; see below for why that is safe */
+    if (constant_time_declassify_u32((uint32_t)points_equal)) {
         /*
          * This is obviously not constant-time but it will almost-never happen
          * for ECDH / ECDSA. The case where it can happen is during scalar-mult
@@ -1470,8 +1474,8 @@ static void select_point(const limb idx, unsigned int size,
         mask |= mask >> 4;
         mask |= mask >> 2;
         mask |= mask >> 1;
-        mask &= 1;
-        mask--;
+        /* The barrier stops clang from making the select a branch */
+        mask = value_barrier_64(mask & 1) - 1;
         for (j = 0; j < NLIMBS * 3; j++)
             outlimbs[j] |= inlimbs[j] & mask;
     }
