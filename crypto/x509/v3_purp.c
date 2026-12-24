@@ -75,6 +75,12 @@ static X509_PURPOSE xstandard[] = {
 
 #define X509_PURPOSE_COUNT OSSL_NELEM(xstandard)
 
+/* original names of standard entries that have been renamed by the application */
+static struct {
+    char *name;
+    char *sname;
+} xstandard_names[X509_PURPOSE_COUNT];
+
 /* the id must be unique, but there may be gaps and maybe table is not sorted */
 static STACK_OF(X509_PURPOSE) *xptable = NULL;
 
@@ -182,6 +188,7 @@ int X509_PURPOSE_add(int id, int trust, int flags,
     int old_id = 0;
     int idx;
     X509_PURPOSE *ptmp;
+    char *name_dup = NULL, *sname_dup = NULL;
 
     if (id < X509_PURPOSE_MIN) {
         ERR_raise(ERR_LIB_X509V3, X509V3_R_INVALID_PURPOSE);
@@ -216,16 +223,25 @@ int X509_PURPOSE_add(int id, int trust, int flags,
         }
     }
 
+    /* Dup supplied name before touching the existing entry */
+    name_dup = OPENSSL_strdup(name);
+    sname_dup = OPENSSL_strdup(sname);
+    if (name_dup == NULL || sname_dup == NULL)
+        goto err;
+    /* Remember the original names of a standard entry for later cleanup */
+    if (idx != -1 && idx < (int)X509_PURPOSE_COUNT
+        && (ptmp->flags & X509_PURPOSE_DYNAMIC_NAME) == 0) {
+        xstandard_names[idx].name = ptmp->name;
+        xstandard_names[idx].sname = ptmp->sname;
+    }
     /* OPENSSL_free existing name if dynamic */
     if ((ptmp->flags & X509_PURPOSE_DYNAMIC_NAME) != 0) {
         OPENSSL_free(ptmp->name);
         OPENSSL_free(ptmp->sname);
     }
-    /* Dup supplied name */
-    ptmp->name = OPENSSL_strdup(name);
-    ptmp->sname = OPENSSL_strdup(sname);
-    if (ptmp->name == NULL || ptmp->sname == NULL)
-        goto err;
+    ptmp->name = name_dup;
+    ptmp->sname = sname_dup;
+    name_dup = sname_dup = NULL;
     /* Keep the dynamic flag of existing entry */
     ptmp->flags &= X509_PURPOSE_DYNAMIC;
     /* Set all other flags */
@@ -253,9 +269,13 @@ int X509_PURPOSE_add(int id, int trust, int flags,
     }
     return 1;
 err:
+    OPENSSL_free(name_dup);
+    OPENSSL_free(sname_dup);
     if (idx == -1) {
-        OPENSSL_free(ptmp->name);
-        OPENSSL_free(ptmp->sname);
+        if ((ptmp->flags & X509_PURPOSE_DYNAMIC_NAME) != 0) {
+            OPENSSL_free(ptmp->name);
+            OPENSSL_free(ptmp->sname);
+        }
         OPENSSL_free(ptmp);
     }
     return 0;
@@ -276,6 +296,20 @@ static void xptable_free(X509_PURPOSE *p)
 
 void X509_PURPOSE_cleanup(void)
 {
+    size_t i;
+
+    /* Free the names given to standard entries and restore the original ones */
+    for (i = 0; i < X509_PURPOSE_COUNT; i++) {
+        X509_PURPOSE *p = &xstandard[i];
+
+        if ((p->flags & X509_PURPOSE_DYNAMIC_NAME) != 0) {
+            OPENSSL_free(p->name);
+            OPENSSL_free(p->sname);
+            p->name = xstandard_names[i].name;
+            p->sname = xstandard_names[i].sname;
+            p->flags &= ~X509_PURPOSE_DYNAMIC_NAME;
+        }
+    }
     sk_X509_PURPOSE_pop_free(xptable, xptable_free);
     xptable = NULL;
 }
