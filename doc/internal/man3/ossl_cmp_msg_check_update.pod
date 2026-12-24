@@ -10,8 +10,7 @@ ossl_cmp_msg_check_update
 
  #include "cmp_local.h"
 
- typedef int (*ossl_cmp_allow_unprotected_cb_t)(const OSSL_CMP_CTX *ctx,
-                                                const OSSL_CMP_MSG *msg,
+ typedef int (*ossl_cmp_allow_unprotected_cb_t)(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg,
                                                 int invalid_protection, int arg);
 
  int ossl_cmp_msg_check_update(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg,
@@ -49,6 +48,7 @@ case an invalid protection is present the B<invalid_protection> parameter is 1.
 The callback is passed also the arguments B<ctx>, B<msg>, and <cb_arg>
 (which typically contains the expected message type).
 The callback should return 1 on acceptance, 0 on rejection, or -1 on error.
+On acceptance, it may adapt B<ctx>, for instance how to protect any response.
 It should not put an error on the error stack since this could be misleading.
 
 Unless the B<OSSL_CMP_OPT_NO_CACHE_EXTRACERTS> is set in the B<ctx>,
