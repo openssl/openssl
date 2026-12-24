@@ -1683,9 +1683,17 @@ calls). For SIV mode the taglen must be 16.
 
 SIV mode makes two passes over the input data, thus, only one call to
 EVP_CipherUpdate(), EVP_EncryptUpdate() or EVP_DecryptUpdate() should be made
-with I<out> set to a non-NULL value. A call to EVP_DecryptFinal() or
-EVP_CipherFinal() is not required, but will indicate if the update
-operation succeeded.
+with I<out> set to a non-NULL value.
+
+For AES-SIV, EVP_DecryptUpdate() checks the tag and fails if it does not
+match. A call to EVP_DecryptFinal() or EVP_CipherFinal() is not required,
+but will indicate if the update operation succeeded.
+
+For AES-GCM-SIV, EVP_DecryptUpdate() writes the decrypted data to I<out>
+and returns success before the tag is checked, even if the tag does not
+match. The tag is checked only by EVP_DecryptFinal() or EVP_CipherFinal(),
+so a call to one of them B<must> be made. If that call fails, the data
+written to I<out> is not authentic and must not be used.
 
 =head2 ChaCha20-Poly1305
 
