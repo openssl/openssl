@@ -34,7 +34,13 @@ int BN_bn2mpi(const BIGNUM *a, unsigned char *d)
     if (ext)
         d[4] = 0;
     num = BN_bn2bin(a, &(d[4 + ext]));
-    if (a->neg)
+    /*
+     * The sign is carried in the top bit of the first payload byte, which
+     * only exists when the payload is non-empty. A zero value has no payload
+     * (and MPI has no negative zero), so never touch d[4] in that case:
+     * doing so would write one byte past the length reported for d == NULL.
+     */
+    if (a->neg && l > 0)
         d[4] |= 0x80;
     return (num + 4 + ext);
 }
