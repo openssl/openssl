@@ -2614,7 +2614,7 @@ static int txp_generate_stream_frames(OSSL_QUIC_TX_PACKETISER *txp,
     }
 
     for (i = 0;; ++i) {
-        space_left = tx_helper_get_space_left(h);
+        space_left = tx_helper_get_space_left_ack_eliciting(h);
 
         if (!chunks[i % 2].valid) {
             /* Out of chunks; we're done. */
@@ -2759,10 +2759,11 @@ static int txp_generate_stream_frames(OSSL_QUIC_TX_PACKETISER *txp,
         if (!ossl_quic_txpim_pkt_append_chunk(tpkt, &chunk))
             goto err; /* alloc error */
 
-        if (shdr->len < orig_len) {
+        if (shdr->len < orig_len || h->done_implicit) {
             /*
              * If we did not serialize all of this chunk we definitely do not
-             * want to try the next chunk
+             * want to try the next chunk. A frame with an implicit length
+             * ends the packet.
              */
             rc = 1;
             goto err;
