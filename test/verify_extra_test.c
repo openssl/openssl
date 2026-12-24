@@ -286,6 +286,110 @@ static const char *multiname_ips[] = {
     NULL,
 };
 
+static X509 *make_cert(const char *subject, const char *issuer, long serial,
+    EVP_PKEY *key, EVP_PKEY *signkey, int ca)
+{
+    X509 *x = X509_new();
+    X509_NAME *sn = X509_NAME_new(), *in = X509_NAME_new();
+    BASIC_CONSTRAINTS *bc = NULL;
+    X509 *ret = NULL;
+
+    if (x == NULL || sn == NULL || in == NULL
+        || !X509_set_version(x, X509_VERSION_3)
+        || !ASN1_INTEGER_set(X509_get_serialNumber(x), serial)
+        || X509_gmtime_adj(X509_getm_notBefore(x), -3600) == NULL
+        || X509_gmtime_adj(X509_getm_notAfter(x), 86400) == NULL
+        || !X509_NAME_add_entry_by_txt(sn, "CN", MBSTRING_ASC,
+            (const unsigned char *)subject, -1, -1, 0)
+        || !X509_NAME_add_entry_by_txt(in, "CN", MBSTRING_ASC,
+            (const unsigned char *)issuer, -1, -1, 0)
+        || !X509_set_subject_name(x, sn)
+        || !X509_set_issuer_name(x, in)
+        || !X509_set_pubkey(x, key))
+        goto end;
+    if (ca) {
+        if ((bc = BASIC_CONSTRAINTS_new()) == NULL)
+            goto end;
+        bc->ca = 1;
+        if (!X509_add1_ext_i2d(x, NID_basic_constraints, bc, 1, 0))
+            goto end;
+    }
+    /* No key identifier extensions: only the names link the certs */
+    if (X509_sign(x, signkey, EVP_sha256()) <= 0)
+        goto end;
+    ret = x;
+    x = NULL;
+end:
+    BASIC_CONSTRAINTS_free(bc);
+    X509_NAME_free(sn);
+    X509_NAME_free(in);
+    X509_free(x);
+    return ret;
+}
+
+static int verify_with_roots(X509 *leaf, X509 *root1, X509 *root2, int *err)
+{
+    X509_STORE *store = X509_STORE_new();
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    int ret = -1;
+
+    if (store == NULL || ctx == NULL
+        || !X509_STORE_add_cert(store, root1)
+        || (root2 != NULL && !X509_STORE_add_cert(store, root2))
+        || !X509_STORE_CTX_init(ctx, store, leaf, NULL))
+        goto end;
+    ret = X509_verify_cert(ctx);
+    *err = X509_STORE_CTX_get_error(ctx);
+end:
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    return ret;
+}
+
+/*
+ * Two trust anchors with the same subject but different keys (a key rollover
+ * that kept the name), and a leaf without an authority key identifier: the
+ * chain must be found whichever anchor is tried first (GH #34119).
+ */
+static int test_same_subject_trust_anchors(void)
+{
+    EVP_PKEY *goodkey = NULL, *badkey = NULL, *leafkey = NULL;
+    X509 *good = NULL, *bad = NULL, *leaf = NULL;
+    int err = 0, ret = 0;
+
+    if (!TEST_ptr(goodkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+        || !TEST_ptr(badkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+        || !TEST_ptr(leafkey = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+        || !TEST_ptr(good = make_cert("Example-Root", "Example-Root", 1,
+                         goodkey, goodkey, 1))
+        || !TEST_ptr(bad = make_cert("Example-Root", "Example-Root", 2,
+                         badkey, badkey, 1))
+        || !TEST_ptr(leaf = make_cert("leaf", "Example-Root", 3,
+                         leafkey, goodkey, 0)))
+        goto end;
+
+    if (!TEST_int_eq(verify_with_roots(leaf, bad, good, &err), 1)
+        || !TEST_int_eq(err, X509_V_OK)
+        || !TEST_int_eq(verify_with_roots(leaf, good, bad, &err), 1)
+        || !TEST_int_eq(err, X509_V_OK))
+        goto end;
+
+    /* With only the wrong anchor the usual error is still reported */
+    if (!TEST_int_eq(verify_with_roots(leaf, bad, NULL, &err), 0)
+        || !TEST_int_eq(err, X509_V_ERR_CERT_SIGNATURE_FAILURE))
+        goto end;
+
+    ret = 1;
+end:
+    X509_free(leaf);
+    X509_free(bad);
+    X509_free(good);
+    EVP_PKEY_free(leafkey);
+    EVP_PKEY_free(badkey);
+    EVP_PKEY_free(goodkey);
+    return ret;
+}
+
 static int test_multiname_selfsigned(void)
 {
     X509 *cert = NULL;
@@ -1112,6 +1216,9 @@ int setup_tests(void)
     ADD_TEST(test_purpose_ssl_server);
     ADD_TEST(test_purpose_any);
     ADD_TEST(test_multiname_selfsigned);
+#ifndef OPENSSL_NO_EC
+    ADD_TEST(test_same_subject_trust_anchors);
+#endif
     ADD_TEST(test_vpm_input_validation);
     ADD_TEST(test_vpm_copy_string_nul_term);
     ADD_ALL_TESTS(test_pathlen_chain, OSSL_NELEM(pathlen_chains));
