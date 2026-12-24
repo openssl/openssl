@@ -11,6 +11,11 @@
 #define _DARWIN_C_SOURCE
 #endif
 
+/* SSL_copy_session_id() is deprecated, but still has to release its URXE. */
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+#define OPENSSL_SUPPRESS_DEPRECATED
+#endif
+
 /*
  * Tests for SSL_new_listener() API for DTLS.
  *
@@ -40,6 +45,7 @@
 #include "helpers/ssltestlib.h"
 #include "testutil.h"
 #include "../ssl/ssl_local.h"
+#include "../ssl/record/methods/recmethod_local.h"
 
 #if defined(_AIX) && !defined(__64BIT__)
 #undef revents
@@ -6423,6 +6429,10 @@ static int test_dtls_listener_ssl_clear_mfail(int idx)
     SSL_CONNECTION *sc;
     DTLS_LISTENER *dl = NULL;
     DGRAM_URXE probe = { 0 };
+    DGRAM_URXE *held = NULL;
+    static const unsigned char secret[] = "held application data";
+    unsigned char peeked[sizeof(secret)];
+    size_t written, peeklen;
     CRYPTO_free_fn saved_free = NULL;
     int have_peer = 0, wrapped = 0, ret;
     /* Invariant failures must fail even when an allocation was injected. */
@@ -6443,6 +6453,18 @@ static int test_dtls_listener_ssl_clear_mfail(int idx)
         || !TEST_ptr(sc->d1->rx)
         || !TEST_ptr_eq(sc->listener_rx, sc->d1->rx)
         || !TEST_ptr_ne(serverssl->method, serverssl->defltmeth))
+        goto end;
+
+    /*
+     * Leave application data pending. The record layer then still holds the
+     * datagram which carried it, taken from the connection's receive queue.
+     */
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_true(SSL_write_ex(clientssl, secret, sizeof(secret), &written))
+        || !TEST_true(SSL_peek_ex(serverssl, peeked, sizeof(peeked), &peeklen))
+        || !TEST_mem_eq(secret, sizeof(secret), peeked, peeklen)
+        || !TEST_ptr(held = sc->rlayer.rrl->packet_handle)
+        || !TEST_int_eq(held->demux_state, URXE_DEMUX_STATE_ISSUED))
         goto end;
 
     dl = (DTLS_LISTENER *)listener;
@@ -6483,6 +6505,14 @@ static int test_dtls_listener_ssl_clear_mfail(int idx)
         || (ret == 0 && !TEST_true(mfail_was_triggered())))
         goto end;
 
+    /*
+     * The reset has discarded the pending data, so the datagram must be back
+     * with the demux, even if the reset failed. The URXE stays allocated on
+     * the demux's free list.
+     */
+    if (!TEST_int_eq(held->demux_state, URXE_DEMUX_STATE_FREE))
+        goto end;
+
     if (ret == 0 && (sc->d1 == NULL || sc->d1->listener == NULL)) {
         /*
          * ssl_init failed before restoring the listener association. Check
@@ -6495,6 +6525,14 @@ static int test_dtls_listener_ssl_clear_mfail(int idx)
             || !TEST_ptr_null(
                 ossl_dtls_listener_find_established_conn(dl, &probe)))
             goto end;
+
+        /*
+         * The record layers are not touched until ssl_init succeeds, so the
+         * SSL must still be usable until it is freed.
+         */
+        if (!TEST_ptr(sc->rlayer.rrlmethod))
+            goto end;
+        (void)SSL_set_options(serverssl, 0);
     } else {
         /*
          * A successful reset, or a failure after ssl_init restored the
@@ -6531,7 +6569,558 @@ end:
     ERR_clear_error();
     return testresult;
 }
+
+/*
+ * A record held by SSL_peek_ex() keeps its datagram checked out of the
+ * demux. Switching the method of the connection tears down its DTLS state,
+ * and the datagram must still find its way back to the demux's free list.
+ *
+ * idx 0: SSL_set_ssl_method()
+ * idx 1: SSL_copy_session_id(), unless it is compiled out
+ */
+static int test_dtls_listener_method_switch_releases_urxe(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL, *other = NULL;
+    BIO_ADDR *client_addr = NULL;
+    DTLS_LISTENER *dl;
+    static const unsigned char warmup[] = "warmup";
+    static const unsigned char secret[] = "held application data";
+    unsigned char buf[sizeof(secret)];
+    size_t len, free_before, free_after;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    dl = (DTLS_LISTENER *)listener;
+
+    /* One exchange first, so the demux free list is populated and quiescent. */
+    if (!TEST_true(SSL_write_ex(clientssl, warmup, sizeof(warmup), &len))
+        || !TEST_true(SSL_read_ex(serverssl, buf, sizeof(buf), &len)))
+        goto end;
+
+    free_before = ossl_dgram_demux_get_free_list_len(dl->demux);
+
+    if (!TEST_true(SSL_write_ex(clientssl, secret, sizeof(secret), &len))
+        || !TEST_true(SSL_peek_ex(serverssl, buf, sizeof(buf), &len))
+        || !TEST_mem_eq(buf, len, secret, sizeof(secret)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_int_ne(SSL_get_ssl_method(serverssl)->version,
+                DTLS_server_method()->version)
+            || !TEST_true(SSL_set_ssl_method(serverssl, DTLS_server_method())))
+            goto end;
+    }
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    else {
+        if (!TEST_ptr(other = SSL_new(sctx))
+            || !TEST_ptr_ne(SSL_get_ssl_method(serverssl),
+                SSL_get_ssl_method(other))
+            || !TEST_true(SSL_copy_session_id(serverssl, other)))
+            goto end;
+    }
 #endif
+
+    SSL_free(serverssl);
+    serverssl = NULL;
+
+    free_after = ossl_dgram_demux_get_free_list_len(dl->demux);
+    if (!TEST_size_t_eq(free_after, free_before))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(other);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+#endif
+
+/*
+ * SSL_clear() on a listener connection whose handshake has not finished. The
+ * write BIO still has its buffering BIO attached then, and the record layers
+ * must stay usable for the reset to detach it.
+ *
+ * idx 0: DTLS 1.2
+ * idx 1: DTLS 1.3
+ */
+static int test_dtls_listener_ssl_clear_unfinished_handshake(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (idx == 0)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (idx == 1)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr_ne(serverssl->method, serverssl->defltmeth)
+        || !TEST_ptr(sc->bbio))
+        goto end;
+
+    if (!TEST_true(SSL_clear(serverssl))
+        || !TEST_ptr_eq(serverssl->method, serverssl->defltmeth)
+        || !TEST_ptr(sc->rlayer.rrlmethod)
+        || !TEST_ptr(sc->rlayer.wrlmethod))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+static const int listener_read_buffer_versions[] = {
+#ifndef OPENSSL_NO_DTLS1_2
+    DTLS1_2_VERSION,
+#endif
+#ifndef OPENSSL_NO_DTLS1_3
+    DTLS1_3_VERSION,
+#endif
+};
+
+/*
+ * A listener-created connection reads its datagrams straight from the
+ * demultiplexer's buffers, so it must not keep a read buffer of its own once
+ * its handshake is over. Epoch changes give the record layer a previous-epoch
+ * BIO to drain first, which needs the buffer, but nothing is buffered once
+ * that BIO is found empty.
+ */
+static int test_dtls_listener_conn_read_buffer_released(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    static const unsigned char msg[] = "no read buffer needed";
+    unsigned char out[sizeof(msg)];
+    size_t written, readbytes;
+    int version = listener_read_buffer_versions[idx];
+    int ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !drive_until_connection_queued(listener, clientssl)
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Read application data, then until the connection has nothing more. */
+    if (!TEST_true(SSL_write_ex(clientssl, msg, sizeof(msg), &written))
+        || !TEST_true(SSL_read_ex(serverssl, out, sizeof(out), &readbytes))
+        || !TEST_mem_eq(out, readbytes, msg, sizeof(msg)))
+        goto end;
+
+    ret = SSL_read_ex(serverssl, out, sizeof(out), &readbytes);
+    if (!TEST_false(ret)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    if (!TEST_ptr_null(sc->rlayer.rrl->rbuf.buf)
+        || !TEST_size_t_eq(sc->rlayer.rrl->rbuf.len, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+#endif
+
+/* Move whatever the listener's network BIO holds to |data|. */
+static int take_pending_datagrams(BIO *bio, unsigned char *data, size_t cap,
+    size_t *used)
+{
+    int n;
+
+    while (BIO_pending(bio) > 0) {
+        if (!TEST_size_t_ge(cap - *used, (size_t)BIO_pending(bio)))
+            return 0;
+        n = BIO_read(bio, data + *used, (int)(cap - *used));
+        if (!TEST_int_gt(n, 0))
+            return 0;
+        *used += (size_t)n;
+    }
+    return 1;
+}
+
+/*
+ * Application data which arrives in one datagram together with the record
+ * which ends an epoch is read into the record layer's buffer, behind the
+ * previous-epoch BIO. An empty previous-epoch BIO does not mean the buffer is
+ * empty, so those records must still be delivered, in order.
+ *
+ * idx 0: DTLS 1.2, a resumed handshake's final flight and two records
+ * idx 1: DTLS 1.3, a KeyUpdate and two records of the previous epoch
+ */
+static int test_dtls_listener_prev_epoch_buffered_records(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    SSL *l1 = NULL, *c1 = NULL, *s1 = NULL;
+    BIO_ADDR *client_addr = NULL, *addr1 = NULL;
+    SSL_SESSION *session = NULL;
+    BIO *network;
+    static const char *const msgs[] = { "alpha", "bravo" };
+    unsigned char group[4096], buf[16], scrap[32];
+    size_t used = 0, i;
+    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int r, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (idx == 0)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (idx == 1)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, idx == 0 ? 2 : 0)))
+        goto end;
+
+    if (idx == 0) {
+        /* A first connection, to resume. */
+        if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+                SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+                &l1, &c1, &addr1))
+            || !TEST_true(drive_until_connection_queued(l1, c1))
+            || !TEST_ptr(s1 = SSL_accept_connection(l1,
+                             SSL_ACCEPT_CONNECTION_NO_BLOCK))
+            || !TEST_true(create_ssl_connection(s1, c1, SSL_ERROR_NONE))
+            || !TEST_ptr(session = SSL_get1_session(c1))
+            || !TEST_true(SSL_SESSION_is_resumable(session)))
+            goto end;
+    }
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(session == NULL || SSL_set_session(clientssl, session))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK)))
+        goto end;
+    network = SSL_get_rbio(listener);
+
+    if (idx == 0) {
+        /* Hold back the client's last flight. */
+        r = SSL_accept(serverssl);
+        if (!TEST_int_eq(SSL_get_error(serverssl, r), SSL_ERROR_WANT_READ)
+            || !TEST_int_eq(SSL_connect(clientssl), 1)
+            || !TEST_true(take_pending_datagrams(network, group, sizeof(group),
+                &used))
+            || !TEST_size_t_gt(used, 0))
+            goto end;
+    } else {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE)))
+            goto end;
+        r = SSL_read(serverssl, scrap, sizeof(scrap));
+        if (!TEST_int_eq(SSL_get_error(serverssl, r), SSL_ERROR_WANT_READ))
+            goto end;
+    }
+
+    for (i = 0; i < OSSL_NELEM(msgs); i++)
+        if (!TEST_int_eq(SSL_write(clientssl, msgs[i], (int)strlen(msgs[i])),
+                (int)strlen(msgs[i]))
+            || !TEST_true(take_pending_datagrams(network, group, sizeof(group),
+                &used)))
+            goto end;
+
+    if (idx == 1) {
+        unsigned char ku[512];
+        size_t ku_len = 0;
+
+        /* The KeyUpdate goes first, the old epoch's records follow it. */
+        if (!TEST_true(SSL_key_update(clientssl, SSL_KEY_UPDATE_NOT_REQUESTED)))
+            goto end;
+        r = SSL_do_handshake(clientssl);
+        if (!TEST_int_eq(SSL_get_error(clientssl, r), SSL_ERROR_WANT_READ)
+            || !TEST_true(take_pending_datagrams(network, ku, sizeof(ku),
+                &ku_len))
+            || !TEST_size_t_gt(ku_len, 0)
+            || !TEST_size_t_lt(ku_len + used, sizeof(group)))
+            goto end;
+        memmove(group + ku_len, group, used);
+        memcpy(group, ku, ku_len);
+        used += ku_len;
+    }
+
+    /* Everything reaches the server as a single datagram. */
+    if (!TEST_int_eq(BIO_write(SSL_get_wbio(clientssl), group, (int)used),
+            (int)used)
+        || (idx == 0 && !TEST_int_eq(SSL_accept(serverssl), 1)))
+        goto end;
+
+    for (i = 0; i < OSSL_NELEM(msgs); i++) {
+        memset(buf, 0, sizeof(buf));
+        r = SSL_read(serverssl, buf, sizeof(buf));
+        if (!TEST_int_eq(r, (int)strlen(msgs[i]))
+            || !TEST_mem_eq(buf, (size_t)r, msgs[i], strlen(msgs[i])))
+            goto end;
+    }
+
+    if (!TEST_false(SSL_has_pending(serverssl)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_free(s1);
+    SSL_free(c1);
+    SSL_free(l1);
+    BIO_ADDR_free(addr1);
+    SSL_SESSION_free(session);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+static void count_record_header_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    if (!write_p && content_type == SSL3_RT_HEADER)
+        (*(int *)arg)++;
+}
+
+/*
+ * A DTLS 1.3 unified header with the L bit clear says the record runs to the
+ * end of the datagram. Such records are not supported, and must be dropped
+ * without being looked at: not buffered, not reported to the message
+ * callback, and not taken as a sign that the peer has changed epoch.
+ *
+ * idx 0: epoch 2 bits while still in epoch 0, during the handshake
+ * idx 1: epoch 3 bits on an established connection
+ */
+static int test_dtls13_listener_l0_header_dropped(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    unsigned char pkt[32], scratch[16];
+    uint64_t epoch_before;
+    int headers = 0, r, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_3
+    return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_msg_callback(sctx, count_record_header_cb);
+    SSL_CTX_set_msg_callback_arg(sctx, &headers);
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    memset(pkt, 0xaa, sizeof(pkt));
+    if (idx == 0) {
+        if (!TEST_uint64_t_eq(dtls1_get_epoch(sc, SSL3_CC_READ), 0))
+            goto end;
+        /* Fixed bits 001, C=0, S=0, L=0, epoch bits 2. */
+        pkt[0] = 0x22;
+    } else {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(SSL_get_error(serverssl,
+                                SSL_read(serverssl, scratch, sizeof(scratch))),
+                SSL_ERROR_WANT_READ))
+            goto end;
+        /* The same, with epoch bits 3. */
+        pkt[0] = 0x23;
+    }
+    pkt[1] = 0x00;
+
+    epoch_before = dtls1_get_epoch(sc, SSL3_CC_READ);
+    headers = 0;
+    if (!TEST_int_eq(BIO_write(SSL_get_wbio(clientssl), pkt, sizeof(pkt)),
+            (int)sizeof(pkt)))
+        goto end;
+
+    if (idx == 0)
+        r = SSL_accept(serverssl);
+    else
+        r = SSL_read(serverssl, scratch, sizeof(scratch));
+    if (!TEST_int_le(r, 0)
+        || !TEST_uint64_t_eq(dtls1_get_epoch(sc, SSL3_CC_READ), epoch_before)
+        || !TEST_int_eq(headers, 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
+
+/*
+ * A listener connection decrypts a record inside the datagram it was read
+ * from, which belongs to the listener and is reused for other connections.
+ * With SSL_OP_CLEANSE_PLAINTEXT the plaintext must not survive in it, even
+ * when the record is never released to the application, because decryption
+ * went on to fail.
+ *
+ * idx 0: DTLS 1.2
+ * idx 1: DTLS 1.3
+ */
+static int test_dtls_listener_cleanse_plaintext_on_fatal(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *listener = NULL, *clientssl = NULL, *serverssl = NULL;
+    BIO_ADDR *client_addr = NULL;
+    SSL_CONNECTION *sc;
+    DGRAM_URXE *held;
+    const unsigned char *data;
+    static const unsigned char secret[] = "TOP_SECRET_CLEANSE_MARKER_987654321";
+    unsigned char out[64];
+    size_t written, readbytes, len, i;
+    int version = idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION;
+    int ret, found = 0, testresult = 0;
+
+#ifdef OPENSSL_NO_DTLS1_2
+    if (idx == 0)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (idx == 1)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), version, version, &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_CLEANSE_PLAINTEXT);
+
+    if (!TEST_true(create_dtls_listener_and_client_mem(sctx, cctx,
+            SSL_LISTENER_FLAG_NO_VALIDATE | SSL_LISTENER_FLAG_SINGLE_THREAD,
+            &listener, &clientssl, &client_addr))
+        || !TEST_true(drive_until_connection_queued(listener, clientssl))
+        || !TEST_ptr(serverssl = SSL_accept_connection(listener,
+                         SSL_ACCEPT_CONNECTION_NO_BLOCK))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    /* Nothing is left from the handshake, so the next datagram is ours. */
+    ret = SSL_read_ex(serverssl, out, sizeof(out), &readbytes);
+    if (!TEST_false(ret)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /*
+     * Make the record too large for the connection, so that it is decrypted
+     * and then rejected.
+     */
+    sc->rlayer.rrlmethod->set_max_frag_len(sc->rlayer.rrl, 16);
+
+    if (!TEST_true(SSL_write_ex(clientssl, secret, sizeof(secret) - 1, &written)))
+        goto end;
+
+    ret = SSL_read_ex(serverssl, out, sizeof(out), &readbytes);
+    if (!TEST_false(ret)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL)
+        || !TEST_ptr(held = sc->rlayer.rrl->packet_handle))
+        goto end;
+
+    data = ossl_dgram_urxe_data(held);
+    len = held->data_len;
+
+    /* The datagram goes back to the listener's free list, and stays there. */
+    SSL_free(serverssl);
+    serverssl = NULL;
+
+    for (i = 0; i + sizeof(secret) - 1 <= len; i++)
+        if (memcmp(data + i, secret, sizeof(secret) - 1) == 0)
+            found = 1;
+    if (!TEST_false(found))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    BIO_ADDR_free(client_addr);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    ERR_clear_error();
+    return testresult;
+}
 
 #if defined(OPENSSL_THREADS)
 struct poll_shared_listener_signal {
@@ -10202,7 +10791,20 @@ int setup_tests(void)
     ADD_TEST(test_ssl_ownership_pending_timeout_cleanup);
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_MFAIL_ALL_NO_CHECK_TESTS(test_dtls_listener_ssl_clear_mfail, 2);
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+    ADD_ALL_TESTS(test_dtls_listener_method_switch_releases_urxe, 2);
+#else
+    ADD_ALL_TESTS(test_dtls_listener_method_switch_releases_urxe, 1);
 #endif
+#endif
+    ADD_ALL_TESTS(test_dtls_listener_ssl_clear_unfinished_handshake, 2);
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+    ADD_ALL_TESTS(test_dtls_listener_conn_read_buffer_released,
+        OSSL_NELEM(listener_read_buffer_versions));
+#endif
+    ADD_ALL_TESTS(test_dtls_listener_prev_epoch_buffered_records, 2);
+    ADD_ALL_TESTS(test_dtls13_listener_l0_header_dropped, 2);
+    ADD_ALL_TESTS(test_dtls_listener_cleanse_plaintext_on_fatal, 2);
 
     /* Max number of pending connections tests */
     ADD_TEST(test_dtls_listener_max_pending_conns_api);

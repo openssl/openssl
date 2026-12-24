@@ -150,6 +150,18 @@ typedef struct record_layer_st {
 #define RECORD_LAYER_get_read_ahead(rl) ((rl)->read_ahead)
 
 void RECORD_LAYER_init(RECORD_LAYER *rl, SSL_CONNECTION *s);
+/**
+ * @brief Release the records which have been read but not yet consumed.
+ *
+ * Once the last record of a datagram is released, the record layer also
+ * returns the datagram itself to whatever supplied it, so this must be called
+ * while that supplier is still attached. Unlike RECORD_LAYER_clear(), the
+ * read and write record layers are left in place.
+ *
+ * @param rl the record layer
+ * @returns 1 on success, 0 if releasing a record failed.
+ */
+int RECORD_LAYER_release_records(RECORD_LAYER *rl);
 int RECORD_LAYER_clear(RECORD_LAYER *rl);
 int RECORD_LAYER_reset(RECORD_LAYER *rl);
 int RECORD_LAYER_read_pending(const RECORD_LAYER *rl);
