@@ -618,9 +618,52 @@ void dtls1_start_timer(SSL_CONNECTION *s)
     dtls1_bio_set_next_timeout(SSL_get_rbio(ssl), s->d1);
 }
 
+/* The listener's retained fatal receive error, or 0 if none has occurred. */
+unsigned long ossl_dtls_conn_shared_error(const SSL_CONNECTION *s)
+{
+#if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
+    if (s->d1 != NULL && s->d1->listener != NULL && s->d1->rx != NULL)
+        return ossl_dgram_demux_get_error(s->d1->rx->demux);
+#endif
+    return 0;
+}
+
+/*
+ * The reason of a retained system error is the errno value of the failure, and
+ * the caller's errno was changed by other calls since then.
+ */
+void ossl_dtls_restore_shared_errno(unsigned long error)
+{
+    if (ERR_GET_LIB(error) == ERR_LIB_SYS)
+        set_sys_error(ERR_GET_REASON(error));
+}
+
+/*
+ * If the listener has retained a fatal receive error, make it fatal for this
+ * connection too: raise the shared diagnostic and enter the error state.
+ * Returns the retained error, or 0 if the transport has not failed.
+ */
+unsigned long ossl_dtls_conn_apply_shared_failure(SSL_CONNECTION *s)
+{
+    unsigned long error = ossl_dtls_conn_shared_error(s);
+
+    if (error != 0) {
+        ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_statem_send_fatal(s, SSL_AD_NO_ALERT);
+        s->rwstate = SSL_NOTHING;
+        ossl_dtls_restore_shared_errno(error);
+    }
+
+    return error;
+}
+
 int dtls1_get_timeout(const SSL_CONNECTION *s, OSSL_TIME *timeleft)
 {
     OSSL_TIME timenow;
+
+    /* A failed shared transport leaves nothing to wait for */
+    if (ossl_dtls_conn_shared_error(s) != 0)
+        return 0;
 
     /* If no timeout is set, just return NULL */
     if (ossl_time_is_zero(s->d1->next_timeout))
@@ -763,6 +806,12 @@ int dtls1_check_timeout_num(SSL_CONNECTION *s)
 
 int dtls1_handle_timeout(SSL_CONNECTION *s)
 {
+    /* A failed shared transport can neither retransmit nor be waited on. */
+    if (ossl_dtls_conn_apply_shared_failure(s) != 0) {
+        dtls1_stop_timer(s);
+        return -1;
+    }
+
     /* if no timer is expired, don't do anything */
     if (!dtls1_is_timer_expired(s)) {
         return 0;
@@ -1607,6 +1656,16 @@ static void dtls_listener_signal_notifier(DTLS_LISTENER *dl)
     }
 }
 
+/* Called after the demux pump has released its receive mutex. */
+void ossl_dtls_listener_set_fatal(DTLS_LISTENER *dl)
+{
+    ossl_crypto_mutex_lock(dl->mutex);
+    dl->fatal = 1;
+    /* Shared failure must wake registered waiters even on an idle socket. */
+    dtls_listener_signal_notifier(dl);
+    ossl_crypto_mutex_unlock(dl->mutex);
+}
+
 /*
  * dtls_listener_packet_handler - callback for handling incoming datagrams.
  *
@@ -2057,6 +2116,8 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
         goto err;
     }
 
+    ossl_dgram_demux_set_retain_errors(dl->demux);
+    ossl_dgram_demux_set_peer_errors_transient(dl->demux);
     ossl_dgram_demux_set_max_free_urxe(dl->demux, DEMUX_MAX_FREE_URXE);
 
     /* Set up the packet handler callback for routing datagrams to connections */
@@ -2113,6 +2174,7 @@ SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags)
 
     dl->have_notifier = 0;
     dl->signalled_notifier = 0;
+    dl->notify_generation = 0;
     dl->cur_blocking_waiters = 0;
 
     if ((flags & SSL_LISTENER_FLAG_SINGLE_THREAD) == 0) {
@@ -2260,6 +2322,16 @@ static int dtls_listener_conn_ready(SSL *ssl, DTLS_LISTENER *dl)
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
 
     if (sc == NULL)
+        return 0;
+
+    /*
+     * A connection whose handshake has already failed is not ready, however
+     * far it got: the application would be handed a connection which can only
+     * fail. This is decided first because the checks below only say how far
+     * the handshake got, such as a verified cookie, which a later error does
+     * not undo.
+     */
+    if (ossl_statem_in_error(sc))
         return 0;
 
     /*
@@ -2454,11 +2526,21 @@ static void drive_single_connection(SSL *ssl, DTLS_LISTENER *dl,
      * else can make progress while it does, including whatever it would be
      * waiting for.
      */
+    ERR_set_mark();
     sc->listener_force_nonblocking = 1;
     ret = SSL_accept(ssl);
     sc->listener_force_nonblocking = 0;
     ssl_err = SSL_get_error(ssl, ret);
     sc->listener_idle = ssl_err == SSL_ERROR_WANT_READ;
+
+    /*
+     * One peer's handshake error is not the caller's. A failure of the shared
+     * transport is, and is what the caller of the tick must be left to find.
+     */
+    if (ossl_dgram_demux_get_error(dl->demux) == 0)
+        ERR_pop_to_mark();
+    else
+        ERR_clear_last_mark();
 
     /*
      * Always clear the stateless flag after SSL_accept() completes.
@@ -2545,6 +2627,13 @@ static int dtls_listener_drive_pass(DTLS_LISTENER *dl, int last_pass,
      * packet_handler(), which needs to acquire the mutex.
      */
     for (i = 0; i < sk_SSL_num(ctx.to_drive); i++) {
+        /*
+         * Once the transport has failed, driving another connection only
+         * queues the same error again. Phase 3 still releases every entry.
+         */
+        if (ossl_dgram_demux_get_error(dl->demux) != 0)
+            break;
+
         ssl = sk_SSL_value(ctx.to_drive, i);
         drive_single_connection(ssl, dl, &ctx);
     }
@@ -2681,7 +2770,8 @@ static int dtls_listener_drive_pending(DTLS_LISTENER *dl)
  */
 int ossl_dtls_tick(DTLS_LISTENER *dl)
 {
-    int pump_ret;
+    int pump_ret, ret;
+    unsigned long error;
 
     if (dl == NULL || dl->net_rbio == NULL)
         return 0;
@@ -2693,9 +2783,8 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
 
     if (pump_ret == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL) {
         /* Fatal BIO or allocation error */
-        ossl_crypto_mutex_lock(dl->mutex);
-        dl->fatal = 1;
-        ossl_crypto_mutex_unlock(dl->mutex);
+        ossl_dtls_listener_set_fatal(dl);
+        ossl_dtls_restore_shared_errno(ossl_dgram_demux_get_error(dl->demux));
         return -1;
     }
 
@@ -2704,7 +2793,35 @@ int ossl_dtls_tick(DTLS_LISTENER *dl)
      * call even if pump_ret indicates no data or temporary failure,
      * to allow handshakes to progress even when no new data is arriving
      */
-    return dtls_listener_drive_pending(dl);
+    ret = dtls_listener_drive_pending(dl);
+
+    /* Pending handshakes can pump the demux and discover a receive failure. */
+    error = ossl_dgram_demux_get_error(dl->demux);
+    if (error != 0) {
+        ossl_dtls_listener_set_fatal(dl);
+        if (ERR_peek_last_error() != error)
+            ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
+        return -1;
+    }
+
+    return ret;
+}
+
+/*
+ * Tick on behalf of a caller which only reports readiness, such as SSL_poll().
+ * A failure the tick discovers is retained by the listener and reported through
+ * SSL_POLL_EVENT_EC and SSL_POLL_EVENT_EL, so it must not also leave its
+ * diagnostic on the caller's error queue or change errno.
+ */
+void ossl_dtls_tick_quiet(DTLS_LISTENER *dl)
+{
+    int saved_errno = get_last_sys_error();
+
+    ERR_set_mark();
+    ossl_dtls_tick(dl);
+    ERR_pop_to_mark();
+    set_sys_error(saved_errno);
 }
 
 /*
@@ -2727,11 +2844,29 @@ int ossl_dtls_listener_has_pending_input(SSL *s)
     return ret;
 }
 
+/*
+ * Run one tick for an accept call. A failed tick must leave an error for the
+ * caller. Only an error raised since this call began counts, so that a stale
+ * entry already on the queue cannot suppress the internal error.
+ */
+static int dtls_accept_tick(DTLS_LISTENER *dl)
+{
+    int ret;
+
+    ERR_set_mark();
+    ret = ossl_dtls_tick(dl);
+    if (ret < 0 && ERR_count_to_mark() == 0)
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+    ERR_clear_last_mark();
+    return ret;
+}
+
 SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
 {
     DTLS_LISTENER *dl;
     SSL *conn = NULL;
     SSL_CONNECTION *sc = NULL;
+    unsigned long error;
     int no_block = ((flags & SSL_ACCEPT_CONNECTION_NO_BLOCK) != 0);
 
     if (!IS_DTLS_LISTENER(ssl)) {
@@ -2744,10 +2879,18 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
     if (!ossl_dtls_listen(ssl))
         return NULL;
 
-    /* If a previous tick produced a fatal BIO error, do not try again. */
+    /* Report retained transport failures even after the error queue is cleared. */
     ossl_crypto_mutex_lock(dl->mutex);
-    if (dl->fatal) {
+    error = ossl_dgram_demux_get_error(dl->demux);
+    if (dl->fatal || error != 0) {
+        dl->fatal = 1;
         ossl_crypto_mutex_unlock(dl->mutex);
+        if (error != 0) {
+            ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+            ossl_dtls_restore_shared_errno(error);
+        } else {
+            ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        }
         return NULL;
     }
 
@@ -2771,10 +2914,8 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
          * return whatever is in the queue
          */
         if (dl->net_rbio != NULL) {
-            if (ossl_dtls_tick(dl) < 0) {
-                ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+            if (dtls_accept_tick(dl) < 0)
                 return NULL;
-            }
         }
         ossl_crypto_mutex_lock(dl->mutex);
         conn = sk_SSL_shift(dl->incoming_connections);
@@ -2798,11 +2939,8 @@ SSL *ossl_dtls_accept_connection(SSL *ssl, uint64_t flags)
      * without waiting in between, this loop would spin.
      */
     for (;;) {
-        if (ossl_dtls_tick(dl) < 0) {
-            /* fatal BIO error */
-            ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        if (dtls_accept_tick(dl) < 0)
             break;
-        }
 
         ossl_crypto_mutex_lock(dl->mutex);
         conn = sk_SSL_shift(dl->incoming_connections);
@@ -3461,7 +3599,7 @@ int ossl_dtls_conn_wait_for_datagram(SSL *s)
 
     for (;;) {
         ossl_crypto_mutex_lock(dl->mutex);
-        if (dl->fatal) {
+        if (dl->fatal || ossl_dgram_demux_get_error(dl->demux) != 0) {
             ossl_crypto_mutex_unlock(dl->mutex);
             return 0;
         }
@@ -3476,10 +3614,18 @@ int ossl_dtls_conn_wait_for_datagram(SSL *s)
                 ossl_time_infinite(), /*bound_by_event_timeout=*/1))
             return 0;
 
+        /* Poll translation can discover a permanent receive failure. */
+        if (ossl_dgram_demux_get_error(dl->demux) != 0)
+            return 0;
+
         if (!SSL_handle_events(s))
             return 0;
 
-        ossl_dgram_demux_pump(sc->d1->rx->demux);
+        if (ossl_dgram_demux_pump(sc->d1->rx->demux)
+            == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL) {
+            ossl_dtls_listener_set_fatal(dl);
+            return 0;
+        }
 
         ossl_crypto_mutex_lock(sc->d1->rx->mutex);
         empty = ossl_list_urxe_is_empty(&sc->d1->rx->urxe_pending);
@@ -3506,28 +3652,43 @@ int ossl_dtls_conn_wait_for_datagram(SSL *s)
  * timer nothing services finds the timeout still expired, which reads as a
  * zero deadline, and returns at once on every later call.
  *
- * Returns 1 if the send should be retried, or 0 if the wait could not be
- * performed or the listener has failed.
+ * Returns 1 if the send should be retried, 0 if the wait could not be
+ * performed, or -1 with a diagnostic if the listener has failed.
  */
 int ossl_dtls_conn_wait_for_write(SSL *s)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(s);
     DTLS_LISTENER *dl;
-    int fatal;
+    unsigned long error;
+    int ret;
 
     if (sc == NULL || sc->d1 == NULL || sc->d1->listener == NULL)
         return 0;
 
     dl = (DTLS_LISTENER *)sc->d1->listener;
 
-    ossl_crypto_mutex_lock(dl->mutex);
-    fatal = dl->fatal;
-    ossl_crypto_mutex_unlock(dl->mutex);
-    if (fatal)
-        return 0;
+    if (ossl_dtls_listener_has_failed(dl))
+        goto err;
 
-    return ossl_dtls_block_until_ready(s, SSL_POLL_EVENT_W,
+    ret = ossl_dtls_block_until_ready(s, SSL_POLL_EVENT_W,
         ossl_time_infinite(), /*bound_by_event_timeout=*/0);
+
+    /* Socket writability cannot override a shared failure during the wait. */
+    if (ossl_dtls_listener_has_failed(dl))
+        goto err;
+
+    return ret;
+
+err:
+    error = ossl_dgram_demux_get_error(dl->demux);
+    if (error != 0) {
+        if (ERR_peek_last_error() != error)
+            ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
+    } else {
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+    }
+    return -1;
 }
 
 void ossl_dtls_listener_enter_blocking_section(SSL *s)
@@ -3546,6 +3707,7 @@ void ossl_dtls_listener_enter_blocking_section(SSL *s)
     }
 }
 
+/* Release a registration without waiting while the caller may hold others. */
 int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation)
 {
     DTLS_LISTENER *dl;
@@ -3584,6 +3746,7 @@ int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation)
     return need_wait;
 }
 
+/* All registrations owned by the caller must be released before this wait. */
 void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation)
 {
     DTLS_LISTENER *dl;
@@ -3600,7 +3763,7 @@ void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation)
     }
 }
 
-/* Combined leave for single-listener tests; poll cleanup uses both phases. */
+/* Convenience wrapper for callers which own only one registration. */
 void ossl_dtls_listener_leave_blocking_section(SSL *s)
 {
     uint64_t generation;
@@ -3609,8 +3772,22 @@ void ossl_dtls_listener_leave_blocking_section(SSL *s)
         ossl_dtls_listener_wait_for_notifier_clear(s, generation);
 }
 
-int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents)
+/* Read shared failure state without changing a connection or its error queue. */
+int ossl_dtls_listener_has_failed(DTLS_LISTENER *dl)
+{
+    int failed;
+
+    ossl_crypto_mutex_lock(dl->mutex);
+    failed = dl->fatal || ossl_dgram_demux_get_error(dl->demux) != 0;
+    ossl_crypto_mutex_unlock(dl->mutex);
+
+    if (failed)
+        return 1;
+
+    return 0;
+}
+
+int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, uint64_t *revents)
 {
     DTLS_LISTENER *dl;
     uint64_t result = 0;
@@ -3620,8 +3797,10 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
 
     dl = (DTLS_LISTENER *)s;
 
-    if (do_tick)
-        ossl_dtls_tick(dl);
+    if (ossl_dtls_listener_has_failed(dl)) {
+        *revents = events & SSL_POLL_EVENT_EL;
+        return 1;
+    }
 
     if ((events & SSL_POLL_EVENT_IC) != 0) {
         if (SSL_get_accept_connection_queue_len(s) > 0)
@@ -3638,26 +3817,38 @@ int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
     return 1;
 }
 
-int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
+int ossl_dtls_conn_poll_terminal(const SSL_CONNECTION *s)
+{
+    return s->statem.state == MSG_FLOW_ERROR
+        && !s->s3.app_fatal_alert
+        && s->s3.alert_dispatch == SSL_ALERT_DISPATCH_NONE;
+}
+
+int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int handle_events,
     uint64_t *revents)
 {
     SSL_CONNECTION *sc;
     uint64_t result = 0;
     BIO_POLL_DESCRIPTOR desc;
+    DTLS_LISTENER *dl;
     int has_pending;
+    int handled = 1;
 
     sc = SSL_CONNECTION_FROM_SSL(s);
     if (sc == NULL || sc->d1 == NULL)
         return 0;
 
+    dl = (DTLS_LISTENER *)sc->d1->listener;
+
     /*
-     * For DTLS connections that came from a listener, data arrives via
-     * URXEs injected by the listener's demux. When do_tick is set and
-     * we have a listener reference, pump the demux to get new data.
+     * For DTLS connections that came from a listener, data arrives via URXEs
+     * injected by the listener's demux. The caller has already pumped it, once
+     * for every item of the listener, so that all of them are read out against
+     * the same state of the transport.
      */
-    if (do_tick && sc->d1->listener != NULL) {
-        DTLS_LISTENER *dl = (DTLS_LISTENER *)sc->d1->listener;
-        ossl_dtls_tick(dl);
+    if (dl != NULL && ossl_dtls_listener_has_failed(dl)) {
+        *revents = events & SSL_POLL_EVENT_EC;
+        return 1;
     }
 
     /*
@@ -3667,10 +3858,36 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
      * deadline would be recomputed as "now" on every subsequent wait.
      *
      * A failure here leaves the connection in a fatal error state, which the
-     * SSL_POLL_EVENT_EC check below reports.
+     * SSL_POLL_EVENT_EC check below reports. Like a failed tick, it must not
+     * leave its diagnostic on the caller's error queue or change errno.
+     *
+     * Events which were not handled do not make the connection terminal: a
+     * retransmission which meets a transient send failure is not handled
+     * either, but leaves the connection as it was, so data already queued for it
+     * is still readable. Only an error state is terminal. The send did fail,
+     * though, so the connection is not writable until it can be tried again.
      */
-    if (do_tick)
-        SSL_handle_events(s);
+    if (handle_events) {
+        int saved_errno = get_last_sys_error();
+
+        ERR_set_mark();
+        handled = SSL_handle_events(s);
+        ERR_pop_to_mark();
+        set_sys_error(saved_errno);
+    }
+
+    /*
+     * A failed connection is neither readable nor writable, whether or not
+     * events were handled just now, so that polling agrees either way. An alert
+     * which could not be fully written is the exception, whether the
+     * application sent it and may retry it or the connection queued it: the
+     * connection is writable until it has been written.
+     */
+    if (sc->statem.state == MSG_FLOW_ERROR) {
+        if (!ossl_dtls_conn_poll_terminal(sc) && (events & SSL_POLL_EVENT_W) != 0)
+            result |= SSL_POLL_EVENT_W;
+        goto check_ec;
+    }
 
     if ((events & SSL_POLL_EVENT_R) != 0) {
         /*
@@ -3714,12 +3931,13 @@ int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
         }
     }
 
-    if ((events & SSL_POLL_EVENT_W) != 0) {
+    if ((events & SSL_POLL_EVENT_W) != 0 && handled) {
         result |= SSL_POLL_EVENT_W;
     }
 
-    if ((events & (SSL_POLL_EVENT_EC | SSL_POLL_EVENT_F)) != 0) {
-        if (SSL_get_error(s, 0) == SSL_ERROR_SSL || SSL_get_shutdown(s) != 0)
+check_ec:
+    if ((events & SSL_POLL_EVENT_EC) != 0) {
+        if (sc->statem.state == MSG_FLOW_ERROR || SSL_get_shutdown(s) != 0)
             result |= SSL_POLL_EVENT_EC;
     }
 

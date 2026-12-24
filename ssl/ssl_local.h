@@ -2556,8 +2556,7 @@ typedef struct dtls_listener_st {
 
     /* Notifier has been signalled */
     int signalled_notifier;
-
-    /* Advanced when the last waiter clears the notifier. */
+    /* Completed notifier cycles, protected by the listener mutex. */
     uint64_t notify_generation;
 
     /*
@@ -3325,6 +3324,47 @@ void dtls1_hm_fragment_free(hm_fragment *frag);
 void dtls1_sent_msg_free(dtls_sent_msg *msg);
 __owur int dtls1_query_mtu(SSL_CONNECTION *s);
 
+/**
+ * @brief Make the listener's retained failure fatal for a connection.
+ *
+ * If the listener the connection belongs to has retained a fatal receive error,
+ * raises that diagnostic on the calling thread's error queue and puts the
+ * connection into its error state.
+ *
+ * @param s the connection
+ * @returns the retained error, or 0 if the transport has not failed
+ */
+unsigned long ossl_dtls_conn_apply_shared_failure(SSL_CONNECTION *s);
+
+/**
+ * Returns the fatal receive error retained by the listener the connection
+ * belongs to, without touching the error queue or the connection's state.
+ *
+ * @param s the connection
+ * @returns the retained error, or 0 if the transport has not failed
+ */
+unsigned long ossl_dtls_conn_shared_error(const SSL_CONNECTION *s);
+
+/**
+ * Tests whether a connection has failed for good, as far as SSL_poll() is
+ * concerned: it is in MSG_FLOW_ERROR, so it can neither be read nor written.
+ * The exception is an alert which could not be fully written yet, whether the
+ * application sent it with SSL_send_fatal_alert() and may retry it, or the
+ * connection queued it itself and is waiting to write it.
+ *
+ * @param s the connection
+ * @returns 1 if the connection is terminal, 0 otherwise
+ */
+int ossl_dtls_conn_poll_terminal(const SSL_CONNECTION *s);
+
+/**
+ * Sets the calling thread's errno from a retained receive error that is being
+ * reported again, for the callers SSL_get_error(3) tells to consult it.
+ *
+ * @param error the retained error; nothing is done unless it is a system error
+ */
+void ossl_dtls_restore_shared_errno(unsigned long error);
+
 #if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
 SSL *ossl_dtls_new_listener(SSL_CTX *ctx, uint64_t flags);
 void ossl_dtls_listener_free(SSL *ssl);
@@ -3350,16 +3390,74 @@ int ossl_dtls_listener_set_override_now_cb(SSL *s,
 
 int ossl_dtls_get_value_uint(SSL *s, uint32_t class_, uint32_t id, uint64_t *value);
 int ossl_dtls_set_value_uint(SSL *s, uint32_t class_, uint32_t id, uint64_t value);
+/**
+ * @brief Record that the listener's network receive has failed permanently.
+ *
+ * Wakes any thread blocked on the listener so that it observes the failure.
+ *
+ * @param dl the listener
+ */
+void ossl_dtls_listener_set_fatal(DTLS_LISTENER *dl);
 
 /* DTLS poll event functions - used by SSL_poll() */
-int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents);
-int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
+
+/**
+ * @brief Report whether the listener has a retained fatal failure.
+ *
+ * Reads the shared failure state without changing a connection or its error
+ * queue.
+ *
+ * @param dl the listener
+ * @returns 1 if the listener has failed, 0 otherwise
+ */
+int ossl_dtls_listener_has_failed(DTLS_LISTENER *dl);
+
+/**
+ * @brief Report which of the requested events a DTLS listener has.
+ *
+ * This does not tick the listener. A caller polling several items of one
+ * listener ticks it once, for all of them, before it reads any of them out, so
+ * that every item is read out against the same state of the transport.
+ *
+ * @param s the listener
+ * @param events the SSL_POLL_EVENT_* events to report
+ * @param[out] revents the requested events which the listener has, which is
+ *             only SSL_POLL_EVENT_EL if it has failed
+ * @returns 1 on success, 0 on error
+ */
+int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, uint64_t *revents);
+
+/**
+ * @brief Report which of the requested events a DTLS connection has.
+ *
+ * This does not tick the listener of the connection, for the reason given for
+ * ossl_dtls_listener_poll_events(). If handle_events is set, the connection
+ * services its own events first, which for DTLS means its retransmission timer.
+ * A failure of that must not leave its diagnostic on the caller's error queue,
+ * and an error state it causes is reported as SSL_POLL_EVENT_EC.
+ *
+ * @param s the connection
+ * @param events the SSL_POLL_EVENT_* events to report
+ * @param handle_events non-zero to service the connection's own events first
+ * @param[out] revents the requested events which the connection has, which is
+ *             only SSL_POLL_EVENT_EC if its listener has failed, or if it has
+ *             failed for itself and has no alert left to write
+ * @returns 1 on success, 0 on error
+ */
+int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int handle_events,
     uint64_t *revents);
 void ossl_dtls_listener_enter_blocking_section(SSL *s);
 void ossl_dtls_listener_leave_blocking_section(SSL *s);
 /* Deregister without waiting, then wait only for the recorded signal cycle. */
 int ossl_dtls_listener_deregister_blocking_section(SSL *s, uint64_t *generation);
+/**
+ * @brief Wait for a recorded notification cycle to finish.
+ *
+ * All registrations owned by the caller must be released before this wait.
+ *
+ * @param s the listener
+ * @param generation the generation recorded when the caller deregistered
+ */
 void ossl_dtls_listener_wait_for_notifier_clear(SSL *s, uint64_t generation);
 int ossl_dtls_block_until_ready(SSL *ssl, uint64_t events, OSSL_TIME deadline,
     int bound_by_event_timeout);
@@ -3369,6 +3467,16 @@ int ossl_dtls_get_blocking_mode(const SSL *s);
 int ossl_dtls_conn_wait_for_datagram(SSL *s);
 int ossl_dtls_conn_wait_for_write(SSL *s);
 int ossl_dtls_tick(DTLS_LISTENER *dl);
+/**
+ * @brief Tick a listener without disturbing the caller's error state.
+ *
+ * Calls ossl_dtls_tick(), then discards any errors it raised and restores
+ * the system error number. Used from SSL_poll(), where a listener failure is
+ * reported as an event rather than left on the caller's error queue.
+ *
+ * @param dl the listener
+ */
+void ossl_dtls_tick_quiet(DTLS_LISTENER *dl);
 int ossl_dtls_listener_has_pending_input(SSL *s);
 
 /* DTLS Listener internal cookie callbacks */
