@@ -6,6 +6,7 @@
  * in the file LICENSE in the source distribution or at
  * https://www.openssl.org/source/license.html
  */
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <openssl/evp.h>
@@ -121,10 +122,269 @@ err:
     return success;
 }
 
+static int compress_resize_payload(const BIO_METHOD *meth, BIO *bmem,
+    size_t zero_prefix_len,
+    const unsigned char *tail, int tail_len)
+{
+    BIO *bcomp = NULL;
+    unsigned char *zeros = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(bcomp = BIO_new(meth)))
+        goto err;
+    BIO_push(bcomp, bmem);
+    if (zero_prefix_len > 0) {
+        if (!TEST_ptr(zeros = OPENSSL_zalloc(zero_prefix_len))
+            || !TEST_int_eq(BIO_write(bcomp, zeros, (int)zero_prefix_len),
+                (int)zero_prefix_len))
+            goto err;
+    }
+    if (!TEST_int_eq(BIO_write(bcomp, tail, tail_len / 2), tail_len / 2)
+        || !TEST_int_eq(BIO_write(bcomp, tail + tail_len / 2, tail_len / 2),
+            tail_len / 2)
+        || !TEST_true(BIO_flush(bcomp)))
+        goto err;
+    ret = 1;
+err:
+    OPENSSL_free(zeros);
+    BIO_free(bcomp);
+    return ret;
+}
+
+static int drain_and_verify_read(BIO *bexp, size_t zero_prefix_len,
+    const unsigned char *tail, int tail_len)
+{
+    unsigned char scratch[4096];
+    unsigned char *dst = NULL;
+    size_t rem_zeros = zero_prefix_len;
+    int n, total = 0, ret = 0;
+
+    if (!TEST_ptr(dst = OPENSSL_malloc(tail_len)))
+        goto err;
+    /* Account for the 1 byte already read before resizing */
+    if (rem_zeros > 0) {
+        rem_zeros--;
+    } else {
+        /* Caller already verified/stored byte 0 separately */
+        total = 1;
+    }
+    while (rem_zeros > 0) {
+        int want = rem_zeros > sizeof(scratch) ? (int)sizeof(scratch)
+                                               : (int)rem_zeros;
+        int i;
+
+        n = BIO_read(bexp, scratch, want);
+        if (!TEST_int_gt(n, 0))
+            goto err;
+        for (i = 0; i < n; i++) {
+            if (!TEST_uint_eq(scratch[i], 0))
+                goto err;
+        }
+        rem_zeros -= (size_t)n;
+    }
+    if (zero_prefix_len == 0)
+        dst[0] = tail[0];
+    while (total < tail_len) {
+        n = BIO_read(bexp, dst + total, tail_len - total);
+        if (!TEST_int_gt(n, 0))
+            goto err;
+        total += n;
+    }
+    if (!TEST_mem_eq(tail, tail_len, dst, total))
+        goto err;
+    ret = 1;
+err:
+    OPENSSL_free(dst);
+    return ret;
+}
+
+static int do_bio_comp_resize_read_test(const BIO_METHOD *meth,
+    size_t zero_prefix_len)
+{
+    BIO *bmem = NULL, *bexp = NULL;
+    unsigned char *src = NULL;
+    unsigned char first = 0;
+    int ok = 1, ret = 0;
+    const int data_len = 4096;
+
+    if (!TEST_ptr(meth)
+        || !TEST_ptr(src = OPENSSL_malloc(data_len))
+        || !TEST_int_gt(RAND_bytes(src, data_len), 0))
+        goto err;
+
+    /*
+     * Mid-read grow: read 1 byte so compressed bytes remain buffered,
+     * grow the read buffer, and finish reading the stream.
+     */
+    if (!TEST_ptr(bmem = BIO_new(BIO_s_mem()))
+        || !TEST_true(compress_resize_payload(meth, bmem, zero_prefix_len,
+            src, data_len))
+        || !TEST_ptr(bexp = BIO_new(meth)))
+        goto err;
+    BIO_push(bexp, bmem);
+    if (!TEST_long_eq(BIO_set_read_buffer_size(bexp, 4096), 1))
+        goto err;
+    if (!TEST_int_eq(BIO_read(bexp, &first, 1), 1)
+        || !TEST_uint_eq(first, zero_prefix_len > 0 ? 0 : src[0]))
+        goto err;
+    if (!TEST_long_eq(BIO_set_read_buffer_size(bexp, 8192), 1))
+        goto err;
+    if (!TEST_true(drain_and_verify_read(bexp, zero_prefix_len, src, data_len)))
+        goto err;
+    BIO_free(bexp);
+    bexp = NULL;
+    BIO_free(bmem);
+    bmem = NULL;
+
+    /*
+     * Mid-read shrink below buffered unread data must fail without
+     * corrupting the stream; subsequent reads must still recover all data.
+     */
+    if (!TEST_ptr(bmem = BIO_new(BIO_s_mem()))
+        || !TEST_true(compress_resize_payload(meth, bmem, zero_prefix_len,
+            src, data_len))
+        || !TEST_ptr(bexp = BIO_new(meth)))
+        goto err;
+    BIO_push(bexp, bmem);
+    if (!TEST_long_eq(BIO_set_read_buffer_size(bexp, 4096), 1))
+        goto err;
+    if (!TEST_int_eq(BIO_read(bexp, &first, 1), 1)
+        || !TEST_uint_eq(first, zero_prefix_len > 0 ? 0 : src[0]))
+        goto err;
+    if (!TEST_long_eq(BIO_set_read_buffer_size(bexp, 16), 0))
+        ok = 0;
+    if (!TEST_true(drain_and_verify_read(bexp, zero_prefix_len, src, data_len)))
+        goto err;
+
+    /* Invalid buffer sizes must be rejected */
+    if (!TEST_long_eq(BIO_set_read_buffer_size(bexp, 0), 0)
+        || !TEST_long_eq(BIO_set_read_buffer_size(bexp, -1), 0)
+        || !TEST_long_eq(BIO_set_write_buffer_size(bexp, 0), 0)
+        || !TEST_long_eq(BIO_set_write_buffer_size(bexp, -2), 0)
+        || !TEST_long_eq(BIO_set_buffer_size(bexp, 0), 0))
+        ok = 0;
+#if LONG_MAX > INT_MAX
+    if (!TEST_long_eq(BIO_ctrl(bexp, BIO_C_SET_BUFF_SIZE,
+                          (long)INT_MAX + 1, NULL),
+            0))
+        ok = 0;
+#endif
+
+    ret = ok;
+err:
+    BIO_free(bexp);
+    BIO_free(bmem);
+    OPENSSL_free(src);
+    return ret;
+}
+
+static int do_bio_comp_resize_write_test(const BIO_METHOD *meth)
+{
+    BIO *bcomp = NULL, *bexp = NULL;
+    BIO *bp1 = NULL, *bp2 = NULL, *bstore = NULL;
+    unsigned char *src = NULL, *dst = NULL;
+    unsigned char tmp[256];
+    int n, total, written, flushed, ok = 1, ret = 0;
+    const int data_len = 32768;
+
+    if (!TEST_ptr(meth)
+        || !TEST_ptr(src = OPENSSL_malloc(data_len))
+        || !TEST_ptr(dst = OPENSSL_malloc(data_len))
+        || !TEST_int_gt(RAND_bytes(src, data_len), 0))
+        goto err;
+
+    /*
+     * Mid-write resize: push compression BIO onto a small BIO pair so
+     * compressed output remains buffered in the encoder, verify shrinking
+     * below pending bytes fails without corrupting state, then grow and
+     * finish the round-trip cleanly.
+     */
+    if (!TEST_ptr(bcomp = BIO_new(meth))
+        || !TEST_true(BIO_new_bio_pair(&bp1, 16, &bp2, 16))
+        || !TEST_ptr(bstore = BIO_new(BIO_s_mem())))
+        goto err;
+    BIO_push(bcomp, bp1);
+    written = 0;
+    n = BIO_write(bcomp, src, data_len);
+    if (n > 0)
+        written += n;
+    /* Ensure pending compressed bytes exist in the write buffer */
+    if (!TEST_long_eq(BIO_set_write_buffer_size(bcomp, 8), 0))
+        ok = 0;
+    if (!TEST_long_eq(BIO_set_write_buffer_size(bcomp, 65536), 1))
+        goto err;
+    flushed = 0;
+    while (!flushed) {
+        while ((n = BIO_read(bp2, tmp, sizeof(tmp))) > 0) {
+            if (!TEST_int_eq(BIO_write(bstore, tmp, n), n))
+                goto err;
+        }
+        if (written < data_len) {
+            n = BIO_write(bcomp, src + written, data_len - written);
+            if (n > 0)
+                written += n;
+            else if (!BIO_should_retry(bcomp))
+                goto err;
+        } else {
+            n = BIO_flush(bcomp);
+            if (n > 0)
+                flushed = 1;
+            else if (!BIO_should_retry(bcomp))
+                goto err;
+        }
+    }
+    while ((n = BIO_read(bp2, tmp, sizeof(tmp))) > 0) {
+        if (!TEST_int_eq(BIO_write(bstore, tmp, n), n))
+            goto err;
+    }
+    BIO_free(bcomp);
+    bcomp = NULL;
+    BIO_free(bp1);
+    bp1 = NULL;
+    BIO_free(bp2);
+    bp2 = NULL;
+
+    /* Decompress and check full round-trip parity */
+    memset(dst, 0, data_len);
+    if (!TEST_ptr(bexp = BIO_new(meth)))
+        goto err;
+    BIO_push(bexp, bstore);
+    total = 0;
+    while (total < data_len) {
+        n = BIO_read(bexp, dst + total, data_len - total);
+        if (!TEST_int_gt(n, 0))
+            goto err;
+        total += n;
+    }
+    if (!TEST_mem_eq(src, data_len, dst, total))
+        goto err;
+
+    ret = ok;
+err:
+    BIO_free(bexp);
+    BIO_free(bcomp);
+    BIO_free(bp1);
+    BIO_free(bp2);
+    BIO_free(bstore);
+    OPENSSL_free(src);
+    OPENSSL_free(dst);
+    return ret;
+}
+
 #ifndef OPENSSL_NO_ZSTD
 static int test_zstd(int n)
 {
     return do_bio_comp(BIO_f_zstd(), n);
+}
+
+static int test_zstd_resize_read(void)
+{
+    return do_bio_comp_resize_read_test(BIO_f_zstd(), 0);
+}
+
+static int test_zstd_resize_write(void)
+{
+    return do_bio_comp_resize_write_test(BIO_f_zstd());
 }
 #endif
 #ifndef OPENSSL_NO_BROTLI
@@ -132,11 +392,36 @@ static int test_brotli(int n)
 {
     return do_bio_comp(BIO_f_brotli(), n);
 }
+
+static int test_brotli_resize_read(void)
+{
+    /*
+     * Prefix > 4 MiB of zeros (which compresses to ~35 bytes) so Brotli's
+     * default 4 MiB ring buffer fills on the first 1-byte read and leaves
+     * the incompressible tail unread in ctx->decode.buf.
+     */
+    return do_bio_comp_resize_read_test(BIO_f_brotli(), 4 * 1024 * 1024 + 65536);
+}
+
+static int test_brotli_resize_write(void)
+{
+    return do_bio_comp_resize_write_test(BIO_f_brotli());
+}
 #endif
 #ifndef OPENSSL_NO_ZLIB
 static int test_zlib(int n)
 {
     return do_bio_comp(BIO_f_zlib(), n);
+}
+
+static int test_zlib_resize_read(void)
+{
+    return do_bio_comp_resize_read_test(BIO_f_zlib(), 0);
+}
+
+static int test_zlib_resize_write(void)
+{
+    return do_bio_comp_resize_write_test(BIO_f_zlib());
 }
 #endif
 
@@ -144,12 +429,18 @@ int setup_tests(void)
 {
 #ifndef OPENSSL_NO_ZLIB
     ADD_ALL_TESTS(test_zlib, NUM_SIZES * 4);
+    ADD_TEST(test_zlib_resize_read);
+    ADD_TEST(test_zlib_resize_write);
 #endif
 #ifndef OPENSSL_NO_BROTLI
     ADD_ALL_TESTS(test_brotli, NUM_SIZES * 4);
+    ADD_TEST(test_brotli_resize_read);
+    ADD_TEST(test_brotli_resize_write);
 #endif
 #ifndef OPENSSL_NO_ZSTD
     ADD_ALL_TESTS(test_zstd, NUM_SIZES * 4);
+    ADD_TEST(test_zstd_resize_read);
+    ADD_TEST(test_zstd_resize_write);
 #endif
     return 1;
 }

@@ -701,8 +701,8 @@ static long bio_brotli_ctrl(BIO *b, int cmd, long num, void *ptr)
 {
     BIO_BROTLI_CTX *ctx;
     unsigned char *tmp;
-    int ret = 0, *ip;
-    size_t ibs, obs;
+    int ret = 0, *ip, set_in, set_out;
+    size_t new_size;
     BIO *next = BIO_next(b);
 
     if (next == NULL)
@@ -725,39 +725,45 @@ static long bio_brotli_ctrl(BIO *b, int cmd, long num, void *ptr)
         break;
 
     case BIO_C_SET_BUFF_SIZE:
-        ibs = ctx->decode.bufsize;
-        obs = ctx->encode.bufsize;
-        if (ptr != NULL) {
-            ip = ptr;
-            if (*ip == 0)
-                ibs = (size_t)num;
-            else
-                obs = (size_t)num;
-        } else {
-            ibs = (size_t)num;
-            obs = ibs;
-        }
+        if (num <= 0 || num > INT_MAX)
+            return 0;
+        new_size = (size_t)num;
+        ip = ptr;
+        set_in = (ip == NULL || *ip == 0);
+        set_out = (ip == NULL || *ip != 0);
 
-        if (ibs > 0 && ibs != ctx->decode.bufsize) {
-            /* Do not free/alloc, only reallocate */
+        if ((set_in && ctx->decode.buf != NULL && new_size < ctx->decode.avail_in)
+            || (set_out && ctx->encode.buf != NULL && new_size < ctx->encode.count))
+            return 0;
+
+        if (set_in && new_size != ctx->decode.bufsize) {
             if (ctx->decode.buf != NULL) {
-                tmp = OPENSSL_realloc(ctx->decode.buf, ibs);
+                if (ctx->decode.avail_in > 0 && ctx->decode.next_in != ctx->decode.buf)
+                    memmove(ctx->decode.buf, ctx->decode.next_in, ctx->decode.avail_in);
+                ctx->decode.next_in = ctx->decode.buf;
+                tmp = OPENSSL_realloc(ctx->decode.buf, new_size);
                 if (tmp == NULL)
                     return 0;
                 ctx->decode.buf = tmp;
+                ctx->decode.next_in = tmp;
             }
-            ctx->decode.bufsize = ibs;
+            ctx->decode.bufsize = new_size;
         }
 
-        if (obs > 0 && obs != ctx->encode.bufsize) {
-            /* Do not free/alloc, only reallocate */
+        if (set_out && new_size != ctx->encode.bufsize) {
             if (ctx->encode.buf != NULL) {
-                tmp = OPENSSL_realloc(ctx->encode.buf, obs);
+                if (ctx->encode.count > 0 && ctx->encode.ptr != ctx->encode.buf)
+                    memmove(ctx->encode.buf, ctx->encode.ptr, ctx->encode.count);
+                ctx->encode.ptr = ctx->encode.buf;
+                tmp = OPENSSL_realloc(ctx->encode.buf, new_size);
                 if (tmp == NULL)
                     return 0;
                 ctx->encode.buf = tmp;
+                ctx->encode.ptr = tmp;
+                ctx->encode.next_out = tmp;
+                ctx->encode.avail_out = new_size;
             }
-            ctx->encode.bufsize = obs;
+            ctx->encode.bufsize = new_size;
         }
         ret = 1;
         break;
