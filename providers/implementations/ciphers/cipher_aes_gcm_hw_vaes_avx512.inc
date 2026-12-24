@@ -98,7 +98,7 @@ static int vaes_gcm_aadupdate(PROV_GCM_CTX *ctx,
 
     alen += aad_len;
     /* AAD is limited by 2^64 bits, thus 2^61 bytes */
-    if ((alen > (U64(1) << 61)) || (alen < aad_len))
+    if ((alen >= (U64(1) << 61)) || (alen < aad_len))
         return 0;
 
     gcmctx->len.u[0] = alen;

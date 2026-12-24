@@ -1274,7 +1274,7 @@ static int s390x_aes_gcm_aad(S390X_AES_GCM_CTX *ctx, const unsigned char *aad,
         return -2;
 
     alen = ctx->kma.param.taadl + len;
-    if (alen > (U64(1) << 61) || (sizeof(len) == 8 && alen < len))
+    if (alen >= (U64(1) << 61) || (sizeof(len) == 8 && alen < len))
         return -1;
     ctx->kma.param.taadl = alen;
 
