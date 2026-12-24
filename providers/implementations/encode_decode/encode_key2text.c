@@ -34,6 +34,9 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
+#include "prov/rfc10073_composite_codecs.h"
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 
 DEFINE_SPECIAL_STACK_OF_CONST(BIGNUM_const, BIGNUM)
 
@@ -630,6 +633,14 @@ static int lms_to_text(BIO *out, const void *key, int selection)
 }
 #endif /* OPENSSL_NO_LMS */
 
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
+static int rfc10073_composite_to_text(BIO *out, const void *key, int selection)
+{
+    return ossl_rfc10073_composite_key_to_text(out, (const RFC10073_COMPOSITE_KEY *)key,
+        selection);
+}
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
+
 /* ---------------------------------------------------------------------- */
 
 static void *key2text_newctx(void *provctx)
@@ -756,3 +767,11 @@ MAKE_TEXT_ENCODER(slh_dsa_shake_256f, slh_dsa);
 #ifndef OPENSSL_NO_LMS
 MAKE_TEXT_ENCODER(lms, lms);
 #endif
+
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
+MAKE_TEXT_ENCODER(mldsa44_rsa2048_pss_sha256, rfc10073_composite);
+MAKE_TEXT_ENCODER(mldsa65_ecdsa_p384_sha512, rfc10073_composite);
+MAKE_TEXT_ENCODER(mldsa87_ecdsa_p384_sha512, rfc10073_composite);
+MAKE_TEXT_ENCODER(mldsa87_rsa4096_pss_sha512, rfc10073_composite);
+MAKE_TEXT_ENCODER(mldsa87_ecdsa_p521_sha512, rfc10073_composite);
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */

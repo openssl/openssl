@@ -13,6 +13,7 @@
  */
 #include "internal/deprecated.h"
 
+#include <limits.h>
 #include <openssl/byteorder.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
@@ -45,6 +46,7 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
+#include "prov/rfc10073_composite_codecs.h"
 #include "providers/implementations/encode_decode/decode_der2key.inc"
 
 #ifndef OPENSSL_NO_SLH_DSA
@@ -1043,6 +1045,243 @@ static ossl_inline void *ml_dsa_d2i_PUBKEY(const uint8_t **der, long der_len,
 
 /* ---------------------------------------------------------------------- */
 
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
+/*
+ * Composite SPKI/PKCS8 decoder helpers.
+ * The d2i_PUBKEY callback receives the full SubjectPublicKeyInfo DER.
+ * The d2i_PKCS8 callback receives the full PrivateKeyInfo DER.
+ */
+
+/*
+ * Get the BIT STRING body (mldsaPK || tradPK) of a SubjectPublicKeyInfo.
+ *
+ * SubjectPublicKeyInfo ::= SEQUENCE {
+ *   algorithm   AlgorithmIdentifier,
+ *   subjectPublicKey BIT STRING
+ * }
+ *
+ * The SPKI is read with ossl_d2i_X509_PUBKEY_INTERNAL(), which parses it with
+ * the ASN.1 template without decoding the key, so it does not re-enter the
+ * decoder chain. That parser also accepts BER, so the encoding is required to
+ * be the canonical DER one: no data after the SubjectPublicKeyInfo, an
+ * AlgorithmIdentifier that holds only the OID of |variant| with the
+ * parameters absent, a BIT STRING with no unused bits, and an exact match with
+ * the DER produced by re-encoding the parsed structure (which rejects
+ * indefinite and non-minimal lengths).
+ *
+ * On success returns the parsed structure, which the caller frees with
+ * ossl_X509_PUBKEY_INTERNAL_free(), and sets |*pk| and |*pk_len| to the BIT
+ * STRING payload, which is owned by the returned structure.
+ * Returns NULL on parse failure.
+ */
+static X509_PUBKEY *
+rfc10073_composite_parse_spki(const unsigned char *der, long der_len,
+    const RFC10073_COMPOSITE_VARIANT *variant, struct der2key_ctx_st *ctx,
+    const unsigned char **pk, int *pk_len)
+{
+    const unsigned char *derp = der;
+    X509_PUBKEY *xpub;
+    X509_ALGOR *algor = NULL;
+    ASN1_OBJECT *oid = NULL;
+    unsigned char *reenc = NULL;
+    int ptype = 0, reenc_len;
+
+    if (der_len <= 0)
+        return NULL;
+    xpub = ossl_d2i_X509_PUBKEY_INTERNAL(&derp, der_len,
+        PROV_LIBCTX_OF(ctx->provctx), ctx->propq);
+    if (xpub == NULL)
+        return NULL;
+
+    /* The OID of this variant, with no parameters */
+    if (!X509_PUBKEY_get0_param(&oid, pk, pk_len, &algor, xpub))
+        goto err;
+    X509_ALGOR_get0(NULL, &ptype, NULL, algor);
+    if (OBJ_obj2nid(oid) != variant->nid || ptype != V_ASN1_UNDEF)
+        goto err;
+
+    /* Canonical DER: re-encoding the parsed structure must give the input */
+    reenc_len = i2d_X509_PUBKEY(xpub, &reenc);
+    if (reenc_len < 0 || (long)reenc_len != der_len
+        || CRYPTO_memcmp(reenc, der, (size_t)der_len) != 0)
+        goto err;
+    OPENSSL_free(reenc);
+    reenc = NULL;
+
+    /*
+     * The BIT STRING is the last element, so its unused-bits octet sits just
+     * before the payload. It must be 0 for DER-encoded key material.
+     */
+    if (*pk_len < 0 || der_len < (long)*pk_len + 1
+        || der[der_len - *pk_len - 1] != 0)
+        goto err;
+
+    return xpub;
+err:
+    OPENSSL_free(reenc);
+    ossl_X509_PUBKEY_INTERNAL_free(xpub);
+    return NULL;
+}
+
+static RFC10073_COMPOSITE_KEY *
+rfc10073_composite_d2i_pubkey_common(const unsigned char *der, long der_len,
+    const RFC10073_COMPOSITE_VARIANT *variant, struct der2key_ctx_st *ctx)
+{
+    X509_PUBKEY *xpub;
+    RFC10073_COMPOSITE_KEY *key;
+    const unsigned char *pk = NULL;
+    int pk_len = 0;
+
+    xpub = rfc10073_composite_parse_spki(der, der_len, variant, ctx,
+        &pk, &pk_len);
+    if (xpub == NULL)
+        return NULL;
+
+    key = ossl_rfc10073_composite_d2i_pubkey(pk, pk_len, variant,
+        ctx->provctx, ctx->propq);
+    ossl_X509_PUBKEY_INTERNAL_free(xpub);
+    return key;
+}
+
+static RFC10073_COMPOSITE_KEY *
+rfc10073_composite_d2i_prvkey_common(const unsigned char *der, long der_len,
+    const RFC10073_COMPOSITE_VARIANT *variant, struct der2key_ctx_st *ctx)
+{
+    PKCS8_PRIV_KEY_INFO *p8inf = NULL;
+    const unsigned char *ptr = der;
+    unsigned char *reenc = NULL;
+    RFC10073_COMPOSITE_KEY *key = NULL;
+    const unsigned char *privbytes;
+    const X509_ALGOR *alg = NULL;
+    int privlen, reenc_len = 0;
+
+    p8inf = d2i_PKCS8_PRIV_KEY_INFO(NULL, &ptr, der_len);
+    if (p8inf == NULL)
+        return NULL;
+
+    /*
+     * Accept strict DER only: no data after the PrivateKeyInfo, and the parsed
+     * structure must re-encode to exactly the input (rejects BER, indefinite
+     * and non-minimal lengths).
+     */
+    if (ptr != der + der_len)
+        goto done;
+    reenc_len = i2d_PKCS8_PRIV_KEY_INFO(p8inf, &reenc);
+    if (reenc_len < 0)
+        goto done;
+    if ((long)reenc_len != der_len
+        || CRYPTO_memcmp(reenc, der, (size_t)der_len) != 0)
+        goto done;
+
+    if (!PKCS8_pkey_get0(NULL, &privbytes, &privlen, &alg, p8inf))
+        goto done;
+
+    /* Reject structures whose OID doesn't match this composite variant. */
+    if (alg == NULL || OBJ_obj2nid(alg->algorithm) != variant->nid)
+        goto done;
+
+    key = ossl_rfc10073_composite_d2i_prvkey(privbytes, privlen, variant,
+        ctx->provctx, ctx->propq);
+done:
+    OPENSSL_clear_free(reenc, reenc_len > 0 ? (size_t)reenc_len : 0);
+    PKCS8_PRIV_KEY_INFO_free(p8inf);
+    return key;
+}
+
+/*
+ * The d2i_PUBKEY and d2i_PKCS8 callbacks shared by all composite variants: the
+ * variant is the one whose NID the decoder was set up for.
+ */
+static void *rfc10073_composite_d2i_PUBKEY(const unsigned char **der,
+    long der_len, struct der2key_ctx_st *ctx)
+{
+    const RFC10073_COMPOSITE_VARIANT *variant
+        = ossl_rfc10073_composite_variant_by_nid(ctx->desc->evp_type);
+    RFC10073_COMPOSITE_KEY *key;
+
+    if (variant == NULL)
+        return NULL;
+    key = rfc10073_composite_d2i_pubkey_common(*der, der_len, variant, ctx);
+    if (key != NULL)
+        *der += der_len;
+    return key;
+}
+
+static void *rfc10073_composite_d2i_PKCS8(const unsigned char **der,
+    long der_len, struct der2key_ctx_st *ctx)
+{
+    const RFC10073_COMPOSITE_VARIANT *variant
+        = ossl_rfc10073_composite_variant_by_nid(ctx->desc->evp_type);
+    RFC10073_COMPOSITE_KEY *key;
+
+    if (variant == NULL)
+        return NULL;
+    key = rfc10073_composite_d2i_prvkey_common(*der, der_len, variant, ctx);
+    if (key != NULL)
+        *der += der_len;
+    return key;
+}
+
+/*
+ * The per-variant #defines the decoder macros expect (key type, d2i
+ * callbacks, free function). The d2i callbacks are the same functions for
+ * every variant: they find the variant from the decoder's key type.
+ */
+
+#define mldsa44_rsa2048_pss_sha256_evp_type NID_ML_DSA_44_RSA2048_PSS_SHA256
+#define mldsa44_rsa2048_pss_sha256_d2i_private_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_public_key NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_key_params NULL
+#define mldsa44_rsa2048_pss_sha256_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa44_rsa2048_pss_sha256_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa44_rsa2048_pss_sha256_check NULL
+#define mldsa44_rsa2048_pss_sha256_adjust NULL
+#define mldsa44_rsa2048_pss_sha256_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa65_ecdsa_p384_sha512_evp_type NID_ML_DSA_65_ECDSA_P384_SHA512
+#define mldsa65_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa65_ecdsa_p384_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa65_ecdsa_p384_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa65_ecdsa_p384_sha512_check NULL
+#define mldsa65_ecdsa_p384_sha512_adjust NULL
+#define mldsa65_ecdsa_p384_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_ecdsa_p384_sha512_evp_type NID_ML_DSA_87_ECDSA_P384_SHA512
+#define mldsa87_ecdsa_p384_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p384_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_ecdsa_p384_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_ecdsa_p384_sha512_check NULL
+#define mldsa87_ecdsa_p384_sha512_adjust NULL
+#define mldsa87_ecdsa_p384_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_rsa4096_pss_sha512_evp_type NID_ML_DSA_87_RSA4096_PSS_SHA512
+#define mldsa87_rsa4096_pss_sha512_d2i_private_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_public_key NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_key_params NULL
+#define mldsa87_rsa4096_pss_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_rsa4096_pss_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_rsa4096_pss_sha512_check NULL
+#define mldsa87_rsa4096_pss_sha512_adjust NULL
+#define mldsa87_rsa4096_pss_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#define mldsa87_ecdsa_p521_sha512_evp_type NID_ML_DSA_87_ECDSA_P521_SHA512
+#define mldsa87_ecdsa_p521_sha512_d2i_private_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_public_key NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_key_params NULL
+#define mldsa87_ecdsa_p521_sha512_d2i_PUBKEY rfc10073_composite_d2i_PUBKEY
+#define mldsa87_ecdsa_p521_sha512_d2i_PKCS8 rfc10073_composite_d2i_PKCS8
+#define mldsa87_ecdsa_p521_sha512_check NULL
+#define mldsa87_ecdsa_p521_sha512_adjust NULL
+#define mldsa87_ecdsa_p521_sha512_free (free_key_fn *)ossl_rfc10073_composite_key_free
+
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
+
+/* ---------------------------------------------------------------------- */
+
 #ifndef OPENSSL_NO_LMS
 static void lms_free_key(void *key)
 {
@@ -1369,6 +1608,19 @@ MAKE_DECODER("ML-DSA-65", ml_dsa_65, ml_dsa_65, SubjectPublicKeyInfo);
 MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, PrivateKeyInfo);
 MAKE_DECODER("ML-DSA-87", ml_dsa_87, ml_dsa_87, SubjectPublicKeyInfo);
 #endif
+
+#if !defined(OPENSSL_NO_RFC10073_COMPOSITE)
+MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-44-RSA2048-PSS-SHA256", mldsa44_rsa2048_pss_sha256, mldsa44_rsa2048_pss_sha256, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512", mldsa65_ecdsa_p384_sha512, mldsa65_ecdsa_p384_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-65-ECDSA-P384-SHA512", mldsa65_ecdsa_p384_sha512, mldsa65_ecdsa_p384_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P384-SHA512", mldsa87_ecdsa_p384_sha512, mldsa87_ecdsa_p384_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-RSA4096-PSS-SHA512", mldsa87_rsa4096_pss_sha512, mldsa87_rsa4096_pss_sha512, SubjectPublicKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512", mldsa87_ecdsa_p521_sha512, mldsa87_ecdsa_p521_sha512, PrivateKeyInfo);
+MAKE_DECODER("ML-DSA-87-ECDSA-P521-SHA512", mldsa87_ecdsa_p521_sha512, mldsa87_ecdsa_p521_sha512, SubjectPublicKeyInfo);
+#endif /* !defined(OPENSSL_NO_RFC10073_COMPOSITE) */
 
 #ifndef OPENSSL_NO_LMS
 MAKE_DECODER("LMS", lms, lms, SubjectPublicKeyInfo);

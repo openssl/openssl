@@ -1,0 +1,113 @@
+/*
+ * {- join("\n * ", @autowarntext) -}
+ *
+ * Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+ *
+ * Licensed under the Apache License 2.0 (the "License").  You may not use
+ * this file except in compliance with the License.  You can obtain a copy
+ * in the file LICENSE in the source distribution or at
+ * https://www.openssl.org/source/license.html
+ */
+
+#if !defined(OPENSSL_RFC10073_COMPOSITE_H)
+#define OPENSSL_RFC10073_COMPOSITE_H
+
+#include "internal/der.h"
+#include "crypto/ml_dsa.h"
+#include "prov/provider_ctx.h"
+
+/* Well known OIDs precompiled */
+/* clang-format off */
+{-
+    $OUT = oids_to_c::process_leaves('providers/common/der/rfc10073_composite.asn1',
+                                     { dir => $config{sourcedir},
+                                       filter => \&oids_to_c::filter_to_H });
+-}
+/* clang-format on */
+
+/**
+ * @brief Type of the traditional (non-ML-DSA) component of a composite variant.
+ */
+typedef enum {
+    RFC10073_COMPOSITE_CLASSIC_RSA_PSS, /**< RSASSA-PSS */
+    RFC10073_COMPOSITE_CLASSIC_ECDSA /**< ECDSA */
+} RFC10073_COMPOSITE_CLASSIC_TYPE;
+
+/**
+ * @struct rfc10073_composite_variant_st
+ * @brief Everything that distinguishes one RFC 10073 composite variant.
+ *
+ * The keymgmt and signature code take the address of the object of their
+ * variant, declared below and defined in rfc10073_composite_codecs.c, and the
+ * decoders find theirs with ossl_rfc10073_composite_variant_by_nid(). They read
+ * what they need from it, so a new variant is described in one place.
+ */
+typedef struct rfc10073_composite_variant_st {
+    const char *name; /**< Algorithm name */
+    int nid; /**< NID of the algorithm */
+    const unsigned char *oid; /**< Precompiled DER encoding of the algorithm OID */
+    size_t oid_sz; /**< Length in bytes of oid */
+    const char *label; /**< ASCII label for M' and the ML-DSA context per RFC 10073 section 6 */
+    int ml_dsa_evp_type; /**< EVP_PKEY_ML_DSA_44 or EVP_PKEY_ML_DSA_87 */
+    RFC10073_COMPOSITE_CLASSIC_TYPE classic_type; /**< Traditional component type */
+    int classic_bits; /**< RSA modulus size in bits; 0 for EC */
+    const char *ec_curve; /**< EC group name; NULL for RSA */
+    const char *prehash_alg; /**< Hash for the composite PH(M) */
+    size_t prehash_len; /**< Output length in bytes of prehash_alg */
+    const char *classic_hash; /**< Hash for the traditional component signature (may differ
+                               * from prehash_alg per RFC 10073 section 6) */
+    int pss_salt_len; /**< RSA-PSS only, 0 otherwise; MGF1 uses classic_hash */
+} RFC10073_COMPOSITE_VARIANT;
+
+/**
+ * @brief The composite variants, one object each.
+ *
+ * Each variant is defined in rfc10073_composite_codecs.c. The keymgmt and
+ * signature code take the address of the object of their variant, so a
+ * variant that is referred to but not defined does not link. A new variant
+ * needs a declaration here, a definition in rfc10073_composite_codecs.c and an
+ * entry in the array searched by ossl_rfc10073_composite_variant_by_nid().
+ */
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa44_rsa2048_pss_sha256;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa65_ecdsa_p384_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_ecdsa_p384_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_rsa4096_pss_sha512;
+extern const RFC10073_COMPOSITE_VARIANT ossl_rfc10073_composite_variant_mldsa87_ecdsa_p521_sha512;
+
+/**
+ * @brief Look up a composite variant by NID.
+ * @param nid the NID of the algorithm
+ * @returns the table entry, or NULL if no variant has this NID
+ */
+const RFC10073_COMPOSITE_VARIANT *ossl_rfc10073_composite_variant_by_nid(int nid);
+
+/**
+ * @struct rfc10073_composite_key_st
+ * @brief An RFC 10073 composite key: an ML-DSA key paired with a classical key.
+ */
+typedef struct rfc10073_composite_key_st {
+    const RFC10073_COMPOSITE_VARIANT *variant; /**< The variant this key belongs to */
+    ML_DSA_KEY *ml_dsa_key; /**< The ML-DSA component */
+    EVP_PKEY *classic_key; /**< The RSA or EC component */
+    char *propq; /**< Property query for the classical component's fetches, NULL if unset */
+} RFC10073_COMPOSITE_KEY;
+
+/**
+ * @brief Allocate an empty composite key of the given variant.
+ * The classical component is not set; the caller fills it in.
+ * @param ctx the provider context, used for the library context
+ * @param propq the property query string for algorithm fetches, may be NULL
+ * @param variant the composite variant of the key
+ * @returns a newly allocated key, or NULL on failure or when the provider is
+ * not running
+ */
+RFC10073_COMPOSITE_KEY *ossl_prov_rfc10073_composite_new(PROV_CTX *ctx, const char *propq,
+    const RFC10073_COMPOSITE_VARIANT *variant);
+
+/**
+ * @brief Free an ML-DSA composite key and both of its components.
+ * @param key the key to free, may be NULL
+ */
+void ossl_rfc10073_composite_key_free(RFC10073_COMPOSITE_KEY *key);
+
+#endif /* defined(OPENSSL_RFC10073_COMPOSITE_H) */
