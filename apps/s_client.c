@@ -957,12 +957,13 @@ static const OPT_PAIR services[] = {
         || o == OPT_DTLS1_3 || o == OPT_QUIC)
 
 /* Free |*dest| and optionally set it to a copy of |source|. */
-static void freeandcopy(char **dest, const char *source)
+static int freeandcopy(char **dest, const char *source)
 {
     OPENSSL_free(*dest);
     *dest = NULL;
-    if (source != NULL)
-        *dest = OPENSSL_strdup(source);
+    if (source != NULL && (*dest = OPENSSL_strdup(source)) == NULL)
+        return 0;
+    return 1;
 }
 
 static int new_session_cb(SSL *s, SSL_SESSION *sess)
@@ -1211,18 +1212,22 @@ int s_client_main(int argc, char **argv)
 #endif
         case OPT_HOST:
             connect_type = use_inet;
-            freeandcopy(&host, opt_arg());
+            if (!freeandcopy(&host, opt_arg()))
+                goto end;
             break;
         case OPT_PORT:
             connect_type = use_inet;
-            freeandcopy(&port, opt_arg());
+            if (!freeandcopy(&port, opt_arg()))
+                goto end;
             break;
         case OPT_CONNECT:
             connect_type = use_inet;
-            freeandcopy(&connectstr, opt_arg());
+            if (!freeandcopy(&connectstr, opt_arg()))
+                goto end;
             break;
         case OPT_BIND:
-            freeandcopy(&bindstr, opt_arg());
+            if (!freeandcopy(&bindstr, opt_arg()))
+                goto end;
             break;
         case OPT_PROXY:
             proxystr = opt_arg();
@@ -1237,7 +1242,8 @@ int s_client_main(int argc, char **argv)
         case OPT_UNIX:
             connect_type = use_unix;
             socket_family = AF_UNIX;
-            freeandcopy(&host, opt_arg());
+            if (!freeandcopy(&host, opt_arg()))
+                goto end;
             break;
 #endif
         case OPT_XMPPHOST:
@@ -1878,7 +1884,8 @@ int s_client_main(int argc, char **argv)
             goto opthelp;
         }
         connect_type = use_inet;
-        freeandcopy(&connectstr, *opt_rest());
+        if (!freeandcopy(&connectstr, *opt_rest()))
+            goto end;
     } else if (!opt_check_rest_arg(NULL)) {
         goto opthelp;
     }
