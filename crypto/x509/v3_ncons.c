@@ -731,6 +731,93 @@ end:
     return ret;
 }
 
+/*
+ * Validate that an rfc822Name is a syntactically valid Mailbox as
+ * required by RFC 5280 section 4.2.1.6:
+ *
+ *     Mailbox = Local-part "@" Domain
+ *
+ * In particular, RFC 5322 display-name / angle-addr forms such as
+ * "Alice <alice@example.com>" are not valid rfc822Name values.  Without
+ * this check the trailing '>' becomes part of the host name compared
+ * against the constraint, so such a name neither matches an excluded
+ * subtree for its real domain nor is rejected as malformed.
+ *
+ * The local part may be a dot-string of atext characters or a
+ * quoted-string.  The domain must consist of non-empty labels made up
+ * of letters, digits, hyphens and underscores, not starting or ending
+ * with a hyphen.
+ */
+static int nc_email_mailbox_valid(ASN1_IA5STRING *eml, const char *emlat)
+{
+    const unsigned char *ptr = eml->data;
+    const unsigned char *at = (const unsigned char *)emlat;
+    const unsigned char *end = ptr + eml->length;
+    const unsigned char *p;
+    size_t label_len = 0;
+
+    /* Local part must not be empty */
+    if (at == ptr)
+        return 0;
+
+    if (*ptr == '"') {
+        /* Quoted-string: must be the whole local part */
+        if (at - ptr < 2 || at[-1] != '"')
+            return 0;
+        for (p = ptr + 1; p < at - 1; p++) {
+            if (*p == '\\') {
+                /* Quoted pair: next character must be printable ASCII */
+                if (++p >= at - 1 || *p < ' ' || *p > '~')
+                    return 0;
+            } else if (*p == '"' || *p < ' ' || *p > '~') {
+                return 0;
+            }
+        }
+    } else {
+        for (p = ptr; p < at; p++) {
+            unsigned char c = *p;
+
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9'))
+                continue;
+            if (c != '\0' && strchr("!#$%&'*+-/=?^_`{|}~", c) != NULL)
+                continue;
+            /* Dots must not lead, trail or be consecutive */
+            if (c == '.' && p != ptr && p != at - 1 && p[-1] != '.')
+                continue;
+            return 0;
+        }
+    }
+
+    /* Domain must not be empty */
+    if (at + 1 == end)
+        return 0;
+
+    for (p = at + 1; p < end; p++) {
+        unsigned char c = *p;
+
+        if (c == '.') {
+            /* Empty label, or label ending with a hyphen */
+            if (label_len == 0 || p[-1] == '-')
+                return 0;
+            label_len = 0;
+            continue;
+        }
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return 0;
+        /* Label must not start with a hyphen */
+        if (label_len == 0 && c == '-')
+            return 0;
+        label_len++;
+    }
+    /* Trailing dot (empty final label) or trailing hyphen */
+    if (label_len == 0 || end[-1] == '-')
+        return 0;
+
+    return 1;
+}
+
 static int nc_email(ASN1_IA5STRING *eml, ASN1_IA5STRING *base)
 {
     const char *baseptr = (char *)base->data;
@@ -739,7 +826,7 @@ static int nc_email(ASN1_IA5STRING *eml, ASN1_IA5STRING *base)
     const char *emlat = ia5memrchr(eml, '@');
     size_t basehostlen, emlhostlen;
 
-    if (!emlat)
+    if (!emlat || !nc_email_mailbox_valid(eml, emlat))
         return X509_V_ERR_UNSUPPORTED_NAME_SYNTAX;
     /* Special case: initial '.' is RHS match */
     if (!baseat && base->length > 0 && (*baseptr == '.')) {

@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Name constraints checking now rejects rfc822Name values that are not
+   valid Mailbox syntax (RFC 5280 section 4.2.1.6), such as display-name /
+   angle-addr forms, with `X509_V_ERR_UNSUPPORTED_NAME_SYNTAX` instead of
+   letting them slip past excluded subtrees for their real domain.
+
+   *Yiyun Yao*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
