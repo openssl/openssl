@@ -14515,7 +14515,8 @@ end:
  * Test 0: TLSv1.2
  * Test 1: TLSv1.2, server continues to read/write after client shutdown
  * Test 2: TLSv1.3, no pending NewSessionTicket messages
- * Test 3: TLSv1.3, pending NewSessionTicket messages
+ * Test 3: TLSv1.3, pending NewSessionTicket messages, which are ignored
+ *                  once the client has sent close_notify
  * Test 4: TLSv1.3, server continues to read/write after client shutdown, server
  *                  sends key update, client reads it
  * Test 5: TLSv1.3, server continues to read/write after client shutdown, server
@@ -14635,7 +14636,13 @@ static int test_shutdown(int tst)
             || !TEST_false(SSL_write_ex(serverssl, msg, sizeof(msg), &written))
             || !TEST_int_eq(SSL_shutdown(clientssl), 1)
             || !TEST_ptr_ne(sess = SSL_get_session(clientssl), NULL)
-            || !TEST_true(SSL_SESSION_is_resumable(sess))
+            /*
+             * In test 3 the pending NewSessionTicket messages are only
+             * read after the client has sent close_notify, so they are
+             * ignored and the session does not become resumable.
+             */
+            || (tst == 3 ? !TEST_false(SSL_SESSION_is_resumable(sess))
+                         : !TEST_true(SSL_SESSION_is_resumable(sess)))
             || !TEST_int_eq(SSL_shutdown(serverssl), 1))
             goto end;
     } else if (tst == 4 || tst == 5) {
