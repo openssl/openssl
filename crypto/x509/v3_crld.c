@@ -544,11 +544,11 @@ X509_NAME *ossl_dist_point_name_full(const DIST_POINT_NAME *dpn,
         return NULL;
     for (i = 0; i < sk_X509_NAME_ENTRY_num(frag); i++) {
         ne = sk_X509_NAME_ENTRY_value(frag, i);
-        if (!X509_NAME_add_entry(dpname, ne, -1, i ? 0 : 1))
+        if (!ossl_x509_name_add_entry_nofresh(dpname, ne, -1, i ? 0 : 1))
             goto err;
     }
-    /* generate cached encoding of name */
-    if (i2d_X509_NAME(dpname, NULL) >= 0)
+    /* Rebuild the cached encoding once, after all the entries are added */
+    if (ossl_x509_name_refresh(dpname))
         return dpname;
 
 err:

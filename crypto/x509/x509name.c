@@ -107,10 +107,35 @@ const X509_NAME_ENTRY *X509_NAME_get_entry(const X509_NAME *name, int loc)
     return sk_X509_NAME_ENTRY_value(name->entries, loc);
 }
 
+/*
+ * Put back the entry that X509_NAME_delete_entry() removed at |loc|, with the
+ * sets it had, when the name could not be encoded without it. Deleting an
+ * entry does not give back the capacity of the stack, so this insertion does
+ * not allocate and cannot fail.
+ */
+static void x509_name_restore_entry(X509_NAME *name, X509_NAME_ENTRY *ne,
+    int loc, int renumbered)
+{
+    STACK_OF(X509_NAME_ENTRY) *sk = name->entries;
+    int i, n;
+
+    if (!ossl_assert(sk_X509_NAME_ENTRY_insert(sk, ne, loc) > 0)) {
+        /* Not reached: see above. Leave the name unusable rather than wrong. */
+        X509_NAME_ENTRY_free(ne);
+        name->modified = 1;
+        return;
+    }
+    if (renumbered) {
+        n = sk_X509_NAME_ENTRY_num(sk);
+        for (i = loc + 1; i < n; i++)
+            sk_X509_NAME_ENTRY_value(sk, i)->set++;
+    }
+}
+
 X509_NAME_ENTRY *X509_NAME_delete_entry(X509_NAME *name, int loc)
 {
     X509_NAME_ENTRY *ret;
-    int i, n, set_prev, set_next;
+    int i, n, set_prev, set_next, renumbered = 0;
     STACK_OF(X509_NAME_ENTRY) *sk;
 
     if (name == NULL || sk_X509_NAME_ENTRY_num(name->entries) <= loc
@@ -120,30 +145,34 @@ X509_NAME_ENTRY *X509_NAME_delete_entry(X509_NAME *name, int loc)
     sk = name->entries;
     ret = sk_X509_NAME_ENTRY_delete(sk, loc);
     n = sk_X509_NAME_ENTRY_num(sk);
-    name->modified = 1;
-    if (loc == n)
-        return ret;
+    if (loc != n) {
+        /* else we need to fixup the set field */
+        if (loc != 0)
+            set_prev = (sk_X509_NAME_ENTRY_value(sk, loc - 1))->set;
+        else
+            set_prev = ret->set - 1;
+        set_next = sk_X509_NAME_ENTRY_value(sk, loc)->set;
 
-    /* else we need to fixup the set field */
-    if (loc != 0)
-        set_prev = (sk_X509_NAME_ENTRY_value(sk, loc - 1))->set;
-    else
-        set_prev = ret->set - 1;
-    set_next = sk_X509_NAME_ENTRY_value(sk, loc)->set;
-
-    /*-
-     * set_prev is the previous set
-     * set is the current set
-     * set_next is the following
-     * prev  1 1    1 1     1 1     1 1
-     * set   1      1       2       2
-     * next  1 1    2 2     2 2     3 2
-     * so basically only if prev and next differ by 2, then
-     * re-number down by 1
-     */
-    if (set_prev + 1 < set_next)
-        for (i = loc; i < n; i++)
-            sk_X509_NAME_ENTRY_value(sk, i)->set--;
+        /*-
+         * set_prev is the previous set
+         * set is the current set
+         * set_next is the following
+         * prev  1 1    1 1     1 1     1 1
+         * set   1      1       2       2
+         * next  1 1    2 2     2 2     3 2
+         * so basically only if prev and next differ by 2, then
+         * re-number down by 1
+         */
+        if (set_prev + 1 < set_next) {
+            for (i = loc; i < n; i++)
+                sk_X509_NAME_ENTRY_value(sk, i)->set--;
+            renumbered = 1;
+        }
+    }
+    if (!ossl_x509_name_refresh(name)) {
+        x509_name_restore_entry(name, ret, loc, renumbered);
+        return NULL;
+    }
     return ret;
 }
 
@@ -191,18 +220,35 @@ int X509_NAME_add_entry_by_txt(X509_NAME *name, const char *field, int type,
 }
 
 /*
- * if set is -1, append to previous set, 0 'a new one', and 1, prepend to the
- * guy we are about to stomp on.
+ * Undo x509_name_add_entry() for the entry it inserted at |loc|: remove that
+ * entry and, if the sets of the entries after it were incremented, decrement
+ * them again.
  */
-int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
-    int set)
+static void x509_name_remove_added(X509_NAME *name, int loc, int inc)
+{
+    STACK_OF(X509_NAME_ENTRY) *sk = name->entries;
+    X509_NAME_ENTRY *ne = sk_X509_NAME_ENTRY_delete(sk, loc);
+    int i, n = sk_X509_NAME_ENTRY_num(sk);
+
+    if (inc)
+        for (i = loc; i < n; i++)
+            sk_X509_NAME_ENTRY_value(sk, i)->set--;
+    X509_NAME_ENTRY_free(ne);
+}
+
+/*
+ * Add |ne| to |name|, as X509_NAME_add_entry() does. If |refresh| is set, the
+ * cached encoding is rebuilt before the change is reported as a success, and a
+ * change whose rebuild fails is undone. Otherwise the name is left marked as
+ * modified until ossl_x509_name_refresh() succeeds on it.
+ */
+static int x509_name_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne,
+    int loc, int set, int refresh)
 {
     X509_NAME_ENTRY *new_name = NULL;
     int n, i, inc;
     STACK_OF(X509_NAME_ENTRY) *sk;
 
-    if (name == NULL)
-        return 0;
     sk = name->entries;
     n = sk_X509_NAME_ENTRY_num(sk);
     if (loc > n)
@@ -210,7 +256,6 @@ int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
     else if (loc < 0)
         loc = n;
     inc = (set == 0);
-    name->modified = 1;
 
     if (set == -1) {
         if (loc == 0) {
@@ -242,10 +287,36 @@ int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
         for (i = loc + 1; i < n; i++)
             sk_X509_NAME_ENTRY_value(sk, i)->set += 1;
     }
+    if (!refresh) {
+        name->modified = 1;
+        return 1;
+    }
+    if (!ossl_x509_name_refresh(name)) {
+        x509_name_remove_added(name, loc, inc);
+        return 0;
+    }
     return 1;
 err:
     X509_NAME_ENTRY_free(new_name);
     return 0;
+}
+
+/*
+ * if set is -1, append to previous set, 0 'a new one', and 1, prepend to the
+ * guy we are about to stomp on.
+ */
+int X509_NAME_add_entry(X509_NAME *name, const X509_NAME_ENTRY *ne, int loc,
+    int set)
+{
+    if (name == NULL)
+        return 0;
+    return x509_name_add_entry(name, ne, loc, set, 1);
+}
+
+int ossl_x509_name_add_entry_nofresh(X509_NAME *name, const X509_NAME_ENTRY *ne,
+    int loc, int set)
+{
+    return x509_name_add_entry(name, ne, loc, set, 0);
 }
 
 X509_NAME_ENTRY *X509_NAME_ENTRY_create_by_txt(X509_NAME_ENTRY **ne,

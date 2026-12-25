@@ -1674,6 +1674,121 @@ err:
     return ret;
 }
 
+/*
+ * A relative distribution point name is appended to the issuer one entry at a
+ * time, with the encoding rebuilt once at the end. The result must be the same
+ * name, with the same encoding and hash, as one built with the public
+ * X509_NAME_add_entry(), which rebuilds after every entry.
+ */
+static int test_dist_point_name_relative(void)
+{
+    static const char *const values[] = { "Unit one", "Unit two", "Unit three" };
+    DIST_POINT_NAME *dpn = NULL;
+    X509_NAME *iname = NULL, *ref = NULL;
+    X509_NAME_ENTRY *ne = NULL;
+    unsigned char *der_got = NULL, *der_ref = NULL, *p = NULL;
+    int i, len = 0, ret = 0;
+
+    if (!TEST_ptr(iname = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(iname, "C", MBSTRING_ASC,
+            (const unsigned char *)"UK", -1, -1, 0))
+        || !TEST_true(X509_NAME_add_entry_by_txt(iname, "O", MBSTRING_ASC,
+            (const unsigned char *)"Org", -1, -1, 0))
+        || !TEST_ptr(dpn = DIST_POINT_NAME_new()))
+        goto end;
+    dpn->type = 1;
+    if (!TEST_ptr(dpn->name.relativename = sk_X509_NAME_ENTRY_new_null()))
+        goto end;
+    for (i = 0; i < (int)OSSL_NELEM(values); i++) {
+        if (!TEST_ptr(ne = X509_NAME_ENTRY_create_by_txt(NULL, "OU",
+                          MBSTRING_ASC, (const unsigned char *)values[i], -1))
+            || !TEST_true(sk_X509_NAME_ENTRY_push(dpn->name.relativename, ne)))
+            goto end;
+        ne = NULL;
+    }
+
+    if (!TEST_true(DIST_POINT_set_dpname(dpn, iname))
+        || !TEST_ptr(dpn->dpname))
+        goto end;
+
+    if (!TEST_ptr(ref = X509_NAME_dup(iname)))
+        goto end;
+    for (i = 0; i < (int)OSSL_NELEM(values); i++) {
+        ne = sk_X509_NAME_ENTRY_value(dpn->name.relativename, i);
+        if (!TEST_true(X509_NAME_add_entry(ref, ne, -1, i ? 0 : 1)))
+            goto end;
+    }
+
+    if (!TEST_int_eq(X509_NAME_entry_count(dpn->dpname), 5)
+        || !TEST_int_eq(X509_NAME_cmp(dpn->dpname, ref), 0)
+        || !TEST_uint64_t_eq(dpn->dpname->canon_hash, ref->canon_hash))
+        goto end;
+
+    len = i2d_X509_NAME(ref, NULL);
+    if (!TEST_int_gt(len, 0)
+        || !TEST_int_eq(i2d_X509_NAME(dpn->dpname, NULL), len)
+        || !TEST_ptr(der_got = OPENSSL_malloc(len))
+        || !TEST_ptr(der_ref = OPENSSL_malloc(len)))
+        goto end;
+    p = der_got;
+    if (!TEST_int_eq(i2d_X509_NAME(dpn->dpname, &p), len))
+        goto end;
+    p = der_ref;
+    if (!TEST_int_eq(i2d_X509_NAME(ref, &p), len)
+        || !TEST_mem_eq(der_got, len, der_ref, len))
+        goto end;
+
+    ret = 1;
+
+end:
+    DIST_POINT_NAME_free(dpn);
+    X509_NAME_free(ref);
+    X509_NAME_free(iname);
+    OPENSSL_free(der_got);
+    OPENSSL_free(der_ref);
+    return ret;
+}
+
+/*
+ * A relative entry that cannot be canonicalized makes the full name fail, and
+ * the issuer name that the full name was built from is left unchanged.
+ */
+static int test_dist_point_name_relative_invalid(void)
+{
+    static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
+    DIST_POINT_NAME *dpn = NULL;
+    X509_NAME *iname = NULL;
+    X509_NAME_ENTRY *ne = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(iname = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(iname, "C", MBSTRING_ASC,
+            (const unsigned char *)"UK", -1, -1, 0))
+        || !TEST_ptr(dpn = DIST_POINT_NAME_new())
+        || !TEST_ptr(ne = X509_NAME_ENTRY_create_by_txt(NULL, "OU",
+                         V_ASN1_UTF8STRING, invalid_utf8, sizeof(invalid_utf8)))
+        || !TEST_ptr(dpn->name.relativename = sk_X509_NAME_ENTRY_new_null()))
+        goto end;
+    dpn->type = 1;
+    if (!TEST_true(sk_X509_NAME_ENTRY_push(dpn->name.relativename, ne)))
+        goto end;
+    ne = NULL;
+
+    if (!TEST_false(DIST_POINT_set_dpname(dpn, iname))
+        || !TEST_true(dpn->dpname == NULL)
+        || !TEST_int_eq(X509_NAME_entry_count(iname), 1)
+        || !TEST_int_gt(i2d_X509_NAME(iname, NULL), 0))
+        goto end;
+
+    ret = 1;
+
+end:
+    X509_NAME_ENTRY_free(ne);
+    DIST_POINT_NAME_free(dpn);
+    X509_NAME_free(iname);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_sign_caches_encoding);
@@ -1688,6 +1803,8 @@ int setup_tests(void)
     ADD_TEST(tests_X509_check_time);
     ADD_TEST(tests_X509_check_crypto);
     ADD_TEST(tests_x509_check_dpn);
+    ADD_TEST(test_dist_point_name_relative);
+    ADD_TEST(test_dist_point_name_relative_invalid);
     ADD_TEST(tests_x509_check_akid);
     ADD_TEST(test_X509_ALGOR_set_md_null);
     ADD_TEST(tests_x509_check_ext_duplicity);
