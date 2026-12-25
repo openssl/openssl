@@ -758,6 +758,10 @@ versions supported by the group. The values equate to the on-the-wire encoding
 of the various TLS versions. For example TLSv1.3 is 0x0304 (772 decimal), and
 TLSv1.2 is 0x0303 (771 decimal). A 0 indicates that there is no defined minimum
 or maximum. A -1 indicates that the group should not be used in that protocol.
+As an exception, libssl treats the ML-KEM groups (pure and hybrid) of a provider
+that reports a version from 3.5 up to, but not including, 4.1 as usable from
+DTLS 1.3 when that provider reports -1 for both DTLS limits. These provider
+versions predate DTLS 1.3 support.
 
 =back
 

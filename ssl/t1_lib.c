@@ -235,6 +235,7 @@ static const size_t suiteb_tuples_one[] = { 1 };
 struct provider_ctx_data_st {
     SSL_CTX *ctx;
     OSSL_PROVIDER *provider;
+    int predates_dtls13;
 };
 
 #define TLS_GROUP_LIST_MALLOC_BLOCK_SIZE 10
@@ -356,6 +357,26 @@ static int add_provider_groups(const OSSL_PARAM params[], void *data)
             ginf->mindtls = DTLS1_VERSION;
     }
 
+#ifndef OPENSSL_NO_DTLS1_3
+    /*
+     * OpenSSL providers that predate DTLS 1.3, such as the 3.5 FIPS provider,
+     * report the ML-KEM groups with DTLS limits of -1 only because DTLS 1.3
+     * did not exist yet. DTLS 1.3 uses the same key_share and key schedule as
+     * TLS 1.3, so these groups work there. Only providers of those versions
+     * are changed: for any other provider, -1 keeps its documented meaning.
+     */
+    if (pgd->predates_dtls13 && ginf->is_kem
+        && ginf->mintls == TLS1_3_VERSION
+        && ginf->mindtls == -1 && ginf->maxdtls == -1
+        && ((ginf->group_id >= OSSL_TLS_GROUP_ID_mlkem512
+                && ginf->group_id <= OSSL_TLS_GROUP_ID_mlkem1024)
+            || (ginf->group_id >= OSSL_TLS_GROUP_ID_SecP256r1MLKEM512
+                && ginf->group_id <= OSSL_TLS_GROUP_ID_MLKEM1024X448))) {
+        ginf->mindtls = DTLS1_3_VERSION;
+        ginf->maxdtls = 0;
+    }
+#endif /* OPENSSL_NO_DTLS1_3 */
+
     /*
      * Now check that the algorithm is actually usable for our property query
      * string. Regardless of the result we still return success because we have
@@ -382,12 +403,40 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_DTLS1_3
+/*
+ * Returns 1 if the provider reports a version from 3.5 (the first with ML-KEM
+ * TLS groups) up to, but not including, 4.1 (the first with DTLS 1.3).
+ */
+static int provider_predates_dtls13(OSSL_PROVIDER *provider)
+{
+    OSSL_PARAM params[2];
+    char *version = NULL;
+    int major, minor, ret = 0;
+
+    params[0] = OSSL_PARAM_construct_utf8_ptr(OSSL_PROV_PARAM_VERSION,
+        &version, 0);
+    params[1] = OSSL_PARAM_construct_end();
+    ERR_set_mark();
+    if (OSSL_PROVIDER_get_params(provider, params) && version != NULL
+        && sscanf(version, "%d.%d", &major, &minor) == 2)
+        ret = (major == 3 && minor >= 5) || (major == 4 && minor == 0);
+    ERR_pop_to_mark();
+    return ret;
+}
+#endif /* OPENSSL_NO_DTLS1_3 */
+
 static int discover_provider_groups(OSSL_PROVIDER *provider, void *vctx)
 {
     struct provider_ctx_data_st pgd;
 
     pgd.ctx = vctx;
     pgd.provider = provider;
+#ifndef OPENSSL_NO_DTLS1_3
+    pgd.predates_dtls13 = provider_predates_dtls13(provider);
+#else
+    pgd.predates_dtls13 = 0;
+#endif /* OPENSSL_NO_DTLS1_3 */
     return OSSL_PROVIDER_get_capabilities(provider, "TLS-GROUP",
         add_provider_groups, &pgd);
 }
@@ -705,6 +754,7 @@ static int discover_provider_sigalgs(OSSL_PROVIDER *provider, void *vctx)
 
     pgd.ctx = vctx;
     pgd.provider = provider;
+    pgd.predates_dtls13 = 0;
     OSSL_PROVIDER_get_capabilities(provider, "TLS-SIGALG",
         add_provider_sigalgs, &pgd);
     /*
