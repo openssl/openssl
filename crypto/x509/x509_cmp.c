@@ -643,6 +643,7 @@ int ossl_x509_check_private_key(const EVP_PKEY *x, const EVP_PKEY *pkey)
 
 #ifndef OPENSSL_NO_EC
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
 static int check_suite_b(EVP_PKEY *pkey, int sign_nid, unsigned long *pflags)
 {
     char curve_name[80];
@@ -763,8 +764,11 @@ int X509_CRL_check_suiteb(X509_CRL *crl, EVP_PKEY *pk, unsigned long flags)
     sign_nid = OBJ_obj2nid(crl->crl.sig_alg.algorithm);
     return check_suite_b(pk, sign_nid, &flags);
 }
+#endif
 
 #else
+
+#ifndef OPENSSL_NO_DEPRECATED_4_2
 int X509_chain_check_suiteb(int *perror_depth, const X509 *x, STACK_OF(X509) *chain,
     unsigned long flags)
 {
@@ -775,6 +779,7 @@ int X509_CRL_check_suiteb(X509_CRL *crl, EVP_PKEY *pk, unsigned long flags)
 {
     return 0;
 }
+#endif
 
 #endif
 
