@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed the `openssl x509` command so that `-ext` no longer removes the other
+   extensions from the certificate when no new certificate or request is being
+   signed.  Since OpenSSL 4.0 this caused `-fingerprint` to print a wrong
+   digest and `-out` to write a certificate with an invalid signature.
+
+   *Kyle Koza*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
