@@ -18,6 +18,14 @@
 #include "testutil.h"
 #include "lms.inc"
 
+/*
+ * The reason code 4.1 and later providers report when key material would
+ * be replaced.  It is not defined in this branch.
+ */
+#ifndef PROV_R_KEY_IMMUTABLE_ONCE_SET
+#define PROV_R_KEY_IMMUTABLE_ONCE_SET 266
+#endif
+
 typedef enum OPTION_choice {
     OPT_ERR = -1,
     OPT_EOF = 0,
@@ -238,6 +246,23 @@ end:
     return ret;
 }
 
+/*
+ * Providers before 4.1 refuse to replace the key material of a key that
+ * already has some with PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
+ * later ones with PROV_R_KEY_IMMUTABLE_ONCE_SET.  Either is accepted, so
+ * that the test also passes with the FIPS providers of other branches.
+ *
+ * Returns 1 if the most recent error has one of these reasons, else 0.
+ */
+static int test_immutable_reason(void)
+{
+    int reason = ERR_GET_REASON(ERR_peek_last_error());
+
+    if (reason == PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE)
+        return 1;
+    return TEST_int_eq(reason, PROV_R_KEY_IMMUTABLE_ONCE_SET);
+}
+
 /* Keys are immutable once they have a public key */
 static int lms_key_immutable_test(void)
 {
@@ -260,8 +285,7 @@ static int lms_key_immutable_test(void)
     /* A second import must fail and leave the key as it was */
     if (!TEST_false(evp_keymgmt_import(keymgmt, keydata,
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY, pub_params))
-        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
-            PROV_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE)
+        || !test_immutable_reason()
         || !TEST_true(evp_keymgmt_has(keymgmt, keydata,
             OSSL_KEYMGMT_SELECT_PUBLIC_KEY)))
         goto end;
@@ -635,10 +659,13 @@ int setup_tests(void)
     ADD_TEST(lms_key_validate_test);
     ADD_TEST(lms_key_eq_test);
     /*
-     * Older FIPS providers do not enforce the immutability checks, so only
-     * run this test where the provider (if any) is at least 4.2.0.
+     * FIPS providers enforce the immutability checks from 3.5.11 in 3.5,
+     * 4.0.5 in 4.0 and 4.1.2 on, so only run this test where the provider
+     * (if any) is one of these.
      */
-    if (fips_provider_version_ge(libctx, 4, 2, 0))
+    if (fips_provider_version_match(libctx, ">=3.5.11 <3.6.0")
+        || fips_provider_version_match(libctx, ">=4.0.5 <4.1.0")
+        || fips_provider_version_ge(libctx, 4, 1, 2))
         ADD_TEST(lms_key_immutable_test);
     ADD_TEST(lms_key_decode_test);
     ADD_TEST(lms_pubkey_decoder_test);
