@@ -17,7 +17,7 @@ use File::Compare qw/compare_text/;
 
 setup("test_x509");
 
-plan tests => 160;
+plan tests => 161;
 
 # Prevent MSys2 filename munging for arguments that look like file paths but
 # aren't
@@ -558,6 +558,37 @@ subtest "printing certificate identification info" => sub {
         x509_print_contains($idcert, "^d74339c5\\b", "-subject_hash_old");
         x509_print_contains($idcert, "^bec651d6\\b", "-issuer_hash_old");
     }
+};
+
+# Without a signing operation, -ext only selects what to print.  The other
+# extensions must survive, so the certificate must remain unchanged.
+# When signing, -ext also selects which extensions to keep.
+subtest "-ext filters extensions only when signing" => sub {
+    plan tests => 6;
+
+    my $cert = srctop_file(@certs, "ca-cert.pem");
+    my $key = srctop_file(@certs, "ca-key.pem");
+    my $sha256_fp = "sha256 Fingerprint="
+        . "C8:31:AD:BE:F6:5E:EF:44:71:FE:08:0F:DD:DD:01:4F:9C:7E:9F:0A:"
+        . "74:DF:CA:E9:D0:06:84:57:79:C2:8F:18";
+    my $copy = "x509-ext-copy.pem";
+    my $resigned = "x509-ext-resigned.pem";
+
+    x509_print_contains($cert, $sha256_fp,
+                        "-ext", "basicConstraints", "-fingerprint", "-sha256");
+
+    ok(run(app(["openssl", "x509", "-in", $cert,
+                "-ext", "basicConstraints", "-out", $copy])),
+       "write certificate with -ext");
+    x509_print_contains($copy, $sha256_fp, "-fingerprint", "-sha256");
+
+    ok(run(app(["openssl", "x509", "-in", $cert, "-signkey", $key,
+                "-ext", "basicConstraints", "-out", $resigned])),
+       "re-sign certificate with -ext");
+    cert_contains($resigned, "X509v3 Basic Constraints", 1,
+                  "re-signing keeps the extension named by -ext");
+    cert_contains($resigned, "X509v3 Key Usage", 0,
+                  "re-signing drops an extension not named by -ext");
 };
 
 my $ca_cert = srctop_file(@certs, "ca-cert.pem");
