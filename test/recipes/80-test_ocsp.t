@@ -71,7 +71,7 @@ sub test_ocsp {
     return $output;
 }
 
-plan tests => 16;
+plan tests => 18;
 
 subtest "=== VALID OCSP RESPONSES ===" => sub {
     plan tests => 7;
@@ -337,4 +337,168 @@ subtest "=== OCSP offline request/responder/verify round-trip ===" => sub {
         $roundtrip->("GOOD (by cert)", ['-cert', $ee], "good");
         $roundtrip->("UNKNOWN (by serial)", ['-serial', '0x1234'], "unknown");
     }
+};
+
+
+# Read the decoded OCSP text produced by the CLI, not its diagnostic stream.
+sub rfc9919_text {
+    my ($file) = @_;
+    open my $fh, '<', $file or die "Cannot open $file: $!";
+    local $/;
+    my $text = <$fh> // '';
+    close $fh;
+    return $text;
+}
+
+subtest "=== RFC 9919 REQUEST TESTS ===" => sub {
+    plan skip_all => "EC is not supported by this OpenSSL build"
+        if disabled("ec");
+    plan tests => 17;
+
+    my $issuer = catfile($ocspdir, "intermediate-cert.pem");
+    my $ee = catfile($ocspdir, "server-cert.pem");
+    my @certargs = ('-issuer', $issuer, '-cert', $ee);
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs,
+                '-reqout', 'rfc9919-req.der'])),
+       "RFC 9919 request generation succeeds");
+    ok(run(app(['openssl', 'ocsp', '-reqin', 'rfc9919-req.der',
+                '-req_text'], stdout => 'rfc9919-req.txt')),
+       "RFC 9919 request can be decoded");
+    my $text = rfc9919_text('rfc9919-req.txt');
+    like($text, qr/^\s*Hash Algorithm:\s*sha256\s*$/mi,
+         "RFC 9919 request uses SHA-256");
+    unlike($text, qr/OCSP Nonce/i, "RFC 9919 omits nonce by default");
+
+    ok(run(app(['openssl', 'ocsp', @certargs, '-req_text',
+                '-reqout', 'rfc9919-legacy.der'],
+               stdout => 'rfc9919-legacy.txt')),
+       "legacy request generation succeeds");
+    $text = rfc9919_text('rfc9919-legacy.txt');
+    like($text, qr/^\s*Hash Algorithm:\s*sha1\s*$/mi,
+         "legacy CLI request uses SHA-1");
+    like($text, qr/OCSP Nonce/i, "legacy request retains default nonce");
+
+    ok(run(app(['openssl', 'ocsp', @certargs, '--rfc9919', '-req_text'],
+               stdout => 'rfc9919-double-dash.txt')),
+       "--rfc9919 is accepted after -cert");
+    like(rfc9919_text('rfc9919-double-dash.txt'),
+         qr/^\s*Hash Algorithm:\s*sha256\s*$/mi,
+         "late --rfc9919 selects SHA-256");
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs, '-nonce',
+                '-req_text'], stdout => 'rfc9919-nonce.txt')),
+       "explicit nonce is accepted");
+    like(rfc9919_text('rfc9919-nonce.txt'), qr/OCSP Nonce/i,
+         "explicit nonce is present");
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', '-reqin',
+                'rfc9919-req.der', '-req_text'])),
+       "imported single SHA-256 request is accepted");
+
+    with({ exit_checker => sub { return shift == 1; } }, sub {
+        ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs,
+                    '-cert', $ee, '-reqout', 'rfc9919-multi.der'])),
+           "RFC 9919 rejects multiple certificates");
+        ok(run(app(['openssl', 'ocsp', '-rfc9919', '-sha1', @certargs,
+                    '-reqout', 'rfc9919-explicit-sha1.der'])),
+           "RFC 9919 rejects explicit SHA-1");
+        ok(run(app(['openssl', 'ocsp', '-rfc9919', '-reqin',
+                    'rfc9919-legacy.der'])),
+           "RFC 9919 rejects imported SHA-1 request");
+    });
+    ok(run(app(['openssl', 'ocsp', '-sha256', @certargs, '-cert', $ee,
+                '-no_nonce', '-reqout', 'rfc9919-legacy-multi.der'])),
+       "legacy mode allows multiple SHA-256 certificate IDs");
+    with({ exit_checker => sub { return shift == 1; } }, sub {
+        ok(run(app(['openssl', 'ocsp', '-rfc9919', '-reqin',
+                    'rfc9919-legacy-multi.der'])),
+           "RFC 9919 rejects imported multi-certificate request");
+    });
+};
+
+subtest "=== RFC 9919 OFFLINE RESPONDER TESTS ===" => sub {
+    plan skip_all => "EC is not supported by this OpenSSL build"
+        if disabled("ec");
+    plan tests => 17;
+
+    my $issuer = catfile($ocspdir, "intermediate-cert.pem");
+    my $ee = catfile($ocspdir, "server-cert.pem");
+    my $index = catfile($ocspdir, "index.txt");
+    my $rsigner = catfile($ocspdir, "ocsp.pem");
+    my $root = catfile($ocspdir, "root-cert.pem");
+    my @certargs = ('-issuer', $issuer, '-cert', $ee);
+    my @responder = ('-index', $index, '-rsigner', $rsigner,
+                     '-CA', $issuer);
+    my @verify = ('-CAfile', $root, '-verify_other', $rsigner,
+                  '-no-CApath', '-no-CAstore');
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs,
+                '-reqout', 'rfc9919-rt-req.der'])),
+       "produce SHA-256 request for offline responder");
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @responder,
+                '-reqin', 'rfc9919-rt-req.der',
+                '-respout', 'rfc9919-rt-resp.der', '-resp_text'],
+               stdout => 'rfc9919-rt-resp.txt')),
+       "RFC 9919 responder produces response");
+    my $text = rfc9919_text('rfc9919-rt-resp.txt');
+    like($text, qr/OCSP Response Status:\s*successful/i,
+         "response status is successful");
+    like($text, qr/Cert Status:\s*good/i, "known certificate is good");
+    like($text, qr/^\s*Responder Id:\s*[0-9a-f]{40}\s*$/mi,
+         "default ResponderID is byKey");
+    like($text, qr/Next Update:/i, "nextUpdate is present by default");
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs, @verify,
+                '-respin', 'rfc9919-rt-resp.der'],
+               stdout => 'rfc9919-rt-verify.txt')),
+       "verify RFC 9919 response against trusted CA");
+    like(rfc9919_text('rfc9919-rt-verify.txt'), qr/: good\b/,
+         "verified certificate status is good");
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', @responder,
+                '-no_resp_key_id', '-reqin', 'rfc9919-rt-req.der',
+                '-respout', 'rfc9919-byname.der', '-resp_text'],
+               stdout => 'rfc9919-byname.txt')),
+       "explicit byName response generation succeeds");
+    $text = rfc9919_text('rfc9919-byname.txt');
+    like($text, qr/^\s*Responder Id:\s*[^\r\n]*=/mi,
+         "explicit byName override identifies signer by name");
+
+    # A legacy responder can produce a SHA-256 response without nextUpdate.
+    ok(run(app(['openssl', 'ocsp', @responder,
+                '-reqin', 'rfc9919-rt-req.der',
+                '-respout', 'rfc9919-no-nextupdate.der', '-resp_text'],
+               stdout => 'rfc9919-no-nextupdate.txt')),
+       "produce legacy response without nextUpdate");
+    unlike(rfc9919_text('rfc9919-no-nextupdate.txt'), qr/Next Update:/i,
+           "legacy response has no nextUpdate");
+    ok(run(app(['openssl', 'ocsp', '-sha256', @certargs, '-no_nonce', @verify,
+                '-respin', 'rfc9919-no-nextupdate.der'])),
+       "legacy client accepts response without nextUpdate");
+    with({ exit_checker => sub { return shift == 1; } }, sub {
+        ok(run(app(['openssl', 'ocsp', '-rfc9919', @certargs, @verify,
+                    '-respin', 'rfc9919-no-nextupdate.der'],
+                   stderr => 'rfc9919-no-nextupdate.err')),
+           "RFC 9919 client rejects missing nextUpdate");
+    });
+    like(rfc9919_text('rfc9919-no-nextupdate.err'),
+         qr/Invalid RFC 9919 response entry/i,
+         "rejection is caused by RFC 9919 response validation");
+
+    ok(run(app(['openssl', 'ocsp', '-rfc9919', '-issuer', $issuer,
+                '-serial', '0x1234', '-reqout', 'rfc9919-unknown.der'])),
+       "produce request for unknown serial");
+    # The network persistence test separately exercises the actual accept loop.
+    # An offline responder may exit nonzero after writing an OCSP error response.
+    unlink 'rfc9919-unauthorized.der';
+    run(app(['openssl', 'ocsp', '-rfc9919', @responder,
+             '-reqin', 'rfc9919-unknown.der',
+             '-respout', 'rfc9919-unauthorized.der']));
+    with({ exit_checker => sub { return shift == 1; } }, sub {
+        my $ok = run(app(['openssl', 'ocsp', '-respin',
+                          'rfc9919-unauthorized.der', '-resp_text'],
+                         stdout => 'rfc9919-unauthorized.txt'));
+        ok($ok && rfc9919_text('rfc9919-unauthorized.txt') =~ /unauthorized\s*\(6\)/i,
+           "unknown serial produces OCSP unauthorized (6)");
+    });
 };
