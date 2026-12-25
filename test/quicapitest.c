@@ -572,6 +572,41 @@ err:
     return testresult;
 }
 
+/**
+ * @brief Check that a QUIC handshake completes with GREASE enabled.
+ * The ClientHello contents are checked by test_grease_mask_quic_wire() in
+ * sslapitest.c.
+ * @returns 1 on success, otherwise 0
+ */
+static int test_quic_grease(void)
+{
+    SSL_CTX *cctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_client_method());
+    SSL *clientquic = NULL, *listener = NULL, *serverquic = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(cctx))
+        goto err;
+
+    SSL_CTX_set_options(cctx, SSL_OP_GREASE);
+
+    if (!TEST_true(qtest_create_quic_objects_ex(libctx, cctx, NULL, cert,
+            privkey, 0, &listener,
+            &clientquic, NULL, NULL))
+        || !TEST_uint64_t_ne(SSL_get_options(clientquic) & SSL_OP_GREASE, 0)
+        || !TEST_true(qtest_create_quic_connection_ssl(listener, clientquic,
+            &serverquic)))
+        goto err;
+
+    testresult = 1;
+err:
+    SSL_free(serverquic);
+    SSL_free(listener);
+    SSL_free(clientquic);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
 #if defined(DO_SSL_TRACE_TEST)
 /*
  * Tests that the SSL_trace() msg_callback works as expected with a QUIC
@@ -6497,6 +6532,7 @@ int setup_tests(void)
     ADD_TEST(test_cipher_find);
     ADD_TEST(test_send_fatal_alert);
     ADD_TEST(test_version);
+    ADD_TEST(test_quic_grease);
 #if defined(DO_SSL_TRACE_TEST)
     ADD_TEST(test_ssl_trace);
 #endif
