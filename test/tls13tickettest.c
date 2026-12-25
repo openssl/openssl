@@ -3461,6 +3461,49 @@ end:
     return test;
 }
 
+/*
+ * A NewSessionTicket that arrives after the client has sent close_notify
+ * must be ignored: it must not replace the session already held by the
+ * connection, which is what would fire the new-session callback and
+ * overwrite the cached session after shutdown. The injected ticket has a
+ * lifetime hint that differs from the one already stored, so processing
+ * it would be visible in both the session pointer and the hint.
+ */
+static int test_tls13_ticket_after_close_notify(void)
+{
+    SSL_CTX *c = NULL, *s = NULL;
+    struct tls13_channel ch = { .c.ssl = NULL, .s.ssl = NULL };
+    SSL_SESSION *sess;
+    unsigned long hint;
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(),
+               TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+               &s, &c, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(ticket_enable(s))
+        && TEST_true(ticket_enable(c))
+        && TEST_true(tls_channel_init(c, s, &ch))
+        && TEST_true(create_ssl_connection(ch.s.ssl, ch.c.ssl,
+            SSL_ERROR_NONE))
+        && TEST_ptr(sess = SSL_get_session(ch.c.ssl));
+    if (!test)
+        goto end;
+
+    hint = SSL_SESSION_get_ticket_lifetime_hint(sess);
+    /* Simulate having sent close_notify, then receive a ticket. */
+    SSL_set_shutdown(ch.c.ssl, SSL_SENT_SHUTDOWN);
+    test = TEST_true(inject_new_session_ticket(ch.c.ssl, hint + 1, 0))
+        && TEST_ptr_eq(SSL_get_session(ch.c.ssl), sess)
+        && TEST_ulong_eq(SSL_SESSION_get_ticket_lifetime_hint(sess), hint);
+
+end:
+    tls_channel_fini(&ch);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    return test;
+}
+
 int setup_tests(void)
 {
     if (!test_skip_common_options()) {
@@ -3518,6 +3561,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_tls13_ticket_lifetime_bound_offer, 2);
     ADD_ALL_TESTS(test_tls13_ticket_lifetime_zero, 2);
     ADD_ALL_TESTS(test_tls13_ticket_lifetime_suppress_early_data, 3);
+    ADD_TEST(test_tls13_ticket_after_close_notify);
 
     return 1;
 }

@@ -554,6 +554,18 @@ static WRITE_TRAN ossl_statem_client13_write_transition(SSL_CONNECTION *s)
     case TLS_ST_CR_KEY_UPDATE:
     case TLS_ST_CR_SESSION_TICKET:
         if (SSL_CONNECTION_IS_DTLS13(s)) {
+            if (st->hand_state == TLS_ST_CR_SESSION_TICKET
+                && (s->shutdown & SSL_SENT_SHUTDOWN) != 0) {
+                /*
+                 * We already sent close_notify, so we must not send an
+                 * ACK for this NewSessionTicket: RFC 9147 section 6.1
+                 * forbids sending any more records after close_notify.
+                 * The ticket itself is ignored in
+                 * tls_process_new_session_ticket().
+                 */
+                st->hand_state = TLS_ST_OK;
+                return WRITE_TRAN_CONTINUE;
+            }
             /*
              * RFC 9147 section 8's restriction is on using the new
              * epoch's keys, not on sending at all. Our own KeyUpdate's
@@ -3365,6 +3377,19 @@ MSG_PROCESS_RETURN tls_process_new_session_ticket(SSL_CONNECTION *s,
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
     PACKET_null_init(&nonce);
+
+    if (SSL_CONNECTION_IS_VERSION13(s)
+        && (s->shutdown & SSL_SENT_SHUTDOWN) != 0) {
+        /*
+         * We already sent close_notify. This can only happen for a
+         * TLSv1.3 post-handshake message. Ignore the ticket so that it
+         * neither replaces the cached session nor fires the
+         * new-session callback after the application has shut the
+         * connection down, mirroring the CertificateRequest handling
+         * in tls_process_certificate_request().
+         */
+        return MSG_PROCESS_FINISHED_READING;
+    }
 
     if (!PACKET_get_net_4(pkt, &ticket_lifetime_hint)
         || (SSL_CONNECTION_IS_VERSION13(s)
