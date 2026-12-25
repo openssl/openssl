@@ -47,7 +47,7 @@ sub chop_dblquot { # chop any leading and trailing '"' (needed for Windows)
 }
 
 my $proxy = chop_dblquot($ENV{http_proxy} // $ENV{HTTP_PROXY} // "");
-$proxy = "<EMPTY>" if $proxy eq "";
+$proxy =~ s/^\s+|\s+$//g;
 $proxy =~ s{^https?://}{}i;
 my $no_proxy = $ENV{no_proxy} // $ENV{NO_PROXY};
 
@@ -320,7 +320,8 @@ sub load_tests {
         if ($line =~ m/,\s*-proxy\s*,/) {
             next LOOP if $no_proxy && ($noproxy =~ $server_plain);
         } else {
-            $line =~ s{-section,,}{-section,,-proxy,$proxy,};
+            # Filled in after splitting, as the value may contain commas or be empty.
+            $line =~ s{-section,,}{-section,,-proxy,<PROXY>,};
         }
         $line =~ s{-section,,}{-section,,-certout,$result_dir/test.cert.pem,}
             if $aspect ne "commands" || $line =~ m/,\s*-cmd\s*,\s*(ir|cr|p10cr|kur)\s*,/;
@@ -329,7 +330,6 @@ sub load_tests {
         # Single-quoted fields such as -sans lists may contain commas.
         # Pass each value as one argument without relying on shell quoting.
         my @fields = grep /\S/, $line =~ /(\s*'[^']*'\s*|[^,]+)(?:,|$)/g;
-        s/^<EMPTY>$// for (@fields); # used for proxy=""
         s/^\s+// for (@fields); # remove leading whitespace from elements
         s/\s+$// for (@fields); # remove trailing whitespace from elements
         s/^'([^']*)'$/$1/ for (@fields);
@@ -341,6 +341,7 @@ sub load_tests {
                       || ($expected_result ne 0 && $expected_result ne 1));
         next LOOP if ($line =~ m/-server,\[.*:.*\]/ && !have_IPv6());
         @fields = grep {$_ ne 'BLANK'} @fields[$description + 1 .. @fields - 1];
+        s/^<PROXY>$/$proxy/ for (@fields);
         push @result, [$title, \@fields, $expected_result];
     }
     close($data);

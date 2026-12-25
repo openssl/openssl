@@ -16,7 +16,8 @@ setup("test_unix_cmd_quoting");
 plan skip_all => "Unix shell quoting only" if $^O eq 'MSWin32' || $^O eq 'VMS';
 plan tests => 2;
 
-my @args = ("O'Brien", "Pat O'Brien", "O'Brien O'Neill", "Pat Jones", "");
+my @args = ("O'Brien", "Pat O'Brien", "O'Brien O'Neill", "Pat Jones", "",
+            "`echo`", "Pat`echo`Jones");
 my @input = @args;
 fixup_cmd_elements(@input);
 is_deeply(\@input, \@args, "Quoting leaves the arguments unchanged");
@@ -25,4 +26,4 @@ my $perl = $^X;
 my @received = run(cmd([fixup_cmd($perl), '-le', 'print for @ARGV',
                         '--', @args]), capture => 1);
 chomp @received;
-is_deeply(\@received, \@args, "Apostrophes survive the command wrapper");
+is_deeply(\@received, \@args, "Apostrophes and backticks survive the command wrapper");

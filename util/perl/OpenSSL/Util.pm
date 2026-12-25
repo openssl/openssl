@@ -149,7 +149,7 @@ sub fixup_cmd_elements {
     # A formatter for the command arguments, defaulting to the Unix setup
     my $arg_formatter = sub {
         my $arg = shift;
-        return $arg unless $arg eq '' || $arg =~ /\s|['\{\}\\\$\[\]\*\?\|\&:;<>]/;
+        return $arg unless $arg eq '' || $arg =~ /\s|['`\{\}\\\$\[\]\*\?\|\&:;<>]/;
 
         # A literal apostrophe must be escaped outside the single quotes.
         $arg =~ s/'/'\\''/g;
