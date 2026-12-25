@@ -2346,10 +2346,12 @@ static int check_crl(X509_STORE_CTX *ctx, X509_CRL *crl)
     if (ikey == NULL && !verify_cb_crl(ctx, X509_V_ERR_UNABLE_TO_DECODE_ISSUER_PUBLIC_KEY))
         return 0;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
     if (ikey != NULL) {
-        int rv = X509_CRL_check_suiteb(crl, ikey, ctx->param->flags);
+        int rv = X509_V_OK;
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+        rv = X509_CRL_check_suiteb(crl, ikey, ctx->param->flags);
+#endif
         if (rv != X509_V_OK && !verify_cb_crl(ctx, rv))
             return 0;
         /* Verify CRL signature */
@@ -2357,7 +2359,6 @@ static int check_crl(X509_STORE_CTX *ctx, X509_CRL *crl)
             && !verify_cb_crl(ctx, X509_V_ERR_CRL_SIGNATURE_FAILURE))
             return 0;
     }
-#endif
     return 1;
 }
 
