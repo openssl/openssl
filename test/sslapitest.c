@@ -8164,6 +8164,7 @@ static int test_key_exchange(int idx)
     const char *kexch_names = NULL;
     int shared_group0;
     const char *client_group_name = NULL;
+    SSL_CONNECTION *serversc, *clientsc;
 
     switch (idx) {
 #ifndef OPENSSL_NO_EC
@@ -8413,6 +8414,18 @@ static int test_key_exchange(int idx)
         goto end;
     if (client_group_name != NULL
         && !TEST_int_eq(SSL_get_negotiated_group(clientssl), shared_group0))
+        goto end;
+
+    /*
+     * The shared secret is only an input to the key schedule, so neither
+     * endpoint should still hold it once the handshake has completed.
+     */
+    if (!TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr_null(serversc->s3.tmp.pms)
+        || !TEST_size_t_eq(serversc->s3.tmp.pmslen, 0)
+        || !TEST_ptr_null(clientsc->s3.tmp.pms)
+        || !TEST_size_t_eq(clientsc->s3.tmp.pmslen, 0))
         goto end;
 
     testresult = 1;
