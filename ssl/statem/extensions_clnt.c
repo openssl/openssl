@@ -2862,7 +2862,10 @@ EXT_RETURN tls_construct_ctos_ech(SSL_CONNECTION *s, WPACKET *pkt,
     }
     OSSL_TRACE_END(TLS);
     config_id_to_use = ee->config_id; /* if requested, use a random config_id instead */
-    if ((s->options & SSL_OP_ECH_IGNORE_CID) != 0) {
+    if (s->hello_retry_request == SSL_HRR_PENDING) {
+        /* keep the config_id of the 1st CH, as per RFC 9849 section 6.1.1 */
+        config_id_to_use = (unsigned char)s->ext.ech.attempted_cid;
+    } else if ((s->options & SSL_OP_ECH_IGNORE_CID) != 0) {
         int max_iters = 1000, i = 0;
 
         /* rejection sample to get a different but random config_id */

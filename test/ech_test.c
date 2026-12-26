@@ -12,6 +12,7 @@
 #include "testutil.h"
 #include "helpers/ssltestlib.h"
 #include "internal/packet.h"
+#include "internal/ech_helpers.h"
 #include "internal/ssl_unwrap.h"
 #include "../ssl/ssl_local.h"
 
@@ -2857,6 +2858,82 @@ end:
     return res;
 }
 
+/* config_id values in the outer ClientHellos the client sends */
+static unsigned char cid_seen[2];
+static int cid_count = 0;
+
+static void cid_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    const unsigned char *ch = buf;
+    size_t sessid, exts, extlens, echoff = 0, echlen, snioff, snilen;
+    uint16_t echtype;
+    int inner;
+
+    if (write_p != 1 || content_type != SSL3_RT_HANDSHAKE
+        || len <= SSL3_HM_HEADER_LENGTH || ch[0] != SSL3_MT_CLIENT_HELLO)
+        return;
+    ch += SSL3_HM_HEADER_LENGTH;
+    len -= SSL3_HM_HEADER_LENGTH;
+    /* ECH: type(2) len(2) outer(1) kdf(2) aead(2) config_id(1) */
+    if (!ossl_ech_helper_get_ch_offsets(ch, len, &sessid, &exts, &extlens,
+            &echoff, &echtype, &echlen, &snioff, &snilen, &inner)
+        || echoff == 0 || echoff + 9 >= len)
+        return;
+    if (cid_count < (int)OSSL_NELEM(cid_seen))
+        cid_seen[cid_count] = ch[echoff + 9];
+    cid_count++;
+}
+
+/*
+ * A client with SSL_OP_ECH_IGNORE_CID sends a random config_id, and must
+ * send the same one again after a HRR (RFC 9849, section 6.1.1). The server
+ * needs trial decryption to accept a random config_id.
+ */
+static int ech_hrr_ignore_cid_test(void)
+{
+    int res = 0;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_ECHSTORE_ENTRY *ee = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+
+    cid_count = 0;
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION,
+            0, "example.com", hpke_suite))
+        || !TEST_ptr(ee = sk_OSSL_ECHSTORE_ENTRY_value(es->entries, 0))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_ECH_TRIALDECRYPT);
+    SSL_CTX_set_options(cctx, SSL_OP_ECH_IGNORE_CID);
+    SSL_CTX_set_msg_callback(cctx, cid_msg_cb);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        /* force a HRR */
+        || !TEST_true(SSL_set1_groups_list(serverssl, "P-384"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(cid_count, 2)
+        || !TEST_uchar_ne(cid_seen[0], ee->config_id)
+        || !TEST_uchar_eq(cid_seen[0], cid_seen[1]))
+        goto end;
+    res = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_ECHSTORE_free(es);
+    return res;
+}
+
 static unsigned char sni_cb_random[SSL3_RANDOM_SIZE];
 static int sni_cb_random_cnt = 0;
 
@@ -3185,6 +3262,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
+    ADD_TEST(ech_hrr_ignore_cid_test);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
     ADD_TEST(ech_resume_client_cache_test);
 #ifndef OPENSSL_NO_TLS1_2
