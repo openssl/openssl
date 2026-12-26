@@ -825,6 +825,21 @@ void ossl_quic_free(SSL *s)
             ctx.xso->stream);
 
         is_default = (ctx.xso == ctx.qc->default_xso);
+
+        /*
+         * The next tick collects the stream and sends MAX_STREAMS to the peer.
+         * The stream may have to send RESET_STREAM or STOP_SENDING before it
+         * can be collected. We do not tick here, just make sure the application
+         * does not wait until the old tick deadline. The default XSO is only
+         * freed with the connection.
+         *
+         * Once the tick is requested another thread may collect the stream, so
+         * it must not be accessed any more.
+         */
+        if (!is_default
+            && (ctx.xso->stream->ready_for_gc || ctx.xso->stream->active))
+            ossl_quic_reactor_request_tick(ossl_quic_obj_get0_reactor(ctx.obj));
+
         qctx_unlock(&ctx);
 
         /*
@@ -2222,7 +2237,6 @@ static int qc_wait_for_default_xso_for_read(QCTX *ctx, int peek)
     QUIC_STREAM *qs;
     int res;
     struct quic_wait_for_stream_args wargs;
-    OSSL_RTT_INFO rtt_info;
 
     /*
      * If default stream functionality is disabled or we already detached
@@ -2281,9 +2295,7 @@ static int qc_wait_for_default_xso_for_read(QCTX *ctx, int peek)
      * We now have qs != NULL. Remove it from the incoming stream queue so that
      * it isn't also returned by any future SSL_accept_stream calls.
      */
-    ossl_statm_get_rtt_info(ossl_quic_channel_get_statm(qc->ch), &rtt_info);
-    ossl_quic_stream_map_remove_from_accept_queue(ossl_quic_channel_get_qsm(qc->ch),
-        qs, rtt_info.smoothed_rtt);
+    ossl_quic_stream_map_remove_from_accept_queue(ossl_quic_channel_get_qsm(qc->ch), qs);
 
     /*
      * Now make qs the default stream, creating the necessary XSO.
@@ -4340,7 +4352,6 @@ SSL *ossl_quic_accept_stream(SSL *s, uint64_t flags)
     QUIC_STREAM_MAP *qsm;
     QUIC_STREAM *qs;
     QUIC_XSO *xso;
-    OSSL_RTT_INFO rtt_info;
 
     if (!expect_quic_conn_only(s, &ctx))
         return NULL;
@@ -4390,9 +4401,7 @@ SSL *ossl_quic_accept_stream(SSL *s, uint64_t flags)
     if (xso == NULL)
         goto out;
 
-    ossl_statm_get_rtt_info(ossl_quic_channel_get_statm(ctx.qc->ch), &rtt_info);
-    ossl_quic_stream_map_remove_from_accept_queue(qsm, qs,
-        rtt_info.smoothed_rtt);
+    ossl_quic_stream_map_remove_from_accept_queue(qsm, qs);
     new_s = &xso->obj.ssl;
 
     /* Calling this function inhibits default XSO autocreation. */

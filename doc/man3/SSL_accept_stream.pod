@@ -32,6 +32,16 @@ connection is terminated.
 The caller is responsible for managing the lifetime of the returned QUIC stream
 SSL object; for more information, see L<SSL_free(3)>.
 
+The number of streams of each type (bidirectional and unidirectional) which the
+peer can have open at the same time is limited. A stream counts towards this
+limit until the QUIC stream SSL object returned by SSL_accept_stream() is freed
+with L<SSL_free(3)>, even if all data has been read from the stream and its
+sending part has been concluded. An application should therefore free each
+stream object as soon as it is finished with the stream. If an application keeps
+the objects of finished streams until the connection is closed, the peer is
+unable to open new streams once the limit, currently 100 streams of each type,
+is reached.
+
 This function will block if the QUIC connection SSL object is configured in
 blocking mode (see L<SSL_set_blocking_mode(3)>), but this may be bypassed by
 passing the flag B<SSL_ACCEPT_STREAM_NO_BLOCK> in I<flags>. If this flag is set,

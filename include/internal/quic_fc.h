@@ -220,6 +220,14 @@ int ossl_quic_rxfc_on_retire(QUIC_RXFC *rxfc,
     uint64_t num_bytes,
     OSSL_TIME rtt);
 
+/**
+ * To be called whenever a peer-initiated stream is retired. This is the
+ * counterpart of ossl_quic_rxfc_on_retire() for a standalone RXFC which is used
+ * for stream count enforcement.
+ * @param rxfc pointer to RX flow controller
+ */
+void ossl_quic_rxfc_on_retire_stream(QUIC_RXFC *rxfc);
+
 /*
  * Returns the current CWM which the RXFC thinks the peer should have.
  *

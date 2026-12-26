@@ -197,6 +197,12 @@ int ossl_quic_reactor_tick(QUIC_REACTOR *rtor, uint32_t flags)
     return 1;
 }
 
+void ossl_quic_reactor_request_tick(QUIC_REACTOR *rtor)
+{
+    rtor->tick_deadline = ossl_time_zero();
+    rtor_notify_other_threads(rtor);
+}
+
 RIO_NOTIFIER *ossl_quic_reactor_get0_notifier(QUIC_REACTOR *rtor)
 {
     return rtor->have_notifier ? &rtor->notifier : NULL;

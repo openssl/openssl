@@ -359,6 +359,26 @@ int ossl_quic_rxfc_on_retire(QUIC_RXFC *rxfc,
     return 1;
 }
 
+void ossl_quic_rxfc_on_retire_stream(QUIC_RXFC *rxfc)
+{
+    uint64_t new_cwm;
+
+    if (!rxfc->standalone)
+        return;
+
+    /* We can not retire more streams than the peer has opened. */
+    if (!ossl_assert(rxfc->rwm < rxfc->swm))
+        return;
+
+    ++rxfc->rwm;
+
+    new_cwm = rxfc->rwm + rxfc->cur_window_size;
+    if (new_cwm > rxfc->cwm) {
+        rxfc->cwm = new_cwm;
+        rxfc->has_cwm_changed = 1;
+    }
+}
+
 uint64_t ossl_quic_rxfc_get_cwm(const QUIC_RXFC *rxfc)
 {
     return rxfc->cwm;
