@@ -448,6 +448,25 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
         }
     }
 
+    /*
+     * If the caller requires signed attributes, fail any signer that has
+     * none. This is independent of CMS_NO_ATTR_VERIFY, which only controls
+     * whether the signed attribute signatures are verified.
+     */
+    if ((flags & CMS_REQUIRE_SIGNED_ATTRS) != 0) {
+        for (i = 0; i < scount; i++) {
+            si = sk_CMS_SignerInfo_value(sinfos, i);
+            if (!si->verify_result)
+                continue;
+            if (CMS_signed_get_attr_count(si) <= 0) {
+                ERR_raise(ERR_LIB_CMS, CMS_R_NO_SIGNED_ATTRS);
+                si->verify_result = 0;
+                if (!partial)
+                    goto err;
+            }
+        }
+    }
+
     /* Attempt to verify all SignerInfo signed attribute signatures */
 
     if ((flags & CMS_NO_ATTR_VERIFY) == 0 || cadesVerify) {
