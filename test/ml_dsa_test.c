@@ -858,6 +858,58 @@ end:
     return ret;
 }
 
+/*
+ * An over-long test-entropy value must be rejected without leaving its length
+ * in the signature context: signing stays randomised, and freeing the context
+ * does not cleanse past the end of the test-entropy buffer.
+ */
+static int ml_dsa_test_entropy_too_long_test(void)
+{
+    int ret = 0;
+    const char *alg = "ML-DSA-44";
+    static const uint8_t msg[] = "Hello";
+    /* Longer than the provider context that holds the 32 byte buffer */
+    uint8_t entropy[4096] = { 0 };
+    uint8_t sig1[ML_DSA_44_SIG_LEN], sig2[ML_DSA_44_SIG_LEN];
+    size_t sig1_len = sizeof(sig1), sig2_len = sizeof(sig2);
+    EVP_PKEY *key = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *dupctx = NULL;
+    EVP_SIGNATURE *sig_alg = NULL;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_TEST_ENTROPY,
+        entropy, sizeof(entropy));
+    params[1] = OSSL_PARAM_construct_end();
+
+    /* Rejected after init: the provider context stays in use */
+    if (!TEST_ptr(key = do_gen_key(alg, NULL, 0))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, alg, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_params(sctx, params), 0))
+        goto err;
+    ERR_clear_error();
+
+    /* Signing is randomised: the context and its copy sign differently */
+    if (!TEST_ptr(dupctx = EVP_PKEY_CTX_dup(sctx))
+        || !TEST_int_eq(EVP_PKEY_sign(sctx, sig1, &sig1_len, msg, sizeof(msg)), 1)
+        || !TEST_int_eq(EVP_PKEY_sign(dupctx, sig2, &sig2_len, msg, sizeof(msg)), 1)
+        || !TEST_mem_ne(sig1, sig1_len, sig2, sig2_len))
+        goto err;
+
+    /* Rejected at init: the failing init frees the provider context itself */
+    if (!TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, params), 0))
+        goto err;
+    ERR_clear_error();
+    ret = 1;
+err:
+    EVP_SIGNATURE_free(sig_alg);
+    EVP_PKEY_CTX_free(dupctx);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 const OPTIONS *test_get_options(void)
 {
     static const OPTIONS options[] = {
@@ -927,6 +979,13 @@ int setup_tests(void)
      */
     if (config_file == NULL)
         ADD_TEST(ml_dsa_key_immutable_test);
+
+    /*
+     * FIPS providers before 4.2.0 overrun the signature context after
+     * rejecting an over-long test-entropy value, which crashes this test.
+     */
+    if (fips_provider_version_ge(lib_ctx, 4, 2, 0))
+        ADD_TEST(ml_dsa_test_entropy_too_long_test);
     return 1;
 }
 
