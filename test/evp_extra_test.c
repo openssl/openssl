@@ -2904,6 +2904,73 @@ done:
     return ret;
 }
 
+/*
+ * RFC 5958: PrivateKeyInfo / OneAsymmetricKey only defines version 0 (v1)
+ * and version 1 (v2), and the public key field is only allowed in version 1.
+ * Check that every way of decoding a PKCS#8 key rejects anything else.
+ */
+static const struct {
+    const unsigned char *der;
+    size_t len;
+    int evptype;
+    int version; /* the version to write into the encoding */
+} pkcs8_bad_version_data[] = {
+    /* No public key: version 2 and a large version are invalid */
+    { kExampleRSAKeyPKCS8, sizeof(kExampleRSAKeyPKCS8), EVP_PKEY_RSA, 2 },
+    { kExampleRSAKeyPKCS8, sizeof(kExampleRSAKeyPKCS8), EVP_PKEY_RSA, 17 },
+    /* With a public key: version 0 is invalid as well */
+    { kExampleRSAKeyPKCS8_v2, sizeof(kExampleRSAKeyPKCS8_v2), EVP_PKEY_RSA, 0 },
+    { kExampleRSAKeyPKCS8_v2, sizeof(kExampleRSAKeyPKCS8_v2), EVP_PKEY_RSA, 2 },
+#ifndef OPENSSL_NO_EC
+    { kExampleECKeyPKCS8_v2, sizeof(kExampleECKeyPKCS8_v2), EVP_PKEY_EC, 0 },
+    { kExampleECKeyPKCS8_v2, sizeof(kExampleECKeyPKCS8_v2), EVP_PKEY_EC, 2 },
+#endif
+};
+
+static int test_EVP_PKCS82PKEY_bad_version(int i)
+{
+    const unsigned char *in = pkcs8_bad_version_data[i].der;
+    long len = (long)pkcs8_bad_version_data[i].len;
+    int evptype = pkcs8_bad_version_data[i].evptype;
+    unsigned char *der = NULL;
+    const unsigned char *p;
+    PKCS8_PRIV_KEY_INFO *p8inf = NULL;
+    EVP_PKEY *pkey = NULL;
+    size_t off;
+    int ret = 0;
+
+    /* The SEQUENCE header is followed by the version: INTEGER 0 or 1 */
+    if (!TEST_long_gt(len, 8))
+        return 0;
+    off = (in[1] & 0x80) != 0 ? 2 + (in[1] & 0x7f) : 2;
+    if (!TEST_size_t_lt(off + 3, (size_t)len)
+        || !TEST_int_eq(in[off], 0x02)
+        || !TEST_int_eq(in[off + 1], 0x01)
+        || !TEST_int_ne(in[off + 2], pkcs8_bad_version_data[i].version)
+        || !TEST_ptr(der = OPENSSL_memdup(in, (size_t)len)))
+        goto err;
+    der[off + 2] = (unsigned char)pkcs8_bad_version_data[i].version;
+
+    p = der;
+    if (!TEST_ptr_null(p8inf = d2i_PKCS8_PRIV_KEY_INFO(NULL, &p, len)))
+        goto err;
+    p = der;
+    if (!TEST_ptr_null(pkey = d2i_AutoPrivateKey_ex(NULL, &p, len, testctx,
+                           testpropq)))
+        goto err;
+    p = der;
+    if (!TEST_ptr_null(pkey = d2i_PrivateKey_ex(evptype, NULL, &p, len,
+                           testctx, testpropq)))
+        goto err;
+
+    ret = 1;
+err:
+    PKCS8_PRIV_KEY_INFO_free(p8inf);
+    EVP_PKEY_free(pkey);
+    OPENSSL_free(der);
+    return ret;
+}
+
 /* Tests loading a bad key in PKCS8 format */
 static int test_EVP_PKCS82PKEY_wrong_tag(void)
 {
@@ -9603,6 +9670,8 @@ int setup_tests(void)
     ADD_TEST(test_privatekey_to_pkcs8);
     ADD_TEST(test_EVP_PKCS82PKEY_wrong_tag);
     ADD_ALL_TESTS(test_EVP_PKCS82PKEY_v2, OSSL_NELEM(keydata_v2));
+    ADD_ALL_TESTS(test_EVP_PKCS82PKEY_bad_version,
+        OSSL_NELEM(pkcs8_bad_version_data));
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_EVP_PKCS82PKEY);
 #endif
