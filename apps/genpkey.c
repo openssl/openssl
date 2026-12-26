@@ -320,15 +320,19 @@ end:
     } else {
         if (mem_outpubkey != NULL) {
             rv = mem_bio_to_file(mem_outpubkey, outpubkeyfile, outformat, private);
-            if (!rv)
+            if (!rv) {
                 BIO_printf(bio_err, "Error writing to outpubkey: '%s'. Error: %s\n",
                     outpubkeyfile, strerror(errno));
+                ret = 1;
+            }
         }
         if (mem_out != NULL) {
             rv = mem_bio_to_file(mem_out, outfile, outformat, private);
-            if (!rv)
+            if (!rv) {
                 BIO_printf(bio_err, "Error writing to outfile: '%s'. Error: %s\n",
                     outfile, strerror(errno));
+                ret = 1;
+            }
         }
     }
     sk_OPENSSL_STRING_free(encopt);
