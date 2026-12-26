@@ -6425,6 +6425,384 @@ end:
     return testresult;
 }
 
+#define MAX_STREAMS 250
+#define STREAM_LIMIT 100
+static int test_max_streams_limit(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *c_ssl = NULL, *l_ssl = NULL, *s_ssl = NULL;
+    SSL *cs[MAX_STREAMS] = { 0 }, *ss[MAX_STREAMS] = { 0 };
+    unsigned char buf[16];
+    size_t bytes;
+    int testresult = 0, ret, i, j, opened, accepted;
+
+    if (!TEST_ptr(cctx = create_client_ctx()))
+        goto end;
+
+    if (!TEST_ptr(sctx = create_server_ctx()))
+        goto end;
+
+    if (!TEST_true(create_quic_ssl_objects(sctx, cctx, &l_ssl, &c_ssl)))
+        goto end;
+
+    for (i = 0; i < 2; i++) {
+        ret = SSL_connect(c_ssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(c_ssl, ret), SSL_ERROR_WANT_READ))
+            goto end;
+        SSL_handle_events(l_ssl);
+    }
+
+    if (!TEST_ptr(s_ssl = SSL_accept_connection(l_ssl, 0)))
+        goto end;
+
+    if (!TEST_true(create_bare_ssl_connection(s_ssl, c_ssl,
+            SSL_ERROR_NONE, 0, 0)))
+        goto end;
+
+    if (!TEST_true(SSL_set_default_stream_mode(c_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_set_default_stream_mode(s_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_set_incoming_stream_policy(s_ssl,
+            SSL_INCOMING_STREAM_POLICY_ACCEPT, 0)))
+        goto end;
+
+    opened = 0;
+    accepted = 0;
+    for (i = 0; i < MAX_STREAMS; i++) {
+        cs[i] = SSL_new_stream(c_ssl, SSL_STREAM_FLAG_NO_BLOCK);
+        if (cs[i] == NULL)
+            break;
+        opened++;
+
+        if (!TEST_true(SSL_write_ex(cs[i], "hello", sizeof("hello"), &bytes)))
+            goto end;
+
+        if (!TEST_true(SSL_stream_conclude(cs[i], 0)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+
+        ss[i] = SSL_accept_stream(s_ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
+        if (!TEST_ptr(ss[i]))
+            goto end;
+        accepted++;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+    }
+
+    if (!TEST_int_eq(opened, STREAM_LIMIT))
+        goto end;
+
+    /* read data from accepted streams and close them. */
+    for (i = 0; i < accepted; i++) {
+        j = 0;
+        while (j < 10) {
+            if (!TEST_true(SSL_handle_events(c_ssl)))
+                goto end;
+
+            if (!TEST_true(SSL_handle_events(s_ssl)))
+                goto end;
+
+            if (SSL_read_ex(ss[i], buf, sizeof(buf), &bytes))
+                continue;
+
+            if (SSL_get_error(ss[i], 0) == SSL_ERROR_ZERO_RETURN)
+                break;
+
+            j++;
+        }
+
+        if (!TEST_int_lt(j, 10)) {
+            TEST_error("failed to read data from stream: %d", i);
+            goto end;
+        }
+
+        if (!TEST_true(SSL_stream_conclude(ss[i], 0)))
+            goto end;
+
+        SSL_free(ss[i]);
+        ss[i] = NULL;
+    }
+
+    /*
+     * streams are closed, client should be able to create new stream.
+     * It may take few round trips to ACK at least some FIN that confirms
+     * stream is closed.
+     */
+    for (i = 0; i < 10; i++) {
+        SSL *s;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+
+        if ((s = SSL_new_stream(c_ssl, SSL_STREAM_FLAG_NO_BLOCK)) != NULL) {
+            SSL_free(s);
+            break;
+        }
+    }
+    if (!TEST_int_lt(i, 10)) {
+        TEST_error("Client could not open new stream after old got closed");
+        goto end;
+    }
+
+    testresult = 1;
+
+end:
+    for (i = 0; i < MAX_STREAMS; i++) {
+        SSL_free(cs[i]);
+        SSL_free(ss[i]);
+    }
+    SSL_free(c_ssl);
+    SSL_free(s_ssl);
+    SSL_free(l_ssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+
+/*
+ * Create a connection for stream limit tests. The connection uses fake time and
+ * the server accepts incoming streams.
+ */
+static int create_stream_limit_conn(SSL_CTX **sctx, SSL_CTX **cctx,
+    SSL **l_ssl, SSL **s_ssl, SSL **c_ssl)
+{
+    int i, ret;
+
+    if (!TEST_ptr(*cctx = create_client_ctx())
+        || !TEST_ptr(*sctx = create_server_ctx())
+        || !TEST_true(create_quic_ssl_objects_ex(*sctx, *cctx, NULL,
+            l_ssl, c_ssl, 1)))
+        return 0;
+
+    for (i = 0; i < 2; i++) {
+        ret = SSL_connect(*c_ssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(*c_ssl, ret), SSL_ERROR_WANT_READ))
+            return 0;
+        SSL_handle_events(*l_ssl);
+    }
+
+    return TEST_ptr(*s_ssl = SSL_accept_connection(*l_ssl, 0))
+        && TEST_true(create_bare_ssl_connection(*s_ssl, *c_ssl,
+            SSL_ERROR_NONE, 0, 0))
+        && TEST_true(SSL_set_default_stream_mode(*c_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE))
+        && TEST_true(SSL_set_default_stream_mode(*s_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE))
+        && TEST_true(SSL_set_incoming_stream_policy(*s_ssl,
+            SSL_INCOMING_STREAM_POLICY_ACCEPT, 0));
+}
+
+/*
+ * Client opens a stream, sends a message with FIN when conclude is set. Server
+ * accepts the stream.
+ */
+static int open_and_accept_stream(SSL *c_ssl, SSL *s_ssl, uint64_t flags,
+    int conclude, SSL **cs, SSL **ss)
+{
+    size_t bytes;
+
+    return TEST_ptr(*cs = SSL_new_stream(c_ssl, flags | SSL_STREAM_FLAG_NO_BLOCK))
+        && TEST_true(SSL_write_ex2(*cs, "hello", sizeof("hello"),
+            conclude ? SSL_WRITE_FLAG_CONCLUDE : 0, &bytes))
+        && TEST_true(SSL_handle_events(c_ssl))
+        && TEST_true(SSL_handle_events(s_ssl))
+        && TEST_ptr(*ss = SSL_accept_stream(s_ssl, SSL_ACCEPT_STREAM_NO_BLOCK));
+}
+
+/* Read the message sent by open_and_accept_stream() and the FIN. */
+static int read_to_fin(SSL *stream)
+{
+    unsigned char buf[16];
+    size_t bytes;
+
+    return TEST_true(SSL_read_ex(stream, buf, sizeof(buf), &bytes))
+        && TEST_size_t_eq(bytes, sizeof("hello"))
+        && TEST_false(SSL_read_ex(stream, buf, sizeof(buf), &bytes))
+        && TEST_int_eq(SSL_get_error(stream, 0), SSL_ERROR_ZERO_RETURN);
+}
+
+/*
+ * The peer must be able to use the whole stream limit. Keep all streams but one
+ * open, and let the last one come and go more times than the limit is.
+ * Test 0: Unidirectional streams
+ * Test 1: Bidirectional streams
+ */
+static int test_max_streams_long_lived(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *c_ssl = NULL, *l_ssl = NULL, *s_ssl = NULL;
+    SSL *cs[STREAM_LIMIT] = { 0 }, *ss[STREAM_LIMIT] = { 0 };
+    uint64_t flags = idx == 0 ? SSL_STREAM_FLAG_UNI : 0;
+    uint64_t avail = 0;
+    const int last = STREAM_LIMIT - 1;
+    int testresult = 0, i, j;
+
+    if (!create_stream_limit_conn(&sctx, &cctx, &l_ssl, &s_ssl, &c_ssl))
+        goto end;
+
+    for (i = 0; i < last; i++)
+        if (!open_and_accept_stream(c_ssl, s_ssl, flags, 0, &cs[i], &ss[i]))
+            goto end;
+
+    for (i = 0; i < 2 * STREAM_LIMIT; i++) {
+        if (!open_and_accept_stream(c_ssl, s_ssl, flags, 1, &cs[last], &ss[last])) {
+            TEST_error("failed to open short-lived stream: %d", i);
+            goto end;
+        }
+
+        /* The limit is reached now. */
+        if (!TEST_ptr_null(SSL_new_stream(c_ssl, flags | SSL_STREAM_FLAG_NO_BLOCK)))
+            goto end;
+
+        if (!read_to_fin(ss[last]))
+            goto end;
+
+        if (idx == 1 && !TEST_true(SSL_stream_conclude(ss[last], 0)))
+            goto end;
+
+        SSL_free(ss[last]);
+        ss[last] = NULL;
+        SSL_free(cs[last]);
+        cs[last] = NULL;
+
+        /* Bidirectional stream is not closed until the client sends its ACK. */
+        for (j = 0; j < 10; j++) {
+            if (!TEST_true(SSL_handle_events(s_ssl))
+                || !TEST_true(SSL_handle_events(c_ssl)))
+                goto end;
+
+            if (!TEST_true(idx == 0
+                        ? SSL_get_quic_stream_uni_local_avail(c_ssl, &avail)
+                        : SSL_get_quic_stream_bidi_local_avail(c_ssl, &avail)))
+                goto end;
+
+            if (avail > 0)
+                break;
+
+            quic_advance_time(c_ssl, s_ssl);
+        }
+
+        /* One stream got closed, so there is a credit for one stream. */
+        if (!TEST_uint64_t_eq(avail, 1))
+            goto end;
+    }
+
+    testresult = 1;
+
+end:
+    for (i = 0; i < STREAM_LIMIT; i++) {
+        SSL_free(cs[i]);
+        SSL_free(ss[i]);
+    }
+    SSL_free(c_ssl);
+    SSL_free(s_ssl);
+    SSL_free(l_ssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+
+/*
+ * The stream credit is returned to the peer by the first tick after SSL_free().
+ * Check that SSL_free() makes the event timeout expire immediately, so that an
+ * application which waits for the timeout does not delay the credit.
+ * Test 0: stream is read to the end, it can be collected at once
+ * Test 1: stream is not finished, STOP_SENDING must be sent first
+ */
+static int test_stream_free_event_timeout(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *c_ssl = NULL, *l_ssl = NULL, *s_ssl = NULL, *cs = NULL, *ss = NULL;
+    struct timeval tv;
+    uint64_t before, after;
+    int testresult = 0, is_infinite, i;
+
+    if (!create_stream_limit_conn(&sctx, &cctx, &l_ssl, &s_ssl, &c_ssl))
+        goto end;
+
+    if (!open_and_accept_stream(c_ssl, s_ssl, SSL_STREAM_FLAG_UNI, idx == 0,
+            &cs, &ss))
+        goto end;
+
+    if (idx == 0 && !read_to_fin(ss))
+        goto end;
+
+    /* Let both sides settle, so there is nothing else to be done at once. */
+    for (i = 0; i < 10; i++) {
+        if (!TEST_true(SSL_handle_events(s_ssl))
+            || !TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+        if (!TEST_true(SSL_get_event_timeout(s_ssl, &tv, &is_infinite)))
+            goto end;
+        if (is_infinite || tv.tv_sec > 0)
+            break;
+        quic_advance_time(c_ssl, s_ssl);
+    }
+    if (!TEST_int_lt(i, 10))
+        goto end;
+
+    if (!TEST_true(SSL_get_quic_stream_uni_local_avail(c_ssl, &before)))
+        goto end;
+
+    SSL_free(ss);
+    ss = NULL;
+
+    if (!TEST_true(SSL_get_event_timeout(s_ssl, &tv, &is_infinite))
+        || !TEST_false(is_infinite)
+        || !TEST_time_t_eq(tv.tv_sec, 0)
+        || !TEST_long_eq((long)tv.tv_usec, 0))
+        goto end;
+
+    /* The clock does not move here. */
+    for (i = 0; i < 3; i++)
+        if (!TEST_true(SSL_handle_events(s_ssl))
+            || !TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+    if (!TEST_true(SSL_get_quic_stream_uni_local_avail(c_ssl, &after))
+        || !TEST_uint64_t_eq(after, before + 1))
+        goto end;
+
+    /* The immediate timeout must not persist, the application would spin. */
+    if (!TEST_true(SSL_get_event_timeout(s_ssl, &tv, &is_infinite))
+        || !TEST_true(is_infinite || tv.tv_sec > 0 || tv.tv_usec > 0))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(cs);
+    SSL_free(ss);
+    SSL_free(c_ssl);
+    SSL_free(s_ssl);
+    SSL_free(l_ssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+
 int setup_tests(void)
 {
     char *modulename;
@@ -6558,6 +6936,9 @@ int setup_tests(void)
     ADD_TEST(test_pending_limit);
     ADD_TEST(test_reject_pending_conn);
     ADD_TEST(test_quic_set0_bio_leak);
+    ADD_TEST(test_max_streams_limit);
+    ADD_ALL_TESTS(test_max_streams_long_lived, 2);
+    ADD_ALL_TESTS(test_stream_free_event_timeout, 2);
 
     return 1;
 err:
