@@ -509,6 +509,15 @@ openssl req -new -noenc -subj "/CN=Client-RSA-PSS" \
     ./mkcert.sh geneenocsr -p clientAuth "Client RSA-PSS restricted cert" \
     client-pss-restrict-cert rootkey rootcert
 
+# RSA-PSS key whose MGF1 hash differs from its hash algorithm (RFC 8446
+# requires them to match, so this key cannot be used in TLS)
+openssl req -new -noenc -subj "/CN=localhost" \
+    -newkey rsa-pss -keyout server-pss-mgf1-mismatch-key.pem \
+    -pkeyopt rsa_pss_keygen_md:sha256 -pkeyopt rsa_pss_keygen_mgf1_md:sha384 \
+    -pkeyopt rsa_pss_keygen_saltlen:32 | \
+    ./mkcert.sh geneenocsr "Server RSA-PSS MGF1 mismatch cert" \
+    server-pss-mgf1-mismatch-cert rootkey rootcert
+
 # CT entry
 ./mkcert.sh genct server.example embeddedSCTs1-key embeddedSCTs1 embeddedSCTs1_issuer-key embeddedSCTs1_issuer ct-server-key
 

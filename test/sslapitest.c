@@ -15121,6 +15121,76 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
+/*
+ * RFC 8446 section 4.2.3 requires the MGF1 hash of an rsa_pss_pss_* signature
+ * to be the same as the scheme's hash. A server whose RSASSA-PSS key restricts
+ * MGF1 to a different hash must not complete a handshake using that key.
+ * Test 0: TLS 1.2, mismatched key: handshake fails
+ * Test 1: TLS 1.3, mismatched key: handshake fails
+ * Test 2: TLS 1.2, matching key: handshake succeeds
+ * Test 3: TLS 1.3, matching key: handshake succeeds
+ */
+static int test_pss_mgf1_mismatch(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    int prot = (tst % 2) == 0 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int mismatch = tst < 2;
+    char *certfile = NULL, *keyfile = NULL;
+    const char *signame = NULL;
+    int testresult = 0;
+
+#if defined(OPENSSL_NO_TLS1_2)
+    if (prot == TLS1_2_VERSION)
+        return TEST_skip("TLS 1.2 is disabled");
+#endif /* defined(OPENSSL_NO_TLS1_2) */
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    if (prot == TLS1_3_VERSION)
+        return TEST_skip("TLS 1.3 is disabled");
+#endif /* defined(OSSL_NO_USABLE_TLS1_3) */
+
+    if (mismatch) {
+        certfile = test_mk_file_path(certsdir, "server-pss-mgf1-mismatch-cert.pem");
+        keyfile = test_mk_file_path(certsdir, "server-pss-mgf1-mismatch-key.pem");
+    } else {
+        certfile = test_mk_file_path(certsdir, "server-pss-restrict-cert.pem");
+        keyfile = test_mk_file_path(certsdir, "server-pss-restrict-key.pem");
+    }
+    if (!TEST_ptr(certfile) || !TEST_ptr(keyfile))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), prot, prot, &sctx, &cctx, certfile, keyfile))
+        || !TEST_true(SSL_CTX_set1_sigalgs_list(cctx, "rsa_pss_pss_sha256"))
+        || (prot == TLS1_2_VERSION
+            && !TEST_true(SSL_CTX_set_cipher_list(cctx, "ECDHE-RSA-AES128-GCM-SHA256")))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (mismatch) {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE)))
+            goto end;
+    } else {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_true(SSL_get0_peer_signature_name(clientssl, &signame))
+            || !TEST_str_eq(signame, "rsa_pss_pss_sha256"))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(certfile);
+    OPENSSL_free(keyfile);
+    return testresult;
+}
 #endif
 
 static int test_cert_cb(int tst)
@@ -21893,6 +21963,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cert_cb, 6);
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_check_chain_pss, 2);
+    ADD_ALL_TESTS(test_pss_mgf1_mismatch, 4);
 #endif /* !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3) */
     ADD_ALL_TESTS(test_client_cert_cb, 2);
     ADD_ALL_TESTS(test_ca_names, 3);
