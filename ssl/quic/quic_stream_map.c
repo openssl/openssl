@@ -830,16 +830,13 @@ void ossl_quic_stream_map_retire_stream_credit(QUIC_STREAM_MAP *qsm,
 }
 
 void ossl_quic_stream_map_remove_from_accept_queue(QUIC_STREAM_MAP *qsm,
-    QUIC_STREAM *s,
-    OSSL_TIME rtt)
+    QUIC_STREAM *s)
 {
     list_remove(&qsm->accept_list, &s->accept_node);
     if (ossl_quic_stream_is_bidi(s))
         --qsm->num_accept_bidi;
     else
         --qsm->num_accept_uni;
-
-    ossl_quic_stream_map_retire_stream_credit(qsm, s, rtt);
 }
 
 size_t ossl_quic_stream_map_get_accept_queue_len(QUIC_STREAM_MAP *qsm, int is_uni)
@@ -856,8 +853,13 @@ size_t ossl_quic_stream_map_get_total_accept_queue_len(QUIC_STREAM_MAP *qsm)
 void ossl_quic_stream_map_gc(QUIC_STREAM_MAP *qsm)
 {
     QUIC_STREAM *qs;
+    OSSL_RTT_INFO rtt;
+
+    ossl_statm_get_rtt_info(ossl_quic_channel_get_statm(qsm->ch), &rtt);
 
     while ((qs = ready_for_gc_head(&qsm->ready_for_gc_list)) != NULL) {
+        if (!ossl_quic_stream_is_local_init(qs))
+            ossl_quic_stream_map_retire_stream_credit(qsm, qs, rtt.smoothed_rtt);
         ossl_quic_stream_map_release(qsm, qs);
     }
 }
