@@ -329,11 +329,31 @@ struct bn_gencb_st {
  */
 #if MOD_EXP_CTIME_MIN_CACHE_LINE_WIDTH == 64
 
+#if defined(__aarch64__)
+/*
+ * On aarch64 the generic constant-time path also serves the RSA-2048
+ * CRT halves (1024-bit exponents).  A 6-bit window doubles the
+ * precomputed table to 64 entries, and the constant-time gather scan
+ * over that table dominates the non-modmul part of the exponentiation.
+ * Measurements on Kunpeng 920 (TaiShan v110) show that using w=5 for
+ * 938..2047-bit exponents improves RSA-2048 sign throughput by ~5.8%,
+ * while RSA-2048 verify (which uses BN_window_bits_for_exponent_size)
+ * and RSA-4096 (whose 2048-bit exponents keep w=6) are unaffected.
+ * The window size depends only on the exponent bit length, never on
+ * exponent bits, so the constant-time contract is unchanged.
+ */
+#define BN_window_bits_for_ctime_exponent_size(b) \
+    ((b) > 2047 ? 6 : (b) > 306 ? 5               \
+            : (b) > 89          ? 4               \
+            : (b) > 22          ? 3               \
+                                : 1)
+#else
 #define BN_window_bits_for_ctime_exponent_size(b) \
     ((b) > 937 ? 6 : (b) > 306 ? 5                \
             : (b) > 89         ? 4                \
             : (b) > 22         ? 3                \
                                : 1)
+#endif
 #define BN_MAX_WINDOW_BITS_FOR_CTIME_EXPONENT_SIZE (6)
 
 #elif MOD_EXP_CTIME_MIN_CACHE_LINE_WIDTH == 32
