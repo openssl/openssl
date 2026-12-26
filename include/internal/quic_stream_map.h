@@ -849,15 +849,14 @@ void ossl_quic_stream_map_retire_stream_credit(QUIC_STREAM_MAP *qsm,
     QUIC_STREAM *s,
     OSSL_TIME rtt);
 
-/*
- * Removes a stream from the accept queue. rtt is the estimated connection RTT.
- * The stream is retired for the purposes of MAX_STREAMS RXFC.
- *
+/**
+ * Removes a stream from the accept queue.
+ * @param qsm pointer to quic stream map
+ * @param s pointer to stream
  * Precondition: s is in the accept queue.
  */
 void ossl_quic_stream_map_remove_from_accept_queue(QUIC_STREAM_MAP *qsm,
-    QUIC_STREAM *s,
-    OSSL_TIME rtt);
+    QUIC_STREAM *s);
 
 /* Returns the length of the accept queue for the given stream type. */
 size_t ossl_quic_stream_map_get_accept_queue_len(QUIC_STREAM_MAP *qsm, int is_uni);
