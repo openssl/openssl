@@ -6425,6 +6425,159 @@ end:
     return testresult;
 }
 
+#define MAX_STREAMS 250
+#define STREAM_LIMIT 100
+static int test_max_streams_limit(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *c_ssl = NULL, *l_ssl = NULL, *s_ssl = NULL;
+    SSL *cs[MAX_STREAMS] = { 0 }, *ss[MAX_STREAMS] = { 0 };
+    unsigned char buf[16];
+    size_t bytes;
+    int testresult = 0, ret, i, j, opened, accepted;
+
+    if (!TEST_ptr(cctx = create_client_ctx()))
+        goto end;
+
+    if (!TEST_ptr(sctx = create_server_ctx()))
+        goto end;
+
+    if (!TEST_true(create_quic_ssl_objects(sctx, cctx, &l_ssl, &c_ssl)))
+        goto end;
+
+    for (i = 0; i < 2; i++) {
+        ret = SSL_connect(c_ssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(c_ssl, ret), SSL_ERROR_WANT_READ))
+            goto end;
+        SSL_handle_events(l_ssl);
+    }
+
+    if (!TEST_ptr(s_ssl = SSL_accept_connection(l_ssl, 0)))
+        goto end;
+
+    if (!TEST_true(create_bare_ssl_connection(s_ssl, c_ssl,
+            SSL_ERROR_NONE, 0, 0)))
+        goto end;
+
+    if (!TEST_true(SSL_set_default_stream_mode(c_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_set_default_stream_mode(s_ssl,
+            SSL_DEFAULT_STREAM_MODE_NONE)))
+        goto end;
+
+    if (!TEST_true(SSL_set_incoming_stream_policy(s_ssl,
+            SSL_INCOMING_STREAM_POLICY_ACCEPT, 0)))
+        goto end;
+
+    opened = 0;
+    accepted = 0;
+    for (i = 0; i < MAX_STREAMS; i++) {
+        cs[i] = SSL_new_stream(c_ssl, SSL_STREAM_FLAG_NO_BLOCK);
+        if (cs[i] == NULL)
+            break;
+        opened++;
+
+        if (!TEST_true(SSL_write_ex(cs[i], "hello", sizeof("hello"), &bytes)))
+            goto end;
+
+        if (!TEST_true(SSL_stream_conclude(cs[i], 0)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+
+        ss[i] = SSL_accept_stream(s_ssl, SSL_ACCEPT_STREAM_NO_BLOCK);
+        if (!TEST_ptr(ss[i]))
+            goto end;
+        accepted++;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+    }
+
+    if (!TEST_int_eq(opened, STREAM_LIMIT))
+        goto end;
+
+    /* read data from accepted streams and close them. */
+    for (i = 0; i < accepted; i++) {
+        j = 0;
+        while (j < 10) {
+            if (!TEST_true(SSL_handle_events(c_ssl)))
+                goto end;
+
+            if (!TEST_true(SSL_handle_events(s_ssl)))
+                goto end;
+
+            if (SSL_read_ex(ss[i], buf, sizeof(buf), &bytes))
+                continue;
+
+            if (SSL_get_error(ss[i], 0) == SSL_ERROR_ZERO_RETURN)
+                break;
+
+            j++;
+        }
+
+        if (!TEST_int_lt(j, 10)) {
+            TEST_error("failed to read data from stream: %d", i);
+            goto end;
+        }
+
+        if (!TEST_true(SSL_stream_conclude(ss[i], 0)))
+            goto end;
+
+        SSL_free(ss[i]);
+        ss[i] = NULL;
+    }
+
+    /*
+     * streams are closed, client should be able to create new stream.
+     * It may take few round trips to ACK at least some FIN that confirms
+     * stream is closed.
+     */
+    for (i = 0; i < 10; i++) {
+        SSL *s;
+
+        if (!TEST_true(SSL_handle_events(c_ssl)))
+            goto end;
+
+        if (!TEST_true(SSL_handle_events(s_ssl)))
+            goto end;
+
+        if ((s = SSL_new_stream(c_ssl, SSL_STREAM_FLAG_NO_BLOCK)) != NULL) {
+            SSL_free(s);
+            break;
+        }
+    }
+    if (!TEST_int_lt(i, 10)) {
+        TEST_error("Client could not open new stream after old got closed");
+        goto end;
+    }
+
+    testresult = 1;
+
+end:
+    for (i = 0; i < MAX_STREAMS; i++) {
+        SSL_free(cs[i]);
+        SSL_free(ss[i]);
+    }
+    SSL_free(c_ssl);
+    SSL_free(s_ssl);
+    SSL_free(l_ssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+
 int setup_tests(void)
 {
     char *modulename;
@@ -6558,6 +6711,7 @@ int setup_tests(void)
     ADD_TEST(test_pending_limit);
     ADD_TEST(test_reject_pending_conn);
     ADD_TEST(test_quic_set0_bio_leak);
+    ADD_TEST(test_max_streams_limit);
 
     return 1;
 err:
