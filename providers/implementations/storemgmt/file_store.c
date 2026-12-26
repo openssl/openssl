@@ -388,6 +388,7 @@ static int file_set_ctx_params(void *loaderctx, const OSSL_PARAM params[])
 struct file_load_data_st {
     OSSL_CALLBACK *object_cb;
     void *object_cbarg;
+    int object_found;
 };
 
 static int file_load_construct(OSSL_DECODER_INSTANCE *decoder_inst,
@@ -411,6 +412,7 @@ static int file_load_construct(OSSL_DECODER_INSTANCE *decoder_inst,
      * churn.
      */
 
+    data->object_found = 1;
     return data->object_cb(params, data->object_cbarg);
 }
 
@@ -589,6 +591,7 @@ static int file_load_file(struct file_ctx_st *ctx,
 
     data.object_cb = object_cb;
     data.object_cbarg = object_cbarg;
+    data.object_found = 0;
     if (!OSSL_DECODER_CTX_set_construct_data(ctx->_.file.decoderctx, &data))
         return 0;
     OSSL_DECODER_CTX_set_passphrase_cb(ctx->_.file.decoderctx, pw_cb, pw_cbarg);
@@ -597,13 +600,17 @@ static int file_load_file(struct file_ctx_st *ctx,
 
     ERR_HANDLE_set_mark(&hdl);
     ret = OSSL_DECODER_from_bio(ctx->_.file.decoderctx, ctx->_.file.file);
-    if (BIO_eof(ctx->_.file.file)
+    if (!data.object_found
+        && BIO_eof(ctx->_.file.file)
         && ((err = ERR_peek_last_error()) != 0)
         && ERR_GET_LIB(err) == ERR_LIB_OSSL_DECODER
-        && ERR_GET_REASON(err) == ERR_R_UNSUPPORTED)
+        && ERR_GET_REASON(err) == ERR_R_UNSUPPORTED) {
         ERR_HANDLE_pop_to_mark(&hdl);
-    else
+        /* Running out of data is the end of the file, not an error */
+        ret = 1;
+    } else {
         ERR_HANDLE_clear_last_mark(&hdl);
+    }
     return ret;
 }
 
@@ -705,9 +712,10 @@ static int file_load_dir_entry(struct file_ctx_st *ctx,
             if (!ctx->_.dir.end_reached) {
                 assert(ctx->_.dir.last_errno != 0);
                 ERR_raise(ERR_LIB_SYS, ctx->_.dir.last_errno);
+                return 0;
             }
-            /* file_eof() will tell if EOF was reached */
-            return 0;
+            /* Not an error, file_eof() will tell that the end was reached */
+            return 1;
         }
 
         /* flag acceptable names */
