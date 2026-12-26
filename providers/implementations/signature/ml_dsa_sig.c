@@ -78,7 +78,7 @@ static void ml_dsa_freectx(void *vctx)
     PROV_ML_DSA_CTX *ctx = (PROV_ML_DSA_CTX *)vctx;
 
     EVP_MD_CTX_free(ctx->md_ctx);
-    OPENSSL_cleanse(ctx->test_entropy, ctx->test_entropy_len);
+    OPENSSL_cleanse(ctx->test_entropy, sizeof(ctx->test_entropy));
     OPENSSL_free(ctx->sig);
     OPENSSL_free(ctx);
 }
@@ -404,8 +404,10 @@ static int ml_dsa_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 
         pctx->test_entropy_len = 0;
         if (!OSSL_PARAM_get_octet_string(p.ent, &vp, sizeof(pctx->test_entropy),
-                &(pctx->test_entropy_len)))
+                &(pctx->test_entropy_len))) {
+            pctx->test_entropy_len = 0;
             return 0;
+        }
         if (pctx->test_entropy_len != sizeof(pctx->test_entropy)) {
             pctx->test_entropy_len = 0;
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_SEED_LENGTH);
