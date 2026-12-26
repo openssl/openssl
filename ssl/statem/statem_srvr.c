@@ -2100,6 +2100,16 @@ MSG_PROCESS_RETURN tls_process_client_hello(SSL_CONNECTION *s, PACKET *pkt)
             /* SSLfatal already called */
             goto err;
         }
+        /* The ClientHello answering our HRR must be inner iff the first was */
+        if (s->hello_retry_request == SSL_HRR_PENDING
+            && s->ext.ech.backend != (innerflag == OSSL_ECH_INNER_CH_TYPE)) {
+            if (echoffset == 0)
+                SSLfatal(s, SSL_AD_MISSING_EXTENSION,
+                    SSL_R_TLSV13_ALERT_MISSING_EXTENSION);
+            else
+                SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_EXTENSION);
+            goto err;
+        }
         if (innerflag == OSSL_ECH_INNER_CH_TYPE) {
             WPACKET inner;
 
