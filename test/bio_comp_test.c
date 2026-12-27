@@ -371,6 +371,90 @@ err:
     return ret;
 }
 
+static int do_bio_comp_flush_pair_test(const BIO_METHOD *meth)
+{
+    BIO *bcomp = NULL, *bexp = NULL;
+    BIO *bp1 = NULL, *bp2 = NULL, *bstore = NULL;
+    unsigned char *src = NULL, *dst = NULL;
+    unsigned char tmp[4096];
+    int len, total, written, flushed, ret = 0;
+    const int data_len = 128 * 1024;
+
+    if (!TEST_ptr(meth)
+        || !TEST_ptr(src = OPENSSL_malloc(data_len))
+        || !TEST_ptr(dst = OPENSSL_malloc(data_len))
+        || !TEST_int_gt(RAND_bytes(src, data_len), 0))
+        goto err;
+
+    /*
+     * Write 128 KiB of random data through a 4096-byte BIO pair, draining
+     * and retrying until BIO_flush() returns 1, to verify that bytes emitted
+     * by the final compressor flush are drained before BIO_flush() reports
+     * completion.
+     */
+    if (!TEST_ptr(bcomp = BIO_new(meth))
+        || !TEST_true(BIO_new_bio_pair(&bp1, 4096, &bp2, 4096))
+        || !TEST_ptr(bstore = BIO_new(BIO_s_mem())))
+        goto err;
+    BIO_push(bcomp, bp1);
+
+    written = 0;
+    flushed = 0;
+    while (!flushed) {
+        while ((len = BIO_read(bp2, tmp, sizeof(tmp))) > 0) {
+            if (!TEST_int_eq(BIO_write(bstore, tmp, len), len))
+                goto err;
+        }
+        if (written < data_len) {
+            len = BIO_write(bcomp, src + written, data_len - written);
+            if (len > 0)
+                written += len;
+            else if (!BIO_should_retry(bcomp))
+                goto err;
+        } else {
+            len = BIO_flush(bcomp);
+            if (len > 0)
+                flushed = 1;
+            else if (!BIO_should_retry(bcomp))
+                goto err;
+        }
+    }
+    while ((len = BIO_read(bp2, tmp, sizeof(tmp))) > 0) {
+        if (!TEST_int_eq(BIO_write(bstore, tmp, len), len))
+            goto err;
+    }
+
+    memset(dst, 0, data_len);
+    if (!TEST_ptr(bexp = BIO_new(meth)))
+        goto err;
+    BIO_push(bexp, bstore);
+    total = 0;
+    while (total < data_len) {
+        len = BIO_read(bexp, dst + total, data_len - total);
+        if (!TEST_int_gt(len, 0))
+            goto err;
+        total += len;
+    }
+    if (!TEST_mem_eq(src, data_len, dst, total))
+        goto err;
+
+    /* A repeated BIO_flush() must succeed and emit no further output */
+    if (!TEST_int_eq(BIO_flush(bcomp), 1)
+        || !TEST_int_le(BIO_read(bp2, tmp, sizeof(tmp)), 0))
+        goto err;
+
+    ret = 1;
+err:
+    BIO_free(bexp);
+    BIO_free(bcomp);
+    BIO_free(bp1);
+    BIO_free(bp2);
+    BIO_free(bstore);
+    OPENSSL_free(src);
+    OPENSSL_free(dst);
+    return ret;
+}
+
 #ifndef OPENSSL_NO_ZSTD
 static int test_zstd(int n)
 {
@@ -385,6 +469,11 @@ static int test_zstd_resize_read(void)
 static int test_zstd_resize_write(void)
 {
     return do_bio_comp_resize_write_test(BIO_f_zstd());
+}
+
+static int test_zstd_flush_pair(void)
+{
+    return do_bio_comp_flush_pair_test(BIO_f_zstd());
 }
 #endif
 #ifndef OPENSSL_NO_BROTLI
@@ -407,6 +496,11 @@ static int test_brotli_resize_write(void)
 {
     return do_bio_comp_resize_write_test(BIO_f_brotli());
 }
+
+static int test_brotli_flush_pair(void)
+{
+    return do_bio_comp_flush_pair_test(BIO_f_brotli());
+}
 #endif
 #ifndef OPENSSL_NO_ZLIB
 static int test_zlib(int n)
@@ -423,6 +517,11 @@ static int test_zlib_resize_write(void)
 {
     return do_bio_comp_resize_write_test(BIO_f_zlib());
 }
+
+static int test_zlib_flush_pair(void)
+{
+    return do_bio_comp_flush_pair_test(BIO_f_zlib());
+}
 #endif
 
 int setup_tests(void)
@@ -431,16 +530,19 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_zlib, NUM_SIZES * 4);
     ADD_TEST(test_zlib_resize_read);
     ADD_TEST(test_zlib_resize_write);
+    ADD_TEST(test_zlib_flush_pair);
 #endif
 #ifndef OPENSSL_NO_BROTLI
     ADD_ALL_TESTS(test_brotli, NUM_SIZES * 4);
     ADD_TEST(test_brotli_resize_read);
     ADD_TEST(test_brotli_resize_write);
+    ADD_TEST(test_brotli_flush_pair);
 #endif
 #ifndef OPENSSL_NO_ZSTD
     ADD_ALL_TESTS(test_zstd, NUM_SIZES * 4);
     ADD_TEST(test_zstd_resize_read);
     ADD_TEST(test_zstd_resize_write);
+    ADD_TEST(test_zstd_flush_pair);
 #endif
     return 1;
 }

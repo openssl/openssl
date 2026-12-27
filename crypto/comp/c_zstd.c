@@ -732,7 +732,7 @@ static int bio_zstd_flush(BIO *b)
                 "%s", ZSTD_getErrorName(zret));
             return 0;
         }
-        if (zret == 0)
+        if (zret == 0 && ctx->compress.outbuf.pos == 0)
             return 1;
     }
 }
