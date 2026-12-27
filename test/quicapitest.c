@@ -1418,6 +1418,62 @@ end:
     return ret;
 }
 
+struct cwnd_filler {
+    QUIC_CHANNEL *ch; /* The client channel */
+    int filled; /* Set once the client's congestion window is used up */
+};
+
+/* Use up the client's congestion window when the client queues its Finished. */
+static void fill_cwnd_on_finished(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct cwnd_filler *f = arg;
+
+    if (!write_p || content_type != SSL3_RT_HANDSHAKE || len == 0
+        || ((const unsigned char *)buf)[0] != SSL3_MT_FINISHED)
+        return;
+
+    f->ch->cc_method->on_data_sent(f->ch->cc_data,
+        f->ch->cc_method->get_tx_allowance(f->ch->cc_data));
+    f->filled = 1;
+}
+
+/*
+ * SSL_connect() can return before the client has sent its Finished, here
+ * because the client has used up its congestion window. The blocking helper
+ * must keep ticking the client until the server has received the Finished.
+ */
+static int test_blocking_quic_connect_unsent_finished(void)
+{
+    SSL_CTX *cctx = NULL;
+    SSL *listener = NULL, *client = NULL, *server = NULL;
+    struct cwnd_filler f = { NULL, 0 };
+    int ret = 0;
+
+    if (!qtest_supports_blocking())
+        return TEST_skip("Blocking tests not supported in this build");
+
+    if (!TEST_ptr(cctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_client_method()))
+        || !TEST_true(qtest_create_quic_objects_ex(libctx, cctx, NULL, cert,
+            privkey, QTEST_FLAG_BLOCK, &listener, &client, NULL, NULL))
+        || !TEST_ptr(f.ch = ossl_quic_conn_get_channel(client)))
+        goto end;
+
+    SSL_set_msg_callback(client, fill_cwnd_on_finished);
+    SSL_set_msg_callback_arg(client, &f);
+    if (!TEST_true(qtest_create_quic_connection_ssl(listener, client, &server))
+        || !TEST_true(f.filled))
+        goto end;
+
+    ret = 1;
+end:
+    SSL_free(server);
+    SSL_free(listener);
+    SSL_free(client);
+    SSL_CTX_free(cctx);
+    return ret;
+}
+
 static int use_session_cb_cnt = 0;
 static int find_session_cb_cnt = 0;
 static const char *pskid = "Identity";
@@ -6513,6 +6569,7 @@ int setup_tests(void)
     ADD_TEST(test_multiple_dgrams);
     ADD_ALL_TESTS(test_non_io_retry, 2);
     ADD_ALL_TESTS(test_blocking_quic_connect_failure, 2);
+    ADD_TEST(test_blocking_quic_connect_unsent_finished);
     ADD_TEST(test_quic_psk);
     ADD_ALL_TESTS(test_client_auth, 3);
     ADD_ALL_TESTS(test_alpn, 2);
