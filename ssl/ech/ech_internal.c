@@ -1298,7 +1298,20 @@ static int ech_decode_inbound_ech(SSL_CONNECTION *s, PACKET *pkt,
 #ifdef OSSL_ECH_SUPERVERBOSE
     ossl_ech_pbuf("EARLY config id", &extval->config_id, 1);
 #endif
+    /*
+     * if ECH was accepted, the config_id and cipher suite must not change
+     * after a HRR, as per RFC 9849 section 7.1.1
+     */
+    if (s->hello_retry_request == SSL_HRR_PENDING && s->ext.ech.success == 1
+        && (extval->config_id != s->ext.ech.attempted_cid
+            || extval->kdf_id != s->ext.ech.attempted_kdf_id
+            || extval->aead_id != s->ext.ech.attempted_aead_id)) {
+        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_EXTENSION);
+        goto err;
+    }
     s->ext.ech.attempted_cid = extval->config_id;
+    s->ext.ech.attempted_kdf_id = extval->kdf_id;
+    s->ext.ech.attempted_aead_id = extval->aead_id;
     /* enc - the client's public share */
     if (!PACKET_get_net_2(pkt, &pval_tmp)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);

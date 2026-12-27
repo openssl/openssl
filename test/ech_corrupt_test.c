@@ -23,6 +23,7 @@
 #define TESTCASE_CH 1
 #define TESTCASE_SH 2
 #define TESTCASE_ECH 3
+#define TESTCASE_ECH_HRR 4
 
 static OSSL_LIB_CTX *libctx = NULL;
 static char *propq = NULL;
@@ -38,6 +39,9 @@ static unsigned char *hpke_info = NULL;
 static size_t hpke_infolen = 0;
 static int short_test = 0;
 static SSL *sh_server = NULL;
+static int hrr_ch_count = 0;
+/* offsets of the config_id, kdf and aead in the ECH extension */
+static const size_t hrr_fields[] = { 9, 5, 7 };
 
 /*
  * An x25519 ech key and ECHConfigList with public name example.com
@@ -1184,7 +1188,8 @@ static int corrupt_or_copy(const char *msg, const int msglen,
     if (testcase == TESTCASE_SH && msglen > 10 && msg[0] == SSL3_RT_HANDSHAKE
         && msg[5] == SSL3_MT_SERVER_HELLO)
         is_sh = 1;
-    if (testcase == TESTCASE_ECH && msglen > 10 && msg[0] == SSL3_RT_HANDSHAKE
+    if ((testcase == TESTCASE_ECH || testcase == TESTCASE_ECH_HRR)
+        && msglen > 10 && msg[0] == SSL3_RT_HANDSHAKE
         && msg[5] == SSL3_MT_CLIENT_HELLO)
         is_ch = 1;
 
@@ -1286,6 +1291,28 @@ static int corrupt_or_copy(const char *msg, const int msglen,
          */
         if (to->val != NULL) /* keep fuzz checker happy */
             memcpy(*msgout + echoffset + 9, to->val, to->len);
+        return 1;
+    }
+
+    /* change one ECH field in the 2nd ClientHello */
+    if (testcase == TESTCASE_ECH_HRR && is_ch == 1 && ++hrr_ch_count == 2) {
+        if (testiter >= (int)OSSL_NELEM(hrr_fields))
+            return 0;
+        if (!TEST_true(ossl_ech_helper_get_ch_offsets((const unsigned char *)msg
+                    + SSL3_RT_HEADER_LENGTH
+                    + SSL3_HM_HEADER_LENGTH,
+                msglen
+                    - SSL3_RT_HEADER_LENGTH
+                    - SSL3_HM_HEADER_LENGTH,
+                &sessid, &exts, &extlens,
+                &echoffset, &echtype, &echlen,
+                &snioffset, &snilen, &inner))
+            || !TEST_size_t_gt(echoffset, 0)
+            || !TEST_ptr(*msgout = OPENSSL_memdup(msg, msglen)))
+            return 0;
+        *msgoutlen = msglen;
+        /* +9 for the record (5) and handshake (4) headers */
+        (*msgout)[9 + echoffset + hrr_fields[testiter]] ^= 0x01;
         return 1;
     }
 
@@ -1715,6 +1742,105 @@ end:
 }
 
 /*
+ * After a HRR, a server that accepted ECH must send illegal_parameter if
+ * the 2nd ClientHello changes the ECH config_id, kdf or aead (idx 0, 1
+ * and 2), as per RFC 9849 section 7.1.1.
+ */
+static int test_ech_hrr_corrupt(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    BIO *c_to_s_fbio;
+    int testresult = 0;
+
+    testcase = TESTCASE_ECH_HRR;
+    testiter = idx;
+    hrr_ch_count = 0;
+    if (!TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+    /* no CCS, so the filter gets the 2nd ClientHello on its own */
+    SSL_CTX_clear_options(cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    if (!TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_ptr(c_to_s_fbio = BIO_new(bio_f_tls_corrupt_filter()))
+        /* BIO is freed by create_ssl_objects on error */
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
+            c_to_s_fbio))
+        || !TEST_true(SSL_set1_ech_config_list(client,
+            (unsigned char *)echconfig, echconfiglen))
+        || !TEST_true(SSL_set_tlsext_host_name(client, "foo.example.com"))
+        /* force a HRR */
+        || !TEST_true(SSL_set1_groups_list(server, "P-384"))
+        || !TEST_false(create_ssl_connection(server, client, SSL_ERROR_SSL))
+        /* the client reads the server's alert */
+        || !TEST_int_le(SSL_connect(client), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLS_ALERT_ILLEGAL_PARAMETER))
+        goto end;
+    testresult = 1;
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Callback that changes the client's config_id when it reads the HRR */
+static void hrr_cid_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    SSL_CONNECTION *s = SSL_CONNECTION_FROM_SSL(ssl);
+    OSSL_ECHSTORE_ENTRY *ee;
+
+    if (write_p == 0 && content_type == SSL3_RT_HANDSHAKE
+        && *(const unsigned char *)buf == SSL3_MT_SERVER_HELLO
+        && s->hello_retry_request == SSL_HRR_NONE) {
+        ee = sk_OSSL_ECHSTORE_ENTRY_value(s->ext.ech.es->entries, 0);
+        ee->config_id ^= 0x01;
+        s->ext.ech.attempted_cid ^= 0x01;
+    }
+}
+
+/*
+ * As above, but the client itself changes its config_id and the server
+ * does trial decryption.
+ */
+static int test_ech_hrr_cid(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+    SSL_CTX_set_options(sctx, SSL_OP_ECH_TRIALDECRYPT);
+    SSL_CTX_set_msg_callback(cctx, hrr_cid_msg_cb);
+    if (!TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
+            NULL))
+        || !TEST_true(SSL_set1_ech_config_list(client,
+            (unsigned char *)echconfig, echconfiglen))
+        || !TEST_true(SSL_set_tlsext_host_name(client, "foo.example.com"))
+        || !TEST_true(SSL_set1_groups_list(server, "P-384"))
+        || !TEST_false(create_ssl_connection(server, client, SSL_ERROR_SSL))
+        || !TEST_int_le(SSL_connect(client), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_TLS_ALERT_ILLEGAL_PARAMETER))
+        goto end;
+    testresult = 1;
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * Callback that corrupts a server Finished message.
  * This doesn't seem to be documented, but the buffer here is the actual
  * message and not a copy just for the callback, so we can corrupt it by
@@ -1898,6 +2024,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ch_corrupt, OSSL_NELEM(test_inners));
     ADD_ALL_TESTS(test_sh_corrupt, OSSL_NELEM(test_shs));
     ADD_ALL_TESTS(test_ech_corrupt, OSSL_NELEM(test_echs));
+    ADD_ALL_TESTS(test_ech_hrr_corrupt, OSSL_NELEM(hrr_fields));
+    ADD_TEST(test_ech_hrr_cid);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
     ADD_ALL_TESTS(ech_retry_config_test, 2);
 #else

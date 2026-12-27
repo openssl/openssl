@@ -231,6 +231,8 @@ typedef struct ossl_ech_conn_st {
     int done; /* 1 if we've finished ECH calculations, 0 otherwise */
     uint16_t attempted_type; /* ECH version used */
     int attempted_cid; /* ECH config id sent/rx'd */
+    uint16_t attempted_kdf_id; /* HPKE KDF rx'd */
+    uint16_t attempted_aead_id; /* HPKE AEAD rx'd */
     int backend; /* 1 if we're a server backend in split-mode, 0 otherwise */
     /* When using a PSK stash the tick_identity from inner, for outer */
     int tick_identity;
