@@ -80,8 +80,8 @@ effect as with the client authentication during the handshake.
 
 A request that cannot be satisfied fails without affecting the connection:
 with an B<SSL_R_INVALID_CONFIG> error when the configuration or cipher does
-not permit client authentication, and with an
-B<SSL_R_WRONG_CERTIFICATE_TYPE> error when the connection has no client
+not permit client authentication or the handshake used an external PSK, and
+with an B<SSL_R_WRONG_CERTIFICATE_TYPE> error when the connection has no client
 certificate type (RFC7250) in common and a certificate is optional.
 When B<SSL_VERIFY_FAIL_IF_NO_PEER_CERT> is set and there is no common
 client certificate type, the request is instead accepted, and sending it

@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * SSL_verify_client_post_handshake() now fails with an `SSL_R_INVALID_CONFIG`
+   error after a TLS 1.3 or DTLS 1.3 handshake that used an external PSK, as
+   RFC 9846 requires.  Connections resumed from a ticket are not affected.
+
+   *Marceli Pawlinski*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
