@@ -432,8 +432,8 @@ always seed strictly.
 =item B<random_provider>
 
 This sets the provider to use for the L<RAND_bytes(3)> calls instead of the built-in
-entropy sources.  It defaults to "fips".  If the named provider is not loaded, the
-built-in entropy sources will be used.
+entropy sources.  It defaults to "fips".  If the named provider is not loaded or
+does not support random byte generation, the built-in entropy sources will be used.
 
 =back
 

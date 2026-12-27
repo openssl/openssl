@@ -50,7 +50,9 @@ ignored.
 
 RAND_set1_random_provider() specifies a provider, I<prov>, which will be used
 by the library context I<ctx> for all of the generate calls above instead
-of the built-in DRBGs and entropy source.  Pass NULL for the provider
+of the built-in DRBGs and entropy source.  When I<prov> is not NULL, it must
+be an active provider belonging to I<ctx> that supports random byte generation.
+Pass NULL for the provider
 to disable the random provider functionality.  In this case, the built-in DRBGs
 and entropy source will be used.  This call should not be considered thread safe.
 

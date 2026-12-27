@@ -21,6 +21,8 @@
 
 #include <string.h>
 #include <openssl/crypto.h>
+#include <openssl/conf.h>
+#include <openssl/core_dispatch.h>
 #include <openssl/rsa.h>
 #include <openssl/aes.h>
 #include <openssl/err.h>
@@ -2220,6 +2222,364 @@ err:
 }
 #endif
 
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+typedef struct {
+    unsigned char magic[32];
+} RP_RACE_CTX;
+
+static const char rp_race_cfg[] = "openssl_conf = openssl_init\n"
+                                  "[openssl_init]\n"
+                                  "random = random_sect\n"
+                                  "[random_sect]\n"
+                                  "random_provider = r_prov\n";
+static OSSL_LIB_CTX *rp_race_ctx = NULL;
+static OSSL_PROVIDER *rp_race_loaded[2] = { NULL, NULL };
+static int rp_race_stop = 0;
+static int rp_race_err = 0;
+static int rp_race_pub_calls = 0;
+static int rp_race_priv_calls = 0;
+static int rp_race_rendezvous = 0;
+static int rp_race_init_arrived = 0;
+static int rp_race_overlaps = 0;
+static CRYPTO_RWLOCK *rp_race_atomic_lock = NULL;
+
+static void rp_race_teardown(void *vctx)
+{
+    RP_RACE_CTX *c = vctx;
+
+    if (c != NULL) {
+        memset(c->magic, 0xDD, sizeof(c->magic));
+        OPENSSL_free(c);
+    }
+}
+
+static int rp_race_random_bytes(void *vctx, ossl_unused int which,
+    void *buf, size_t n, ossl_unused unsigned int strength)
+{
+    RP_RACE_CTX *c = vctx;
+
+    memset(buf, c->magic[0], n);
+    return 1;
+}
+
+static const OSSL_DISPATCH rp_race_dispatch[] = {
+    { OSSL_FUNC_PROVIDER_RANDOM_BYTES, (void (*)(void))rp_race_random_bytes },
+    { OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))rp_race_teardown },
+    OSSL_DISPATCH_END
+};
+
+static int rp_race_init(ossl_unused const OSSL_CORE_HANDLE *handle,
+    ossl_unused const OSSL_DISPATCH *in,
+    const OSSL_DISPATCH **out, void **provctx)
+{
+    RP_RACE_CTX *c = OPENSSL_malloc(sizeof(*c));
+    int do_rendezvous = 0;
+
+    if (c == NULL)
+        return 0;
+    memset(c->magic, 0xA5, sizeof(c->magic));
+    *provctx = c;
+    *out = rp_race_dispatch;
+
+    if (CRYPTO_atomic_load_int(&rp_race_rendezvous, &do_rendezvous,
+            rp_race_atomic_lock)
+        && do_rendezvous) {
+        int arrived = 0, stop = 0;
+
+        if (CRYPTO_atomic_add(&rp_race_init_arrived, 1, &arrived,
+                rp_race_atomic_lock)) {
+            OSSL_TIME deadline = ossl_time_add(ossl_time_now(),
+                ossl_ms2time(500));
+
+            while (arrived < 2) {
+                if (!CRYPTO_atomic_load_int(&rp_race_stop, &stop,
+                        rp_race_atomic_lock)
+                    || stop
+                    || !CRYPTO_atomic_load_int(&rp_race_init_arrived, &arrived,
+                        rp_race_atomic_lock)
+                    || arrived >= 2
+                    || ossl_time_compare(ossl_time_now(), deadline) >= 0)
+                    break;
+                OSSL_sleep(1);
+            }
+            if (arrived >= 2) {
+                int dummy;
+                CRYPTO_atomic_add(&rp_race_overlaps, 1, &dummy,
+                    rp_race_atomic_lock);
+            }
+        }
+    }
+    return 1;
+}
+
+static void rp_race_reader_pub(void)
+{
+    unsigned char buf[16];
+    int stop = 0, dummy;
+
+    while (CRYPTO_atomic_load_int(&rp_race_stop, &stop, rp_race_atomic_lock)
+        && !stop) {
+        if (!RAND_bytes_ex(rp_race_ctx, buf, sizeof(buf), 0)) {
+            CRYPTO_atomic_add(&rp_race_err, 1, &dummy, rp_race_atomic_lock);
+            return;
+        }
+        CRYPTO_atomic_add(&rp_race_pub_calls, 1, &dummy, rp_race_atomic_lock);
+    }
+}
+
+static void rp_race_reader_priv(void)
+{
+    unsigned char buf[16];
+    int stop = 0, dummy;
+
+    while (CRYPTO_atomic_load_int(&rp_race_stop, &stop, rp_race_atomic_lock)
+        && !stop) {
+        if (!RAND_priv_bytes_ex(rp_race_ctx, buf, sizeof(buf), 0)) {
+            CRYPTO_atomic_add(&rp_race_err, 1, &dummy, rp_race_atomic_lock);
+            return;
+        }
+        CRYPTO_atomic_add(&rp_race_priv_calls, 1, &dummy, rp_race_atomic_lock);
+    }
+}
+
+static void rp_race_loader_0(void)
+{
+    rp_race_loaded[0] = OSSL_PROVIDER_try_load(rp_race_ctx, "r_prov", 1);
+}
+
+static void rp_race_loader_1(void)
+{
+    rp_race_loaded[1] = OSSL_PROVIDER_try_load(rp_race_ctx, "r_prov", 1);
+}
+
+static void rp_race_churner(void)
+{
+    int i;
+
+    for (i = 0; i < 300; i++) {
+        OSSL_PROVIDER *p = OSSL_PROVIDER_try_load(rp_race_ctx, "r_prov", 1);
+
+        if (p == NULL || !OSSL_PROVIDER_unload(p)) {
+            int dummy;
+            CRYPTO_atomic_add(&rp_race_err, 1, &dummy, rp_race_atomic_lock);
+            return;
+        }
+    }
+}
+
+static int rp_load_mem_config(OSSL_LIB_CTX *ctx, const char *cfg_text)
+{
+    CONF *conf = NULL;
+    BIO *bio = NULL;
+    int ok = 0;
+
+    if ((conf = NCONF_new_ex(ctx, NULL)) == NULL
+        || (bio = BIO_new_mem_buf(cfg_text, -1)) == NULL
+        || NCONF_load_bio(conf, bio, NULL) <= 0
+        || CONF_modules_load(conf, NULL, 0) <= 0)
+        goto err;
+    ok = 1;
+err:
+    BIO_free(bio);
+    NCONF_free(conf);
+    return ok;
+}
+
+static void rp_race_configurer(void)
+{
+    int i, dummy;
+
+    for (i = 0; i < 300; i++) {
+        if (!rp_load_mem_config(rp_race_ctx, rp_race_cfg)) {
+            CRYPTO_atomic_add(&rp_race_err, 1, &dummy, rp_race_atomic_lock);
+            return;
+        }
+    }
+}
+
+static int rp_join_all(thread_t *threads, int *started, int count)
+{
+    int i, ok = 1;
+
+    for (i = 0; i < count; i++) {
+        if (started[i]) {
+            if (!TEST_true(wait_for_thread(threads[i])))
+                ok = 0;
+            started[i] = 0;
+        }
+    }
+    return ok;
+}
+
+/* Wait until both readers have completed a RAND call, or one has failed */
+static int rp_race_wait_readers(void)
+{
+    OSSL_TIME deadline = ossl_time_add(ossl_time_now(), ossl_seconds2time(30));
+    int pub_n = 0, priv_n = 0, err_n = 0;
+
+    for (;;) {
+        if (!CRYPTO_atomic_load_int(&rp_race_err, &err_n, rp_race_atomic_lock)
+            || !CRYPTO_atomic_load_int(&rp_race_pub_calls, &pub_n,
+                rp_race_atomic_lock)
+            || !CRYPTO_atomic_load_int(&rp_race_priv_calls, &priv_n,
+                rp_race_atomic_lock))
+            return 0;
+        if (err_n != 0 || (pub_n > 0 && priv_n > 0)
+            || ossl_time_compare(ossl_time_now(), deadline) >= 0)
+            break;
+        OSSL_sleep(1);
+    }
+    return TEST_int_eq(err_n, 0) && TEST_int_gt(pub_n, 0)
+        && TEST_int_gt(priv_n, 0);
+}
+
+static int test_random_provider_race(void)
+{
+    OSSL_PROVIDER *def = NULL;
+    thread_t workers[4];
+    int started[4] = { 0, 0, 0, 0 };
+    unsigned char buf[16];
+    int round, ret = 0, dummy, pub_n, priv_n, err_n, overlaps;
+
+    if (!TEST_ptr(rp_race_atomic_lock = CRYPTO_THREAD_lock_new()))
+        return 0;
+
+    /*
+     * Phase 1: concurrent first-time OSSL_PROVIDER_try_load() of the configured
+     * random provider alongside active RAND readers (zero application unloads).
+     */
+    rp_race_overlaps = 0;
+    for (round = 0; round < 20; round++) {
+        rp_race_ctx = OSSL_LIB_CTX_new();
+        rp_race_loaded[0] = NULL;
+        rp_race_loaded[1] = NULL;
+        rp_race_stop = 0;
+        rp_race_err = 0;
+        rp_race_pub_calls = 0;
+        rp_race_priv_calls = 0;
+        rp_race_rendezvous = 1;
+        rp_race_init_arrived = 0;
+
+        if (!TEST_ptr(rp_race_ctx)
+            || !TEST_true(rp_load_mem_config(rp_race_ctx, rp_race_cfg))
+            || !TEST_true(OSSL_PROVIDER_add_builtin(rp_race_ctx, "r_prov",
+                rp_race_init))
+            || !TEST_ptr(def = OSSL_PROVIDER_try_load(rp_race_ctx, "default", 1)))
+            goto err;
+
+        if (!TEST_true(run_thread(&workers[0], rp_race_reader_pub)))
+            goto err;
+        started[0] = 1;
+        if (!TEST_true(run_thread(&workers[1], rp_race_reader_priv)))
+            goto err;
+        started[1] = 1;
+
+        if (!rp_race_wait_readers())
+            goto err;
+
+        if (!TEST_true(run_thread(&workers[2], rp_race_loader_0)))
+            goto err;
+        started[2] = 1;
+        if (!TEST_true(run_thread(&workers[3], rp_race_loader_1)))
+            goto err;
+        started[3] = 1;
+
+        if (!rp_join_all(&workers[2], &started[2], 2))
+            goto err;
+        CRYPTO_atomic_add(&rp_race_stop, 1, &dummy, rp_race_atomic_lock);
+        if (!rp_join_all(workers, started, 2))
+            goto err;
+
+        CRYPTO_atomic_load_int(&rp_race_err, &err_n, rp_race_atomic_lock);
+        CRYPTO_atomic_load_int(&rp_race_pub_calls, &pub_n, rp_race_atomic_lock);
+        CRYPTO_atomic_load_int(&rp_race_priv_calls, &priv_n,
+            rp_race_atomic_lock);
+        if (!TEST_int_eq(err_n, 0)
+            || !TEST_int_gt(pub_n, 0)
+            || !TEST_int_gt(priv_n, 0)
+            || !TEST_ptr(rp_race_loaded[0])
+            || !TEST_ptr(rp_race_loaded[1])
+            || !TEST_true(RAND_bytes_ex(rp_race_ctx, buf, sizeof(buf), 0))
+            || !TEST_int_eq(buf[0], 0xA5))
+            goto err;
+
+        OSSL_PROVIDER_unload(rp_race_loaded[0]);
+        OSSL_PROVIDER_unload(rp_race_loaded[1]);
+        rp_race_loaded[0] = NULL;
+        rp_race_loaded[1] = NULL;
+        OSSL_PROVIDER_unload(def);
+        def = NULL;
+        OSSL_LIB_CTX_free(rp_race_ctx);
+        rp_race_ctx = NULL;
+    }
+
+    CRYPTO_atomic_load_int(&rp_race_overlaps, &overlaps, rp_race_atomic_lock);
+    if (!TEST_int_gt(overlaps, 0))
+        goto err;
+
+    /*
+     * Phase 2: concurrent 0 -> 1 -> 0 activation/deactivation churn alongside
+     * RAND readers and a thread reloading the random_provider configuration.
+     */
+    rp_race_ctx = OSSL_LIB_CTX_new();
+    rp_race_stop = 0;
+    rp_race_err = 0;
+    rp_race_pub_calls = 0;
+    rp_race_priv_calls = 0;
+    rp_race_rendezvous = 0;
+    if (!TEST_ptr(rp_race_ctx)
+        || !TEST_true(rp_load_mem_config(rp_race_ctx, rp_race_cfg))
+        || !TEST_true(OSSL_PROVIDER_add_builtin(rp_race_ctx, "r_prov",
+            rp_race_init))
+        || !TEST_ptr(def = OSSL_PROVIDER_try_load(rp_race_ctx, "default", 1)))
+        goto err;
+
+    if (!TEST_true(run_thread(&workers[0], rp_race_reader_pub)))
+        goto err;
+    started[0] = 1;
+    if (!TEST_true(run_thread(&workers[1], rp_race_reader_priv)))
+        goto err;
+    started[1] = 1;
+    if (!rp_race_wait_readers())
+        goto err;
+    if (!TEST_true(run_thread(&workers[2], rp_race_churner)))
+        goto err;
+    started[2] = 1;
+    if (!TEST_true(run_thread(&workers[3], rp_race_configurer)))
+        goto err;
+    started[3] = 1;
+
+    if (!rp_join_all(&workers[2], &started[2], 2))
+        goto err;
+    CRYPTO_atomic_add(&rp_race_stop, 1, &dummy, rp_race_atomic_lock);
+    if (!rp_join_all(workers, started, 2))
+        goto err;
+
+    CRYPTO_atomic_load_int(&rp_race_err, &err_n, rp_race_atomic_lock);
+    CRYPTO_atomic_load_int(&rp_race_pub_calls, &pub_n, rp_race_atomic_lock);
+    CRYPTO_atomic_load_int(&rp_race_priv_calls, &priv_n, rp_race_atomic_lock);
+    if (!TEST_int_eq(err_n, 0)
+        || !TEST_int_gt(pub_n, 0)
+        || !TEST_int_gt(priv_n, 0))
+        goto err;
+
+    ret = 1;
+err:
+    CRYPTO_atomic_add(&rp_race_stop, 1, &dummy, rp_race_atomic_lock);
+    (void)rp_join_all(workers, started, 4);
+    OSSL_PROVIDER_unload(rp_race_loaded[0]);
+    OSSL_PROVIDER_unload(rp_race_loaded[1]);
+    rp_race_loaded[0] = NULL;
+    rp_race_loaded[1] = NULL;
+    OSSL_PROVIDER_unload(def);
+    OSSL_LIB_CTX_free(rp_race_ctx);
+    rp_race_ctx = NULL;
+    CRYPTO_THREAD_lock_free(rp_race_atomic_lock);
+    rp_race_atomic_lock = NULL;
+    return ret;
+}
+#endif
+
 static int test_obj_stress(void)
 {
     return thread_run_test(&test_obj_create_worker, MAXIMUM_THREADS,
@@ -2296,6 +2656,9 @@ int setup_tests(void)
     ADD_TEST(torture_rcu_high);
     ADD_TEST(torture_rcu_high2);
     ADD_TEST(test_do_all_stress);
+#endif
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    ADD_TEST(test_random_provider_race);
 #endif
     ADD_TEST(test_once);
     ADD_TEST(test_thread_local);

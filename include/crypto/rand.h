@@ -193,9 +193,46 @@ int ossl_rand_hash_salt(OSSL_LIB_CTX *ctx, unsigned char *buf, size_t num);
  * If it is, use it.
  */
 #ifndef FIPS_MODULE
-int ossl_rand_check_random_provider_on_load(OSSL_LIB_CTX *ctx,
+/**
+ * @brief Record the configured random provider name and publish the active
+ * provider pointer.
+ *
+ * Caller must hold the provider store write lock. A name differing only in
+ * case from the existing configured name preserves the current selection.
+ *
+ * @param[in] ctx the library context whose RAND state is updated
+ * @param[in] prov active provider to publish, or NULL to clear
+ * @param[in] name configured provider name, or NULL to disable
+ * @returns 1 on success, 0 on failure
+ */
+int ossl_rand_set_random_provider(OSSL_LIB_CTX *ctx, OSSL_PROVIDER *prov,
+    const char *name);
+
+/**
+ * @brief Register a newly activated provider as the random provider if its
+ * name matches the configured random provider name.
+ *
+ * Caller must hold the provider store write lock, or the store read lock
+ * together with prov->flag_lock for writing.
+ *
+ * @param[in] ctx the owning concrete library context
+ * @param[in] prov the provider that transitioned to active in the store
+ */
+void ossl_rand_check_random_provider_on_load(OSSL_LIB_CTX *ctx,
     OSSL_PROVIDER *prov);
-int ossl_rand_check_random_provider_on_unload(OSSL_LIB_CTX *ctx,
+
+/**
+ * @brief Deregister a provider as the random provider when it transitions
+ * to inactive.
+ *
+ * Caller must hold the provider store read lock together with
+ * prov->flag_lock for writing. No-op if the RAND context has already been
+ * freed during library context teardown.
+ *
+ * @param[in] ctx the owning concrete library context
+ * @param[in] prov the provider that transitioned to inactive
+ */
+void ossl_rand_check_random_provider_on_unload(OSSL_LIB_CTX *ctx,
     OSSL_PROVIDER *prov);
 #endif /* FIPS_MODULE */
 

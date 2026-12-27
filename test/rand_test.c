@@ -13,6 +13,7 @@
 
 #include <openssl/evp.h>
 #include <openssl/async.h>
+#include <openssl/conf.h>
 #include <openssl/core.h>
 #include <openssl/core_dispatch.h>
 #include <openssl/err.h>
@@ -22,6 +23,7 @@
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/proverr.h>
+#include "internal/provider.h"
 #include "crypto/rand.h"
 #include "internal/nelem.h"
 #include "testutil.h"
@@ -445,6 +447,481 @@ err:
     OSSL_PROVIDER_unload(prov);
     OSSL_LIB_CTX_free(ctx);
     return res;
+}
+
+static int load_mem_config(OSSL_LIB_CTX *ctx, const char *cfg_text)
+{
+    CONF *conf = NULL;
+    BIO *bio = NULL;
+    int ok = 0;
+
+    if ((conf = NCONF_new_ex(ctx, NULL)) == NULL
+        || (bio = BIO_new_mem_buf(cfg_text, -1)) == NULL
+        || NCONF_load_bio(conf, bio, NULL) <= 0
+        || CONF_modules_load(conf, NULL, 0) <= 0)
+        goto err;
+    ok = 1;
+err:
+    BIO_free(bio);
+    NCONF_free(conf);
+    return ok;
+}
+
+static int r2_random_bytes(ossl_unused void *vprov, ossl_unused int which,
+    void *buf, size_t n, ossl_unused unsigned int strength)
+{
+    memset(buf, 0x5A, n);
+    return 1;
+}
+
+static const OSSL_DISPATCH r2_test_table[] = {
+    { OSSL_FUNC_PROVIDER_RANDOM_BYTES, (void (*)(void))r2_random_bytes },
+    OSSL_DISPATCH_END
+};
+
+static int r2_init(ossl_unused const OSSL_CORE_HANDLE *handle,
+    ossl_unused const OSSL_DISPATCH *oin,
+    const OSSL_DISPATCH **out,
+    void **provctx)
+{
+    *provctx = (void *)0x1;
+    *out = r2_test_table;
+    return 1;
+}
+
+/*
+ * Verify random_provider handle/activation ownership and setter validation:
+ *  - unloading another random provider or a second handle to the same provider
+ *    must not clear random_provider while the first handle is still active;
+ *  - final unload clears random_provider, an inactive handle is rejected by
+ *    RAND_set1_random_provider(), and subsequent reload re-hooks it;
+ *  - RAND_set1_random_provider() rejects providers without random_bytes or
+ *    belonging to a different OSSL_LIB_CTX.
+ */
+static int test_rand_random_provider_lifecycle(void)
+{
+    OSSL_LIB_CTX *ctx = NULL, *ctx2 = NULL;
+    OSSL_PROVIDER *p1 = NULL, *p2 = NULL, *p3 = NULL, *def = NULL;
+    OSSL_PROVIDER *prov2 = NULL, *inactive = NULL;
+    static const unsigned char data[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    unsigned char buf[sizeof(data)], privbuf[sizeof(data)];
+    int res = 0;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "r_prov", &r_init))
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "r_prov2", &r2_init))
+        || !TEST_ptr(def = OSSL_PROVIDER_try_load(ctx, "default", 1))
+        || !TEST_ptr(p1 = OSSL_PROVIDER_try_load(ctx, "r_prov", 1))
+        || !TEST_true(RAND_set1_random_provider(ctx, p1)))
+        goto err;
+
+    /* Unloading another provider that has random_bytes must keep p1 wired */
+    if (!TEST_ptr(p2 = OSSL_PROVIDER_try_load(ctx, "r_prov2", 1))
+        || !TEST_true(OSSL_PROVIDER_unload(p2)))
+        goto err;
+    p2 = NULL;
+
+    /* Independent load + unload of a second handle must keep p1 wired */
+    if (!TEST_ptr(p2 = OSSL_PROVIDER_try_load(ctx, "r_prov", 1))
+        || !TEST_true(OSSL_PROVIDER_unload(p2)))
+        goto err;
+    p2 = NULL;
+
+    memset(buf, 0xFF, sizeof(buf));
+    memset(privbuf, 0xFF, sizeof(privbuf));
+    if (!TEST_true(OSSL_PROVIDER_available(ctx, "r_prov"))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data))
+        || !TEST_true(RAND_priv_bytes_ex(ctx, privbuf, sizeof(privbuf), 256))
+        || !TEST_mem_eq(privbuf, sizeof(privbuf), data, sizeof(data)))
+        goto err;
+
+    /* Final unload reverts to built-in DRBGs */
+    if (!TEST_true(OSSL_PROVIDER_unload(p1)))
+        goto err;
+    p1 = NULL;
+    if (!TEST_false(OSSL_PROVIDER_available(ctx, "r_prov"))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_ne(buf, sizeof(buf), data, sizeof(data)))
+        goto err;
+
+    /* An inactive provider in the store must be rejected by the setter */
+    ERR_clear_error();
+    if (!TEST_ptr(inactive = ossl_provider_find(ctx, "r_prov", 1))
+        || !TEST_false(RAND_set1_random_provider(ctx, inactive))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ERR_R_PASSED_INVALID_ARGUMENT))
+        goto err;
+    ERR_clear_error();
+    ossl_provider_free(inactive);
+    inactive = NULL;
+
+    /* Reloading the named provider re-hooks it automatically */
+    if (!TEST_ptr(p3 = OSSL_PROVIDER_try_load(ctx, "r_prov", 1))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data)))
+        goto err;
+
+    /* Provider lacking random_bytes must be rejected with ERR_R_UNSUPPORTED */
+    ERR_clear_error();
+    if (!TEST_false(RAND_set1_random_provider(ctx, def))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ERR_R_UNSUPPORTED))
+        goto err;
+    ERR_clear_error();
+
+    /* Provider belonging to a different OSSL_LIB_CTX must be rejected */
+    if (!TEST_ptr(ctx2 = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx2, "r_prov", &r_init))
+        || !TEST_ptr(prov2 = OSSL_PROVIDER_try_load(ctx2, "r_prov", 1))
+        || !TEST_false(RAND_set1_random_provider(ctx, prov2))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            ERR_R_PASSED_INVALID_ARGUMENT))
+        goto err;
+    ERR_clear_error();
+
+    /* Freeing ctx2 must not affect ctx */
+    OSSL_PROVIDER_unload(prov2);
+    prov2 = NULL;
+    OSSL_LIB_CTX_free(ctx2);
+    ctx2 = NULL;
+
+    if (!TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data)))
+        goto err;
+
+    res = 1;
+err:
+    ossl_provider_free(inactive);
+    OSSL_PROVIDER_unload(prov2);
+    OSSL_LIB_CTX_free(ctx2);
+    OSSL_PROVIDER_unload(p3);
+    OSSL_PROVIDER_unload(p2);
+    OSSL_PROVIDER_unload(p1);
+    OSSL_PROVIDER_unload(def);
+    OSSL_LIB_CTX_free(ctx);
+    return res;
+}
+
+/*
+ * Verify that a provider loaded via NULL (thread-default context) stays bound
+ * to its concrete owning OSSL_LIB_CTX across OSSL_LIB_CTX_set0_default()
+ * switches.
+ */
+static int test_rand_random_provider_default_ctx_switch(void)
+{
+    static const char cfg_b[] = "openssl_conf = openssl_init\n"
+                                "[openssl_init]\n"
+                                "random = random_sect\n"
+                                "[random_sect]\n"
+                                "random_provider = r_prov\n";
+    static const unsigned char data[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    unsigned char buf[sizeof(data)], privbuf[sizeof(data)];
+    OSSL_LIB_CTX *ctx_a = NULL, *ctx_b = NULL, *saved = NULL;
+    OSSL_PROVIDER *def_a = NULL, *def_b = NULL, *prov = NULL;
+    int switched = 0, res = 0;
+
+    if (!TEST_ptr(ctx_a = OSSL_LIB_CTX_new())
+        || !TEST_ptr(ctx_b = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx_a, "r_prov", &r_init))
+        || !TEST_ptr(def_a = OSSL_PROVIDER_try_load(ctx_a, "default", 1))
+        || !TEST_ptr(def_b = OSSL_PROVIDER_try_load(ctx_b, "default", 1))
+        || !TEST_true(load_mem_config(ctx_b, cfg_b)))
+        goto err;
+
+    saved = OSSL_LIB_CTX_set0_default(ctx_a);
+    if (!TEST_ptr(saved))
+        goto err;
+    switched = 1;
+
+    /* Load through NULL while ctx_a is the thread default */
+    if (!TEST_ptr(prov = OSSL_PROVIDER_try_load(NULL, "r_prov", 1))
+        || !TEST_true(RAND_set1_random_provider(ctx_a, prov))
+        || !TEST_true(RAND_bytes_ex(ctx_a, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data)))
+        goto err;
+
+    /* Switch thread default to ctx_b and unload ctx_a's handle */
+    if (!TEST_ptr_eq(OSSL_LIB_CTX_set0_default(ctx_b), ctx_a)
+        || !TEST_true(OSSL_PROVIDER_unload(prov)))
+        goto err;
+    prov = NULL;
+
+    /* ctx_a must have cleared its random_provider */
+    if (!TEST_false(OSSL_PROVIDER_available(ctx_a, "r_prov"))
+        || !TEST_true(RAND_bytes_ex(ctx_a, buf, sizeof(buf), 256))
+        || !TEST_mem_ne(buf, sizeof(buf), data, sizeof(data))
+        || !TEST_true(RAND_priv_bytes_ex(ctx_a, privbuf, sizeof(privbuf), 256))
+        || !TEST_mem_ne(privbuf, sizeof(privbuf), data, sizeof(data)))
+        goto err;
+
+    /*
+     * Explicitly reload in ctx_a while ctx_b is still thread default:
+     * ctx_a must re-hook its provider and ctx_b must NOT receive ctx_a's.
+     */
+    if (!TEST_ptr(prov = OSSL_PROVIDER_try_load(ctx_a, "r_prov", 1))
+        || !TEST_true(RAND_bytes_ex(ctx_a, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data, sizeof(data))
+        || !TEST_true(RAND_bytes_ex(ctx_b, buf, sizeof(buf), 256))
+        || !TEST_mem_ne(buf, sizeof(buf), data, sizeof(data))
+        || !TEST_true(RAND_priv_bytes_ex(ctx_b, privbuf, sizeof(privbuf), 256))
+        || !TEST_mem_ne(privbuf, sizeof(privbuf), data, sizeof(data)))
+        goto err;
+
+    res = 1;
+err:
+    if (switched)
+        OSSL_LIB_CTX_set0_default(saved);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_PROVIDER_unload(def_b);
+    OSSL_PROVIDER_unload(def_a);
+    OSSL_LIB_CTX_free(ctx_b);
+    OSSL_LIB_CTX_free(ctx_a);
+    return res;
+}
+
+/*
+ * Verify [random] random_provider configuration handling:
+ *  - setting random_provider for an already-activated provider keeps it
+ *    activated and wired (does not call OSSL_PROVIDER_unload);
+ *  - a configured name differing only in case keeps the existing selection
+ *    both before and after the provider activates;
+ *  - setting random_provider to a not-yet-loaded provider clears the previous
+ *    provider and hooks the new one when loaded;
+ *  - setting random_provider to a provider lacking random_bytes behaves
+ *    consistently in either section order, keeping the provider active and
+ *    falling back to built-in DRBGs.
+ */
+static int test_rand_random_provider_config(void)
+{
+    static const char cfg_active[] = "openssl_conf = openssl_init\n"
+                                     "[openssl_init]\n"
+                                     "providers = provider_sect\n"
+                                     "random = random_sect\n"
+                                     "[provider_sect]\n"
+                                     "r_prov = r_prov_sect\n"
+                                     "default = default_sect\n"
+                                     "[r_prov_sect]\n"
+                                     "activate = 1\n"
+                                     "[default_sect]\n"
+                                     "activate = 1\n"
+                                     "[random_sect]\n"
+                                     "random_provider = r_prov\n";
+    static const char cfg_case[] = "openssl_conf = openssl_init\n"
+                                   "[openssl_init]\n"
+                                   "random = random_sect\n"
+                                   "[random_sect]\n"
+                                   "random_provider = R_PROV\n";
+    static const char cfg_preload[] = "openssl_conf = openssl_init\n"
+                                      "[openssl_init]\n"
+                                      "random = random_sect\n"
+                                      "[random_sect]\n"
+                                      "random_provider = r_prov\n";
+    static const char cfg_switch[] = "openssl_conf = openssl_init\n"
+                                     "[openssl_init]\n"
+                                     "random = random_sect\n"
+                                     "[random_sect]\n"
+                                     "random_provider = r_prov2\n";
+    static const char cfg_no_rand_prov_first[] = "openssl_conf = openssl_init\n"
+                                                 "[openssl_init]\n"
+                                                 "providers = provider_sect\n"
+                                                 "random = random_sect\n"
+                                                 "[provider_sect]\n"
+                                                 "default = default_sect\n"
+                                                 "[default_sect]\n"
+                                                 "activate = 1\n"
+                                                 "[random_sect]\n"
+                                                 "random_provider = default\n";
+    static const char cfg_no_rand_rand_first[] = "openssl_conf = openssl_init\n"
+                                                 "[openssl_init]\n"
+                                                 "random = random_sect\n"
+                                                 "providers = provider_sect\n"
+                                                 "[provider_sect]\n"
+                                                 "default = default_sect\n"
+                                                 "[default_sect]\n"
+                                                 "activate = 1\n"
+                                                 "[random_sect]\n"
+                                                 "random_provider = default\n";
+    static const unsigned char data1[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    static const unsigned char data2[] = {
+        0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A
+    };
+    unsigned char buf[sizeof(data1)], privbuf[sizeof(data1)];
+    OSSL_LIB_CTX *ctx = NULL, *ctx_case = NULL, *ctx_pf = NULL, *ctx_rf = NULL;
+    OSSL_PROVIDER *p1 = NULL, *p2 = NULL;
+    int res = 0;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "r_prov", &r_init))
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "r_prov2", &r2_init))
+        || !TEST_true(load_mem_config(ctx, cfg_active))
+        || !TEST_true(OSSL_PROVIDER_available(ctx, "r_prov"))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data1, sizeof(data1))
+        || !TEST_true(RAND_priv_bytes_ex(ctx, privbuf, sizeof(privbuf), 256))
+        || !TEST_mem_eq(privbuf, sizeof(privbuf), data1, sizeof(data1)))
+        goto err;
+
+    /* A name differing only in case keeps the active provider selected */
+    if (!TEST_true(load_mem_config(ctx, cfg_case))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data1, sizeof(data1)))
+        goto err;
+
+    /* Case-only config before the provider loads preserves the original name */
+    if (!TEST_ptr(ctx_case = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx_case, "r_prov", &r_init))
+        || !TEST_true(load_mem_config(ctx_case, cfg_preload))
+        || !TEST_true(load_mem_config(ctx_case, cfg_case))
+        || !TEST_ptr(p1 = OSSL_PROVIDER_try_load(ctx_case, "r_prov", 1))
+        || !TEST_true(RAND_bytes_ex(ctx_case, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data1, sizeof(data1)))
+        goto err;
+
+    /* Switching to an unloaded provider clears the old one and hooks on load */
+    if (!TEST_true(load_mem_config(ctx, cfg_switch))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_ne(buf, sizeof(buf), data1, sizeof(data1))
+        || !TEST_ptr(p2 = OSSL_PROVIDER_try_load(ctx, "r_prov2", 1))
+        || !TEST_true(RAND_bytes_ex(ctx, buf, sizeof(buf), 256))
+        || !TEST_mem_eq(buf, sizeof(buf), data2, sizeof(data2)))
+        goto err;
+
+    /* Provider lacking random_bytes falls back consistently in both orders */
+    if (!TEST_ptr(ctx_pf = OSSL_LIB_CTX_new())
+        || !TEST_true(load_mem_config(ctx_pf, cfg_no_rand_prov_first))
+        || !TEST_true(OSSL_PROVIDER_available(ctx_pf, "default"))
+        || !TEST_true(RAND_bytes_ex(ctx_pf, buf, sizeof(buf), 256))
+        || !TEST_true(RAND_priv_bytes_ex(ctx_pf, privbuf, sizeof(privbuf), 256)))
+        goto err;
+
+    if (!TEST_ptr(ctx_rf = OSSL_LIB_CTX_new())
+        || !TEST_true(load_mem_config(ctx_rf, cfg_no_rand_rand_first))
+        || !TEST_true(OSSL_PROVIDER_available(ctx_rf, "default"))
+        || !TEST_true(RAND_bytes_ex(ctx_rf, buf, sizeof(buf), 256))
+        || !TEST_true(RAND_priv_bytes_ex(ctx_rf, privbuf, sizeof(privbuf), 256)))
+        goto err;
+
+    res = 1;
+err:
+    OSSL_LIB_CTX_free(ctx_rf);
+    OSSL_LIB_CTX_free(ctx_pf);
+    OSSL_PROVIDER_unload(p1);
+    OSSL_LIB_CTX_free(ctx_case);
+    OSSL_PROVIDER_unload(p2);
+    OSSL_LIB_CTX_free(ctx);
+    return res;
+}
+
+typedef struct {
+    const OSSL_CORE_HANDLE *handle;
+    OSSL_FUNC_provider_deregister_child_cb_fn *c_deregister;
+    OSSL_FUNC_provider_name_fn *c_prov_name;
+} WATCHER_CTX;
+
+static int watcher_removed_rprov;
+
+static int watcher_create_cb(ossl_unused const OSSL_CORE_HANDLE *prov,
+    ossl_unused void *cbdata)
+{
+    return 1;
+}
+
+static int watcher_remove_cb(const OSSL_CORE_HANDLE *prov, void *cbdata)
+{
+    WATCHER_CTX *w = cbdata;
+
+    if (strcmp(w->c_prov_name(prov), "a_rprov") == 0)
+        watcher_removed_rprov++;
+    return 1;
+}
+
+static int watcher_global_props_cb(ossl_unused const char *props,
+    ossl_unused void *cbdata)
+{
+    return 1;
+}
+
+static void watcher_teardown(void *vctx)
+{
+    WATCHER_CTX *w = vctx;
+
+    if (w != NULL) {
+        if (w->c_deregister != NULL)
+            w->c_deregister(w->handle);
+        OPENSSL_free(w);
+    }
+}
+
+static const OSSL_DISPATCH watcher_table[] = {
+    { OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))watcher_teardown },
+    OSSL_DISPATCH_END
+};
+
+static int watcher_init(const OSSL_CORE_HANDLE *handle,
+    const OSSL_DISPATCH *in, const OSSL_DISPATCH **out, void **provctx)
+{
+    OSSL_FUNC_provider_register_child_cb_fn *c_register = NULL;
+    WATCHER_CTX *w = OPENSSL_zalloc(sizeof(*w));
+
+    if (w == NULL)
+        return 0;
+    w->handle = handle;
+    for (; in->function_id != 0; in++) {
+        switch (in->function_id) {
+        case OSSL_FUNC_PROVIDER_REGISTER_CHILD_CB:
+            c_register = OSSL_FUNC_provider_register_child_cb(in);
+            break;
+        case OSSL_FUNC_PROVIDER_DEREGISTER_CHILD_CB:
+            w->c_deregister = OSSL_FUNC_provider_deregister_child_cb(in);
+            break;
+        case OSSL_FUNC_PROVIDER_NAME:
+            w->c_prov_name = OSSL_FUNC_provider_name(in);
+            break;
+        default:
+            break;
+        }
+    }
+    if (c_register == NULL || w->c_deregister == NULL || w->c_prov_name == NULL
+        || !c_register(handle, watcher_create_cb, watcher_remove_cb,
+            watcher_global_props_cb, w)) {
+        OPENSSL_free(w);
+        return 0;
+    }
+    *provctx = w;
+    *out = watcher_table;
+    return 1;
+}
+
+/*
+ * During OSSL_LIB_CTX_free(), ctx->drbg is freed before ctx->provider_store.
+ * Verify that provider_deactivate() still completes (notifying child remove_cb)
+ * for an active random provider when ctx->drbg is already NULL.
+ */
+static int test_rand_random_provider_teardown(void)
+{
+    static const char cfg_teardown[] = "openssl_conf = openssl_init\n"
+                                       "[openssl_init]\n"
+                                       "providers = provider_sect\n"
+                                       "[provider_sect]\n"
+                                       "a_rprov = a_rprov_sect\n"
+                                       "z_watcher = z_watcher_sect\n"
+                                       "[a_rprov_sect]\n"
+                                       "activate = 1\n"
+                                       "[z_watcher_sect]\n"
+                                       "activate = 1\n";
+    OSSL_LIB_CTX *ctx = NULL;
+
+    watcher_removed_rprov = 0;
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "a_rprov", &r_init))
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "z_watcher", &watcher_init))
+        || !TEST_true(load_mem_config(ctx, cfg_teardown))) {
+        OSSL_LIB_CTX_free(ctx);
+        return 0;
+    }
+
+    OSSL_LIB_CTX_free(ctx);
+    return TEST_int_eq(watcher_removed_rprov, 1);
 }
 
 static int test_rand_get0_primary(void)
@@ -1291,6 +1768,11 @@ int setup_tests(void)
         || !TEST_ptr(strictconfigfile = test_get_argument(1))
         || !TEST_true(RAND_set_DRBG_type(NULL, "TEST-RAND", "fips=no",
             NULL, NULL))
+        /*
+         * test_rand() exercises the libcrypto DRBG configured above rather
+         * than the FIPS random provider bypass.
+         */
+        || !TEST_true(RAND_set1_random_provider(NULL, NULL))
         || (fips_provider_version_ge(NULL, 3, 0, 8)
             && !TEST_true(OSSL_LIB_CTX_load_config(NULL, configfile))))
         return 0;
@@ -1312,6 +1794,10 @@ int setup_tests(void)
         ADD_TEST(fips_health_tests);
 
     ADD_TEST(test_rand_random_provider);
+    ADD_TEST(test_rand_random_provider_lifecycle);
+    ADD_TEST(test_rand_random_provider_default_ctx_switch);
+    ADD_TEST(test_rand_random_provider_config);
+    ADD_TEST(test_rand_random_provider_teardown);
 
     if (!OSSL_PROVIDER_available(NULL, "fips")
         || fips_provider_version_ge(NULL, 3, 5, 1))
