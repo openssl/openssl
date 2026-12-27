@@ -611,13 +611,15 @@ EXT_RETURN tls_construct_ctos_alpn(SSL_CONNECTION *s, WPACKET *pkt,
      * We also don't support a way to send alpn only in the inner.
      * If you don't want the inner value in the outer, you have to
      * pick what to send in the outer and send that.
+     * Without an ECH configuration there is no outer, so alpn_outer is unused.
      */
     if (s->ext.ech.ch_depth == 1 && s->ext.alpn == NULL) /* inner */
         return EXT_RETURN_NOT_SENT;
     if (s->ext.ech.ch_depth == 0 && s->ext.alpn == NULL
         && s->ext.ech.alpn_outer == NULL) /* outer */
         return EXT_RETURN_NOT_SENT;
-    if (s->ext.ech.ch_depth == 0 && s->ext.ech.alpn_outer != NULL) {
+    if (s->ext.ech.es != NULL && s->ext.ech.ch_depth == 0
+        && s->ext.ech.alpn_outer != NULL) {
         aval = s->ext.ech.alpn_outer;
         alen = s->ext.ech.alpn_outer_len;
     }
