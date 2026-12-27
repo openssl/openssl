@@ -16,7 +16,7 @@ use OpenSSL::Test;
 
 setup("test_prime");
 
-plan tests => 19;
+plan tests => 23;
 
 my $prime_file      = data_file("prime.txt");
 my $composite_file  = data_file("composite.txt");
@@ -40,8 +40,8 @@ ok(run(app(["openssl", "prime", "-in", $long_number_file])),
 ok(run(app(["openssl", "prime", "-in", $short_number_file])),
    "Run openssl prime with a short number -in file");
 
-ok(run(app(["openssl", "prime", "-in", $non_number_file])),
-   "Run openssl prime with non number -in file");
+ok(!run(app(["openssl", "prime", "-in", $non_number_file])),
+   "Run openssl prime with non number -in file fails");
 
 ok(run(app(["openssl", "prime", "-in", "-hex", $hex_number_file])),
    "Run openssl prime with hex number -in file");
@@ -55,8 +55,20 @@ ok(run(app(["openssl", "prime", "-in", $empty_file])),
 ok(run(app(["openssl", "prime", "-in", $prime_file, $composite_file, $long_number_file, $multiple_lines_file])),
    "Run openssl prime with multiple -in files");
 
-ok(run(app(["openssl", "prime", "-in", "does_not_exist.txt"])),
-   "Run openssl prime with -in file that does not exist");
+ok(!run(app(["openssl", "prime", "-in", "does_not_exist.txt"])),
+   "Run openssl prime with -in file that does not exist fails");
+
+ok(run(app(["openssl", "prime", "17"])),
+   "Run openssl prime with a prime number");
+
+ok(!run(app(["openssl", "prime", "notanumber"])),
+   "Run openssl prime with an invalid number fails");
+
+ok(!run(app(["openssl", "prime", "17", "notanumber", "19"])),
+   "Run openssl prime with a mix of valid and invalid numbers fails");
+
+ok(!run(app(["openssl", "prime", "-hex", "zz"])),
+   "Run openssl prime with an invalid hex number fails");
 
 my @generated = run(app(["openssl", "prime", "-generate", "-bits", "128"]),
                     capture => 1);

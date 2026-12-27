@@ -47,7 +47,7 @@ static int check_num(const char *s, const int is_hex)
     return s[i] == 0;
 }
 
-static void process_num(const char *s, const int is_hex)
+static int process_num(const char *s, const int is_hex)
 {
     int r;
     BIGNUM *bn = NULL;
@@ -60,7 +60,7 @@ static void process_num(const char *s, const int is_hex)
     if (!r) {
         BIO_printf(bio_err, "Failed to process value (%s)\n", s);
         BN_free(bn);
-        return;
+        return 0;
     }
 
     BN_print(bio_out, bn);
@@ -68,10 +68,11 @@ static void process_num(const char *s, const int is_hex)
     BN_free(bn);
     if (r < 0) {
         BIO_puts(bio_err, "Error checking prime\n");
-        return;
+        return 0;
     }
 
     BIO_printf(bio_out, " (%s) %s prime\n", s, r == 1 ? "is" : "is not");
+    return 1;
 }
 
 const OPTIONS prime_options[] = {
@@ -176,16 +177,20 @@ int prime_main(int argc, char **argv)
         }
         BIO_printf(bio_out, "%s\n", s);
         OPENSSL_free(s);
+        ret = 0;
     } else {
+        ret = 0;
         for (; *argv; argv++) {
             int bytes_read = 0;
 
             if (!in_file) {
-                process_num(argv[0], hex);
+                if (!process_num(argv[0], hex))
+                    ret = 1;
             } else {
                 in = bio_open_default_quiet(argv[0], 'r', 0);
                 if (in == NULL) {
                     BIO_printf(bio_err, "Error opening file %s\n", argv[0]);
+                    ret = 1;
                     continue;
                 }
 
@@ -196,6 +201,7 @@ int prime_main(int argc, char **argv)
                     if (bytes_read == BUFSIZE - 1 && file_read_buf[BUFSIZE - 2] != '\n') {
                         BIO_printf(bio_err, "Value in %s is over the maximum size (%d digits)\n",
                             argv[0], BUFSIZE - 2);
+                        ret = 1;
                         while (BIO_get_line(in, file_read_buf, BUFSIZE) == BUFSIZE - 1)
                             ;
                         continue;
@@ -204,18 +210,20 @@ int prime_main(int argc, char **argv)
                     valid_digits_length = strspn(file_read_buf, "1234567890abcdefABCDEF");
                     file_read_buf[valid_digits_length] = '\0';
 
-                    process_num(file_read_buf, hex);
+                    if (!process_num(file_read_buf, hex))
+                        ret = 1;
                 }
 
-                if (bytes_read < 0)
+                if (bytes_read < 0) {
                     BIO_printf(bio_err, "Read error in %s\n", argv[0]);
+                    ret = 1;
+                }
 
                 BIO_free(in);
             }
         }
     }
 
-    ret = 0;
 end:
     BN_free(bn);
     return ret;
