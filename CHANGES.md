@@ -33,6 +33,27 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed CMS signatures without signed attributes for signature algorithms
+   without a separate digest (EdDSA, ML-DSA and SLH-DSA). They now always cover
+   the content as it is stored, transported or output by CMS, as for other
+   algorithms. Previously the original input was read a second time, so that
+   attached, streamed and piped content could not be processed, and `CMS_verify()`
+   could succeed while writing content that was not covered by the signature.
+
+   As a consequence, signatures over content that is not in canonical (CRLF)
+   form, made without `CMS_BINARY` by OpenSSL 4.0 or 4.1, can now be verified
+   only if `CMS_BINARY` is set and the original content is supplied. In the
+   opposite direction those releases can verify such detached signatures only if
+   the content is supplied in canonical form.
+
+   `CMS_dataFinal_ex()` and `CMS_SignerInfo_verify_ex()` now use the content
+   that was processed by the BIO from `CMS_dataInit()`, if any, in preference to
+   their `data` argument. For these signatures the content is kept in memory,
+   which limits its size to less than 2 GiB. Previously there was no such limit
+   for detached content, and with ML-DSA such content was not kept in memory.
+
+   *Marceli Pawlinski*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

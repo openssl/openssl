@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -1664,6 +1664,63 @@ subtest "EdDSA -noattr tests for CMS" => sub {
                     "-inform", "DER", "-certfile", $crt2,
                     "-noverify", "-content", $smcont])),
            "accept CMS verify with Ed448 and -noattr");
+    }
+};
+
+# Without signed attributes and without a separate digest, the signature must
+# cover the content as stored or transported by CMS, however it is processed.
+subtest "content of CMS signatures without attributes and digest" => sub {
+    my @keys = ();
+    push @keys, ["Ed25519", srctop_file("test", "certs", "root-ed25519.pem"),
+                 srctop_file("test", "certs", "root-ed25519.privkey.pem")]
+        unless disabled("ecx") || $old_fips;
+    push @keys, ["ML-DSA-44", (catfile($smdir, "sm_mldsa44.pem")) x 2]
+        unless disabled("ml-dsa") || $no_pqc;
+    plan skip_all => "No suitable signature algorithm is supported"
+        unless @keys;
+
+    my $in = "noattr-in.txt";
+    my $lf = "line1\nline2\n";
+    my $crlf = "line1\r\nline2\r\n";
+    open my $fh, ">", $in or die "Cannot create $in: $!";
+    binmode $fh;
+    print $fh $lf;
+    close $fh;
+
+    # name, extra signing options, extra verification options, expected output
+    my @modes = (
+        ["attached", ["-nodetach", "-outform", "DER"],
+         ["-inform", "DER"], $crlf],
+        ["attached binary", ["-binary", "-nodetach", "-outform", "DER"],
+         ["-inform", "DER", "-binary"], $lf],
+        ["attached binary streamed",
+         ["-binary", "-nodetach", "-stream", "-outform", "DER"],
+         ["-inform", "DER", "-binary"], $lf],
+        ["detached", ["-outform", "DER"],
+         ["-inform", "DER", "-content", $in], $crlf],
+        ["detached S/MIME", [], [], $crlf],
+    );
+    plan tests => 3 * @modes * @keys;
+
+    foreach my $key (@keys) {
+        my ($alg, $crt, $pkey) = @$key;
+
+        foreach my $mode (@modes) {
+            my ($name, $sopts, $vopts, $expected) = @$mode;
+            (my $base = "noattr-$alg-$name") =~ s/[^\w-]/_/g;
+
+            ok(run(app(["openssl", "cms", @prov, "-sign", "-noattr",
+                        "-in", $in, "-signer", $crt, "-inkey", $pkey,
+                        @$sopts, "-out", "$base.cms"])),
+               "sign with $alg, $name");
+            ok(run(app(["openssl", "cms", @prov, "-verify", "-noverify",
+                        "-in", "$base.cms", "-certfile", $crt, @$vopts,
+                        "-out", "$base.txt"])),
+               "verify with $alg, $name");
+            # Text mode output has an additional CR on Windows
+            (my $out = slurp_file("$base.txt", binary => 1)) =~ s/\r\r\n/\r\n/g;
+            is($out, $expected, "content verified with $alg, $name");
+        }
     }
 };
 

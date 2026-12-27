@@ -25,6 +25,8 @@ static X509 *cert = NULL;
 static EVP_PKEY *privkey = NULL;
 static X509 *ed448_cert = NULL;
 static EVP_PKEY *ed448_privkey = NULL;
+static X509 *mldsa_cert = NULL;
+static EVP_PKEY *mldsa_privkey = NULL;
 static X509 *cert2 = NULL;
 static EVP_PKEY *privkey2 = NULL;
 static char *derin = NULL;
@@ -643,7 +645,8 @@ end:
 }
 
 /* self-signed throwaway cert for the second signer in the test below */
-static X509 *make_self_signed_cert(EVP_PKEY *pkey, const char *cn)
+static X509 *make_self_signed_cert(EVP_PKEY *pkey, const char *cn,
+    const EVP_MD *md)
 {
     X509 *newcert = NULL, *ret = NULL;
     X509_NAME *name = NULL;
@@ -673,7 +676,7 @@ static X509 *make_self_signed_cert(EVP_PKEY *pkey, const char *cn)
         || !TEST_true(X509_set_issuer_name(newcert, name)))
         goto err;
 
-    if (!TEST_int_gt(X509_sign(newcert, pkey, EVP_sha256()), 0))
+    if (!TEST_int_gt(X509_sign(newcert, pkey, md), 0))
         goto err;
 
     ret = newcert;
@@ -714,7 +717,7 @@ static int test_CMS_verify_result_partial_signer_cert(void)
         goto end;
 
     if (!TEST_ptr(pkey2 = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
-        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "second-signer")))
+        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "second-signer", EVP_sha256())))
         goto end;
 
     /* two signers with two *different* certs, neither embedded */
@@ -830,7 +833,7 @@ static int test_CMS_verify_reused_after_check_content_failure(void)
         || !TEST_ptr(out = BIO_new(BIO_s_mem()))
         || !TEST_ptr(store = X509_STORE_new())
         || !TEST_ptr(pkey2 = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
-        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "reused-cms-signer"))
+        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "reused-cms-signer", EVP_sha256()))
         || !TEST_true(X509_STORE_add_cert(store, local_cert2)))
         goto end;
 
@@ -920,9 +923,9 @@ static int test_CMS_verify_result_partial_independence(void)
         || !TEST_ptr(out = BIO_new(BIO_s_mem()))
         || !TEST_ptr(store = X509_STORE_new())
         || !TEST_ptr(pkey1 = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
-        || !TEST_ptr(cert1 = make_self_signed_cert(pkey1, "first-independent-signer"))
+        || !TEST_ptr(cert1 = make_self_signed_cert(pkey1, "first-independent-signer", EVP_sha256()))
         || !TEST_ptr(pkey2 = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
-        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "second-independent-signer"))
+        || !TEST_ptr(local_cert2 = make_self_signed_cert(pkey2, "second-independent-signer", EVP_sha256()))
         || !TEST_true(X509_STORE_add_cert(store, cert1))
         || !TEST_true(X509_STORE_add_cert(store, local_cert2)))
         goto end;
@@ -1069,6 +1072,386 @@ static int test_CMS_add1_signer_ed448_signed_attrs_md(void)
 static int test_CMS_add1_signer_ed448_noattr(void)
 {
     return test_CMS_add1_signer_ed448(NULL, CMS_NOATTR, 1);
+}
+
+/*
+ * Signatures made without signed attributes by algorithms that have no separate
+ * digest must cover the bytes that CMS stores or transports, as is the case for
+ * digest based algorithms. RSA is included as a control.
+ */
+static const char noattr_text_lf[] = "line1\nline2\n";
+static const char noattr_text_crlf[] = "line1\r\nline2\r\n";
+
+/* A BIO that can be read only once, like a pipe */
+static BIO *new_pipe_bio(const char *data, BIO **peer)
+{
+    int len = (int)strlen(data);
+    BIO *rd = NULL;
+
+    *peer = NULL;
+    if (!TEST_true(BIO_new_bio_pair(peer, 0, &rd, 0)))
+        return NULL;
+    if (!TEST_int_eq(BIO_write(*peer, data, len), len)
+        || !TEST_true(BIO_shutdown_wr(*peer))) {
+        BIO_free(rd);
+        BIO_free(*peer);
+        *peer = NULL;
+        return NULL;
+    }
+    return rd;
+}
+
+/* Encode and decode, so that nothing but the encoding is used to verify */
+static CMS_ContentInfo *noattr_reencode(CMS_ContentInfo *cms)
+{
+    CMS_ContentInfo *ret = NULL;
+    BIO *der = BIO_new(BIO_s_mem());
+
+    if (TEST_ptr(der) && TEST_true(i2d_CMS_bio(der, cms)))
+        ret = d2i_CMS_bio(der, NULL);
+    BIO_free(der);
+    return ret;
+}
+
+/*
+ * Verify |cms| and check that the result is |expected|, and that on success the
+ * content written is exactly |out_expected|.
+ */
+static int noattr_verify(CMS_ContentInfo *cms, X509 *signer, BIO *dcont,
+    unsigned int flags, int expected, const char *out_expected)
+{
+    STACK_OF(X509) *certs = sk_X509_new_null();
+    BIO *out = BIO_new(BIO_s_mem());
+    char *p = NULL;
+    long len;
+    int ret = 0;
+
+    if (!TEST_ptr(certs) || !TEST_ptr(out)
+        || !TEST_true(sk_X509_push(certs, signer))
+        || !TEST_int_eq(CMS_verify(cms, certs, NULL, dcont, out,
+                            flags | CMS_NO_SIGNER_CERT_VERIFY),
+            expected))
+        goto end;
+    if (expected) {
+        len = BIO_get_mem_data(out, &p);
+        if (!TEST_size_t_eq((size_t)len, strlen(out_expected))
+            || (len > 0 && !TEST_mem_eq(p, len, out_expected, len)))
+            goto end;
+    } else {
+        ERR_clear_error();
+    }
+    ret = 1;
+end:
+    BIO_free(out);
+    sk_X509_free(certs);
+    return ret;
+}
+
+static int noattr_verify_mem(CMS_ContentInfo *cms, X509 *signer,
+    const char *content, unsigned int flags, int expected,
+    const char *out_expected)
+{
+    BIO *dcont = BIO_new_mem_buf(content, -1);
+    int ret = TEST_ptr(dcont)
+        && noattr_verify(cms, signer, dcont, flags, expected, out_expected);
+
+    BIO_free(dcont);
+    return ret;
+}
+
+/* Free |chain| down to but excluding |end| */
+static void free_chain_upto(BIO *chain, BIO *end)
+{
+    BIO *next;
+
+    while (chain != NULL && chain != end) {
+        next = BIO_pop(chain);
+        BIO_free(chain);
+        chain = next;
+    }
+}
+
+/* Verify through the API that leaves processing of the content to the caller */
+static int noattr_verify_deferred(CMS_ContentInfo *cms, X509 *signer,
+    const char *content, int expected)
+{
+    STACK_OF(X509) *certs = sk_X509_new_null();
+    STACK_OF(CMS_SignerInfo) *sinfos = CMS_get0_SignerInfos(cms);
+    BIO *dcont = NULL, *chain = NULL;
+    char buf[5];
+    int ret = 0;
+
+    if (!TEST_ptr(certs)
+        || !TEST_true(sk_X509_push(certs, signer))
+        || !TEST_int_eq(CMS_set1_signers_certs(cms, certs, 0), 1)
+        || (content != NULL
+            && !TEST_ptr(dcont = BIO_new_mem_buf(content, -1)))
+        || !TEST_ptr(chain = CMS_dataInit(cms, dcont)))
+        goto end;
+    while (BIO_read(chain, buf, sizeof(buf)) > 0)
+        continue;
+    ret = TEST_int_eq(CMS_SignerInfo_verify_content(
+                          sk_CMS_SignerInfo_value(sinfos, 0), chain)
+            > 0,
+        expected);
+    if (!expected)
+        ERR_clear_error();
+end:
+    free_chain_upto(chain, dcont);
+    BIO_free(dcont);
+    sk_X509_free(certs);
+    return ret;
+}
+
+/*
+ * Verify with CMS_SignerInfo_verify_ex().  |processed| goes through the chain
+ * unless it is NULL, |data| is supplied separately.  If |late_cert| is set then
+ * the signer certificate is not known yet when the chain is made.
+ */
+static int noattr_verify_ex(CMS_ContentInfo *orig, X509 *signer,
+    const char *processed, BIO *data, int late_cert, int expected)
+{
+    CMS_ContentInfo *cms = noattr_reencode(orig);
+    CMS_SignerInfo *si;
+    BIO *cont = NULL, *chain = NULL;
+    char buf[5];
+    int ret = 0;
+
+    if (!TEST_ptr(cms))
+        return 0;
+    si = sk_CMS_SignerInfo_value(CMS_get0_SignerInfos(cms), 0);
+    if (!late_cert)
+        CMS_SignerInfo_set1_signer_cert(si, signer);
+    if (!TEST_ptr(cont = BIO_new_mem_buf(processed == NULL ? "" : processed, -1))
+        || !TEST_ptr(chain = CMS_dataInit(cms, cont)))
+        goto end;
+    if (processed != NULL)
+        while (BIO_read(chain, buf, sizeof(buf)) > 0)
+            continue;
+    if (late_cert)
+        CMS_SignerInfo_set1_signer_cert(si, signer);
+    ret = TEST_int_eq(CMS_SignerInfo_verify_ex(si, chain, data) > 0, expected);
+    if (!expected)
+        ERR_clear_error();
+end:
+    free_chain_upto(chain, cont);
+    BIO_free(cont);
+    CMS_ContentInfo_free(cms);
+    return ret;
+}
+
+/*
+ * CMS_dataFinal_ex() and CMS_SignerInfo_verify_ex() use the separate data if
+ * no content was processed by the chain, and only then.
+ */
+static int test_CMS_noattr_separate_data(int idx)
+{
+    X509 *signer = idx == 0 ? ed448_cert : mldsa_cert;
+    EVP_PKEY *pkey = idx == 0 ? ed448_privkey : mldsa_privkey;
+    CMS_ContentInfo *cms = NULL, *cms2 = NULL;
+    BIO *data = NULL, *other = NULL, *null = NULL, *chain = NULL;
+    BIO *pipe = NULL, *peer = NULL;
+    int ret = 0;
+
+    if (signer == NULL)
+        return TEST_skip("Signature algorithm is not supported");
+
+    if (!TEST_ptr(data = BIO_new_mem_buf(noattr_text_lf, -1))
+        || !TEST_ptr(other = BIO_new_mem_buf("other", -1))
+        || !TEST_ptr(null = BIO_new(BIO_s_null()))
+        || !TEST_ptr(cms = CMS_sign(signer, pkey, NULL, NULL,
+                         CMS_NOATTR | CMS_BINARY | CMS_DETACHED | CMS_PARTIAL))
+        || !TEST_ptr(chain = CMS_dataInit(cms, null))
+        || !TEST_true(CMS_dataFinal_ex(cms, chain, data))
+        || !TEST_ptr(cms2 = noattr_reencode(cms))
+        /* The signature covers |data| */
+        || !noattr_verify_mem(cms2, signer, noattr_text_lf, CMS_BINARY, 1,
+            noattr_text_lf)
+        /* No content processed */
+        || !noattr_verify_ex(cms2, signer, NULL, data, 0, 1)
+        || !noattr_verify_ex(cms2, signer, NULL, other, 0, 0)
+        || !noattr_verify_ex(cms2, signer, NULL, NULL, 0, 0)
+        /* The processed content takes precedence */
+        || !noattr_verify_ex(cms2, signer, noattr_text_lf, NULL, 0, 1)
+        || !noattr_verify_ex(cms2, signer, "other", data, 0, 0)
+        || !TEST_ptr(pipe = new_pipe_bio(noattr_text_lf, &peer))
+        || !noattr_verify_ex(cms2, signer, noattr_text_lf, pipe, 0, 1)
+        /* The need to keep the content was not known in time */
+        || !noattr_verify_ex(cms2, signer, noattr_text_lf, NULL, 1, 0)
+        || !noattr_verify_ex(cms2, signer, noattr_text_lf, data, 1, 1))
+        goto end;
+    ret = 1;
+end:
+    free_chain_upto(chain, null);
+    BIO_free(peer);
+    BIO_free(pipe);
+    BIO_free(null);
+    BIO_free(other);
+    BIO_free(data);
+    CMS_ContentInfo_free(cms);
+    CMS_ContentInfo_free(cms2);
+    return ret;
+}
+
+enum {
+    NOATTR_ATTACHED_BINARY,
+    NOATTR_ATTACHED_TEXT,
+    NOATTR_DETACHED_BINARY,
+    NOATTR_DETACHED_TEXT,
+    NOATTR_STREAM_DER,
+    NOATTR_STREAM_SMIME,
+    NOATTR_PIPE,
+    NOATTR_DEFERRED,
+    NOATTR_EMPTY,
+    NOATTR_TWO_SIGNERS,
+    NOATTR_NUM_MODES
+};
+
+static int test_CMS_noattr_content(int idx)
+{
+    int mode = idx % NOATTR_NUM_MODES;
+    const unsigned int flags = CMS_NOATTR | CMS_NOSMIMECAP;
+    CMS_ContentInfo *cms = NULL, *cms2 = NULL;
+    X509 *signer = NULL;
+    EVP_PKEY *pkey = NULL;
+    BIO *in = NULL, *out = NULL, *dcont = NULL, *peer = NULL;
+    int ret = 0;
+
+    switch (idx / NOATTR_NUM_MODES) {
+    case 0:
+        signer = cert;
+        pkey = privkey;
+        break;
+    case 1:
+        if (ed448_cert == NULL)
+            return TEST_skip("Ed448 is not supported");
+        signer = ed448_cert;
+        pkey = ed448_privkey;
+        break;
+    default:
+        if (mldsa_cert == NULL)
+            return TEST_skip("ML-DSA is not supported");
+        signer = mldsa_cert;
+        pkey = mldsa_privkey;
+        break;
+    }
+
+    if (!TEST_ptr(in = BIO_new_mem_buf(noattr_text_lf, -1)))
+        goto end;
+
+    switch (mode) {
+    case NOATTR_ATTACHED_BINARY:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in, flags | CMS_BINARY))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify(cms2, signer, NULL, CMS_BINARY, 1, noattr_text_lf);
+        break;
+
+    case NOATTR_ATTACHED_TEXT:
+        /* The CRLF form is stored, so that is what must have been signed */
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in, flags))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify(cms2, signer, NULL, 0, 1, noattr_text_crlf);
+        break;
+
+    case NOATTR_DETACHED_BINARY:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                           flags | CMS_BINARY | CMS_DETACHED))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify_mem(cms2, signer, noattr_text_lf, CMS_BINARY, 1,
+                noattr_text_lf)
+            && noattr_verify_mem(cms2, signer, "line1\nline3\n", CMS_BINARY, 0,
+                NULL)
+            /* What would be written is not what was signed */
+            && noattr_verify_mem(cms2, signer, noattr_text_lf, 0, 0, NULL);
+        break;
+
+    case NOATTR_DETACHED_TEXT:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                           flags | CMS_DETACHED))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify_mem(cms2, signer, noattr_text_lf, 0, 1,
+                noattr_text_crlf)
+            && noattr_verify_mem(cms2, signer, noattr_text_crlf, CMS_BINARY, 1,
+                noattr_text_crlf)
+            && noattr_verify_mem(cms2, signer, noattr_text_lf, CMS_BINARY, 0,
+                NULL);
+        break;
+
+    case NOATTR_STREAM_DER:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                           flags | CMS_BINARY | CMS_STREAM))
+            && TEST_ptr(out = BIO_new(BIO_s_mem()))
+            && TEST_true(i2d_CMS_bio_stream(out, cms, in,
+                CMS_BINARY | CMS_STREAM))
+            && TEST_ptr(cms2 = d2i_CMS_bio(out, NULL))
+            && noattr_verify(cms2, signer, NULL, CMS_BINARY, 1, noattr_text_lf);
+        break;
+
+    case NOATTR_STREAM_SMIME:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                           flags | CMS_DETACHED | CMS_STREAM))
+            && TEST_ptr(out = BIO_new(BIO_s_mem()))
+            && TEST_true(SMIME_write_CMS(out, cms, in,
+                CMS_DETACHED | CMS_STREAM))
+            && TEST_ptr(cms2 = SMIME_read_CMS(out, &dcont))
+            && TEST_ptr(dcont)
+            && noattr_verify(cms2, signer, dcont, 0, 1, noattr_text_crlf);
+        break;
+
+    case NOATTR_PIPE:
+        BIO_free(in);
+        ret = TEST_ptr(in = new_pipe_bio(noattr_text_lf, &peer))
+            && TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                            flags | CMS_BINARY | CMS_DETACHED))
+            && TEST_ptr(cms2 = noattr_reencode(cms));
+        BIO_free(peer);
+        peer = NULL;
+        ret = ret
+            && TEST_ptr(dcont = new_pipe_bio(noattr_text_lf, &peer))
+            && noattr_verify(cms2, signer, dcont, CMS_BINARY, 1,
+                noattr_text_lf);
+        break;
+
+    case NOATTR_DEFERRED:
+        ret = TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                           flags | CMS_BINARY | CMS_DETACHED))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify_deferred(cms2, signer, noattr_text_lf, 1);
+        CMS_ContentInfo_free(cms2);
+        cms2 = NULL;
+        ret = ret
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify_deferred(cms2, signer, noattr_text_crlf, 0);
+        break;
+
+    case NOATTR_EMPTY:
+        BIO_free(in);
+        ret = TEST_ptr(in = BIO_new_mem_buf("", 0))
+            && TEST_ptr(cms = CMS_sign(signer, pkey, NULL, in,
+                            flags | CMS_BINARY))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify(cms2, signer, NULL, CMS_BINARY, 1, "");
+        break;
+
+    case NOATTR_TWO_SIGNERS:
+        /* A digest based signer and the signer under test share the content */
+        ret = TEST_ptr(cms = CMS_sign(cert2, privkey2, NULL, in,
+                           flags | CMS_PARTIAL))
+            && TEST_ptr(CMS_add1_signer(cms, signer, pkey, NULL, flags))
+            && TEST_true(CMS_final(cms, in, NULL, 0))
+            && TEST_ptr(cms2 = noattr_reencode(cms))
+            && noattr_verify(cms2, signer, NULL, 0, 1, noattr_text_crlf);
+        break;
+    }
+
+end:
+    BIO_free(peer);
+    BIO_free(dcont);
+    BIO_free(out);
+    BIO_free(in);
+    CMS_ContentInfo_free(cms);
+    CMS_ContentInfo_free(cms2);
+    return ret;
 }
 
 static int test_d2i_CMS_bio_NULL(void)
@@ -2222,6 +2605,17 @@ int setup_tests(void)
         }
     }
 
+#ifndef OPENSSL_NO_ML_DSA
+    /* Not available from old FIPS providers */
+    ERR_set_mark();
+    mldsa_privkey = EVP_PKEY_Q_keygen(NULL, NULL, "ML-DSA-44");
+    ERR_pop_to_mark();
+    if (mldsa_privkey != NULL
+        && !TEST_ptr(mldsa_cert = make_self_signed_cert(mldsa_privkey,
+                         "ML-DSA signer", NULL)))
+        return 0;
+#endif
+
     ADD_TEST(test_encrypt_decrypt_aes_cbc);
     ADD_TEST(test_encrypt_decrypt_aes_128_gcm);
     ADD_TEST(test_encrypt_decrypt_aes_192_gcm);
@@ -2240,6 +2634,8 @@ int setup_tests(void)
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
     ADD_TEST(test_CMS_verify_reused_after_check_content_failure);
     ADD_TEST(test_CMS_verify_result_partial_independence);
+    ADD_ALL_TESTS(test_CMS_noattr_content, 3 * NOATTR_NUM_MODES);
+    ADD_ALL_TESTS(test_CMS_noattr_separate_data, 2);
     ADD_TEST(test_d2i_CMS_bio_NULL);
     ADD_TEST(test_CMS_set1_key_mem_leak);
     ADD_TEST(test_encrypted_data);
@@ -2273,6 +2669,8 @@ void cleanup_tests(void)
     EVP_PKEY_free(privkey);
     X509_free(ed448_cert);
     EVP_PKEY_free(ed448_privkey);
+    X509_free(mldsa_cert);
+    EVP_PKEY_free(mldsa_privkey);
     X509_free(cert2);
     EVP_PKEY_free(privkey2);
 }

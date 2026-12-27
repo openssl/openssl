@@ -70,14 +70,22 @@ SignerInfo B<si>.
 CMS_SignerInfo_verify_content() verifies the SignerInfo B<si> part of a
 CMS_ContentInfo with the data provided by the B<cmsbio> BIO. This BIO will be
 used by hash-based signing schemes and must return the same hash value as was
-produced by the B<cmsbio> of CMS_dataFinal() or CMS_dataFinal_ex().
+produced by the B<cmsbio> of CMS_dataFinal() or CMS_dataFinal_ex(). If there
+are no signed attributes, hash-less signing schemes, such as ML-DSA, SLH-DSA,
+or EdDSA, require access to the raw (non-hashed) data. In this case the
+B<cmsbio> BIO keeps a copy of all the data in memory, provided that the signer
+certificate was set, for instance with CMS_set1_signers_certs(3), before the
+BIO was created with CMS_dataInit(). This limits the size of the data to less
+than 2 GiB.
 
-CMS_SignerInfo_verify_ex() extends CMS_SignerInfo_verify_content() with support
-for hash-less signing schemes, such as ML-DSA, SLH-DSA, or EdDSA, that require
-access to the raw (non-hashed) data. The raw data must be provided by the
-B<data> BIO. Note that this BIO must support the seek() function so that its
-data stream can be read multiple times, once for each signature created by a
-hash-less signing scheme.
+CMS_SignerInfo_verify_ex() is the same as CMS_SignerInfo_verify_content(),
+except that if the B<cmsbio> BIO did not keep the data required by a hash-less
+signing scheme, or if no data was processed by it, then the data is read from
+the B<data> BIO instead. In this case the B<data> BIO must support the seek()
+function so that its data stream can be read multiple times, once for each
+signature created by a hash-less signing scheme. If data was also processed by
+the B<cmsbio> BIO then the caller must ensure that the B<data> BIO provides
+exactly the same data.
 
 =head1 VERIFY PROCESS
 

@@ -27,16 +27,21 @@ NULL.
 CMS_final_digest() finalises the structure B<cms> using a pre-computed digest,
 rather than computing the digest from the original data.
 
-CMS_dataFinal() finalises the structure B<cms> using the data provided by
-the B<cmsbio> BIO for hash-based signing schemes. This BIO can be set up using
-CMS_dataInit() and SMIME_ctrl_copy().
+CMS_dataFinal() finalises the structure B<cms> using the data that was
+processed by the B<cmsbio> BIO. This BIO can be set up using CMS_dataInit() and
+SMIME_crlf_copy(). If there are no signed attributes, hash-less signing
+schemes, such as ML-DSA, SLH-DSA, or EdDSA, require access to the raw
+(non-hashed) data. In this case the B<cmsbio> BIO keeps a copy of all the data
+in memory, provided that the signer was added before CMS_dataInit() was called.
+This limits the size of the data to less than 2 GiB.
 
-CMS_dataFinal_ex() finalises the structure B<cms>. This function must
-be used if hash-less signing schemes, such as ML-DSA, SLH-DSA, or EdDSA, are
-used since they require access to the raw (non-hashed) data. The raw data must
-be provided by the B<data> BIO. Note that this BIO must support the seek()
-function so that its data stream can be read multiple times, once for each
-signature created by a hash-less signing scheme.
+CMS_dataFinal_ex() is the same as CMS_dataFinal(), except that if the B<cmsbio>
+BIO did not keep the data required by a hash-less signing scheme, or if no data
+was processed by it, then the data is read from the B<data> BIO instead. In
+this case the B<data> BIO must support the seek() function so that its data
+stream can be read multiple times, once for each signature created by a
+hash-less signing scheme. If data was also written to the B<cmsbio> BIO then
+the B<data> BIO must provide exactly the same data.
 
 =head1 NOTES
 

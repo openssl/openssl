@@ -542,7 +542,7 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
             si = sk_CMS_SignerInfo_value(sinfos, i);
             if (!si->verify_result)
                 continue;
-            if (CMS_SignerInfo_verify_ex(si, cmsbio, tmpin) <= 0) {
+            if (CMS_SignerInfo_verify_content(si, cmsbio) <= 0) {
                 ERR_raise(ERR_LIB_CMS, CMS_R_CONTENT_VERIFY_ERROR);
                 si->verify_result = 0;
                 if (!partial)
@@ -1032,7 +1032,7 @@ int CMS_final(CMS_ContentInfo *cms, BIO *data, BIO *dcont, unsigned int flags)
 
     (void)BIO_flush(cmsbio);
 
-    if (!CMS_dataFinal_ex(cms, cmsbio, data)) {
+    if (!CMS_dataFinal(cms, cmsbio)) {
         ERR_raise(ERR_LIB_CMS, CMS_R_CMS_DATAFINAL_ERROR);
         goto err;
     }
