@@ -621,6 +621,11 @@ OSSL_PROVIDER *ossl_provider_new(OSSL_LIB_CTX *libctx, const char *name,
 
     prov->libctx = libctx;
 #ifndef FIPS_MODULE
+    /*
+     * Bind to the concrete owning context. |libctx| can be NULL (the calling
+     * thread's default context), which can change while the provider is loaded.
+     */
+    prov->libctx = store->libctx;
     prov->error_lib = ERR_get_next_error_library();
 #endif
 

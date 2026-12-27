@@ -8,6 +8,7 @@
  */
 
 #include <stddef.h>
+#include <openssl/evp.h>
 #include <openssl/provider.h>
 #include <openssl/param_build.h>
 #include "testutil.h"
@@ -263,6 +264,37 @@ static int test_builtin_provider_with_child(void)
 }
 #endif
 
+/* A provider stays bound to the context it was loaded into, even via NULL */
+static int test_provider_default_libctx_switch(void)
+{
+    OSSL_LIB_CTX *a = OSSL_LIB_CTX_new(), *b = OSSL_LIB_CTX_new();
+    OSSL_LIB_CTX *saved = NULL;
+    OSSL_PROVIDER *prov = NULL;
+    EVP_MD *md = NULL;
+    int ok = 0;
+
+    if (!TEST_ptr(a) || !TEST_ptr(b)
+        || !TEST_ptr(saved = OSSL_LIB_CTX_set0_default(a))
+        || !TEST_ptr(prov = OSSL_PROVIDER_load(NULL, "default"))
+        || !TEST_ptr(md = EVP_MD_fetch(a, "SHA2-256", NULL))
+        || !TEST_ptr_eq(OSSL_LIB_CTX_set0_default(b), a)
+        || !TEST_true(OSSL_PROVIDER_unload(prov)))
+        goto err;
+    prov = NULL;
+
+    /* Its only provider is gone, so |a| must not return the cached method */
+    EVP_MD_free(md);
+    ok = TEST_ptr_null(md = EVP_MD_fetch(a, "SHA2-256", NULL));
+err:
+    if (saved != NULL)
+        OSSL_LIB_CTX_set0_default(saved);
+    EVP_MD_free(md);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_LIB_CTX_free(b);
+    OSSL_LIB_CTX_free(a);
+    return ok;
+}
+
 #ifndef NO_PROVIDER_MODULE
 static int test_loaded_provider(void)
 {
@@ -323,6 +355,7 @@ int setup_tests(void)
 
     if (!loaded) {
         ADD_TEST(test_builtin_provider);
+        ADD_TEST(test_provider_default_libctx_switch);
 #ifndef OPENSSL_NO_MD4
         ADD_TEST(test_builtin_provider_with_child);
 #endif
