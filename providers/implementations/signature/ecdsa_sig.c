@@ -33,6 +33,9 @@
 #include "prov/der_ec.h"
 #include "crypto/ec.h"
 #include "internal/fips.h"
+#ifndef FIPS_MODULE
+#include "internal/provider.h"
+#endif
 
 struct ecdsa_all_set_ctx_params_st {
     OSSL_PARAM *digest; /* ecdsa_set_ctx_params */
@@ -113,6 +116,9 @@ typedef struct {
      * by their Final function.
      */
     unsigned int flag_allow_md : 1;
+#ifndef FIPS_MODULE
+    unsigned int verify_after_sign : 1;
+#endif
 
     /* The Algorithm Identifier of the combined signature algorithm */
     unsigned char aid_buf[OSSL_MAX_ALGORITHM_ID_SIZE];
@@ -395,6 +401,75 @@ static int ecdsa_sign_directly(void *vctx,
     return 1;
 }
 
+#ifndef FIPS_MODULE
+static int ecdsa_verify_directly(void *vctx,
+    const unsigned char *sig, size_t siglen,
+    const unsigned char *tbs, size_t tbslen);
+
+static int ecdsa_supports_verified_signing(const PROV_ECDSA_CTX *ctx)
+{
+    return ctx->operation == EVP_PKEY_OP_SIGN && !ctx->flag_sigalg
+        && ctx->ec != NULL && EC_KEY_get0_private_key(ctx->ec) != NULL
+        && EC_KEY_get0_public_key(ctx->ec) != NULL;
+}
+
+/* The built-in EVP and provider code share this private parameter's address. */
+static const OSSL_PARAM *ecdsa_find_verify_after_sign(const OSSL_PARAM *params)
+{
+    if (params != NULL)
+        for (; params->key != NULL; ++params)
+            if (params->key == ossl_signature_post_sign_verify_param)
+                return params;
+    return NULL;
+}
+
+static int ecdsa_sign_verified(PROV_ECDSA_CTX *ctx,
+    unsigned char *sig, size_t *siglen, size_t sigsize,
+    const unsigned char *tbs, size_t tbslen)
+{
+    unsigned char *staged;
+    int bound, ret = 0;
+    size_t staged_len = 0;
+
+    *siglen = 0;
+    if (!ecdsa_supports_verified_signing(ctx)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_KEY);
+        return 0;
+    }
+    if (tbslen > INT_MAX || (tbs == NULL && tbslen != 0)
+        || (ctx->mdsize != 0 && tbslen != ctx->mdsize)) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DIGEST_LENGTH);
+        return 0;
+    }
+
+    bound = ECDSA_size(ctx->ec);
+    if (bound <= 0 || sigsize < (size_t)bound) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_SIGNATURE_SIZE);
+        return 0;
+    }
+    staged = OPENSSL_malloc((size_t)bound);
+    if (staged == NULL)
+        return 0;
+
+    if (!ecdsa_sign_directly(ctx, staged, &staged_len, (size_t)bound,
+            tbs, tbslen))
+        goto end;
+    if (staged_len == 0 || staged_len > (size_t)bound
+        || ecdsa_verify_directly(ctx, staged, staged_len, tbs, tbslen) != 1) {
+        ERR_raise_data(ERR_LIB_PROV, PROV_R_FAILED_TO_SIGN,
+            "ECDSA post-sign verification failed");
+        goto end;
+    }
+
+    memcpy(sig, staged, staged_len);
+    *siglen = staged_len;
+    ret = 1;
+end:
+    OPENSSL_clear_free(staged, (size_t)bound);
+    return ret;
+}
+#endif
+
 static int ecdsa_signverify_message_update(void *vctx,
     const unsigned char *data,
     size_t datalen)
@@ -449,6 +524,10 @@ static int ecdsa_sign(void *vctx, unsigned char *sig, size_t *siglen,
             return 0;
         return ecdsa_sign_message_final(ctx, sig, siglen, sigsize);
     }
+#ifndef FIPS_MODULE
+    if (ctx->verify_after_sign && sig != NULL)
+        return ecdsa_sign_verified(ctx, sig, siglen, sigsize, tbs, tbslen);
+#endif
     return ecdsa_sign_directly(ctx, sig, siglen, sigsize, tbs, tbslen);
 }
 
@@ -699,9 +778,19 @@ static int ecdsa_get_ctx_params(void *vctx, OSSL_PARAM *params)
 {
     PROV_ECDSA_CTX *ctx = (PROV_ECDSA_CTX *)vctx;
     struct ecdsa_get_ctx_params_st p;
+#ifndef FIPS_MODULE
+    OSSL_PARAM *verify_after_sign;
+#endif
 
     if (ctx == NULL || !ecdsa_get_ctx_params_decoder(params, &p))
         return 0;
+
+#ifndef FIPS_MODULE
+    verify_after_sign = (OSSL_PARAM *)ecdsa_find_verify_after_sign(params);
+    if (verify_after_sign != NULL && ecdsa_supports_verified_signing(ctx)
+        && !OSSL_PARAM_set_uint(verify_after_sign, ctx->verify_after_sign))
+        return 0;
+#endif
 
     if (p.algid != NULL
         && !OSSL_PARAM_set_octet_string(p.algid,
@@ -793,6 +882,22 @@ static int ecdsa_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             return 0;
         ctx->mdsize = mdsize;
     }
+#ifndef FIPS_MODULE
+    {
+        const OSSL_PARAM *verify_after_sign = ecdsa_find_verify_after_sign(params);
+        unsigned int enabled;
+
+        if (verify_after_sign != NULL) {
+            if (!ecdsa_supports_verified_signing(ctx)
+                || !OSSL_PARAM_get_uint(verify_after_sign, &enabled)
+                || enabled != 1) {
+                ERR_raise(ERR_LIB_PROV, ERR_R_PASSED_INVALID_ARGUMENT);
+                return 0;
+            }
+            ctx->verify_after_sign = 1;
+        }
+    }
+#endif
     return 1;
 }
 

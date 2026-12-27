@@ -95,6 +95,15 @@ The parameters are described in L<provider-signature(7)>.
 
 =back
 
+=head2 Verified prehashed signing
+
+The built-in default provider supports opt-in verification of prehashed
+ECDSA signatures through L<EVP_PKEY_sign_init_verified_ex(3)>.
+The signing key must include its private and public components. Signature
+release requires successful verification of the generated signature over the
+original digest. This option is available only through the checked initializer
+with the built-in default provider.
+
 =head1 SEE ALSO
 
 L<EVP_PKEY_CTX_set_params(3)>,

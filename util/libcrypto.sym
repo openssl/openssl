@@ -1444,6 +1444,7 @@ EVP_KEM_gettable_ctx_params
 EVP_KEM_settable_ctx_params
 EVP_PKEY_sign_init
 EVP_PKEY_sign_init_ex
+EVP_PKEY_sign_init_verified_ex
 EVP_PKEY_sign_init_ex2
 EVP_PKEY_sign
 EVP_PKEY_sign_message_init
