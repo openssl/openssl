@@ -88,6 +88,9 @@ static void ch_start_terminating(QUIC_CHANNEL *ch,
 static void ch_on_txp_ack_tx(const OSSL_QUIC_FRAME_ACK *ack, uint32_t pn_space,
     void *arg);
 static void ch_record_state_transition(QUIC_CHANNEL *ch, uint32_t new_state);
+static void ch_on_tx_pkt_outcome(const OSSL_ACKM_TX_PKT *pkt, int lost,
+    void *arg);
+static void ch_on_dgram_too_large(size_t dgram_len, void *arg);
 
 typedef struct cfq_data_retire_cid {
     uint64_t rtcid_seq;
@@ -218,6 +221,10 @@ static int ch_init(QUIC_CHANNEL *ch)
              ch->is_server))
         == NULL)
         goto err;
+
+    ossl_quic_pmtud_init(&ch->pmtud);
+    ossl_ackm_set_tx_pkt_outcome_callback(ch->ackm, ch_on_tx_pkt_outcome, ch);
+    ossl_qtx_set_too_large_callback(ch->qtx, ch_on_dgram_too_large, ch);
 
     if (!ossl_quic_stream_map_init(&ch->qsm, get_stream_limit, ch,
             &ch->max_streams_bidi_rxfc,
@@ -2682,6 +2689,114 @@ static void ch_rx_handle_packet(QUIC_CHANNEL *ch, int channel_only)
 }
 
 /* Try to generate packets and if possible, flush them to the network. */
+/*
+ * Path MTU Discovery
+ * ==================
+ * See internal/quic_pmtud.h. The PLPMTU is the MDPL of the QTX and the
+ * maximum datagram size of the congestion controller.
+ */
+static void ch_pmtud_apply(QUIC_CHANNEL *ch)
+{
+    size_t mdpl = ossl_quic_pmtud_get_plpmtu(&ch->pmtud);
+    OSSL_PARAM params[2];
+
+    ossl_qtx_set_mdpl(ch->qtx, mdpl);
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CC_OPTION_MAX_DGRAM_PAYLOAD_LEN,
+        &mdpl);
+    params[1] = OSSL_PARAM_construct_end();
+    ch->cc_method->set_input_params(ch->cc_data, params);
+}
+
+static void ch_pmtud_start(QUIC_CHANNEL *ch)
+{
+    BIO *net_wbio = ossl_quic_port_get_net_wbio(ch->port);
+    size_t max = QUIC_PMTUD_DEFAULT_MAX, old_mdpl;
+    long dont_frag;
+
+    if (net_wbio == NULL)
+        return;
+
+    /*
+     * The path must not fragment the probes, or probes larger than the path
+     * MTU would get through (RFC 9000 s. 14). Without the DF bit, keep to the
+     * BASE_PLPMTU. A BIO which does not know the control returns 0: no socket
+     * of OpenSSL fragments its datagrams.
+     */
+    ERR_set_mark();
+    dont_frag = BIO_ctrl(net_wbio, BIO_CTRL_DGRAM_SET_DONT_FRAG, 1, NULL);
+    ERR_pop_to_mark();
+    if (dont_frag < 0)
+        return;
+
+    /* The peer's limit (RFC 9000 s. 18.2). */
+    if (max > ch->rx_max_udp_payload_size)
+        max = (size_t)ch->rx_max_udp_payload_size;
+
+    /* The limit of the QTX, from the MTU of the BIO. */
+    old_mdpl = ossl_qtx_get_mdpl(ch->qtx);
+    if (ossl_qtx_set_mdpl(ch->qtx, max))
+        max = ossl_qtx_get_mdpl(ch->qtx);
+    ossl_qtx_set_mdpl(ch->qtx, old_mdpl);
+
+    ossl_quic_pmtud_start(&ch->pmtud, max, get_time(ch));
+}
+
+static void ch_pmtud_tx(QUIC_CHANNEL *ch)
+{
+    uint32_t pto_count = ossl_ackm_get_pto_count(ch->ackm);
+    OSSL_TIME now = get_time(ch);
+    size_t size;
+    QUIC_PN pn;
+
+    if (ossl_quic_pmtud_on_pto(&ch->pmtud, pto_count, now))
+        ch_pmtud_apply(ch);
+
+    /*
+     * While packets of any size go unacknowledged, probes would fail for
+     * reasons other than their size.
+     */
+    if (pto_count > 0)
+        return;
+
+    size = ossl_quic_pmtud_get_probe_size(&ch->pmtud, now);
+    if (size == 0)
+        return;
+
+    if (ossl_quic_tx_packetiser_generate_mtu_probe(ch->txp, size, &pn))
+        ossl_quic_pmtud_on_probe_sent(&ch->pmtud, size, pn);
+}
+
+static void ch_on_tx_pkt_outcome(const OSSL_ACKM_TX_PKT *pkt, int lost,
+    void *arg)
+{
+    QUIC_CHANNEL *ch = arg;
+    int changed;
+
+    if (pkt->pkt_space != QUIC_PN_SPACE_APP)
+        return;
+
+    if (lost)
+        changed = ossl_quic_pmtud_on_pkt_lost(&ch->pmtud, pkt->pkt_num,
+            pkt->num_bytes, pkt->is_mtu_probe,
+            get_time(ch));
+    else
+        changed = ossl_quic_pmtud_on_pkt_acked(&ch->pmtud, pkt->pkt_num,
+            pkt->num_bytes, pkt->is_mtu_probe,
+            get_time(ch));
+
+    if (changed)
+        ch_pmtud_apply(ch);
+}
+
+static void ch_on_dgram_too_large(size_t dgram_len, void *arg)
+{
+    QUIC_CHANNEL *ch = arg;
+
+    if (ossl_quic_pmtud_on_too_large(&ch->pmtud, dgram_len, get_time(ch)))
+        ch_pmtud_apply(ch);
+}
+
 static int ch_tx(QUIC_CHANNEL *ch, int *notify_other_threads)
 {
     QUIC_TXP_STATUS status;
@@ -2718,6 +2833,12 @@ static int ch_tx(QUIC_CHANNEL *ch, int *notify_other_threads)
     ch_maybe_trigger_spontaneous_txku(ch);
 
     ch->rxku_pending_confirm_done = 0;
+
+    /*
+     * Send an MTU probe first if one is due, as data would otherwise take all
+     * of the congestion window while there is much of it.
+     */
+    ch_pmtud_tx(ch);
 
     /* Loop until we stop generating packets to send */
     do {
@@ -3133,6 +3254,7 @@ int ossl_quic_channel_on_handshake_confirmed(QUIC_CHANNEL *ch)
     ch->handshake_confirmed = 1;
     ch_record_state_transition(ch, ch->state);
     ossl_ackm_on_handshake_confirmed(ch->ackm);
+    ch_pmtud_start(ch);
     return 1;
 }
 

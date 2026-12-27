@@ -8,7 +8,7 @@ IF[{- !$disabled{quic} -}]
     SOURCE[$LIBSSL]=quic_record_tx.c quic_record_util.c quic_record_shared.c quic_wire_pkt.c
     SOURCE[$LIBSSL]=quic_rx_depack.c
     SOURCE[$LIBSSL]=quic_fc.c uint_set.c
-    SOURCE[$LIBSSL]=quic_cfq.c quic_txpim.c quic_fifd.c quic_txp.c
+    SOURCE[$LIBSSL]=quic_cfq.c quic_txpim.c quic_fifd.c quic_txp.c quic_pmtud.c
     SOURCE[$LIBSSL]=quic_stream_map.c
     SOURCE[$LIBSSL]=quic_strm_reas.c quic_rstream.c quic_sstream.c
     SOURCE[$LIBSSL]=quic_reactor.c

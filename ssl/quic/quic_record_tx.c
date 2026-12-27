@@ -13,6 +13,7 @@
 #include "internal/common.h"
 #include "quic_record_shared.h"
 #include "internal/list.h"
+#include "internal/sockets.h"
 #include "../ssl_local.h"
 
 #define QTX_DEFAULT_MTU 1500
@@ -115,6 +116,10 @@ struct ossl_qtx_st {
     ossl_msg_cb msg_callback;
     void *msg_callback_arg;
     SSL *msg_callback_ssl;
+
+    /* Called when the network refuses a datagram as too large. */
+    void (*too_large_cb)(size_t dgram_len, void *arg);
+    void *too_large_cb_arg;
 };
 
 /* Instantiates a new QTX. */
@@ -911,6 +916,23 @@ static void txe_to_msg(TXE *txe, BIO_MSG *msg)
 
 #define MAX_MSGS_PER_SEND 32
 
+/* Whether err says that a datagram is too large for the path MTU. */
+static int qtx_is_too_large_error(unsigned long err)
+{
+    if (!ERR_SYSTEM_ERROR(err))
+        return 0;
+
+#ifdef EMSGSIZE
+    if (ERR_GET_REASON(err) == EMSGSIZE)
+        return 1;
+#endif
+#ifdef WSAEMSGSIZE
+    if (ERR_GET_REASON(err) == WSAEMSGSIZE)
+        return 1;
+#endif
+    return 0;
+}
+
 int ossl_qtx_flush_net(OSSL_QTX *qtx)
 {
     BIO_MSG msg[MAX_MSGS_PER_SEND];
@@ -944,6 +966,25 @@ int ossl_qtx_flush_net(OSSL_QTX *qtx)
             ERR_HANDLE_clear_last_mark(&hdl);
             break;
         } else if (!res) {
+            txe = ossl_list_txe_head(&qtx->pending);
+            if (qtx_is_too_large_error(ERR_peek_last_error())
+                && txe->data_len > QUIC_MIN_INITIAL_DGRAM_LEN) {
+                /*
+                 * The system refuses to send the first datagram as larger
+                 * than the MTU it knows of, as with the DF bit set. Drop it, as
+                 * the network would; the ACKM finds its packets lost. Each path
+                 * must carry datagrams of QUIC_MIN_INITIAL_DGRAM_LEN, so this
+                 * error stays fatal for those.
+                 */
+                size_t dgram_len = txe->data_len;
+
+                ERR_pop_to_mark();
+                qtx_pending_to_free(qtx);
+                if (qtx->too_large_cb != NULL)
+                    qtx->too_large_cb(dgram_len, qtx->too_large_cb_arg);
+                continue;
+            }
+
             /*
              * We did not get anything, so further calls will probably not
              * succeed either.
@@ -1035,6 +1076,14 @@ int ossl_qtx_set_mdpl(OSSL_QTX *qtx, size_t mdpl)
 size_t ossl_qtx_get_mdpl(OSSL_QTX *qtx)
 {
     return qtx->mdpl;
+}
+
+void ossl_qtx_set_too_large_callback(OSSL_QTX *qtx,
+    void (*cb)(size_t dgram_len, void *arg),
+    void *arg)
+{
+    qtx->too_large_cb = cb;
+    qtx->too_large_cb_arg = arg;
 }
 
 size_t ossl_qtx_get_queue_len_datagrams(OSSL_QTX *qtx)

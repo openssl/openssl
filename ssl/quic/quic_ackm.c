@@ -609,6 +609,11 @@ struct ossl_ackm_st {
 
     void (*ack_deadline_cb)(OSSL_TIME deadline, int pkt_space, void *arg);
     void *ack_deadline_cb_arg;
+
+    /* Callback for the acknowledgement or loss of each in-flight packet. */
+    void (*tx_pkt_outcome_cb)(const OSSL_ACKM_TX_PKT *pkt, int lost,
+        void *arg);
+    void *tx_pkt_outcome_cb_arg;
 };
 
 static ossl_inline uint32_t min_u32(uint32_t x, uint32_t y)
@@ -970,11 +975,15 @@ static void ackm_on_pkts_lost(OSSL_ACKM *ackm, int pkt_space,
             if (p->pkt_num > largest_pn_lost)
                 largest_pn_lost = p->pkt_num;
 
-            if (!pseudo) {
+            if (!pseudo && ackm->tx_pkt_outcome_cb != NULL)
+                ackm->tx_pkt_outcome_cb(p, 1, ackm->tx_pkt_outcome_cb_arg);
+
+            if (!pseudo && !p->is_mtu_probe) {
                 /*
                  * If this is pseudo-loss (e.g. during connection retry) we do not
                  * inform the CC as it is not a real loss and not reflective of
-                 * network conditions.
+                 * network conditions. Nor is the loss of an MTU probe, which
+                 * may be lost for its size alone (RFC 9000 s. 14.4).
                  */
                 loss_info.tx_time = p->time;
                 loss_info.tx_size = p->num_bytes;
@@ -1034,6 +1043,9 @@ static void ackm_on_pkts_acked(OSSL_ACKM *ackm, const OSSL_ACKM_TX_PKT *apkt)
 
         ainfo.tx_time = apkt->time;
         ainfo.tx_size = apkt->num_bytes;
+
+        if (apkt->is_inflight && ackm->tx_pkt_outcome_cb != NULL)
+            ackm->tx_pkt_outcome_cb(apkt, 0, ackm->tx_pkt_outcome_cb_arg);
 
         is_inflight = apkt->is_inflight;
         anext = apkt->anext;
@@ -1744,6 +1756,20 @@ void ossl_ackm_set_loss_detection_deadline_callback(OSSL_ACKM *ackm,
 {
     ackm->loss_detection_deadline_cb = fn;
     ackm->loss_detection_deadline_cb_arg = arg;
+}
+
+void ossl_ackm_set_tx_pkt_outcome_callback(OSSL_ACKM *ackm,
+    void (*fn)(const OSSL_ACKM_TX_PKT *pkt,
+        int lost, void *arg),
+    void *arg)
+{
+    ackm->tx_pkt_outcome_cb = fn;
+    ackm->tx_pkt_outcome_cb_arg = arg;
+}
+
+uint32_t ossl_ackm_get_pto_count(const OSSL_ACKM *ackm)
+{
+    return ackm->pto_count;
 }
 
 void ossl_ackm_set_ack_deadline_callback(OSSL_ACKM *ackm,

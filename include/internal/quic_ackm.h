@@ -101,7 +101,10 @@ struct ossl_ackm_tx_pkt_st {
     /* 1 if the packet is a PTO probe. */
     unsigned int is_pto_probe : 1;
 
-    /* 1 if the packet is an MTU probe. */
+    /*
+     * 1 if the packet is an MTU probe. Its loss is not taken as a sign of
+     * congestion.
+     */
     unsigned int is_mtu_probe : 1;
 
     /* Callback called if frames in this packet are lost. arg is cb_arg. */
@@ -129,6 +132,22 @@ struct ossl_ackm_tx_pkt_st {
 };
 
 int ossl_ackm_on_tx_packet(OSSL_ACKM *ackm, OSSL_ACKM_TX_PKT *pkt);
+
+/*
+ * Sets a callback which the ACKM calls when it finds that an in-flight packet
+ * was acknowledged (lost is 0) or lost (lost is 1), before the on_acked or
+ * on_lost callback of the packet. It is not called for pseudo-losses.
+ */
+void ossl_ackm_set_tx_pkt_outcome_callback(OSSL_ACKM *ackm,
+    void (*fn)(const OSSL_ACKM_TX_PKT *pkt,
+        int lost, void *arg),
+    void *arg);
+
+/*
+ * The number of probe timeouts since the last acknowledgement of a new packet
+ * (pto_count, RFC 9002 s. 6.2.1).
+ */
+uint32_t ossl_ackm_get_pto_count(const OSSL_ACKM *ackm);
 
 /*
  * Records transmission of a packet containing only ACK frames.
