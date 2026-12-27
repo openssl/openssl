@@ -639,6 +639,76 @@ static int verify_retry_cb(X509_STORE_CTX *ctx, void *arg)
     return res;
 }
 
+static int accept_any_cert_cb(X509_STORE_CTX *ctx, void *arg)
+{
+    (void)ctx;
+    (void)arg;
+    return 1;
+}
+
+/*
+ * Test that a TLS 1.3 client in strict mode (SSL_CERT_FLAG_TLS_STRICT) sends
+ * its certificate. TLS 1.3 has no certificate_types in the CertificateRequest,
+ * so the strict certificate-type check must not reject the client's key.
+ * Before the fix the client silently withheld, for example, an EC certificate
+ * and the server, which requires one, aborted the handshake. See issue #30125.
+ */
+static int test_tls13_strict_client_cert(void)
+{
+    char *eccert = test_mk_file_path(certsdir, "p256-server-cert.pem");
+    char *eckey = test_mk_file_path(certsdir, "p256-server-key.pem");
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    X509 *peer = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(eccert) || !TEST_ptr(eckey))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /* Server requires a client certificate and accepts whatever is sent. */
+    SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                       NULL);
+    SSL_CTX_set_cert_verify_callback(sctx, accept_any_cert_cb, NULL);
+
+    /* Client offers an EC certificate under the strict TLS check. */
+    if (!TEST_int_eq(SSL_CTX_use_certificate_chain_file(cctx, eccert), 1)
+        || !TEST_int_eq(SSL_CTX_use_PrivateKey_file(cctx, eckey,
+                            SSL_FILETYPE_PEM), 1)
+        || !TEST_int_eq(SSL_CTX_check_private_key(cctx), 1)
+        || !TEST_true(SSL_CTX_set_cert_flags(cctx, SSL_CERT_FLAG_TLS_STRICT)))
+        goto end;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* The server must have received the client certificate. */
+    peer = SSL_get1_peer_certificate(serverssl);
+    if (!TEST_ptr(peer))
+        goto end;
+
+    testresult = 1;
+
+end:
+    X509_free(peer);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(eccert);
+    OPENSSL_free(eckey);
+    return testresult;
+}
+
 static int test_client_cert_verify_cb(void)
 {
     /* server key, cert, chain, and root */
@@ -21745,6 +21815,7 @@ int setup_tests(void)
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_ALL_TESTS(test_keylog_no_master_key, 2);
 #endif
+    ADD_TEST(test_tls13_strict_client_cert);
     ADD_TEST(test_client_cert_verify_cb);
     ADD_TEST(test_server_cert_verify_cb);
     ADD_TEST(test_server_rpk_verify_cb);

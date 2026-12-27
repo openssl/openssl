@@ -4415,7 +4415,13 @@ skip_sigs:
         else if (EVP_PKEY_is_a(pk, "EC"))
             check_type = TLS_CT_ECDSA_SIGN;
 
-        if (check_type) {
+        /*
+         * TLS 1.3 has no certificate_types in its CertificateRequest, so the
+         * certificate type check does not apply: s->s3.tmp.ctype is empty and
+         * every key type is acceptable. Without this guard a strict-mode client
+         * would never match a type and would not send its certificate.
+         */
+        if (check_type && !SSL_CONNECTION_IS_VERSION13(s)) {
             const uint8_t *ctypes = s->s3.tmp.ctype;
             size_t j;
 
