@@ -1265,7 +1265,8 @@ EXT_RETURN tls_construct_ctos_early_data(SSL_CONNECTION *s, WPACKET *pkt,
          * the following two things should be set, if so,
          * then send again in the outer CH.
          */
-        if (s->ext.early_data == SSL_EARLY_DATA_REJECTED
+        if (s->hello_retry_request != SSL_HRR_PENDING
+            && s->ext.early_data == SSL_EARLY_DATA_REJECTED
             && s->ext.early_data_ok == 1) {
             if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_early_data)
                 || !WPACKET_start_sub_packet_u16(pkt)
