@@ -1438,6 +1438,11 @@ IF[{- !$disabled{tests} -}]
   INCLUDE[provider_fallback_test]=../include ../apps/include
   DEPEND[provider_fallback_test]=../libcrypto libtestutil.a
 
+  PROGRAMS{noinst}=provider_conf_oom_test
+  SOURCE[provider_conf_oom_test]=provider_conf_oom_test.c
+  INCLUDE[provider_conf_oom_test]=../include ../apps/include
+  DEPEND[provider_conf_oom_test]=../libcrypto libtestutil.a
+
   PROGRAMS{noinst}=provider_pkey_test
   SOURCE[provider_pkey_test]=provider_pkey_test.c fake_rsaprov.c
   INCLUDE[provider_pkey_test]=../include ../apps/include
