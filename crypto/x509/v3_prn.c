@@ -86,13 +86,17 @@ int X509V3_EXT_print(BIO *out, const X509_EXTENSION *ext, unsigned long flag,
 
     if ((method = X509V3_EXT_get(ext)) == NULL)
         return unknown_ext_print(out, p, (int)extlen, flag, indent, 0);
+    ERR_set_mark();
     if (method->it)
         ext_str = ASN1_item_d2i(NULL, &p, (int)extlen, ASN1_ITEM_ptr(method->it));
     else
         ext_str = method->d2i(NULL, &p, (int)extlen);
 
-    if (!ext_str)
+    if (!ext_str) {
+        ERR_pop_to_mark();
         return unknown_ext_print(out, p, (int)extlen, flag, indent, 1);
+    }
+    ERR_clear_last_mark();
 
     if (method->i2s) {
         if ((value = method->i2s(method, ext_str)) == NULL) {
