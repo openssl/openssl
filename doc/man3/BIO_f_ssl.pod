@@ -133,6 +133,31 @@ Applications do not have to call BIO_do_handshake() but may wish
 to do so to separate the handshake process from other I/O
 processing.
 
+A read from an SSL BIO reports EOF, that is BIO_read() returns 0
+and BIO_eof() returns 1, if the peer has closed the connection by
+sending a close_notify alert. The same is reported if the
+underlying transport reports EOF before a close_notify alert was
+received. In this case the data may have been truncated, and
+SSL_read() normally reports a fatal error, see L<SSL_get_error(3)>.
+An application that relies on the connection being closed to mark
+the end of the data should therefore check how it was closed,
+right after the read call that reported EOF:
+
+ SSL *ssl;
+
+ BIO_get_ssl(sbio, &ssl);
+ if (SSL_get_error(ssl, 0) != SSL_ERROR_ZERO_RETURN) {
+     /* The connection was not closed cleanly */
+ }
+
+This also applies if the SSL BIO is read through another filter
+BIO, such as a buffering BIO.
+
+The check cannot detect a missing close_notify alert if the
+B<SSL_OP_IGNORE_UNEXPECTED_EOF> option is set, because the
+connection is then treated as if the alert was received, see
+L<SSL_CTX_set_options(3)>.
+
 BIO_set_ssl(), BIO_get_ssl(), BIO_set_ssl_mode(),
 BIO_set_ssl_renegotiate_bytes(), BIO_set_ssl_renegotiate_timeout(),
 BIO_get_num_renegotiates(), and BIO_do_handshake() are implemented as macros.

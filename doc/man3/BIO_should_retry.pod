@@ -30,7 +30,8 @@ call.
 BIO_should_retry() is true if the call that produced this condition
 should then be retried at a later time.
 
-If BIO_should_retry() is false then the cause is an error condition.
+If BIO_should_retry() is false then the cause is an error condition or,
+for a read, EOF.
 
 BIO_should_read() is true if the cause of the condition is that the BIO
 has insufficient data to return. Check for readability and/or retry the
@@ -68,11 +69,11 @@ BIO_retry_type(), and BIO_should_retry(), are implemented as macros.
 If BIO_should_retry() returns false then the precise "error condition"
 depends on the BIO type that caused it and the return code of the BIO
 operation. For example if a call to BIO_read_ex() on a socket BIO returns
-0 and BIO_should_retry() is false then the cause will be that the
-connection closed. A similar condition on a file BIO will mean that it
-has reached EOF. Some BIO types may place additional information on
-the error queue. For more details see the individual BIO type manual
-pages.
+0, BIO_should_retry() is false and BIO_eof() returns 1 then the cause
+will be that the connection closed. A similar condition on a file BIO
+will mean that it has reached EOF. Some BIO types may place additional
+information on the error queue. For more details see the individual BIO
+type manual pages.
 
 If the underlying I/O structure is in a blocking mode almost all current
 BIO types will not request a retry, because the underlying I/O
@@ -132,7 +133,7 @@ BIO_get_retry_reason() returns the reason for a special condition.
 
 =head1 SEE ALSO
 
-L<BIO_set_flags(3)>, L<bio(7)>
+L<BIO_read_ex(3)>, L<BIO_eof(3)>, L<BIO_set_flags(3)>, L<bio(7)>
 
 =head1 HISTORY
 
