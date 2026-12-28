@@ -5739,6 +5739,7 @@ EVP_KDF_CTX_get1_kdf
 ASN1_STRING_set1_data
 ASN1_STRING_set1_string
 ASN1_STRING_get_length
+OSSL_CMP_MSG_log                                        CMP
 CMS_add_standard_smimecap_ex                            CMS
 BIO_socket_ready                                        SOCK
 OSSL_HPKE_get_suite

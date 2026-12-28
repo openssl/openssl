@@ -491,6 +491,13 @@ int OSSL_CMP_MSG_write(const char *file, const OSSL_CMP_MSG *msg);
 OSSL_CMP_MSG *d2i_OSSL_CMP_MSG_bio(BIO *bio, OSSL_CMP_MSG **msg);
 int i2d_OSSL_CMP_MSG_bio(BIO *bio, const OSSL_CMP_MSG *msg);
 
+/* from cmp_print.c */
+/**
+ * @brief Output a CMP message in human-readable form at log level TRACE.
+ * @see OSSL_CMP_MSG_log(3)
+ */
+int OSSL_CMP_MSG_log(const OSSL_CMP_CTX *ctx, const char *intro, const OSSL_CMP_MSG *msg);
+
 /* from cmp_vfy.c */
 int OSSL_CMP_validate_msg(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg);
 int OSSL_CMP_validate_cert_path(const OSSL_CMP_CTX *ctx,

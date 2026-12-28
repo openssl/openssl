@@ -127,14 +127,16 @@ static const char *improve_location_name(const char *func, const char *fallback)
 int OSSL_CMP_print_to_bio(BIO *bio, const char *component, const char *file,
     int line, OSSL_CMP_severity level, const char *msg)
 {
-    const char *level_string = level == OSSL_CMP_LOG_EMERG ? "EMERG" : level == OSSL_CMP_LOG_ALERT ? "ALERT"
-        : level == OSSL_CMP_LOG_CRIT                                                               ? "CRIT"
-        : level == OSSL_CMP_LOG_ERR                                                                ? "error"
-        : level == OSSL_CMP_LOG_WARNING                                                            ? "warning"
-        : level == OSSL_CMP_LOG_NOTICE                                                             ? "NOTE"
-        : level == OSSL_CMP_LOG_INFO                                                               ? "info"
-        : level == OSSL_CMP_LOG_DEBUG                                                              ? "DEBUG"
-                                                                                                   : "(unknown level)";
+    const char *level_string = level == OSSL_CMP_LOG_EMERG ? "EMERG"
+        : level == OSSL_CMP_LOG_ALERT                      ? "ALERT"
+        : level == OSSL_CMP_LOG_CRIT                       ? "CRIT"
+        : level == OSSL_CMP_LOG_ERR                        ? "error"
+        : level == OSSL_CMP_LOG_WARNING                    ? "warning"
+        : level == OSSL_CMP_LOG_NOTICE                     ? "NOTE"
+        : level == OSSL_CMP_LOG_INFO                       ? "info"
+        : level == OSSL_CMP_LOG_DEBUG                      ? "DEBUG"
+        : level == OSSL_CMP_LOG_TRACE                      ? "TRACE"
+                                                           : "(unknown level)";
 
 #ifndef NDEBUG
     if (BIO_printf(bio, "%s:%s:%d:", improve_location_name(component, "CMP"),
