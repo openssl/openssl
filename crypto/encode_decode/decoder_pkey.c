@@ -488,8 +488,9 @@ static int ossl_decoder_ctx_setup_for_pkey(OSSL_DECODER_CTX *ctx,
     /*
      * Collect passed and default properties to prioritize the decoders.
      */
-    if (propquery != NULL)
-        p2 = pq = ossl_parse_query(libctx, propquery, 1);
+    if (propquery != NULL
+        && (p2 = pq = ossl_parse_query(libctx, propquery, 1)) == NULL)
+        goto err;
 
     plp = ossl_ctx_global_properties(libctx, 0);
     if (plp != NULL && *plp != NULL) {

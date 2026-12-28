@@ -121,6 +121,7 @@ clauses will be used.
 If there is more than one such optimal candidate, the result will be
 chosen from amongst those in an indeterminate way.
 Ordering of optional clauses is not significant.
+A lookup with a property query that does not follow the L</SYNTAX> below fails.
 
 =head2 Shortcut
 
