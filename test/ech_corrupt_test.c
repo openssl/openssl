@@ -37,6 +37,9 @@ static char *privkey = NULL;
 static unsigned char *hpke_info = NULL;
 static size_t hpke_infolen = 0;
 static int short_test = 0;
+static int corrupt_config_id = 0;
+static int hrr_corrupt_ch2 = 0;
+static int hrr_ch_seen = 0;
 static SSL *sh_server = NULL;
 
 /*
@@ -52,6 +55,15 @@ static const char pem_kp1[] = "-----BEGIN PRIVATE KEY-----\n"
                               "AD7+DQA6bAAgACCY7B0f/3KvHIFdoqFaObdU8YYU+MdBf4vzbLhAAL2QCwAEAAEA\n"
                               "AQALZXhhbXBsZS5jb20AAA==\n"
                               "-----END ECHCONFIG-----\n";
+/* Same config_id (0x6c) as pem_kp1 with a different X25519 key pair */
+static const char pem_kp1_wrong_key[] =
+    "-----BEGIN PRIVATE KEY-----\n"
+    "MC4CAQAwBQYDK2VuBCIEIJCXGa2I/D+9FO8gyce3hfPdwiEKWGB9shX31kxsfUxm\n"
+    "-----END PRIVATE KEY-----\n"
+    "-----BEGIN ECHCONFIG-----\n"
+    "AD7+DQA6bAAgACAeUr9uCcxxcWlWf2o0DL2HY9XnthhSpgLM6gXwMiK1ewAEAAEA\n"
+    "AQALZXhhbXBsZS5jb20AAA==\n"
+    "-----END ECHCONFIG-----\n";
 static const char echconfig[] = "AD7+DQA6bAAgACCY7B0f/3KvHIFdoqFaObdU8YYU+MdBf4vzbLhAAL2QCwAEAAEA"
                                 "AQALZXhhbXBsZS5jb20AAA==";
 static size_t echconfiglen = sizeof(echconfig) - 1;
@@ -525,12 +537,12 @@ static TEST_ECHINNER test_inners[] = {
         encoded_inner_post, sizeof(encoded_inner_post),
         0, /* expected result */
         SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC },
-    /* 5. fails HPKE decryption due to bad padding so treated as GREASE */
+    /* 5. fails inner CH validation due to bad padding */
     { encoded_inner_pre, sizeof(encoded_inner_pre),
         encoded_inner_outers, sizeof(encoded_inner_outers),
         bad_pad_encoded_inner_post, sizeof(bad_pad_encoded_inner_post),
         0, /* expected result */
-        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+        SSL_R_BAD_EXTENSION },
     /*
      * 6. unsupported extension instead of outers - resulting decoded
      * inner missing so much it seems to be the wrong protocol
@@ -551,7 +563,7 @@ static TEST_ECHINNER test_inners[] = {
         encoded_inner_outers, sizeof(encoded_inner_outers),
         encoded_inner_post, sizeof(bad_pad_encoded_inner_post),
         0, /* expected result */
-        SSL_R_TLSV1_ALERT_DECODE_ERROR },
+        SSL_R_BAD_EXTENSION },
     /* 8. so many padding bytes recovered clear is short */
     { NULL, 0,
         short_encoded_inner, sizeof(short_encoded_inner),
@@ -1136,6 +1148,8 @@ static int seal_encoded_inner(char **out, int *outlen,
     if (!TEST_ptr(chout = OPENSSL_malloc(choutlen)))
         goto err;
     memcpy(chout, ch, chlen);
+    if (corrupt_config_id)
+        chout[echoffset + 9] ^= 0xff;
     memcpy(chout + echoffset + 12, mypub, mypublen);
     ct = chout + echoffset + 12 + mypublen + 2;
     ctlen = OSSL_HPKE_get_ciphertext_size(hpke_suite, eilen);
@@ -1155,6 +1169,94 @@ static int seal_encoded_inner(char **out, int *outlen,
     *outlen = (int)choutlen;
     res = 1;
 err:
+    OPENSSL_free(mypub);
+    OSSL_HPKE_CTX_free(hctx);
+    return res;
+}
+
+/*
+ * Seal a malformed encoded inner ClientHello into a post-HRR ClientHello2
+ * (where enc_len == 0).  Because the test filter does not have the client's
+ * ephemeral HPKE context from ClientHello1, it creates a fresh sender context,
+ * advances its sequence number to 1, and overwrites the server's cached
+ * ext.ech.pub so hpke_decrypt_encch() decrypts ClientHello2 with matching keys.
+ *
+ * Returns 1 on success (with *out / *outlen populated) and 0 on failure.
+ */
+static int seal_hrr_encoded_inner(char **out, int *outlen,
+    const unsigned char *ei, size_t eilen,
+    const char *ch, int chlen,
+    size_t echoffset)
+{
+    int res = 0;
+    OSSL_HPKE_CTX *hctx = NULL;
+    SSL_CONNECTION *sc = NULL;
+    unsigned char *mypub = NULL, *chout = NULL, *padded = NULL;
+    unsigned char *ct = NULL, *aad = NULL;
+    unsigned char dummy_ct[32];
+    size_t mypublen = 0, enc_len = 0, orig_ctlen = 0, ctlen = 0;
+    size_t ptlen = 0, aadlen = 0, dummy_ctlen = sizeof(dummy_ct);
+
+    if (!TEST_size_t_ge((size_t)chlen, echoffset + 14))
+        goto err;
+    enc_len = ((size_t)(unsigned char)ch[echoffset + 10] << 8)
+        | (unsigned char)ch[echoffset + 11];
+    if (!TEST_size_t_eq(enc_len, 0))
+        goto err;
+    orig_ctlen = ((size_t)(unsigned char)ch[echoffset + 12] << 8)
+        | (unsigned char)ch[echoffset + 13];
+    if (!TEST_size_t_gt(orig_ctlen, 16)
+        || !TEST_size_t_le(echoffset + 14 + orig_ctlen, (size_t)chlen))
+        goto err;
+    ptlen = orig_ctlen - 16;
+    if (!TEST_size_t_ge(ptlen, eilen)
+        || !TEST_size_t_eq(OSSL_HPKE_get_ciphertext_size(hpke_suite, ptlen),
+            orig_ctlen))
+        goto err;
+    if (!TEST_ptr(padded = OPENSSL_zalloc(ptlen)))
+        goto err;
+    memcpy(padded, ei, eilen);
+
+    hctx = OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, hpke_suite,
+        OSSL_HPKE_ROLE_SENDER, NULL, NULL);
+    if (!TEST_ptr(hctx))
+        goto err;
+    mypublen = OSSL_HPKE_get_public_encap_size(hpke_suite);
+    if (!TEST_ptr(mypub = OPENSSL_malloc(mypublen)))
+        goto err;
+    /* Advance sender sequence number from 0 to 1 for post-HRR ClientHello2 */
+    if (!TEST_true(OSSL_HPKE_encap(hctx, mypub, &mypublen,
+            bin_echconfig + 11, 0x20,
+            hpke_info, hpke_infolen))
+        || !TEST_true(OSSL_HPKE_seal(hctx, dummy_ct, &dummy_ctlen,
+            NULL, 0, NULL, 0)))
+        goto err;
+    if (!TEST_ptr(sc = SSL_CONNECTION_FROM_SSL(sh_server))
+        || !TEST_int_eq(sc->ext.ech.success, 1)
+        || !TEST_ptr(sc->ext.ech.pub)
+        || !TEST_size_t_eq(sc->ext.ech.pub_len, mypublen))
+        goto err;
+    /* Replace cached ClientHello1 enc so the server decaps our fresh sender */
+    memcpy(sc->ext.ech.pub, mypub, mypublen);
+
+    if (!TEST_ptr(chout = OPENSSL_malloc((size_t)chlen)))
+        goto err;
+    memcpy(chout, ch, (size_t)chlen);
+    ct = chout + echoffset + 14;
+    ctlen = orig_ctlen;
+    aad = chout + SSL3_RT_HEADER_LENGTH + SSL3_HM_HEADER_LENGTH;
+    aadlen = (size_t)chlen - (SSL3_RT_HEADER_LENGTH + SSL3_HM_HEADER_LENGTH);
+    memset(ct, 0, ctlen);
+    if (!TEST_true(OSSL_HPKE_seal(hctx, ct, &ctlen, aad, aadlen, padded, ptlen))
+        || !TEST_size_t_eq(ctlen, orig_ctlen))
+        goto err;
+    *out = (char *)chout;
+    *outlen = chlen;
+    chout = NULL;
+    res = 1;
+err:
+    OPENSSL_free(chout);
+    OPENSSL_free(padded);
     OPENSSL_free(mypub);
     OSSL_HPKE_CTX_free(hctx);
     return res;
@@ -1223,9 +1325,11 @@ static int corrupt_or_copy(const char *msg, const int msglen,
         snioffset += 9;
         /*
          * if it doesn't have an ECH, or if the forbork value in our test
-         * array is NULL, just copy the entire input to output
+         * array is NULL, or if we're waiting for ClientHello2 after HRR,
+         * just copy the entire input to output
          */
-        if (echoffset == 9 || ti->forbork == NULL) {
+        if (echoffset == 9 || ti->forbork == NULL
+            || (hrr_corrupt_ch2 && ++hrr_ch_seen == 1)) {
             if (!TEST_ptr(*msgout = OPENSSL_memdup(msg, msglen)))
                 return 0;
             *msgoutlen = msglen;
@@ -1241,10 +1345,19 @@ static int corrupt_or_copy(const char *msg, const int msglen,
             memcpy(encoded_inner + prelen, ti->forbork, fblen);
         if (ti->post != NULL)
             memcpy(encoded_inner + prelen + fblen, ti->post, postlen);
-        if (!TEST_true(seal_encoded_inner(msgout, msgoutlen,
-                encoded_inner, encoded_innerlen,
-                msg, msglen, echoffset, echlen)))
+        if (hrr_corrupt_ch2) {
+            if (!TEST_true(seal_hrr_encoded_inner(msgout, msgoutlen,
+                    encoded_inner, encoded_innerlen,
+                    msg, msglen, echoffset))) {
+                OPENSSL_free(encoded_inner);
+                return 0;
+            }
+        } else if (!TEST_true(seal_encoded_inner(msgout, msgoutlen,
+                       encoded_inner, encoded_innerlen,
+                       msg, msglen, echoffset, echlen))) {
+            OPENSSL_free(encoded_inner);
             return 0;
+        }
         OPENSSL_free(encoded_inner);
         return 1;
     }
@@ -1548,6 +1661,195 @@ static int test_ch_corrupt(int testidx)
     }
     testresult = 1;
 end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+typedef struct {
+    int fatal_alert_count;
+    unsigned char fatal_alert_desc;
+    int server_hs_count;
+} SERVER_ABORT_OBS;
+
+static void observe_server_abort(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    SERVER_ABORT_OBS *obs = (SERVER_ABORT_OBS *)arg;
+    const unsigned char *msg = (const unsigned char *)buf;
+
+    if (write_p != 1)
+        return;
+    if (content_type == SSL3_RT_ALERT && msglen >= 2
+        && msg[0] == SSL3_AL_FATAL) {
+        obs->fatal_alert_count++;
+        obs->fatal_alert_desc = msg[1];
+    } else if (content_type == SSL3_RT_HANDSHAKE) {
+        obs->server_hs_count++;
+    }
+}
+
+typedef struct {
+    int vec_idx;
+    int trial_decrypt;
+    int wrong_first_key;
+    int do_hrr;
+    unsigned char alert_desc;
+    int client_err_reason;
+} TEST_FATAL_ABORT;
+
+static const TEST_FATAL_ABORT fatal_abort_cases[] = {
+    /* vector 5: non-zero padding */
+    { 4, 0, 0, 0, SSL_AD_ILLEGAL_PARAMETER,
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+    /* vector 7: malformed inner CH ciphersuites */
+    { 6, 0, 0, 0, SSL_AD_DECODE_ERROR, SSL_R_TLSV1_ALERT_DECODE_ERROR },
+    /* vector 5 via SSL_OP_ECH_TRIALDECRYPT (non-matching config_id) */
+    { 4, 1, 0, 0, SSL_AD_ILLEGAL_PARAMETER,
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+    /* vector 7 via SSL_OP_ECH_TRIALDECRYPT (non-matching config_id) */
+    { 6, 1, 0, 0, SSL_AD_DECODE_ERROR, SSL_R_TLSV1_ALERT_DECODE_ERROR },
+    /* vector 5 on ClientHello2 after HRR (CH1 ECH succeeded) */
+    { 4, 0, 0, 1, SSL_AD_ILLEGAL_PARAMETER,
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+    /* vector 5: direct config_id match misses, then trial decrypt hits fatal */
+    { 4, 1, 1, 0, SSL_AD_ILLEGAL_PARAMETER,
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER }
+};
+
+/*
+ * Verify that when HPKE decryption succeeds but inner ClientHello validation
+ * triggers SSLfatal() (on direct config_id match, trial decryption, and after
+ * HelloRetryRequest), the server sends only the fatal alert and aborts without
+ * sending ServerHello or any further handshake messages, and does not report
+ * GREASE or stale ECH success.
+ */
+static int test_ch_corrupt_fatal_abort(int idx)
+{
+    const TEST_FATAL_ABORT *tc = &fatal_abort_cases[idx];
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    BIO *c_to_s_fbio = NULL, *in = NULL;
+    OSSL_ECHSTORE *es2 = NULL;
+    SERVER_ABORT_OBS obs;
+    char *sinner = NULL, *souter = NULL;
+    unsigned long err = 0;
+    int testresult = 0, connrv = 0, err_reason = 0, cret = 0;
+    int exp_hs_count = tc->do_hrr ? 1 : 0;
+
+    memset(&obs, 0, sizeof(obs));
+    testcase = TESTCASE_CH;
+    testiter = tc->vec_idx;
+    corrupt_config_id = tc->trial_decrypt && !tc->wrong_first_key;
+    hrr_corrupt_ch2 = tc->do_hrr;
+    hrr_ch_seen = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    if (tc->wrong_first_key) {
+        if (!TEST_ptr(es2 = OSSL_ECHSTORE_new(libctx, propq))
+            || !TEST_ptr(in = BIO_new_mem_buf(pem_kp1_wrong_key, -1))
+            || !TEST_true(OSSL_ECHSTORE_read_pem(es2, in, OSSL_ECH_FOR_RETRY)))
+            goto end;
+        BIO_free(in);
+        in = NULL;
+        if (!TEST_ptr(in = BIO_new_mem_buf(pem_kp1, -1))
+            || !TEST_true(OSSL_ECHSTORE_read_pem(es2, in, OSSL_ECH_FOR_RETRY))
+            || !TEST_true(SSL_CTX_set1_echstore(sctx, es2)))
+            goto end;
+        BIO_free(in);
+        in = NULL;
+    } else if (!TEST_true(SSL_CTX_set1_echstore(sctx, es))) {
+        goto end;
+    }
+    if (!TEST_ptr(c_to_s_fbio = BIO_new(bio_f_tls_corrupt_filter())))
+        goto end;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
+            c_to_s_fbio)))
+        goto end;
+    sh_server = server;
+    if (tc->trial_decrypt)
+        SSL_set_options(server, SSL_OP_ECH_TRIALDECRYPT);
+    if (tc->do_hrr) {
+        if (!TEST_true(SSL_set1_groups_list(server, "P-384")))
+            goto end;
+        /*
+         * Disable dummy CCS before ClientHello2 so the corrupt filter sees a
+         * standalone handshake record starting at msg[0].
+         */
+        SSL_clear_options(client, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    }
+    SSL_set_msg_callback(server, observe_server_abort);
+    SSL_set_msg_callback_arg(server, &obs);
+    if (!TEST_true(SSL_set1_ech_config_list(client, (unsigned char *)echconfig,
+            echconfiglen)))
+        goto end;
+    if (!TEST_true(SSL_set_tlsext_host_name(client, "foo.example.com")))
+        goto end;
+
+    connrv = create_ssl_connection(server, client, SSL_ERROR_SSL);
+    if (!TEST_int_eq(connrv, 0))
+        goto end;
+    if (tc->do_hrr && !TEST_int_eq(hrr_ch_seen, 2))
+        goto end;
+    do {
+        err = ERR_get_error();
+        if (err == 0) {
+            TEST_error("Expected SSL_R_BAD_EXTENSION from server");
+            goto end;
+        }
+        err_reason = ERR_GET_REASON(err);
+        if (verbose || err_reason != SSL_R_BAD_EXTENSION)
+            TEST_info("Server error reason: %d/%s", err_reason,
+                ERR_reason_error_string(err));
+    } while (err_reason != SSL_R_BAD_EXTENSION);
+    ERR_clear_error();
+
+    if (!TEST_int_eq(obs.fatal_alert_count, 1)
+        || !TEST_uchar_eq(obs.fatal_alert_desc, tc->alert_desc)
+        || !TEST_int_eq(obs.server_hs_count, exp_hs_count))
+        goto end;
+    if (!TEST_int_eq(SSL_ech_get1_status(server, &sinner, &souter),
+            SSL_ECH_STATUS_FAILED))
+        goto end;
+    ERR_clear_error();
+
+    /* Client should receive the fatal alert and no trailing ServerHello */
+    cret = SSL_connect(client);
+    if (!TEST_int_le(cret, 0)
+        || !TEST_int_eq(SSL_get_error(client, cret), SSL_ERROR_SSL))
+        goto end;
+    do {
+        err = ERR_get_error();
+        if (err == 0) {
+            TEST_error("Expected fatal alert reason on client");
+            goto end;
+        }
+        err_reason = ERR_GET_REASON(err);
+        if (verbose || err_reason != tc->client_err_reason)
+            TEST_info("Client error reason: %d/%s", err_reason,
+                ERR_reason_error_string(err));
+    } while (err_reason != tc->client_err_reason);
+    if (!TEST_int_eq(BIO_pending(SSL_get_rbio(client)), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    corrupt_config_id = 0;
+    hrr_corrupt_ch2 = 0;
+    hrr_ch_seen = 0;
+    sh_server = NULL;
+    if (testresult)
+        ERR_clear_error();
+    BIO_free(in);
+    OSSL_ECHSTORE_free(es2);
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
     SSL_free(server);
     SSL_free(client);
     SSL_CTX_free(sctx);
@@ -1896,6 +2198,7 @@ int setup_tests(void)
             hpke_info, &hpke_infolen)))
         goto err;
     ADD_ALL_TESTS(test_ch_corrupt, OSSL_NELEM(test_inners));
+    ADD_ALL_TESTS(test_ch_corrupt_fatal_abort, OSSL_NELEM(fatal_abort_cases));
     ADD_ALL_TESTS(test_sh_corrupt, OSSL_NELEM(test_shs));
     ADD_ALL_TESTS(test_ech_corrupt, OSSL_NELEM(test_echs));
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION

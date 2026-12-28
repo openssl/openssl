@@ -2072,6 +2072,9 @@ int ossl_ech_early_decrypt(SSL_CONNECTION *s, PACKET *outerpkt, PACKET *newpkt)
     if (foundcfg == 1) {
         clear = hpke_decrypt_encch(s, ee, extval, aad_len, aad,
             forhrr, &clearlen);
+        /* A NULL return after SSLfatal() is a protocol error, not GREASE */
+        if (clear == NULL && ossl_statem_in_error(s))
+            goto err;
         if (clear == NULL)
             s->ext.ech.grease = OSSL_ECH_IS_GREASE;
     }
@@ -2082,6 +2085,8 @@ int ossl_ech_early_decrypt(SSL_CONNECTION *s, PACKET *outerpkt, PACKET *newpkt)
             ee = sk_OSSL_ECHSTORE_ENTRY_value(es->entries, cfgind);
             clear = hpke_decrypt_encch(s, ee, extval,
                 aad_len, aad, forhrr, &clearlen);
+            if (clear == NULL && ossl_statem_in_error(s))
+                goto err;
             if (clear != NULL) {
                 foundcfg = 1;
                 s->ext.ech.grease = OSSL_ECH_NOT_GREASE;
@@ -2150,6 +2155,8 @@ int ossl_ech_early_decrypt(SSL_CONNECTION *s, PACKET *outerpkt, PACKET *newpkt)
     }
     return 1;
 err:
+    s->ext.ech.grease = OSSL_ECH_GREASE_UNKNOWN;
+    s->ext.ech.success = 0;
     OPENSSL_free(aad);
     if (extval != NULL) {
         ossl_ech_encch_free(extval);
