@@ -3124,6 +3124,64 @@ end:
 
 #endif /* OPENSSL_NO_TLS1_2 */
 
+/* Count the ClientHellos that carry a session_ticket extension */
+static int skipped_ext_ch_cb(SSL *s, int *al, void *arg)
+{
+    const unsigned char *data;
+    size_t len;
+
+    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_session_ticket, &data, &len))
+        (*(int *)arg)++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * Test ECH with an extension that the application tells the client not to
+ * send. Test 1 is with a HelloRetryRequest.
+ */
+static int ech_skipped_ext_test(int idx)
+{
+    int res = 0, seen = 0;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *inner = NULL, *outer = NULL;
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            "example.com", hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es)))
+        goto end;
+    SSL_CTX_set_client_hello_cb(sctx, skipped_ext_ch_cb, &seen);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(SSL_set_session_ticket_ext(clientssl, NULL, 0))
+        || (idx == 1
+            && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(seen, 0)
+        || !TEST_int_eq(SSL_ech_get1_status(serverssl, &inner, &outer),
+            SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(inner);
+    OPENSSL_free(outer);
+    OSSL_ECHSTORE_free(es);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
 #endif
 
 int setup_tests(void)
@@ -3187,6 +3245,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
     ADD_TEST(ech_resume_client_cache_test);
+    ADD_ALL_TESTS(ech_skipped_ext_test, 2);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);
 #endif
