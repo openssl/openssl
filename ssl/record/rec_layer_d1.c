@@ -640,6 +640,46 @@ start:
 
     if (sc->shutdown & SSL_SENT_SHUTDOWN) { /* but we have not received a
                                              * shutdown */
+        if (is_dtls13) {
+            /*
+             * Discard post-handshake messages and ACKs, as ssl3_read_bytes()
+             * does with handshake messages before TLS 1.3. In DTLS 1.3
+             * processing them would mean sending an ACK (RFC 9147 section
+             * 7.1), and we send nothing after close_notify (RFC 8446 section
+             * 6.1). A record we discard is not acknowledged (RFC 9147
+             * section 7).
+             */
+            if (rr->type == SSL3_RT_HANDSHAKE || rr->type == SSL3_RT_ACK) {
+                if (!ssl_release_record(sc, rr, 0))
+                    return -1;
+                if (!(sc->mode & SSL_MODE_AUTO_RETRY)
+                    && !sc->rlayer.rrlmethod->unprocessed_read_pending(sc->rlayer.rrl)) {
+                    BIO *bio;
+
+                    sc->rwstate = SSL_READING;
+                    bio = SSL_get_rbio(s);
+                    /* No read BIO on a connection from a DTLS listener */
+                    if (bio != NULL) {
+                        BIO_clear_retry_flags(bio);
+                        BIO_set_retry_read(bio);
+                    }
+                    return -1;
+                }
+                goto start;
+            }
+            /*
+             * Application data reaches here only outside SSL_read(), e.g.
+             * from SSL_shutdown(), which can't return it. Fail as
+             * ssl3_read_bytes() does. No alert: we have sent close_notify.
+             */
+            if (rr->type == SSL3_RT_APPLICATION_DATA) {
+                if (!ssl_release_record(sc, rr, 0))
+                    return -1;
+                SSLfatal(sc, SSL_AD_NO_ALERT,
+                    SSL_R_APPLICATION_DATA_AFTER_CLOSE_NOTIFY);
+                return -1;
+            }
+        }
         sc->rwstate = SSL_NOTHING;
         if (!ssl_release_record(sc, rr, 0))
             return -1;
