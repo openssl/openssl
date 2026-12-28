@@ -1436,24 +1436,22 @@ err:
  * This function checks the validity of a token contained in the provided
  * QUIC packet header (`QUIC_PKT_HDR *hdr`). The validation process involves
  * verifying that the token matches an expected format and value. If the
- * token is from a RETRY packet, the function extracts the original connection
- * ID (ODCID)/original source connection ID (SCID) and stores it in the provided
- * parameters. If the token is from a NEW_TOKEN packet, the values will be
- * derived instead.
+ * token is from a RETRY packet, the function extracts the original
+ * destination connection ID (ODCID) and stores it in `*odcid`. If the token
+ * is from a NEW_TOKEN packet, an unused connection ID is allocated instead.
  *
  * @param hdr   Pointer to the QUIC packet header containing the token.
- * @param port  Pointer to the QUIC port from which to send the packet.
+ * @param port  Pointer to the QUIC port providing token-decryption context and
+ *              the local connection-ID manager (`lcidm`).
  * @param peer  Address of the client peer receiving the packet.
  * @param odcid Pointer to the connection ID structure to store the ODCID if the
- *              token is valid.
- * @param scid  Pointer to the connection ID structure to store the SCID if the
  *              token is valid.
  * @param gen_new_token Set to 1 if a NEW_TOKEN frame should be sent on the
  *              new connection.
  * @param is_retry Set to 1 if the token decrypted and parsed as a token we
  *              minted for a RETRY packet, even if it then failed validation.
  *
- * @return      1 if the token is valid and ODCID/SCID are successfully set.
+ * @return      1 if the token is valid and ODCID is successfully set.
  *              0 otherwise.
  *
  * The function performs the following checks:
@@ -1509,9 +1507,9 @@ static int port_validate_token(QUIC_PKT_HDR *hdr, QUIC_PORT *port,
         goto err;
 
     /*
-     * Set ODCID and SCID. If the token is from a RETRY packet, retrieve both
-     * from the token. Otherwise, generate a new ODCID and use the header's
-     * source connection ID for SCID.
+     * Set *odcid. If the token is from a RETRY packet, copy it from
+     * token.odcid. Otherwise, allocate an unused connection ID via
+     * ossl_quic_lcidm_get_unused_cid().
      */
     if (token.is_retry) {
         /*
