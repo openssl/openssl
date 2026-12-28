@@ -244,10 +244,9 @@ int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
                         break;
                     }
                 }
-                if (tind == -1) {
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
-                    return 0;
-                }
+                /* The application's add callback skipped it in the inner */
+                if (tind == -1)
+                    continue;
                 if (ossl_ech_copy_inner2outer(s, meth->ext_type, tind,
                         pkt)
                     != OSSL_ECH_SAME_EXT_DONE) {
@@ -279,8 +278,15 @@ int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
                     SSLfatal(s, al, SSL_R_CALLBACK_FAILED);
                 return 0; /* error */
             }
-            if (cb_retval == 0)
+            if (cb_retval == 0) {
+#ifndef OPENSSL_NO_ECH
+                /* it isn't sent, so take it back off the ECH compressed list */
+                if ((context & SSL_EXT_CLIENT_HELLO) != 0
+                    && s->ext.ech.attempted == 1 && s->ext.ech.ch_depth == 1)
+                    s->ext.ech.n_outer_only--;
+#endif
                 continue; /* skip this extension */
+            }
         }
 
         if (!WPACKET_put_bytes_u16(pkt, meth->ext_type)
