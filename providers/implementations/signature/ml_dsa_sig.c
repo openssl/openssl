@@ -266,7 +266,14 @@ static int ml_dsa_sign_msg_final(void *vctx, unsigned char *sig,
     if (!ossl_prov_is_running())
         return 0;
 
-    if (ctx->md_ctx == NULL)
+    /*
+     * No update call means an empty message, which is valid to sign.
+     * Create the mu context now so that any parameters set after
+     * initialisation are honoured.
+     */
+    if (ctx->md_ctx == NULL
+        && !ml_dsa_signverify_msg_update(vctx,
+            (const unsigned char *)"", 0))
         return 0;
 
     if (sig != NULL) {
@@ -347,7 +354,10 @@ static int ml_dsa_verify_msg_final(void *vctx)
     if (!ossl_prov_is_running())
         return 0;
 
-    if (ctx->md_ctx == NULL)
+    /* As above, no update call means an empty message. */
+    if (ctx->md_ctx == NULL
+        && !ml_dsa_signverify_msg_update(vctx,
+            (const unsigned char *)"", 0))
         return 0;
 
     if (ossl_ml_dsa_mu_finalize(ctx->md_ctx, mu, sizeof(mu)))
