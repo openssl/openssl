@@ -208,7 +208,7 @@ static int ts_verify_cert(X509_STORE *store, STACK_OF(X509) *untrusted,
     }
     if (!X509_STORE_CTX_init(cert_ctx, store, signer, untrusted))
         goto end;
-    X509_STORE_CTX_set_purpose(cert_ctx, X509_PURPOSE_TIMESTAMP_SIGN);
+    X509_STORE_CTX_set_purpose_ex(cert_ctx, X509_PURPOSE_TIMESTAMP_SIGN, 1);
     i = X509_verify_cert(cert_ctx);
     if (i <= 0) {
         int j = X509_STORE_CTX_get_error(cert_ctx);
@@ -315,7 +315,7 @@ int TS_RESP_verify_token(TS_VERIFY_CTX *ctx, PKCS7 *token)
  * carried out that are specified in the context:
  *      - Verifies the signature of the TS_TST_INFO.
  *      - Checks the version number of the response.
- *      - Check if the requested and returned policies math.
+ *      - Check if the requested and returned policies match.
  *      - Check if the message imprints are the same.
  *      - Check if the nonces are the same.
  *      - Check if the TSA name matches the signer.

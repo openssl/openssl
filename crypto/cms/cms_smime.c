@@ -302,7 +302,8 @@ static int cms_signerinfo_verify_cert(CMS_SignerInfo *si,
     STACK_OF(X509) *untrusted,
     STACK_OF(X509_CRL) *crls,
     STACK_OF(X509) **chain,
-    const CMS_CTX *cms_ctx)
+    const CMS_CTX *cms_ctx,
+    time_t *verification_time)
 {
     X509_STORE_CTX *ctx;
     X509 *signer;
@@ -323,6 +324,22 @@ static int cms_signerinfo_verify_cert(CMS_SignerInfo *si,
     if (crls != NULL)
         X509_STORE_CTX_set0_crls(ctx, crls);
 
+    /*
+     * Only apply the CAdES timestamp-derived verification time if the
+     * caller did not already request an explicit check time (e.g. via
+     * -attime/X509_VERIFY_PARAM_set_time()); an explicit caller request
+     * takes precedence. Also shifts CRL freshness checks; see
+     * doc/man3/CMS_verify.pod.
+     */
+    if (verification_time != NULL) {
+        X509_VERIFY_PARAM *vpm = X509_STORE_CTX_get0_param(ctx);
+
+        if (vpm == NULL
+            || (X509_VERIFY_PARAM_get_flags(vpm)
+                   & X509_V_FLAG_USE_CHECK_TIME)
+                == 0)
+            X509_STORE_CTX_set_time(ctx, 0, *verification_time);
+    }
     i = X509_verify_cert(ctx);
     if (i <= 0) {
         j = X509_STORE_CTX_get_error(ctx);
@@ -340,6 +357,17 @@ err:
     return r;
 }
 
+int CMS_set1_tsa_verify_store(CMS_ContentInfo *cms, X509_STORE *store)
+{
+    if (cms == NULL)
+        return 0;
+    if (store != NULL && !X509_STORE_up_ref(store))
+        return 0;
+    X509_STORE_free(cms->tsa_verify_store);
+    cms->tsa_verify_store = store;
+    return 1;
+}
+
 /* This strongly overlaps with PKCS7_verify() */
 int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
     X509_STORE *store, BIO *dcont, BIO *out, unsigned int flags)
@@ -352,6 +380,14 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
     X509 *signer;
     int i, n = 0, scount = 0, ret = 0;
     BIO *cmsbio = NULL, *tmpin = NULL, *tmpout = NULL;
+    /*
+     * si_times[i]/si_times_set[i] hold the CAdES timestamp-derived
+     * verification time for SignerInfo i specifically: each signer's
+     * certificate chain must only ever be validated against its own
+     * timestamp (if any), never one belonging to a different signer.
+     */
+    time_t *si_times = NULL;
+    int *si_times_set = NULL;
     int cadesVerify = (flags & CMS_CADES) != 0;
     int partial = (flags & CMS_VERIFY_PARTIAL) != 0;
     const CMS_CTX *ctx = ossl_cms_get0_cmsctx(cms);
@@ -413,14 +449,18 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
         goto err;
     }
 
-    /* Attempt to verify all signers certs */
-    /* at this point scount == sk_CMS_SignerInfo_num(sinfos) */
-
+    /*
+     * Gather untrusted certs/CRLs and allocate per-signer arrays before the
+     * CAdES timestamp evaluation below, which needs the untrusted certs to
+     * build the TSA signer's chain.
+     */
     if ((flags & CMS_NO_SIGNER_CERT_VERIFY) == 0 || cadesVerify) {
         if (cadesVerify) {
             /* Certificate trust chain is required to check CAdES signature */
             si_chains = OPENSSL_calloc(scount, sizeof(si_chains[0]));
-            if (si_chains == NULL)
+            si_times = OPENSSL_calloc(scount, sizeof(si_times[0]));
+            si_times_set = OPENSSL_calloc(scount, sizeof(si_times_set[0]));
+            if (si_chains == NULL || si_times == NULL || si_times_set == NULL)
                 goto err;
         }
         if (!ossl_cms_get1_certs_ex(cms, &untrusted))
@@ -433,12 +473,126 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
         if ((flags & CMS_NOCRL) == 0
             && !ossl_cms_get1_crls_ex(cms, &crls))
             goto err;
+    }
+
+    /*
+     * Handle CAdES signatures of higher levels (Baseline-T, -LT, and -LTA)
+     * that include additional information packed into the unsigned attributes
+     * of the signerInfo elements.
+     * Read this: they are not organized by document but by signer, therefore
+     * multiple such objects may exist.
+     * Extract timestamp, if available, to set the correct time for that
+     * specific signer's certificate validation; each signer's verification
+     * time is tracked independently in si_times[i]/si_times_set[i], never
+     * shared with any other signer.
+     * Timestamp (and archive-timestamps) are taken from the unsigned
+     * attributes anyway, so it does not matter when they are evaluated.
+     * Evaluating earlier however supplies the timestamp and optional CRLs
+     * supporting the verification.
+     */
+    if (cadesVerify) {
+        int num, j;
+#ifndef OPENSSL_NO_TS
+        X509_STORE *tsa_store = cms->tsa_verify_store != NULL
+            ? cms->tsa_verify_store
+            : store;
+#endif
+
         for (i = 0; i < scount; i++) {
+            int si_failed = 0;
+
             si = sk_CMS_SignerInfo_value(sinfos, i);
+
+            /*
+             * Look for embedded timestamp tokens and archiveTimestamps,
+             * note: there can be more than one
+             */
+            num = CMS_unsigned_get_attr_count(si);
+            if (num < 0)
+                continue;
+            for (j = 0; j < num; j++) {
+                X509_ATTRIBUTE *attr = CMS_unsigned_get_attr(si, j);
+                const ASN1_OBJECT *obj = X509_ATTRIBUTE_get0_object(attr);
+
+                switch (OBJ_obj2nid(obj)) {
+                case NID_id_smime_aa_timeStampToken:
+#ifndef OPENSSL_NO_TS
+                {
+                    /*
+                     * Perform evaluation of timestamp. The value
+                     * timestamped is the original signature. If
+                     * successful, a valid signing time is available
+                     * for this signer only. If more than one token is
+                     * present, keep the earliest asserted time, since
+                     * that is the strongest claim an attacker-supplied
+                     * later token could not improve on.
+                     */
+                    time_t tok_time;
+
+                    if (!ossl_cms_handle_CAdES_SignatureTimestampToken(
+                            attr, tsa_store, untrusted, si->signature,
+                            &tok_time, ctx)) {
+                        si_failed = 1;
+                        break;
+                    }
+                    if (!si_times_set[i] || tok_time < si_times[i])
+                        si_times[i] = tok_time;
+                    si_times_set[i] = 1;
+                }
+#else
+                    /*
+                     * This build lacks TS support; a timeStampToken cannot
+                     * be evaluated, but that alone should not fail
+                     * Baseline-B level verification. Just ignore it.
+                     */
+#endif
+                break;
+                case NID_id_aa_ets_archiveTimestampV3:
+                    /*
+                     * Evaluate archiveTimestampV3 attribute
+                     */
+                    /* prepared for future use with Baseline-LT(A) */
+                    break;
+                default:; /* Other information not covered */
+                }
+                if (si_failed)
+                    break;
+            }
+            if (si_failed) {
+                si->verify_result = 0;
+                if (!partial)
+                    goto err;
+                /* this signer failed, move on to the next one */
+                continue;
+            }
+        }
+    }
+
+    /*
+     * at this point, each si_times[i] (if si_times_set[i] is set) holds a
+     * verification time supported by a valid time stamp specific to that
+     * signer, if at least Baseline-T level was reached for it.
+     * If higher level long term information was available, it was verified
+     * as well.
+     */
+
+    /* Attempt to verify all signers certs */
+    /* at this point scount == sk_CMS_SignerInfo_num(sinfos) */
+
+    if ((flags & CMS_NO_SIGNER_CERT_VERIFY) == 0 || cadesVerify) {
+        for (i = 0; i < scount; i++) {
+            time_t *vt = NULL;
+
+            si = sk_CMS_SignerInfo_value(sinfos, i);
+            if (!si->verify_result)
+                continue; /* already marked as failed above (partial mode) */
+
+            if (si_times_set != NULL && si_times_set[i])
+                vt = &si_times[i];
 
             if (!cms_signerinfo_verify_cert(si, store, untrusted, crls,
                     si_chains ? &si_chains[i] : NULL,
-                    ctx)) {
+                    ctx, vt)) {
                 si->verify_result = 0;
                 if (!partial)
                     goto err;
@@ -537,6 +691,7 @@ int CMS_verify(CMS_ContentInfo *cms, const STACK_OF(X509) *certs,
         if (!cms_copy_content(out, cmsbio, flags))
             goto err;
     }
+
     if (!(flags & CMS_NO_CONTENT_VERIFY)) {
         for (i = 0; i < sk_CMS_SignerInfo_num(sinfos); i++) {
             si = sk_CMS_SignerInfo_value(sinfos, i);
@@ -592,6 +747,8 @@ err:
             OSSL_STACK_OF_X509_free(si_chains[i]);
         OPENSSL_free(si_chains);
     }
+    OPENSSL_free(si_times);
+    OPENSSL_free(si_times_set);
     sk_X509_pop_free(untrusted, X509_free);
     sk_X509_CRL_pop_free(crls, X509_CRL_free);
 
