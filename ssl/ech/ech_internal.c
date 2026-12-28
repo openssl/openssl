@@ -521,6 +521,22 @@ int ossl_ech_encode_inner(SSL_CONNECTION *s, unsigned char **encoded,
     }
     /* now copy the rest, as "proper" exts, into encoded inner */
     for (ind = 0; ind < TLSEXT_IDX_num_builtins; ind++) {
+        /*
+         * The parsed inner ClientHello omits the RFC 8701 GREASE extensions,
+         * as their types are unknown to the parser. Construct them again: the
+         * values are fixed for the connection.
+         */
+        if ((ind == TLSEXT_IDX_grease1
+                && tls_construct_ctos_grease1(s, &inner, SSL_EXT_CLIENT_HELLO,
+                       NULL, 0)
+                    == EXT_RETURN_FAIL)
+            || (ind == TLSEXT_IDX_grease2
+                && tls_construct_ctos_grease2(s, &inner, SSL_EXT_CLIENT_HELLO,
+                       NULL, 0)
+                    == EXT_RETURN_FAIL)) {
+            /* SSLfatal() already called */
+            goto err;
+        }
         if (raws[ind].present == 0 || ossl_ech_2bcompressed((int)ind) == 1)
             continue;
         if (!WPACKET_put_bytes_u16(&inner, raws[ind].type)
