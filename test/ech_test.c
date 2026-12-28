@@ -3124,6 +3124,76 @@ end:
 
 #endif /* OPENSSL_NO_TLS1_2 */
 
+/* Count the ClientHellos that carry certificate_authorities */
+static int ca_ch_cb(SSL *s, int *al, void *arg)
+{
+    const unsigned char *data;
+    size_t len;
+
+    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_certificate_authorities,
+            &data, &len))
+        (*(int *)arg)++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * A client that sends certificate_authorities and uses ECH: the server has to
+ * find the extension in the inner ClientHello.  Test 1 is with a
+ * HelloRetryRequest.
+ */
+static int test_ech_certificate_authorities(int idx)
+{
+    int res = 0, seen = 0;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    STACK_OF(X509_NAME) *cas = NULL;
+    const STACK_OF(X509_NAME) *received;
+    char *inner = NULL, *outer = NULL;
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            "example.com", hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
+        || !TEST_ptr(cas = SSL_load_client_CA_file(cert)))
+        goto end;
+    SSL_CTX_set_client_hello_cb(sctx, ca_ch_cb, &seen);
+    SSL_CTX_set0_CA_list(cctx, cas);
+    cas = NULL;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || (idx == 1
+            && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(seen, idx + 1)
+        || !TEST_ptr(received = SSL_get0_peer_CA_list(serverssl))
+        || !TEST_int_eq(sk_X509_NAME_num(received), 1))
+        goto end;
+    /* override cert verification */
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    if (!TEST_int_eq(SSL_ech_get1_status(clientssl, &inner, &outer),
+            SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    res = 1;
+end:
+    sk_X509_NAME_pop_free(cas, X509_NAME_free);
+    OPENSSL_free(inner);
+    OPENSSL_free(outer);
+    OSSL_ECHSTORE_free(es);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
 #endif
 
 int setup_tests(void)
@@ -3187,6 +3257,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
     ADD_TEST(ech_resume_client_cache_test);
+    ADD_ALL_TESTS(test_ech_certificate_authorities, 2);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);
 #endif
