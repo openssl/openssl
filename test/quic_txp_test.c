@@ -175,9 +175,10 @@ static int helper_init(struct helper *h, int validated)
             100, 100,
             fake_now,
             NULL)))
+        goto err;
 
-        if (!TEST_true(ossl_statm_init(&h->statm)))
-            goto err;
+    if (!TEST_true(ossl_statm_init(&h->statm)))
+        goto err;
 
     h->have_statm = 1;
 
@@ -416,7 +417,6 @@ static const struct script_op script_3[] = {
     OP_RX_PKT(),
     /* Should not be long */
     OP_EXPECT_DGRAM_LEN(21, 40),
-    /* A PING frame should have been added */
     OP_NEXT_FRAME(),
     OP_EXPECT_FRAME(OSSL_QUIC_FRAME_TYPE_MAX_DATA),
     OP_EXPECT_NO_FRAME(),
@@ -1074,7 +1074,7 @@ static const unsigned char stream_13[] = {
     0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x7a, 0x7b
 };
 
-static ossl_unused int check_stream_13(struct helper *h)
+static int check_stream_13(struct helper *h)
 {
     if (!TEST_uint64_t_eq(h->frame.reset_stream.stream_id, 42)
         || !TEST_uint64_t_eq(h->frame.reset_stream.app_error_code, 4568)
@@ -1099,7 +1099,6 @@ static const struct script_op script_13[] = {
     OP_NEXT_FRAME(),
     OP_EXPECT_FRAME(OSSL_QUIC_FRAME_TYPE_RESET_STREAM),
     OP_CHECK(check_stream_13),
-    OP_NEXT_FRAME(),
     OP_EXPECT_NO_FRAME(),
     OP_RX_PKT_NONE(),
     OP_TXP_GENERATE_NONE(),
@@ -1521,7 +1520,7 @@ static int run_script(int script_idx, const struct script_op *script)
         switch (op->opcode) {
         case OPK_TXP_GENERATE:
             if (!TEST_true(ossl_quic_tx_packetiser_generate(h.txp, &status))
-                && !TEST_size_t_gt(status.sent_pkt, 0))
+                || !TEST_size_t_gt(status.sent_pkt, 0))
                 goto err;
 
             ossl_qtx_finish_dgram(h.args.qtx);
@@ -1529,7 +1528,7 @@ static int run_script(int script_idx, const struct script_op *script)
             break;
         case OPK_TXP_GENERATE_NONE:
             if (!TEST_true(ossl_quic_tx_packetiser_generate(h.txp, &status))
-                && !TEST_size_t_eq(status.sent_pkt, 0))
+                || !TEST_size_t_eq(status.sent_pkt, 0))
                 goto err;
 
             break;
