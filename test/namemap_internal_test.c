@@ -235,7 +235,7 @@ static void namemap_stored_race_worker(void)
 static int test_namemap_stored_race(void)
 {
     thread_t threads[2];
-    OSSL_NAMEMAP *nm;
+    OSSL_NAMEMAP *nm = NULL;
     size_t i, started;
     int round, num, ok = 1;
 
