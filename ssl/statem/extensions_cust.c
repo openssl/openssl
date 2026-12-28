@@ -166,127 +166,129 @@ int custom_ext_parse(SSL_CONNECTION *s, unsigned int context,
     return 1;
 }
 
-/*
- * Request custom extension data from the application and add to the return
- * buffer.
- */
-int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
-    size_t chainidx, int maxversion)
+int ossl_custom_ext_add_one(SSL_CONNECTION *s, int context, WPACKET *pkt,
+    X509 *x, size_t chainidx, int maxversion, size_t ind)
 {
-    custom_ext_methods *exts = &s->cert->custext;
-    custom_ext_method *meth;
-    size_t i;
+    custom_ext_method *meth = s->cert->custext.meths + ind;
     int al;
     int for_comp = (context & SSL_EXT_TLS1_3_CERTIFICATE_COMPRESSION) != 0;
+    const unsigned char *out = NULL;
+    size_t outlen = 0;
 
-    for (i = 0; i < exts->meths_count; i++) {
-        const unsigned char *out = NULL;
-        size_t outlen = 0;
+    if (!should_add_extension(s, meth->context, context, maxversion))
+        return 1;
 
-        meth = exts->meths + i;
-
-        if (!should_add_extension(s, meth->context, context, maxversion))
-            continue;
-
-        if ((context & (SSL_EXT_TLS1_2_SERVER_HELLO | SSL_EXT_TLS1_3_SERVER_HELLO | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS | SSL_EXT_TLS1_3_CERTIFICATE | SSL_EXT_TLS1_3_RAW_PUBLIC_KEY | SSL_EXT_TLS1_3_HELLO_RETRY_REQUEST)) != 0) {
-            /* Only send extensions present in ClientHello/CertificateRequest */
-            if (!(meth->ext_flags & SSL_EXT_FLAG_RECEIVED))
-                continue;
-        }
+    if ((context & (SSL_EXT_TLS1_2_SERVER_HELLO | SSL_EXT_TLS1_3_SERVER_HELLO | SSL_EXT_TLS1_3_ENCRYPTED_EXTENSIONS | SSL_EXT_TLS1_3_CERTIFICATE | SSL_EXT_TLS1_3_RAW_PUBLIC_KEY | SSL_EXT_TLS1_3_HELLO_RETRY_REQUEST)) != 0) {
+        /* Only send extensions present in ClientHello/CertificateRequest */
+        if (!(meth->ext_flags & SSL_EXT_FLAG_RECEIVED))
+            return 1;
+    }
 
 #ifndef OPENSSL_NO_ECH
-        if ((context & SSL_EXT_CLIENT_HELLO) != 0
-            && s->ext.ech.attempted == 1) {
-            if (s->ext.ech.ch_depth == 1) {
-                /* mark custom CH ext for ECH compression, if doing ECH */
-                if (s->ext.ech.n_outer_only >= OSSL_ECH_OUTERS_MAX) {
-                    OSSL_TRACE_BEGIN(TLS)
-                    {
-                        BIO_printf(trc_out,
-                            "Too many outers to compress (max=%d)\n",
-                            OSSL_ECH_OUTERS_MAX);
-                    }
-                    OSSL_TRACE_END(TLS);
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
-                    return 0;
-                }
-                s->ext.ech.outer_only[s->ext.ech.n_outer_only] = meth->ext_type;
-                s->ext.ech.n_outer_only++;
+    if ((context & SSL_EXT_CLIENT_HELLO) != 0
+        && s->ext.ech.attempted == 1) {
+        if (s->ext.ech.ch_depth == 1) {
+            /* mark custom CH ext for ECH compression, if doing ECH */
+            if (s->ext.ech.n_outer_only >= OSSL_ECH_OUTERS_MAX) {
                 OSSL_TRACE_BEGIN(TLS)
                 {
-                    BIO_printf(trc_out, "ECH compressing type "
-                                        "0x%04x (tot: %d)\n",
-                        (int)meth->ext_type,
-                        (int)s->ext.ech.n_outer_only);
+                    BIO_printf(trc_out,
+                        "Too many outers to compress (max=%d)\n",
+                        OSSL_ECH_OUTERS_MAX);
                 }
                 OSSL_TRACE_END(TLS);
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
+                return 0;
             }
-            if (s->ext.ech.ch_depth == 0) {
-                /*
-                 * We store/access the index of the extension handler in
-                 * s->ext.ech.ext_ind, as we'd otherwise not know it here.
-                 * Be nice were there a better way to handle that.
-                 */
-                /* copy over the extension octets (if any) to outer */
-                int j, tind = -1;
-                RAW_EXTENSION *raws = NULL;
-
-                /* we gotta find the relevant index to copy over this ext */
-                if (s->clienthello == NULL
-                    || s->clienthello->pre_proc_exts == NULL) {
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
-                    return 0;
-                }
-                raws = s->clienthello->pre_proc_exts;
-                for (j = 0; j != (int)s->clienthello->pre_proc_exts_len; j++) {
-                    if (raws[j].type == meth->ext_type) {
-                        tind = j;
-                        break;
-                    }
-                }
-                if (tind == -1) {
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
-                    return 0;
-                }
-                if (ossl_ech_copy_inner2outer(s, meth->ext_type, tind,
-                        pkt)
-                    != OSSL_ECH_SAME_EXT_DONE) {
-                    /* for custom exts, we really should have found it */
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
-                    return 0;
-                }
-                /* we're done with that one now */
-                continue;
+            s->ext.ech.outer_only[s->ext.ech.n_outer_only] = meth->ext_type;
+            s->ext.ech.n_outer_only++;
+            OSSL_TRACE_BEGIN(TLS)
+            {
+                BIO_printf(trc_out, "ECH compressing type "
+                                    "0x%04x (tot: %d)\n",
+                    (int)meth->ext_type,
+                    (int)s->ext.ech.n_outer_only);
             }
+            OSSL_TRACE_END(TLS);
         }
+        if (s->ext.ech.ch_depth == 0) {
+            /*
+             * We store/access the index of the extension handler in
+             * s->ext.ech.ext_ind, as we'd otherwise not know it here.
+             * Be nice were there a better way to handle that.
+             */
+            /* copy over the extension octets (if any) to outer */
+            int j, tind = -1;
+            RAW_EXTENSION *raws = NULL;
+
+            /* we gotta find the relevant index to copy over this ext */
+            if (s->clienthello == NULL
+                || s->clienthello->pre_proc_exts == NULL) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
+                return 0;
+            }
+            raws = s->clienthello->pre_proc_exts;
+            for (j = 0; j != (int)s->clienthello->pre_proc_exts_len; j++) {
+                if (raws[j].type == meth->ext_type) {
+                    tind = j;
+                    break;
+                }
+            }
+            if (tind == -1) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
+                return 0;
+            }
+            if (ossl_ech_copy_inner2outer(s, meth->ext_type, tind,
+                    pkt)
+                != OSSL_ECH_SAME_EXT_DONE) {
+                /* for custom exts, we really should have found it */
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_EXTENSION);
+                return 0;
+            }
+            /* we're done with that one now */
+            return 1;
+        }
+    }
 #endif
 
-        /*
-         * We skip it if the callback is absent - except for a ClientHello where
-         * we add an empty extension.
-         */
-        if ((context & SSL_EXT_CLIENT_HELLO) == 0 && meth->add_cb == NULL)
-            continue;
+    /*
+     * We skip it if the callback is absent - except for a ClientHello where
+     * we add an empty extension.
+     */
+    if ((context & SSL_EXT_CLIENT_HELLO) == 0 && meth->add_cb == NULL)
+        return 1;
 
-        if (meth->add_cb != NULL) {
-            int cb_retval = meth->add_cb(SSL_CONNECTION_GET_USER_SSL(s),
-                meth->ext_type, context, &out,
-                &outlen, x, chainidx, &al,
-                meth->add_arg);
+    if (meth->add_cb != NULL) {
+        int cb_retval = meth->add_cb(SSL_CONNECTION_GET_USER_SSL(s),
+            meth->ext_type, context, &out,
+            &outlen, x, chainidx, &al,
+            meth->add_arg);
 
-            if (cb_retval < 0) {
-                if (!for_comp)
-                    SSLfatal(s, al, SSL_R_CALLBACK_FAILED);
-                return 0; /* error */
-            }
-            if (cb_retval == 0)
-                continue; /* skip this extension */
+        if (cb_retval < 0) {
+            if (!for_comp)
+                SSLfatal(s, al, SSL_R_CALLBACK_FAILED);
+            return 0; /* error */
         }
+        if (cb_retval == 0)
+            return 1; /* skip this extension */
+    }
 
-        if (!WPACKET_put_bytes_u16(pkt, meth->ext_type)
-            || !WPACKET_start_sub_packet_u16(pkt)
-            || (outlen > 0 && !WPACKET_memcpy(pkt, out, outlen))
-            || !WPACKET_close(pkt)) {
+    if (!WPACKET_put_bytes_u16(pkt, meth->ext_type)
+        || !WPACKET_start_sub_packet_u16(pkt)
+        || (outlen > 0 && !WPACKET_memcpy(pkt, out, outlen))
+        || !WPACKET_close(pkt)) {
+        if (meth->free_cb != NULL)
+            meth->free_cb(SSL_CONNECTION_GET_USER_SSL(s), meth->ext_type,
+                context, out, meth->add_arg);
+        if (!for_comp)
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return 0;
+    }
+    if ((context & SSL_EXT_CLIENT_HELLO) != 0) {
+        /*
+         * We can't send duplicates: code logic should prevent this.
+         */
+        if (!ossl_assert((meth->ext_flags & SSL_EXT_FLAG_SENT) == 0)) {
             if (meth->free_cb != NULL)
                 meth->free_cb(SSL_CONNECTION_GET_USER_SSL(s), meth->ext_type,
                     context, out, meth->add_arg);
@@ -294,28 +296,33 @@ int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
                 SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             return 0;
         }
-        if ((context & SSL_EXT_CLIENT_HELLO) != 0) {
-            /*
-             * We can't send duplicates: code logic should prevent this.
-             */
-            if (!ossl_assert((meth->ext_flags & SSL_EXT_FLAG_SENT) == 0)) {
-                if (meth->free_cb != NULL)
-                    meth->free_cb(SSL_CONNECTION_GET_USER_SSL(s), meth->ext_type,
-                        context, out, meth->add_arg);
-                if (!for_comp)
-                    SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-                return 0;
-            }
-            /*
-             * Indicate extension has been sent: this is both a sanity check to
-             * ensure we don't send duplicate extensions and indicates that it
-             * is not an error if the extension is present in ServerHello.
-             */
-            meth->ext_flags |= SSL_EXT_FLAG_SENT;
-        }
-        if (meth->free_cb != NULL)
-            meth->free_cb(SSL_CONNECTION_GET_USER_SSL(s), meth->ext_type,
-                context, out, meth->add_arg);
+        /*
+         * Indicate extension has been sent: this is both a sanity check to
+         * ensure we don't send duplicate extensions and indicates that it
+         * is not an error if the extension is present in ServerHello.
+         */
+        meth->ext_flags |= SSL_EXT_FLAG_SENT;
+    }
+    if (meth->free_cb != NULL)
+        meth->free_cb(SSL_CONNECTION_GET_USER_SSL(s), meth->ext_type,
+            context, out, meth->add_arg);
+
+    return 1;
+}
+
+/*
+ * Request custom extension data from the application and add to the return
+ * buffer.
+ */
+int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
+    size_t chainidx, int maxversion)
+{
+    size_t i;
+
+    for (i = 0; i < s->cert->custext.meths_count; i++) {
+        if (!ossl_custom_ext_add_one(s, context, pkt, x, chainidx, maxversion,
+                i))
+            return 0;
     }
     return 1;
 }

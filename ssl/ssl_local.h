@@ -3650,6 +3650,19 @@ __owur int custom_ext_parse(SSL_CONNECTION *s, unsigned int context,
     unsigned int ext_type,
     const unsigned char *ext_data, size_t ext_size,
     X509 *x, size_t chainidx);
+/**
+ * @brief Add one custom extension to a message, if it belongs there.
+ * @param s the connection
+ * @param context the SSL_EXT_* flag for the message being constructed
+ * @param pkt the packet to add the extension to
+ * @param x the certificate for a Certificate message, or NULL
+ * @param chainidx the position of x in the certificate chain
+ * @param maxversion the maximum protocol version for a ClientHello
+ * @param ind the index of the extension in s->cert->custext
+ * @returns 1 if the extension was added or skipped, 0 on error
+ */
+__owur int ossl_custom_ext_add_one(SSL_CONNECTION *s, int context, WPACKET *pkt,
+    X509 *x, size_t chainidx, int maxversion, size_t ind);
 __owur int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
     size_t chainidx, int maxversion);
 
