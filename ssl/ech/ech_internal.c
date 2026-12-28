@@ -452,11 +452,12 @@ int ossl_ech_pick_matching_cfg(SSL_CONNECTION *s, OSSL_ECHSTORE_ENTRY **ee,
 int ossl_ech_encode_inner(SSL_CONNECTION *s, unsigned char **encoded,
     size_t *encoded_len)
 {
-    int rv = 0;
-    size_t nraws = 0, ind = 0, innerlen = 0;
+    int rv = 0, outers_done = 0;
+    unsigned int type;
+    size_t ind = 0, innerlen = 0;
     WPACKET inner = { 0 }; /* "fake" pkt for inner */
     BUF_MEM *inner_mem = NULL;
-    RAW_EXTENSION *raws = NULL;
+    PACKET exts, data;
 
     /* basic checks */
     if (s == NULL)
@@ -490,15 +491,34 @@ int ossl_ech_encode_inner(SSL_CONNECTION *s, unsigned char **encoded,
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         goto err;
     }
-    /* Grab a pointer to the already constructed extensions */
-    raws = s->clienthello->pre_proc_exts;
-    nraws = s->clienthello->pre_proc_exts_len;
-    if (raws == NULL || nraws < TLSEXT_IDX_num_builtins) {
-        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-        goto err;
-    }
-    /*  We put ECH-compressed stuff first (if any), because we can */
-    if (s->ext.ech.n_outer_only > 0) {
+    /*
+     * Copy the extensions from the inner ClientHello in the order sent. The
+     * compressed ones are contiguous, and are replaced as a group by
+     * ech_outer_extensions.
+     */
+    exts = s->clienthello->extensions;
+    while (PACKET_remaining(&exts) > 0) {
+        if (!PACKET_get_net_2(&exts, &type)
+            || !PACKET_get_length_prefixed_2(&exts, &data)) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+            goto err;
+        }
+        for (ind = 0; ind < s->ext.ech.n_outer_only; ind++) {
+            if (type == s->ext.ech.outer_only[ind])
+                break;
+        }
+        if (ind == s->ext.ech.n_outer_only) {
+            if (!WPACKET_put_bytes_u16(&inner, type)
+                || !WPACKET_sub_memcpy_u16(&inner, PACKET_data(&data),
+                    PACKET_remaining(&data))) {
+                SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+                goto err;
+            }
+            continue;
+        }
+        if (outers_done)
+            continue;
+        outers_done = 1;
         if (!WPACKET_put_bytes_u16(&inner, TLSEXT_TYPE_outer_extensions)
             || !WPACKET_start_sub_packet_u16(&inner)
             /* redundant encoding of more-or-less the same thing */
@@ -515,33 +535,6 @@ int ossl_ech_encode_inner(SSL_CONNECTION *s, unsigned char **encoded,
         }
         /* close the 2 sub-packets with the compressed types */
         if (!WPACKET_close(&inner) || !WPACKET_close(&inner)) {
-            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
-            goto err;
-        }
-    }
-    /* now copy the rest, as "proper" exts, into encoded inner */
-    for (ind = 0; ind < TLSEXT_IDX_num_builtins; ind++) {
-        /*
-         * The parsed inner ClientHello omits the RFC 8701 GREASE extensions,
-         * as their types are unknown to the parser. Construct them again: the
-         * values are fixed for the connection.
-         */
-        if ((ind == TLSEXT_IDX_grease1
-                && tls_construct_ctos_grease1(s, &inner, SSL_EXT_CLIENT_HELLO,
-                       NULL, 0)
-                    == EXT_RETURN_FAIL)
-            || (ind == TLSEXT_IDX_grease2
-                && tls_construct_ctos_grease2(s, &inner, SSL_EXT_CLIENT_HELLO,
-                       NULL, 0)
-                    == EXT_RETURN_FAIL)) {
-            /* SSLfatal() already called */
-            goto err;
-        }
-        if (raws[ind].present == 0 || ossl_ech_2bcompressed((int)ind) == 1)
-            continue;
-        if (!WPACKET_put_bytes_u16(&inner, raws[ind].type)
-            || !WPACKET_sub_memcpy_u16(&inner, PACKET_data(&raws[ind].data),
-                PACKET_remaining(&raws[ind].data))) {
             SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
             goto err;
         }
