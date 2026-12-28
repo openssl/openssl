@@ -154,6 +154,29 @@ void ossl_ffc_params_set_h(FFC_PARAMS *params, int index);
 void ossl_ffc_params_set_flags(FFC_PARAMS *params, unsigned int flags);
 void ossl_ffc_params_enable_flags(FFC_PARAMS *params, unsigned int flags,
     int enable);
+/**
+ * @brief Set the digest name and property query for FFC parameters.
+ *
+ * Replaces the digest name and property query string stored in @p params
+ * with private copies of @p alg and @p props. Any previously stored strings
+ * are freed first. The caller retains ownership of @p alg and @p props.
+ *
+ * The digest is not fetched or validated here; the strings are only
+ * recorded for later use.
+ *
+ * @param[in,out] params  FFC parameters to update. Must not be NULL.
+ * @param[in]     alg     Digest algorithm name, or NULL to clear it.
+ * @param[in]     props   Property query string, or NULL to clear it.
+ *
+ * @return 1 on success, 0 on memory allocation failure.
+ *
+ * @note On failure the previous values are not preserved: both the digest
+ *       name and property query in @p params are set to NULL.
+ *
+ * @warning @p alg and @p props must not point to the strings currently held
+ *          in @p params (params->mdname, params->mdprops), as those are
+ *          freed before the new values are duplicated.
+ */
 int ossl_ffc_set_digest(FFC_PARAMS *params, const char *alg, const char *props);
 
 int ossl_ffc_params_set_validate_params(FFC_PARAMS *params,
