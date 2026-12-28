@@ -944,8 +944,8 @@ static int port_try_handle_stateless_reset(QUIC_PORT *port, const QUIC_URXE *e)
      * We can rapidly check for the minimum length and that the first pair
      * of bits in the first byte are 01 or 11.
      *
-     * The function returns 1 if it is a stateless reset packet, 0 if it isn't
-     * and -1 if an error was encountered.
+     * Returns 1 if one or more matching stateless reset tokens were found and
+     * handled, or 0 if the packet does not qualify or no match was found.
      */
     if (e->data_len < QUIC_STATELESS_RESET_TOKEN_LEN + 5
         || (0100 & *data) != 0100)
