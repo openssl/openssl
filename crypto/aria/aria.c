@@ -471,9 +471,15 @@ void ossl_aria_encrypt(const unsigned char *in, unsigned char *out,
 int ossl_aria_set_encrypt_key(const unsigned char *userKey, const int bits,
     ARIA_KEY *key)
 {
-    register uint32_t reg0, reg1, reg2, reg3;
-    uint32_t w0[4], w1[4], w2[4], w3[4];
+    /*
+     * These hold key material.  They are volatile so that the compiler works
+     * on them in place, instead of on copies that it may spill to the stack
+     * and that would not be cleared at the end.
+     */
+    volatile uint32_t reg0, reg1, reg2, reg3;
+    volatile uint32_t w0[4], w1[4], w2[4], w3[4];
     const uint32_t *ck;
+    int i;
 
     ARIA_u128 *rk;
     int Nr = (bits + 256) / 32;
@@ -595,6 +601,11 @@ int ossl_aria_set_encrypt_key(const unsigned char *userKey, const int bits,
         ARIA_GSRK(rk, w0, w1, 109);
     }
 
+    /* The compiler may not drop these stores, because they are volatile. */
+    reg0 = reg1 = reg2 = reg3 = 0;
+    for (i = 0; i < 4; i++)
+        w0[i] = w1[i] = w2[i] = w3[i] = 0;
+
     return 0;
 }
 
@@ -603,9 +614,10 @@ int ossl_aria_set_decrypt_key(const unsigned char *userKey, const int bits,
 {
     ARIA_u128 *rk_head;
     ARIA_u128 *rk_tail;
-    register uint32_t w1, w2;
-    register uint32_t reg0, reg1, reg2, reg3;
-    uint32_t s0, s1, s2, s3;
+    /* volatile for the same reason as in ossl_aria_set_encrypt_key() */
+    volatile uint32_t w1, w2;
+    volatile uint32_t reg0, reg1, reg2, reg3;
+    volatile uint32_t s0, s1, s2, s3;
 
     const int r = ossl_aria_set_encrypt_key(userKey, bits, key);
 
@@ -678,6 +690,10 @@ int ossl_aria_set_decrypt_key(const unsigned char *userKey, const int bits,
     rk_tail->u[1] = reg1;
     rk_tail->u[2] = reg2;
     rk_tail->u[3] = reg3;
+
+    w1 = w2 = 0;
+    reg0 = reg1 = reg2 = reg3 = 0;
+    s0 = s1 = s2 = s3 = 0;
 
     return 0;
 }
