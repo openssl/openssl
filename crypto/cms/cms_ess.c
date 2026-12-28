@@ -220,16 +220,29 @@ void CMS_ReceiptRequest_get0_values(CMS_ReceiptRequest *rr,
 static int cms_msgSigDigest(CMS_SignerInfo *si,
     unsigned char *dig, unsigned int *diglen)
 {
-    const EVP_MD *md = EVP_get_digestbyobj(si->digestAlgorithm->algorithm);
+    BIO *mdbio = NULL;
+    EVP_MD_CTX *mctx = NULL;
+    unsigned char *der = NULL;
+    int derlen, ret = 0;
 
-    if (md == NULL)
-        return 0;
-    if (!ossl_asn1_item_digest_ex(ASN1_ITEM_rptr(CMS_Attributes_Verify), md,
-            si->signedAttrs, dig, diglen,
-            ossl_cms_ctx_get0_libctx(si->cms_ctx),
-            ossl_cms_ctx_get0_propq(si->cms_ctx)))
-        return 0;
-    return 1;
+    derlen = ASN1_item_i2d((ASN1_VALUE *)si->signedAttrs, &der,
+        ASN1_ITEM_rptr(CMS_Attributes_Verify));
+    if (derlen < 0 || der == NULL)
+        goto err;
+
+    /* This also sets the output length for XOF digests such as SHAKE256 */
+    mdbio = ossl_cms_DigestAlgorithm_init_bio(si->digestAlgorithm, si->cms_ctx);
+    if (mdbio == NULL
+        || BIO_get_md_ctx(mdbio, &mctx) <= 0
+        || !EVP_DigestUpdate(mctx, der, derlen)
+        || !EVP_DigestFinal_ex(mctx, dig, diglen))
+        goto err;
+
+    ret = 1;
+err:
+    BIO_free(mdbio);
+    OPENSSL_free(der);
+    return ret;
 }
 
 /* Add a msgSigDigest attribute to a SignerInfo */
