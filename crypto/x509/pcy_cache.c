@@ -54,17 +54,25 @@ static int policy_cache_create(X509 *x,
                 goto bad_policy;
             }
             cache->anyPolicy = data;
-        } else if (sk_X509_POLICY_DATA_find(cache->data, data) >= 0) {
-            ret = -1;
-            goto bad_policy;
         } else if (!sk_X509_POLICY_DATA_push(cache->data, data)) {
             ERR_raise(ERR_LIB_X509V3, ERR_R_CRYPTO_LIB);
             goto bad_policy;
         }
         data = NULL;
     }
-    /* Sort so we can find more quickly */
+    /* Sort so we can detect duplicates in O(N) and find more quickly */
     sk_X509_POLICY_DATA_sort(cache->data);
+    num = sk_X509_POLICY_DATA_num(cache->data);
+    for (i = 1; i < num; i++) {
+        const X509_POLICY_DATA *prev, *curr;
+
+        prev = sk_X509_POLICY_DATA_value(cache->data, i - 1);
+        curr = sk_X509_POLICY_DATA_value(cache->data, i);
+        if (OBJ_cmp(prev->valid_policy, curr->valid_policy) == 0) {
+            ret = -1;
+            goto bad_policy;
+        }
+    }
     ret = 1;
 
 bad_policy:

@@ -34,6 +34,7 @@
 
 #include "../crypto/x509/ext_dat.h"
 #include "../crypto/x509/standard_exts.h"
+#include "../crypto/x509/pcy_local.h"
 
 static int test_standard_exts(void)
 {
@@ -1674,8 +1675,148 @@ err:
     return ret;
 }
 
+typedef struct {
+    const char *oids[6];
+    int expect_valid;
+    int expect_data_num;
+    int expect_any;
+} POLICY_CACHE_DEDUP_CASE;
+
+static const POLICY_CACHE_DEDUP_CASE policy_cache_dedup_tests[] = {
+    /* Valid unsorted distinct policies */
+    {
+        {
+            "1.3.6.1.4.1.99999.3",
+            "1.3.6.1.4.1.99999.1",
+            "1.3.6.1.4.1.99999.4",
+            "1.3.6.1.4.1.99999.2",
+            NULL
+        },
+        1, 4, 0
+    },
+    /* Valid unsorted distinct policies with single anyPolicy */
+    {
+        {
+            "1.3.6.1.4.1.99999.2",
+            "2.5.29.32.0",
+            "1.3.6.1.4.1.99999.1",
+            NULL
+        },
+        1, 2, 1
+    },
+    /* Adjacent duplicate OID */
+    {
+        {
+            "1.3.6.1.4.1.99999.2",
+            "1.3.6.1.4.1.99999.1",
+            "1.3.6.1.4.1.99999.1",
+            NULL
+        },
+        0, 0, 0
+    },
+    /* Non-adjacent duplicate OID out of order */
+    {
+        {
+            "1.3.6.1.4.1.99999.3",
+            "1.3.6.1.4.1.99999.1",
+            "1.3.6.1.4.1.99999.2",
+            "1.3.6.1.4.1.99999.3",
+            NULL
+        },
+        0, 0, 0
+    },
+    /* Duplicate anyPolicy */
+    {
+        {
+            "2.5.29.32.0",
+            "1.3.6.1.4.1.99999.1",
+            "2.5.29.32.0",
+            NULL
+        },
+        0, 0, 0
+    },
+    /* Valid anyPolicy with duplicate OID */
+    {
+        {
+            "2.5.29.32.0",
+            "1.3.6.1.4.1.99999.2",
+            "1.3.6.1.4.1.99999.1",
+            "1.3.6.1.4.1.99999.2",
+            NULL
+        },
+        0, 0, 0
+    },
+};
+
+static int test_policy_cache_dedup(int idx)
+{
+    const POLICY_CACHE_DEDUP_CASE *tc = &policy_cache_dedup_tests[idx];
+    X509 *cert = NULL;
+    CERTIFICATEPOLICIES *cpols = NULL;
+    const X509_POLICY_CACHE *cache;
+    uint32_t ex_flags;
+    int i, ret = 0;
+
+    if (!TEST_ptr(cert = X509_new())
+        || !TEST_ptr(cpols = sk_POLICYINFO_new_null()))
+        goto err;
+
+    for (i = 0; tc->oids[i] != NULL; i++) {
+        POLICYINFO *pi = POLICYINFO_new();
+
+        if (!TEST_ptr(pi)
+            || !TEST_ptr(pi->policyid = OBJ_txt2obj(tc->oids[i], 1))
+            || !TEST_true(sk_POLICYINFO_push(cpols, pi))) {
+            POLICYINFO_free(pi);
+            goto err;
+        }
+    }
+
+    if (!TEST_true(X509_add1_ext_i2d(cert, NID_certificate_policies,
+            cpols, 0, 0)))
+        goto err;
+
+    cache = ossl_policy_cache_set(cert);
+    if (!TEST_ptr(cache))
+        goto err;
+
+    ex_flags = X509_get_extension_flags(cert);
+    if (tc->expect_valid) {
+        if (!TEST_uint_eq(ex_flags & EXFLAG_INVALID_POLICY, 0)
+            || !TEST_ptr(cache->data)
+            || !TEST_int_eq(sk_X509_POLICY_DATA_num(cache->data),
+                tc->expect_data_num)
+            || !TEST_int_eq(cache->anyPolicy != NULL, tc->expect_any))
+            goto err;
+        for (i = 0; tc->oids[i] != NULL; i++) {
+            ASN1_OBJECT *oid = OBJ_txt2obj(tc->oids[i], 1);
+
+            if (!TEST_ptr(oid))
+                goto err;
+            if (OBJ_obj2nid(oid) != NID_any_policy
+                && !TEST_ptr(ossl_policy_cache_find_data(cache, oid))) {
+                ASN1_OBJECT_free(oid);
+                goto err;
+            }
+            ASN1_OBJECT_free(oid);
+        }
+    } else {
+        if (!TEST_uint_ne(ex_flags & EXFLAG_INVALID_POLICY, 0)
+            || !TEST_ptr_null(cache->data))
+            goto err;
+    }
+
+    ret = 1;
+err:
+    sk_POLICYINFO_pop_free(cpols, POLICYINFO_free);
+    X509_free(cert);
+    return ret;
+}
+
 int setup_tests(void)
 {
+    ADD_ALL_TESTS(test_policy_cache_dedup,
+        OSSL_NELEM(policy_cache_dedup_tests));
     ADD_TEST(test_sign_caches_encoding);
     ADD_TEST(test_cmp_modified);
     ADD_TEST(test_standard_exts);
