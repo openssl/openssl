@@ -282,10 +282,11 @@ static int ml_dsa_sign_msg_final(void *vctx, unsigned char *sig,
 
     /*
      * A NULL sig is only a size query and must not touch the SHAKE256 state,
-     * so the flag is left set and the query can be repeated.  Once we squeeze
-     * mu below we clear the flag, so a second final, or a final after one that
-     * failed with a too-small buffer, is refused rather than squeezing (and
-     * signing over) a different mu.  Matches rsa_sign_message_final().
+     * so the flag is left set and the query can be repeated.  The flag is
+     * cleared before we squeeze mu below (even if the squeeze fails), so a
+     * second final, or a final after one that failed with a too-small buffer,
+     * is refused rather than squeezing (and signing over) a different mu.
+     * Matches rsa_sign_message_final().
      */
     if (!ctx->flag_allow_final) {
         ERR_raise(ERR_LIB_PROV, PROV_R_FINAL_CALL_OUT_OF_ORDER);
@@ -304,11 +305,11 @@ static int ml_dsa_sign_msg_final(void *vctx, unsigned char *sig,
                 return 0;
         }
 
+        ctx->flag_allow_final = 0;
         if (!ossl_ml_dsa_mu_finalize(ctx->md_ctx, mu, sizeof(mu))) {
             OPENSSL_cleanse(mu, sizeof(mu));
             return 0;
         }
-        ctx->flag_allow_final = 0;
     }
 
     ret = ossl_ml_dsa_sign(ctx->key, 1, mu, sizeof(mu), NULL, 0, rnd,
@@ -374,10 +375,14 @@ static int ml_dsa_verify_msg_final(void *vctx)
     if (ctx->md_ctx == NULL)
         return 0;
 
-    /* Refuse a second final (or one after a failed final): see sign case. */
+    /*
+     * Refuse a second final (or one after a failed final): see sign case.
+     * This is an operation error, not a signature that does not verify, so
+     * return -1 rather than 0 (see EVP_PKEY_verify(3), RETURN VALUES).
+     */
     if (!ctx->flag_allow_final) {
         ERR_raise(ERR_LIB_PROV, PROV_R_FINAL_CALL_OUT_OF_ORDER);
-        return 0;
+        return -1;
     }
     ctx->flag_allow_final = 0;
 
