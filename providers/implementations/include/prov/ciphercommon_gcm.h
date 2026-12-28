@@ -52,6 +52,14 @@ typedef struct S390X_kma_params_st {
 
 #endif
 
+/*
+ * Provider internal, not a public parameter. GMAC sets this when it passes its
+ * IV to the underlying GCM cipher, so that the FIPS indicator callback does not
+ * report an AES-GCM encryption with an external IV. It has no effect on the
+ * "fips-indicator" value of the cipher.
+ */
+#define PROV_GCM_PARAM_GMAC_IV "ossl-gmac-iv"
+
 typedef struct prov_gcm_ctx_st {
     unsigned int mode; /* The mode that we are using */
     size_t keylen;

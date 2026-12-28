@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The callback set with `OSSL_INDICATOR_set_callback()` is now invoked when the
+   FIPS provider is given an external IV for AES-GCM encryption.  Previously only
+   `fips-indicator` reported that such an operation is not approved.
+
+   *Alexandr Nedvedicky*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

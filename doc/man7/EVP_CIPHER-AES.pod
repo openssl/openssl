@@ -69,8 +69,19 @@ L<fips_module(7)/FIPS indicators> for more information.
 For AES-GCM encryption, an externally supplied IV makes the operation
 non-approved, so this indicator returns 0.  See
 L<EVP_EncryptInit(3)/PARAMETERS> for the related "iv-generated" parameter.
+Supplying an IV during AES-GCM encryption initialization also invokes the
+callback registered with L<OSSL_INDICATOR_set_callback(3)>, with type
+"AES-GCM" and description "External IV".  If the callback returns 0,
+initialization fails.  No notification is made for decryption or internal
+IV generation.
+Setting the whole IV for encryption with B<EVP_CTRL_GCM_SET_IV_FIXED> and a
+length of -1 is reported in the same way.
 AES-GCM tag lengths are approved only when they are 4, 8, or 12 through 16
 bytes.
+
+The callback is not invoked for every condition that makes an AES-GCM operation
+non-approved, for example an unapproved tag length.  Applications must check
+"fips-indicator" to determine the approval status.
 
 =head1 NOTES
 

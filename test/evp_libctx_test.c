@@ -31,6 +31,7 @@
 #include <openssl/core_names.h>
 #include <openssl/x509.h>
 #include <openssl/encoder.h>
+#include <openssl/indicator.h>
 #include "testutil.h"
 #include "internal/nelem.h"
 #include "crypto/bn_dh.h" /* _bignum_ffdhe2048_p */
@@ -508,6 +509,195 @@ err:
     return ret;
 }
 
+static int gcm_iv_callback_count;
+static int gcm_iv_callback_result;
+
+static int gcm_iv_callback(const char *type, const char *desc,
+    const OSSL_PARAM params[])
+{
+    gcm_iv_callback_count++;
+    if (!TEST_str_eq(type, "AES-GCM")
+        || !TEST_str_eq(desc, "External IV")
+        || !TEST_ptr_null(params))
+        return 0;
+    return gcm_iv_callback_result;
+}
+
+static int test_gcm_iv_callback(int idx)
+{
+    static const char *names[] = { "AES-128-GCM", "AES-192-GCM", "AES-256-GCM" };
+    unsigned char key[32] = { 0 };
+    unsigned char iv[12] = { 0 };
+    unsigned char plaintext[16] = { 0 };
+    unsigned char ciphertext[32], decrypted[32], tag[16];
+    int external_iv = idx % 2;
+    int expected_callbacks = is_fips && external_iv;
+    int approved = -1, len, ctlen, ptlen, ret = 0;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    OSSL_PARAM indicator[] = {
+        OSSL_PARAM_int(OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR, &approved),
+        OSSL_PARAM_END
+    };
+
+    /* Older FIPS modules do not notify for externally supplied GCM IVs. */
+    if (is_fips && fips_provider_version_lt(libctx, 4, 2, 0))
+        return TEST_skip("GCM IV callbacks require FIPS provider 4.2 or later");
+
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 1;
+    OSSL_INDICATOR_set_callback(libctx, gcm_iv_callback);
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, names[idx / 2],
+                      is_fips ? "fips=yes" : NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key,
+            external_iv ? iv : NULL, NULL))
+        || !TEST_int_eq(gcm_iv_callback_count, expected_callbacks)
+        || !TEST_true(EVP_EncryptUpdate(ctx, ciphertext, &ctlen,
+            plaintext, sizeof(plaintext)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ciphertext + ctlen, &len)))
+        goto err;
+    ctlen += len;
+    if (!TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+            sizeof(tag), tag))
+        || !TEST_true(EVP_CIPHER_CTX_get_original_iv(ctx, iv, sizeof(iv))))
+        goto err;
+    if (is_fips
+        && (!TEST_true(EVP_CIPHER_CTX_get_params(ctx, indicator))
+            || !TEST_int_eq(approved, !external_iv)))
+        goto err;
+    /* Processing and querying the indicator must not repeat the notification. */
+    if (!TEST_int_eq(gcm_iv_callback_count, expected_callbacks))
+        goto err;
+
+    /* An external IV is approved for decryption, even with a rejecting callback. */
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_true(EVP_DecryptUpdate(ctx, decrypted, &ptlen,
+            ciphertext, ctlen))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+            sizeof(tag), tag))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx, decrypted + ptlen, &len)))
+        goto err;
+    ptlen += len;
+    approved = -1;
+    if (!TEST_mem_eq(decrypted, ptlen, plaintext, sizeof(plaintext))
+        || !TEST_int_eq(gcm_iv_callback_count, 0)
+        || (is_fips
+            && (!TEST_true(EVP_CIPHER_CTX_get_params(ctx, indicator))
+                || !TEST_int_eq(approved, 1))))
+        goto err;
+
+    /* Supplying the IV separately must notify and honor callback rejection. */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !TEST_int_eq(gcm_iv_callback_count, 0)
+        || !TEST_int_eq(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL),
+            is_fips ? 0 : 1)
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 1 : 0))
+        goto err;
+
+    /* Each newly supplied IV triggers another notification. */
+    gcm_iv_callback_result = 1;
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL))
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 2 : 0))
+        goto err;
+
+    /* Only setting the whole IV with the fixed IV control is an external IV. */
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            EVP_GCM_TLS_FIXED_IV_LEN, iv), 0)
+        || !TEST_int_eq(gcm_iv_callback_count, 0)
+        || !TEST_int_eq(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            -1, iv) > 0, is_fips ? 0 : 1)
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 1 : 0))
+        goto err;
+    /* A rejected IV must not be usable. */
+    if (is_fips
+        && !TEST_int_le(EVP_EncryptUpdate(ctx, ciphertext, &len, plaintext,
+                            sizeof(plaintext)), 0))
+        goto err;
+    gcm_iv_callback_result = 1;
+    if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                         -1, iv), 0)
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 2 : 0)
+        || !TEST_true(EVP_EncryptUpdate(ctx, ciphertext, &len, plaintext,
+            sizeof(plaintext)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ciphertext + len, &len)))
+        goto err;
+    approved = -1;
+    if (is_fips
+        && (!TEST_true(EVP_CIPHER_CTX_get_params(ctx, indicator))
+            || !TEST_int_eq(approved, 0)))
+        goto err;
+    /* Restoring the whole IV for decryption is not reported. */
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            -1, iv), 0)
+        || !TEST_int_eq(gcm_iv_callback_count, 0))
+        goto err;
+
+    /* Applications without a callback retain the existing behavior. */
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL)))
+        goto err;
+
+    ret = 1;
+err:
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/* GMAC always takes its IV from the caller, that is not an AES-GCM event. */
+static int test_gmac_iv_callback(void)
+{
+    unsigned char key[32] = { 1 }, iv[12] = { 2 }, data[16] = { 'a' }, tag[16];
+    size_t taglen = 0;
+    int ret = 0;
+    EVP_MAC *mac = NULL;
+    EVP_MAC_CTX *ctx = NULL;
+    OSSL_INDICATOR_CALLBACK *saved_callback = NULL;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_utf8_string(OSSL_MAC_PARAM_CIPHER, "AES-256-GCM",
+            sizeof("AES-256-GCM") - 1),
+        OSSL_PARAM_octet_string(OSSL_MAC_PARAM_IV, iv, sizeof(iv)),
+        OSSL_PARAM_END
+    };
+
+    OSSL_INDICATOR_get_callback(libctx, &saved_callback);
+    if (!TEST_ptr(mac = EVP_MAC_fetch(libctx, "GMAC", is_fips ? "fips=yes" : NULL))
+        || !TEST_ptr(ctx = EVP_MAC_CTX_new(mac))
+        /* Complete deferred self-tests before observing the MAC operation. */
+        || !TEST_true(EVP_MAC_init(ctx, key, sizeof(key), params)))
+        goto err;
+
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    OSSL_INDICATOR_set_callback(libctx, gcm_iv_callback);
+    if (!TEST_true(EVP_MAC_init(ctx, key, sizeof(key), params))
+        || !TEST_true(EVP_MAC_update(ctx, data, sizeof(data)))
+        || !TEST_true(EVP_MAC_final(ctx, tag, &taglen, sizeof(tag)))
+        || !TEST_size_t_eq(taglen, sizeof(tag))
+        || !TEST_int_eq(gcm_iv_callback_count, 0))
+        goto err;
+
+    ret = 1;
+err:
+    OSSL_INDICATOR_set_callback(libctx, saved_callback);
+    EVP_MAC_CTX_free(ctx);
+    EVP_MAC_free(mac);
+    return ret;
+}
+
 static int name_cmp(const char *const *a, const char *const *b)
 {
     return OPENSSL_strcasecmp(*a, *b);
@@ -847,6 +1037,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_cipher_reinit, sk_OPENSSL_STRING_num(cipher_names));
     ADD_ALL_TESTS(test_cipher_reinit_partialupdate,
         sk_OPENSSL_STRING_num(cipher_names));
+    ADD_ALL_TESTS(test_gcm_iv_callback, 6);
+    ADD_TEST(test_gmac_iv_callback);
     ADD_TEST(kem_rsa_gen_recover);
     ADD_TEST(kem_rsa_params);
 #ifndef OPENSSL_NO_DH

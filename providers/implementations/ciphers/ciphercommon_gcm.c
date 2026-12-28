@@ -75,6 +75,19 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
             return 0;
         }
         ctx->iv_gen_rand = 0;
+#ifdef FIPS_MODULE
+        /*
+         * Externally supplied IVs are not approved for encryption. GMAC is a
+         * different service, which always uses a caller supplied IV.
+         */
+        if (enc
+            && OSSL_PARAM_locate_const(params, PROV_GCM_PARAM_GMAC_IV) == NULL
+            && !ossl_FIPS_IND_callback(ctx->libctx, "AES-GCM", "External IV")) {
+            ctx->iv_state = IV_STATE_FINISHED;
+            ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
+            return 0;
+        }
+#endif
         ctx->ivlen = ivlen;
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_state = IV_STATE_BUFFERED;
@@ -596,6 +609,15 @@ static int gcm_tls_iv_set_fixed(PROV_GCM_CTX *ctx, unsigned char *iv,
 {
     /* Special case: -1 length restores whole IV */
     if (len == (size_t)-1) {
+#ifdef FIPS_MODULE
+        /* The caller supplies the whole IV, as in gcm_init() */
+        if (ctx->enc
+            && !ossl_FIPS_IND_callback(ctx->libctx, "AES-GCM", "External IV")) {
+            ctx->iv_state = IV_STATE_FINISHED;
+            ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
+            return 0;
+        }
+#endif
         memcpy(ctx->iv, iv, ctx->ivlen);
         ctx->iv_gen_rand = 0;
         ctx->iv_gen = 1;

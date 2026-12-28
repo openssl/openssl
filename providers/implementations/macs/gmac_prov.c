@@ -17,6 +17,7 @@
 #include <openssl/proverr.h>
 
 #include "internal/cryptlib.h"
+#include "prov/ciphercommon_gcm.h"
 #include "prov/implementations.h"
 #include "prov/provider_ctx.h"
 #include "prov/provider_util.h"
@@ -251,13 +252,19 @@ static int gmac_set_ctx_params(void *vmacctx, const OSSL_PARAM params[])
             return 0;
 
     if (p.iv != NULL) {
+        int gmac_iv = 1;
+        OSSL_PARAM gcm_params[] = {
+            OSSL_PARAM_int(PROV_GCM_PARAM_GMAC_IV, &gmac_iv),
+            OSSL_PARAM_END
+        };
+
         if (p.iv->data_type != OSSL_PARAM_OCTET_STRING)
             return 0;
 
         if (EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
                 (int)p.iv->data_size, NULL)
                 <= 0
-            || !EVP_EncryptInit_ex(ctx, NULL, NULL, NULL, p.iv->data))
+            || !EVP_EncryptInit_ex2(ctx, NULL, NULL, p.iv->data, gcm_params))
             return 0;
     }
     return 1;
