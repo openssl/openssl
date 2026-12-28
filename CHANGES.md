@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * `openssl s_client` now sends the extensions in the ClientHello in random
+   order by default.  The `-no-permute-extensions` option turns this off.  If
+   the handshake fails, the seed for the order is printed.  The `-permute-seed`
+   option takes a seed, to send the extensions in the same order again.
+
+   *Bob Beck*
+
  * Added SSL_CTX_set_permute_extensions() and SSL_set_permute_extensions(),
    which make a TLS client send the extensions in its ClientHello in random
    order.  This is off by default.

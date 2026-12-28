@@ -78,6 +78,8 @@ B<openssl> B<s_client>
 [B<-sctp_label_bug>]
 [B<-fallback_scsv>]
 [B<-grease>]
+[B<-no-permute-extensions>]
+[B<-permute-seed> I<seed>]
 [B<-async>]
 [B<-maxfraglen> I<len>]
 [B<-max_send_frag>]
@@ -606,6 +608,18 @@ Send GREASE (Generate Random Extensions And Sustain Extensibility) values in
 the ClientHello as defined in RFC 8701. This injects random reserved values
 into cipher suites, supported groups, supported versions, signature algorithms,
 key share, and extensions to prevent ecosystem ossification.
+
+=item B<-no-permute-extensions>
+
+Do not send the extensions in the ClientHello in random order, which is the
+default. See L<SSL_set_permute_extensions(3)>.
+
+=item B<-permute-seed> I<seed>
+
+Use I<seed>, a 64-bit number, to determine the random order of the extensions in
+the ClientHello. If a handshake fails, the seed that it used is printed, and can
+be given here to send the extensions in the same order again. See
+L<SSL_set_permute_extensions_seed(3)>.
 
 =item B<-async>
 
@@ -1193,8 +1207,8 @@ The B<ech> options were added in OpenSSL 4.0.
 
 The B<-expected-rpks> option was added in OpenSSL 4.0.
 
-The B<-server_cert_type> and B<-client_cert_type> options were added in
-OpenSSL 4.2.
+The B<-server_cert_type>, B<-client_cert_type>, B<-no-permute-extensions> and
+B<-permute-seed> options were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
