@@ -33,6 +33,7 @@
 #include <openssl/param_build.h>
 #include <openssl/x509v3.h>
 #include <openssl/dh.h>
+#include <openssl/indicator.h>
 
 #include "helpers/ssltestlib.h"
 #include "testutil.h"
@@ -11265,6 +11266,77 @@ end:
     return testresult;
 }
 
+#ifndef OSSL_NO_USABLE_TLS1_3
+static int tls13_gcm_callback_count;
+
+static int tls13_gcm_indicator_callback(const char *type, const char *desc,
+    const OSSL_PARAM params[])
+{
+    if (strcmp(type, "AES-GCM") == 0 && strcmp(desc, "External IV") == 0) {
+        tls13_gcm_callback_count++;
+        return 0;
+    }
+    return 1;
+}
+
+/* libssl must supply the TLS nonce metadata for every traffic key and record. */
+static int test_tls13_gcm_indicator(int idx)
+{
+    static const char *suites[] = {
+        "TLS_AES_128_GCM_SHA256", "TLS_AES_256_GCM_SHA384"
+    };
+    static const unsigned char message[] = "TLS 1.3 GCM indicator";
+    unsigned char buf[sizeof(message)];
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    size_t written, readbytes;
+    int round, ret = 0;
+
+    /* FIPS providers without the TLS nonce checks have no callback either. */
+    tls13_gcm_callback_count = 0;
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, is_fips ? "fips=yes" : NULL,
+                      TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new_ex(libctx, is_fips ? "fips=yes" : NULL,
+                         TLS_client_method()))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx, suites[idx]))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx, suites[idx]))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL)))
+        goto end;
+
+    /* Observe TLS operations after context setup and deferred self-tests. */
+    OSSL_INDICATOR_set_callback(libctx, tls13_gcm_indicator_callback);
+    if (!TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE)))
+        goto end;
+
+    for (round = 0; round < 3; round++) {
+        if (round == 1
+            && !TEST_true(SSL_key_update(client, SSL_KEY_UPDATE_REQUESTED)))
+            goto end;
+        if (!TEST_true(SSL_write_ex(client, message, sizeof(message), &written))
+            || !TEST_size_t_eq(written, sizeof(message))
+            || !TEST_true(SSL_read_ex(server, buf, sizeof(buf), &readbytes))
+            || !TEST_mem_eq(buf, readbytes, message, sizeof(message))
+            || !TEST_true(SSL_write_ex(server, message, sizeof(message), &written))
+            || !TEST_size_t_eq(written, sizeof(message))
+            || !TEST_true(SSL_read_ex(client, buf, sizeof(buf), &readbytes))
+            || !TEST_mem_eq(buf, readbytes, message, sizeof(message))
+            || !TEST_int_eq(tls13_gcm_callback_count, 0))
+            goto end;
+    }
+    ret = 1;
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    return ret;
+}
+#endif
+
 #define NUM_KEY_UPDATE_MESSAGES 40
 /*
  * Test KeyUpdate.
@@ -21683,6 +21755,10 @@ int setup_tests(void)
     if (privkey8192 == NULL)
         goto err;
 
+    /* Also exercise TLS 1.3 with the unmodified, pedantic FIPS configuration. */
+#ifndef OSSL_NO_USABLE_TLS1_3
+    ADD_ALL_TESTS(test_tls13_gcm_indicator, 2);
+#endif
     if (fips_ems_check) {
 #ifndef OPENSSL_NO_TLS1_2
         ADD_TEST(test_no_ems);

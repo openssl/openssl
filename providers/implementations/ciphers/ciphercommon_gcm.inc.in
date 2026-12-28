@@ -32,4 +32,7 @@ use OpenSSL::paramnames qw(produce_param_decoder);
           ['OSSL_CIPHER_PARAM_AEAD_TLS1_AAD',        'aad',   'octet_string'],
           ['OSSL_CIPHER_PARAM_AEAD_TLS1_IV_FIXED',   'fixed', 'octet_string'],
           ['OSSL_CIPHER_PARAM_AEAD_TLS1_SET_IV_INV', 'inviv', 'octet_string'],
+          ['OSSL_CIPHER_PARAM_TLS_VERSION', 'tlsver', 'uint', 'fips'],
+          ['OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV', 'tls13iv', 'octet_string', 'fips'],
+          ['OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE', 'tls13seq', 'uint64', 'fips'],
          )); -}

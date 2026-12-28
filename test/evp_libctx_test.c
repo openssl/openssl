@@ -32,6 +32,7 @@
 #include <openssl/x509.h>
 #include <openssl/encoder.h>
 #include <openssl/indicator.h>
+#include <openssl/ssl.h>
 #include "testutil.h"
 #include "internal/nelem.h"
 #include "crypto/bn_dh.h" /* _bignum_ffdhe2048_p */
@@ -509,6 +510,28 @@ err:
     return ret;
 }
 
+/*
+ * Check for the feature instead of the provider version, because it was
+ * backported to several release branches. The external IV callback was added
+ * together with the TLS 1.3 nonce parameters, which only the FIPS provider has.
+ */
+static int gcm_tls13_params_supported(void)
+{
+    EVP_CIPHER *cipher = EVP_CIPHER_fetch(libctx, "AES-128-GCM",
+        is_fips ? "fips=yes" : NULL);
+    const OSSL_PARAM *params = NULL;
+    int ret;
+
+    if (cipher != NULL)
+        params = EVP_CIPHER_settable_ctx_params(cipher);
+    ret = params != NULL
+        && OSSL_PARAM_locate_const(params,
+               OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV)
+            != NULL;
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
 static int gcm_iv_callback_count;
 static int gcm_iv_callback_result;
 
@@ -541,8 +564,8 @@ static int test_gcm_iv_callback(int idx)
     };
 
     /* Older FIPS modules do not notify for externally supplied GCM IVs. */
-    if (is_fips && fips_provider_version_lt(libctx, 4, 2, 0))
-        return TEST_skip("GCM IV callbacks require FIPS provider 4.2 or later");
+    if (is_fips && !gcm_tls13_params_supported())
+        return TEST_skip("GCM IV callbacks not supported by this FIPS provider");
 
     gcm_iv_callback_count = 0;
     gcm_iv_callback_result = 1;
@@ -611,20 +634,25 @@ static int test_gcm_iv_callback(int idx)
     if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
         || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL))
         || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
-                            EVP_GCM_TLS_FIXED_IV_LEN, iv), 0)
+                            EVP_GCM_TLS_FIXED_IV_LEN, iv),
+            0)
         || !TEST_int_eq(gcm_iv_callback_count, 0)
         || !TEST_int_eq(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
-                            -1, iv) > 0, is_fips ? 0 : 1)
+                            -1, iv)
+                > 0,
+            is_fips ? 0 : 1)
         || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 1 : 0))
         goto err;
     /* A rejected IV must not be usable. */
     if (is_fips
         && !TEST_int_le(EVP_EncryptUpdate(ctx, ciphertext, &len, plaintext,
-                            sizeof(plaintext)), 0))
+                            sizeof(plaintext)),
+            0))
         goto err;
     gcm_iv_callback_result = 1;
     if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
-                         -1, iv), 0)
+                         -1, iv),
+            0)
         || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 2 : 0)
         || !TEST_true(EVP_EncryptUpdate(ctx, ciphertext, &len, plaintext,
             sizeof(plaintext)))
@@ -640,7 +668,8 @@ static int test_gcm_iv_callback(int idx)
     gcm_iv_callback_result = 0;
     if (!TEST_true(EVP_DecryptInit_ex2(ctx, cipher, key, NULL, NULL))
         || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
-                            -1, iv), 0)
+                            -1, iv),
+            0)
         || !TEST_int_eq(gcm_iv_callback_count, 0))
         goto err;
 
@@ -695,6 +724,385 @@ err:
     OSSL_INDICATOR_set_callback(libctx, saved_callback);
     EVP_MAC_CTX_free(ctx);
     EVP_MAC_free(mac);
+    return ret;
+}
+
+/* Check both supported TLS 1.3 AES-GCM ciphers and both parameter APIs. */
+static int test_gcm_tls13_iv(int idx)
+{
+    static const char *names[] = { "AES-128-GCM", "AES-256-GCM" };
+    unsigned char key[32] = { 1 };
+    unsigned char static_iv[12] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
+    unsigned char iv[12], plaintext[16] = { 'a' }, ciphertext[32], out[32], tag[16];
+    unsigned char aad[] = {
+        0x17, /* Outer record type: application data */
+        0x03,
+        0x03, /* legacy record version (0x0303, used by TLS 1.3 */
+        0x00,
+        0x20 /* big endian, 32 bytes payload length */
+    };
+    unsigned int version = TLS1_3_VERSION, generated;
+    uint64_t sequence, n;
+    int approved, ctlen, ptlen, len, round, ret = 0;
+    size_t i;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *enc = NULL, *dec = NULL;
+    OSSL_PARAM setup[] = {
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS_VERSION, &version),
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV,
+            static_iv, sizeof(static_iv)),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM record[] = {
+        OSSL_PARAM_uint64(OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE, &sequence),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM status[] = {
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_AEAD_IV_GENERATED, &generated),
+        OSSL_PARAM_int(OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR, &approved),
+        OSSL_PARAM_END
+    };
+
+    if (is_fips && !gcm_tls13_params_supported())
+        return TEST_skip("TLS 1.3 GCM parameters not supported by this FIPS provider");
+
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, names[idx / 2],
+                      is_fips ? "fips=yes" : NULL))
+        || !TEST_ptr(enc = EVP_CIPHER_CTX_new())
+        || !TEST_ptr(dec = EVP_CIPHER_CTX_new())
+        /* Complete deferred self-tests before observing record operations. */
+        || !TEST_true(EVP_EncryptInit_ex2(enc, cipher, key, NULL, NULL)))
+        goto err;
+    OSSL_INDICATOR_set_callback(libctx, gcm_iv_callback);
+
+    /* A new traffic key and static IV must restart the sequence at zero. */
+    for (round = 0; round < 2; round++) {
+        key[0]++;
+        static_iv[0]++;
+        if (!TEST_true(EVP_EncryptInit_ex2(enc, round == 0 ? cipher : NULL,
+                key, NULL, setup))
+            || !TEST_true(EVP_DecryptInit_ex2(dec, round == 0 ? cipher : NULL,
+                key, NULL, setup)))
+            goto err;
+        /* Cross a byte boundary to exercise the big-endian sequence encoding. */
+        for (sequence = 0; sequence <= 256; sequence++) {
+            memcpy(iv, static_iv, sizeof(iv));
+            for (i = sizeof(iv), n = sequence; n != 0; n >>= 8)
+                iv[--i] ^= n & 0xff;
+            if (idx % 2 != 0
+                && (!TEST_true(EVP_CIPHER_CTX_set_params(enc, record))
+                    || !TEST_true(EVP_CIPHER_CTX_set_params(dec, record))))
+                goto err;
+            if (!TEST_true(EVP_EncryptInit_ex2(enc, NULL, NULL, iv,
+                    idx % 2 == 0 ? record : NULL))
+                || !TEST_true(EVP_EncryptUpdate(enc, NULL, &len, aad, sizeof(aad)))
+                || !TEST_true(EVP_EncryptUpdate(enc, ciphertext, &ctlen,
+                    plaintext, sizeof(plaintext)))
+                || !TEST_true(EVP_EncryptFinal_ex(enc, ciphertext + ctlen, &len)))
+                goto err;
+            ctlen += len;
+            generated = 99;
+            approved = -1;
+            if (!TEST_true(EVP_CIPHER_CTX_ctrl(enc, EVP_CTRL_AEAD_GET_TAG,
+                    sizeof(tag), tag))
+                || !TEST_true(EVP_CIPHER_CTX_get_params(enc, status))
+                || !TEST_uint_eq(generated, 0)
+                || (is_fips && !TEST_int_eq(approved, 1))
+                || !TEST_true(EVP_DecryptInit_ex2(dec, NULL, NULL, iv,
+                    idx % 2 == 0 ? record : NULL))
+                || !TEST_true(EVP_DecryptUpdate(dec, NULL, &len, aad, sizeof(aad)))
+                || !TEST_true(EVP_DecryptUpdate(dec, out, &ptlen, ciphertext, ctlen))
+                || !TEST_true(EVP_CIPHER_CTX_ctrl(dec, EVP_CTRL_AEAD_SET_TAG,
+                    sizeof(tag), tag))
+                || !TEST_true(EVP_DecryptFinal_ex(dec, out + ptlen, &len)))
+                goto err;
+            ptlen += len;
+            generated = 99;
+            approved = -1;
+            if (!TEST_mem_eq(out, ptlen, plaintext, sizeof(plaintext))
+                || !TEST_true(EVP_CIPHER_CTX_get_params(dec, status))
+                || !TEST_uint_eq(generated, 0)
+                || (is_fips && !TEST_int_eq(approved, 1))
+                || !TEST_int_eq(gcm_iv_callback_count, 0))
+                goto err;
+        }
+    }
+
+    /* A new key clears the exception; a version alone cannot restore it. */
+    key[0]++;
+    gcm_iv_callback_result = 1;
+    approved = -1;
+    setup[1] = OSSL_PARAM_construct_end();
+    if (!TEST_true(EVP_EncryptInit_ex2(enc, NULL, key, iv,
+            idx % 2 == 0 ? NULL : setup))
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 1 : 0)
+        || !TEST_true(EVP_CIPHER_CTX_get_params(enc, status))
+        || (is_fips && !TEST_int_eq(approved, 0)))
+        goto err;
+
+    ret = 1;
+err:
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    EVP_CIPHER_CTX_free(enc);
+    EVP_CIPHER_CTX_free(dec);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/* Decryption must allow retries without inheriting encryption nonce state. */
+static int test_gcm_tls13_decrypt(int idx)
+{
+    static const char *names[] = { "AES-128-GCM", "AES-256-GCM" };
+    unsigned char key[32] = { 1 }, iv[12] = { 2 }, plaintext[16] = { 'a' };
+    unsigned char ciphertext[32], out[32], tag[16], supplied_tag[16];
+    unsigned int version = TLS1_3_VERSION, generated = 99;
+    uint64_t sequence = 0;
+    int ctlen, ptlen, len, attempt, approved = -1, ret = 0;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    OSSL_PARAM setup[] = {
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS_VERSION, &version),
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV,
+            iv, sizeof(iv)),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM record[] = {
+        OSSL_PARAM_uint64(OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE, &sequence),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM status[] = {
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_AEAD_IV_GENERATED, &generated),
+        OSSL_PARAM_int(OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR, &approved),
+        OSSL_PARAM_END
+    };
+
+    if (is_fips && !gcm_tls13_params_supported())
+        return TEST_skip("TLS 1.3 GCM parameters not supported by this FIPS provider");
+
+    gcm_iv_callback_count = 0;
+    gcm_iv_callback_result = 0;
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(libctx, names[idx / 2],
+                      is_fips ? "fips=yes" : NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        /* Complete deferred self-tests before observing record operations. */
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, setup)))
+        goto err;
+    OSSL_INDICATOR_set_callback(libctx, gcm_iv_callback);
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record))
+        || !TEST_true(EVP_EncryptUpdate(ctx, ciphertext, &ctlen,
+            plaintext, sizeof(plaintext)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx, ciphertext + ctlen, &len))
+        || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+            sizeof(tag), tag)))
+        goto err;
+    ctlen += len;
+
+    /* A pending encryption sequence must also be cleared on direction change. */
+    sequence = 1;
+    if (idx % 2 != 0 && !TEST_true(EVP_CIPHER_CTX_set_params(ctx, record)))
+        goto err;
+    /* These parameters would be invalid for TLS nonce checking. */
+    version = TLS1_2_VERSION;
+    setup[1].data_size--;
+    if (!TEST_true(EVP_DecryptInit_ex2(ctx, NULL, NULL, NULL, setup))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx, setup)))
+        goto err;
+
+    for (attempt = 0; attempt < 3; attempt++) {
+        /* Retry zero after a bad tag, then accept an unrelated sequence value. */
+        sequence = attempt == 2 ? UINT64_MAX : 0;
+        memcpy(supplied_tag, tag, sizeof(tag));
+        if (attempt == 0)
+            supplied_tag[0] ^= 1;
+        if (idx % 2 != 0 && !TEST_true(EVP_CIPHER_CTX_set_params(ctx, record)))
+            goto err;
+        if (!TEST_true(EVP_DecryptInit_ex2(ctx, NULL, NULL, iv,
+                idx % 2 == 0 ? record : NULL))
+            || !TEST_true(EVP_DecryptUpdate(ctx, out, &ptlen, ciphertext, ctlen))
+            /* TLS metadata must not impose its tag length on generic decrypt. */
+            || !TEST_true(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                attempt == 2 ? 12 : sizeof(tag), supplied_tag)))
+            goto err;
+        if (attempt == 0) {
+            if (!TEST_int_le(EVP_DecryptFinal_ex(ctx, out + ptlen, &len), 0))
+                goto err;
+            ERR_clear_error();
+        } else {
+            if (!TEST_true(EVP_DecryptFinal_ex(ctx, out + ptlen, &len)))
+                goto err;
+            ptlen += len;
+            if (!TEST_mem_eq(out, ptlen, plaintext, sizeof(plaintext))
+                || !TEST_true(EVP_CIPHER_CTX_get_params(ctx, status))
+                || !TEST_uint_eq(generated, 0)
+                || (is_fips && !TEST_int_eq(approved, 1)))
+                goto err;
+        }
+        if (!TEST_int_eq(gcm_iv_callback_count, 0))
+            goto err;
+    }
+
+    /* Switching back cannot restore the old TLS encryption exception. */
+    iv[11] ^= 1;
+    if (!TEST_int_eq(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL),
+            is_fips ? 0 : 1)
+        || !TEST_int_eq(gcm_iv_callback_count, is_fips ? 1 : 0))
+        goto err;
+    ERR_clear_error();
+    ret = 1;
+err:
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+enum {
+    GCM_TLS13_WRONG_VERSION,
+    GCM_TLS13_DTLS_VERSION,
+    GCM_TLS13_SHORT_STATIC_IV,
+    GCM_TLS13_STATIC_IV_TYPE,
+    GCM_TLS13_AES192,
+    GCM_TLS13_NO_STATIC_IV,
+    GCM_TLS13_NO_SEQUENCE,
+    GCM_TLS13_NO_IV,
+    GCM_TLS13_WRONG_IV,
+    GCM_TLS13_SKIPPED_SEQUENCE,
+    GCM_TLS13_REPEATED_SEQUENCE,
+    GCM_TLS13_REPLACE_STATIC_IV,
+    GCM_TLS13_CHANGE_VERSION,
+    GCM_TLS13_TLS12_FIXED_IV,
+    GCM_TLS13_SHORT_IV,
+    GCM_TLS13_SHORT_TAG,
+    GCM_TLS13_NO_RECORD_NONCE,
+    GCM_TLS13_PENDING_SEQUENCE,
+    GCM_TLS13_INVALID_CASES
+};
+
+static int test_gcm_tls13_invalid(int idx)
+{
+    static const char *names[] = { "AES-128-GCM", "AES-256-GCM" };
+    unsigned char key[32] = { 1 }, iv[12] = { 2 }, out[32], tag[16];
+    unsigned int version = TLS1_3_VERSION;
+    uint64_t sequence = 0;
+    size_t ivlen = 11;
+    int which = idx / 2, len, result = 1, ret = 0;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    OSSL_PARAM setup[] = {
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS_VERSION, &version),
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV,
+            iv, sizeof(iv)),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM record[] = {
+        OSSL_PARAM_uint64(OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE, &sequence),
+        OSSL_PARAM_END
+    };
+    OSSL_PARAM extra[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
+
+    if (!gcm_tls13_params_supported())
+        return TEST_skip("TLS 1.3 GCM parameters not supported by this provider");
+
+    gcm_iv_callback_count = 0;
+    /* Invalid TLS metadata must fail even when the callback would allow it. */
+    gcm_iv_callback_result = 1;
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(libctx,
+                      which == GCM_TLS13_AES192 ? "AES-192-GCM" : names[idx % 2],
+                      is_fips ? "fips=yes" : NULL))
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        /* Complete deferred self-tests before observing record operations. */
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL)))
+        goto err;
+    OSSL_INDICATOR_set_callback(libctx, gcm_iv_callback);
+
+    switch (which) {
+    case GCM_TLS13_WRONG_VERSION:
+        version = TLS1_2_VERSION;
+        break;
+    case GCM_TLS13_DTLS_VERSION:
+        version = DTLS1_3_VERSION;
+        break;
+    case GCM_TLS13_SHORT_STATIC_IV:
+        setup[1].data_size--;
+        break;
+    case GCM_TLS13_STATIC_IV_TYPE:
+        setup[1].data_type = OSSL_PARAM_UTF8_STRING;
+        break;
+    }
+    if (which <= GCM_TLS13_AES192) {
+        result = EVP_EncryptInit_ex2(ctx, cipher, key, NULL, setup);
+        goto check;
+    }
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, NULL,
+            which == GCM_TLS13_NO_STATIC_IV ? NULL : setup)))
+        goto err;
+
+    switch (which) {
+    case GCM_TLS13_NO_STATIC_IV:
+        result = EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record);
+        break;
+    case GCM_TLS13_NO_SEQUENCE:
+        result = EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL);
+        break;
+    case GCM_TLS13_NO_IV:
+        result = EVP_EncryptInit_ex2(ctx, NULL, NULL, NULL, record);
+        break;
+    case GCM_TLS13_WRONG_IV:
+        iv[0] ^= 1;
+        result = EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record);
+        break;
+    case GCM_TLS13_SKIPPED_SEQUENCE:
+        sequence = 1;
+        iv[11] ^= 1;
+        result = EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record);
+        break;
+    case GCM_TLS13_REPEATED_SEQUENCE:
+    case GCM_TLS13_SHORT_TAG:
+        if (!TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record))
+            || !TEST_true(EVP_EncryptUpdate(ctx, out, &len, key, 16))
+            || !TEST_true(EVP_EncryptFinal_ex(ctx, out + len, &len)))
+            goto err;
+        if (which == GCM_TLS13_REPEATED_SEQUENCE)
+            result = EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, record);
+        else
+            result = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12, tag);
+        break;
+    case GCM_TLS13_REPLACE_STATIC_IV:
+        result = EVP_CIPHER_CTX_set_params(ctx, setup);
+        break;
+    case GCM_TLS13_CHANGE_VERSION:
+        version = TLS1_2_VERSION;
+        extra[0] = setup[0];
+        result = EVP_CIPHER_CTX_set_params(ctx, extra);
+        break;
+    case GCM_TLS13_TLS12_FIXED_IV:
+        result = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED, 4, iv);
+        break;
+    case GCM_TLS13_SHORT_IV:
+        extra[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_IVLEN, &ivlen);
+        result = EVP_CIPHER_CTX_set_params(ctx, extra);
+        break;
+    case GCM_TLS13_NO_RECORD_NONCE:
+        result = EVP_EncryptUpdate(ctx, out, &len, key, 16);
+        break;
+    case GCM_TLS13_PENDING_SEQUENCE:
+        if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx, record)))
+            goto err;
+        result = EVP_CIPHER_CTX_set_params(ctx, record);
+        break;
+    }
+check:
+    if (!TEST_int_le(result, 0)
+        || !TEST_int_eq(gcm_iv_callback_count, 0))
+        goto err;
+    ERR_clear_error();
+    ret = 1;
+err:
+    OSSL_INDICATOR_set_callback(libctx, NULL);
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
     return ret;
 }
 
@@ -1039,6 +1447,9 @@ int setup_tests(void)
         sk_OPENSSL_STRING_num(cipher_names));
     ADD_ALL_TESTS(test_gcm_iv_callback, 6);
     ADD_TEST(test_gmac_iv_callback);
+    ADD_ALL_TESTS(test_gcm_tls13_iv, 4);
+    ADD_ALL_TESTS(test_gcm_tls13_decrypt, 4);
+    ADD_ALL_TESTS(test_gcm_tls13_invalid, 2 * GCM_TLS13_INVALID_CASES);
     ADD_TEST(kem_rsa_gen_recover);
     ADD_TEST(kem_rsa_params);
 #ifndef OPENSSL_NO_DH

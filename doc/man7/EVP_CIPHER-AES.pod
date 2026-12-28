@@ -67,13 +67,17 @@ provider, these include the gettable "fips-indicator"
 operation is FIPS approved, or 0 otherwise.  See
 L<fips_module(7)/FIPS indicators> for more information.
 For AES-GCM encryption, an externally supplied IV makes the operation
-non-approved, so this indicator returns 0.  See
+non-approved unless it is checked using the "tls13-static-iv" and
+"tls13-sequence" parameters. See
 L<EVP_EncryptInit(3)/PARAMETERS> for the related "iv-generated" parameter.
 Supplying an IV during AES-GCM encryption initialization also invokes the
 callback registered with L<OSSL_INDICATOR_set_callback(3)>, with type
 "AES-GCM" and description "External IV".  If the callback returns 0,
-initialization fails.  No notification is made for decryption or internal
-IV generation.
+initialization fails.  No external-IV notification is made for decryption,
+internal IV generation, or a checked TLS 1.3 nonce. The "iv-generated"
+indicator remains zero for a caller-supplied TLS 1.3 nonce.
+The TLS nonce parameters are ignored for AES-GCM decryption, which continues
+to accept externally supplied IVs without TLS nonce sequence checks.
 Setting the whole IV for encryption with B<EVP_CTRL_GCM_SET_IV_FIXED> and a
 length of -1 is reported in the same way.
 AES-GCM tag lengths are approved only when they are 4, 8, or 12 through 16
