@@ -2232,6 +2232,30 @@ err:
     EVP_PKEY_CTX_free(pctx);
     return ret;
 }
+#ifndef OPENSSL_NO_ECX
+static int test_evp_pkey_utf8_string_param_size_query_return(void)
+{
+    EVP_PKEY *pk = NULL;
+    size_t len = 99;
+    char buf[1];
+    int ret = 1;
+
+    if (!TEST_ptr(pk = EVP_PKEY_Q_keygen(NULL, NULL, "ED25519"))) {
+        ret = 0;
+        goto err;
+    }
+
+    if (!TEST_int_eq(EVP_PKEY_get_utf8_string_param(pk, "mandatory-digest", NULL, 0, &len), 1)
+        || !TEST_int_eq(EVP_PKEY_get_utf8_string_param(pk, "mandatory-digest", buf, sizeof(buf), NULL), 1)) {
+        ret = 0;
+        goto err;
+    }
+
+err:
+    EVP_PKEY_free(pk);
+    return ret;
+}
+#endif /*OPENSSL_NO_ECX*/
 
 static const char *name_dup_algs[] = {
 #ifndef OPENSSL_NO_ECX
@@ -2295,6 +2319,9 @@ int setup_tests(void)
     ADD_TEST(test_evp_pkey_get_bn_param_large);
     ADD_TEST(test_fromdata_rsa);
     ADD_TEST(test_fromdata_rsa_derive_from_pq_sp800);
+#ifndef OPENSSL_NO_ECX
+    ADD_TEST(test_evp_pkey_utf8_string_param_size_query_return);
+#endif
     ADD_TEST(test_fromdata_rsa_derive_from_pq_multiprime);
 #ifndef OPENSSL_NO_DH
     ADD_TEST(test_fromdata_dh_fips186_4);
