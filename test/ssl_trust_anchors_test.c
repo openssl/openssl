@@ -18,7 +18,9 @@
 
 #include "../ssl/ssl_local.h"
 #include "../ssl/statem/statem_local.h"
+#include "helpers/ssltestlib.h"
 #include "internal/nelem.h"
+#include "internal/pool.h"
 #include "internal/ssl_unwrap.h"
 #include "testutil.h"
 
@@ -702,6 +704,127 @@ err:
     return ret;
 }
 
+#if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_TLS1_3)
+/* Make a self-signed certificate for |key| with the common name |cn|. */
+static X509 *cert_for_key(const char *cn, EVP_PKEY *key)
+{
+    X509 *cert = cert_with_subject(NID_commonName, MBSTRING_ASC,
+        (const uint8_t *)cn, strlen(cn));
+
+    if (cert == NULL
+        || !TEST_true(X509_set_version(cert, X509_VERSION_3))
+        || !TEST_true(X509_set_issuer_name(cert, X509_get_subject_name(cert)))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(cert), 0))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(cert), 3600))
+        || !TEST_true(X509_set_pubkey(cert, key))
+        || !TEST_int_gt(X509_sign(cert, key, EVP_sha256()), 0)) {
+        X509_free(cert);
+        return NULL;
+    }
+    return cert;
+}
+
+/* Add |cert| and |key| to |ctx| as a credential for the trust anchor 32473.1. */
+static int add_credential(SSL_CTX *ctx, X509 *cert, EVP_PKEY *key)
+{
+    static const uint8_t id[] = { 0x81, 0xfd, 0x59, 0x01 };
+    SSL_CREDENTIAL *cred = NULL;
+    STACK_OF(CRYPTO_BUFFER) *chain = NULL;
+    CRYPTO_BUFFER *buf = NULL;
+    unsigned char *der = NULL;
+    int der_len, ret = 0;
+
+    if (!TEST_int_gt(der_len = i2d_X509(cert, &der), 0)
+        || !TEST_ptr(cred = ossl_ssl_credential_new(SSL_CREDENTIAL_TYPE_X509))
+        || !TEST_ptr(chain = sk_CRYPTO_BUFFER_new_null())
+        || !TEST_ptr(buf = CRYPTO_BUFFER_new(der, (size_t)der_len, NULL))
+        || !TEST_true(sk_CRYPTO_BUFFER_push(chain, buf)))
+        goto err;
+    buf = NULL;
+    if (!TEST_true(ossl_ssl_credential_set1_cert_chain(cred, chain))
+        || !TEST_true(ossl_ssl_credential_set1_private_key(cred, key))
+        || !TEST_true(ossl_ssl_credential_set1_trust_anchor_id(cred, id,
+            sizeof(id)))
+        || !TEST_true(SSL_CTX_add1_credential(ctx, cred)))
+        goto err;
+    ret = 1;
+err:
+    SSL_CREDENTIAL_free(cred);
+    sk_CRYPTO_BUFFER_pop_free(chain, CRYPTO_BUFFER_free);
+    CRYPTO_BUFFER_free(buf);
+    OPENSSL_free(der);
+    return ret;
+}
+
+/* Count the ClientHellos that request exactly req_good. */
+static int count_requests_cb(SSL *ssl, ossl_unused int *al, void *arg)
+{
+    const unsigned char *data;
+    size_t len;
+
+    if (SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_trust_anchors, &data, &len)
+        && len == 2 + sizeof(req_good)
+        && memcmp(data + 2, req_good, sizeof(req_good)) == 0)
+        ++*(int *)arg;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * After a HelloRetryRequest the client repeats its request, and the server
+ * serves the credential for the requested trust anchor rather than its default
+ * certificate, and marks it.
+ */
+static int test_requested_ta_hello_retry(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    EVP_PKEY *key = NULL;
+    X509 *default_cert = NULL, *ta_cert = NULL, *peer;
+    int requests = 0, ret = 0;
+
+    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(NULL, NULL, "EC", "P-256"))
+        || !TEST_ptr(default_cert = cert_for_key("default", key))
+        || !TEST_ptr(ta_cert = cert_for_key("trust anchor", key))
+        || !TEST_ptr(sctx = SSL_CTX_new(TLS_server_method()))
+        || !TEST_ptr(cctx = SSL_CTX_new(TLS_client_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, TLS1_3_VERSION))
+        || !TEST_true(SSL_CTX_use_certificate(sctx, default_cert))
+        || !TEST_true(SSL_CTX_use_PrivateKey(sctx, key))
+        || !add_credential(sctx, ta_cert, key))
+        goto err;
+    SSL_CTX_set_client_hello_cb(sctx, count_requests_cb, &requests);
+
+    /* The client's only key share is one that the server does not accept. */
+    if (!TEST_true(SSL_CTX_set1_groups_list(cctx, "P-256:P-384"))
+        || !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384"))
+        || !TEST_true(SSL_CTX_set1_requested_trust_anchors(cctx, req_good,
+            sizeof(req_good)))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto err;
+
+    /* Both ClientHellos had the request. */
+    if (!TEST_int_eq(requests, 2)
+        || !TEST_ptr(peer = SSL_get0_peer_certificate(clientssl))
+        || !TEST_int_eq(X509_cmp(peer, ta_cert), 0)
+        || !TEST_int_eq(SSL_peer_matched_trust_anchor(clientssl), 1))
+        goto err;
+
+    ret = 1;
+err:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    X509_free(default_cert);
+    X509_free(ta_cert);
+    EVP_PKEY_free(key);
+    return ret;
+}
+#endif /* !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_TLS1_3) */
+
 int setup_tests(void)
 {
     if (!TEST_ptr(server_ctx = SSL_CTX_new(TLS_server_method())))
@@ -716,6 +839,9 @@ int setup_tests(void)
     ADD_TEST(test_added_ta_empty);
     ADD_TEST(test_default_ta_construct_landmarks);
     ADD_TEST(test_default_ta_construct_decorated);
+#if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_TLS1_3)
+    ADD_TEST(test_requested_ta_hello_retry);
+#endif
     return 1;
 }
 
