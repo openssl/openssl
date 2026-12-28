@@ -169,6 +169,8 @@ SKIP: {
 #fail
 $proxy->clear();
 $testtype = NOT_IN_SUPPORTED_GROUPS;
+#A GREASE key share would fail in the same way, and hide the one being tested
+$proxy->clientflags("-no-grease");
 $proxy->start();
 ok(TLSProxy::Message->fail(), "Acceptable key_share not in supported_groups");
 
@@ -336,10 +338,12 @@ SKIP: {
     $proxy->clear();
     $direction = CLIENT_TO_SERVER;
     $testtype = LARGE_NUM_SUPP_GROUPS;
+    #The filter replaces the supported groups, but not the key shares. A GREASE
+    #key share would then not be in the supported groups.
     if (disabled("ecx")) {
-        $proxy->clientflags("-groups P-384");
+        $proxy->clientflags("-no-grease -groups P-384");
     } else {
-        $proxy->clientflags("-groups X25519");
+        $proxy->clientflags("-no-grease -groups X25519");
     }
     $proxy->start();
     ok(TLSProxy::Message->success(), "Large number of supported groups");

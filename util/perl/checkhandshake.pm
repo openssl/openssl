@@ -241,9 +241,13 @@ sub checkhandshake($$$$)
                     .$extloop.")");
                 $extcount++ if (($extensions[$extloop][3] & $exttype) != 0);
             }
-            ok($extcount == keys %$msgexts, "Extensions count mismatch ("
-                                            .$extcount.", ".(keys %$msgexts)
-                                            .")");
+            my @msgexttypes = keys %$msgexts;
+            #s_client sends GREASE extensions (RFC 8701), of type 0x?A?A
+            @msgexttypes = grep { ($_ & 0x0f0f) != 0x0a0a
+                                  || ($_ >> 8) != ($_ & 0xff) } @msgexttypes
+                if ($message->mt() == TLSProxy::Message::MT_CLIENT_HELLO);
+            ok($extcount == @msgexttypes, "Extensions count mismatch ("
+                                          .$extcount.", ".@msgexttypes.")");
         }
     }
 }

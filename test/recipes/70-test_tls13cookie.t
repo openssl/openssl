@@ -102,7 +102,10 @@ sub run_tests
         $testtype = COOKIE_ONLY;
         $proxy->clear();
         $proxy->serverflags("-curves X25519");
-        $proxy->clientflags("-curves X25519:secp256r1");
+        #The server asks for a key share, but the filter hides that from the
+        #client. The server only accepts one key share in the second ClientHello,
+        #so there can't be a GREASE one.
+        $proxy->clientflags("-no-grease -curves X25519:secp256r1");
         $proxy->start();
         ok(TLSProxy::Message->success() && $cookieseen == 1, "Cookie seen");
     }

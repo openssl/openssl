@@ -604,6 +604,7 @@ typedef enum OPTION_choice {
     OPT_IGNORE_UNEXPECTED_EOF,
     OPT_FALLBACKSCSV,
     OPT_GREASE,
+    OPT_NO_GREASE,
     OPT_NOCMDS,
     OPT_ADV,
     OPT_PROXY,
@@ -679,7 +680,9 @@ const OPTIONS s_client_options[] = {
     { "read_buf", OPT_READ_BUF, 'p',
         "Default read buffer size to be used for connections" },
     { "fallback_scsv", OPT_FALLBACKSCSV, '-', "Send the fallback SCSV" },
-    { "grease", OPT_GREASE, '-', "Send GREASE values in ClientHello (RFC 8701)" },
+    { "grease", OPT_GREASE, '-',
+        "Does nothing, GREASE values (RFC 8701) are sent by default" },
+    { "no-grease", OPT_NO_GREASE, '-', "Do not send GREASE values in ClientHello" },
 
     OPT_SECTION("Identity"),
     { "cert", OPT_CERT, '<', "Client certificate file to use" },
@@ -1052,7 +1055,7 @@ int s_client_main(int argc, char **argv)
 #endif
     int read_buf_len = 0;
     int fallback_scsv = 0;
-    int grease = 0;
+    int grease = 1;
     OPTION_CHOICE o;
 #ifndef OPENSSL_NO_DTLS
     int enable_timeouts = 0;
@@ -1561,7 +1564,10 @@ int s_client_main(int argc, char **argv)
             fallback_scsv = 1;
             break;
         case OPT_GREASE:
-            grease = 1;
+            /* GREASE is the default */
+            break;
+        case OPT_NO_GREASE:
+            grease = 0;
             break;
         case OPT_KEYFORM:
             if (!opt_format(opt_arg(), OPT_FMT_ANY, &key_format))
