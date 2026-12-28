@@ -3011,6 +3011,99 @@ end:
     return test;
 }
 
+static int sni_clear_verify_cb(SSL *ssl, int *alert, void *arg)
+{
+    SSL_set_verify(ssl, SSL_VERIFY_NONE, NULL);
+    return sni_switch_cb(ssl, alert, arg);
+}
+
+/*
+ * The server looks up the session to resume before the servername callback
+ * runs.  With SSL_VERIFY_PEER set and no sid_ctx at that point, resuming fails
+ * the handshake, even if the callback clears SSL_VERIFY_PEER.  Such a session
+ * must not be offered for resumption, and the next handshake must be a full
+ * one:
+ *
+ * idx 0: TLS 1.3 tickets.
+ * idx 1: as 0 with a HelloRetryRequest, where a second lookup follows the
+ *        callback.
+ * idx 2: TLS 1.2 tickets.
+ * idx 3: the TLS 1.2 session cache.
+ * idx 4: as 0 on an SSL reused after SSL_clear(), which keeps the verify mode
+ *        that the callback set in the earlier handshake.
+ *
+ * TLS 1.3 sessions that do resume must still be offered:
+ *
+ * idx 5: as 1 with a sid_ctx in the original context.
+ * idx 6: SSL_VERIFY_PEER is cleared on both server SSLs before the handshake.
+ */
+static int test_tls13_ticket_sni_clear_verify(int idx)
+{
+    static const unsigned char sid_ctx[] = "sid_ctx";
+    int version = idx == 2 || idx == 3 ? TLS1_2_VERSION : TLS1_3_VERSION;
+    int hrr = idx == 1 || idx == 5;
+    int resumes = idx >= 5;
+    SSL_CTX *c = NULL, *s = NULL, *vhost = NULL;
+    struct tls13_channel initial = { .c.ssl = NULL, .s.ssl = NULL };
+    struct tls13_channel resumed = { .c.ssl = NULL, .s.ssl = NULL };
+    SSL_SESSION *sess = NULL;
+    int test;
+
+    test = TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), TLS_client_method(),
+               version, version, &s, &c, cert, pkey))
+        && TEST_true(create_ssl_ctx_pair(NULL, TLS_server_method(), NULL,
+            version, version, &vhost, NULL, cert, pkey))
+        && TEST_true(set_ctx_callbacks(c, s))
+        && TEST_true(ticket_enable(s))
+        && TEST_true(ticket_enable(c))
+        && TEST_true(SSL_CTX_set_tlsext_servername_callback(s, sni_clear_verify_cb))
+        && TEST_true(SSL_CTX_set_tlsext_servername_arg(s, vhost));
+    if (test == 0)
+        goto end;
+    SSL_CTX_set_verify(s, SSL_VERIFY_PEER, NULL);
+    if (idx == 3) {
+        SSL_CTX_set_options(s, SSL_OP_NO_TICKET);
+        SSL_CTX_set_session_cache_mode(s, SSL_SESS_CACHE_SERVER);
+    }
+
+    test = (!hrr
+               || (TEST_true(SSL_CTX_set1_groups_list(c, "P-256:P-384"))
+                   && TEST_true(SSL_CTX_set1_groups_list(s, "P-384"))))
+        && (idx != 5
+            || TEST_true(SSL_CTX_set_session_id_context(s, sid_ctx, sizeof(sid_ctx))))
+        && TEST_true(tls_channel_init(c, s, &initial))
+        && TEST_true(tls_channel_init(c, s, &resumed));
+    if (test == 0)
+        goto end;
+    if (idx == 6) {
+        SSL_set_verify(initial.s.ssl, SSL_VERIFY_NONE, NULL);
+        SSL_set_verify(resumed.s.ssl, SSL_VERIFY_NONE, NULL);
+    }
+
+    test = (idx != 4
+               || (TEST_true(create_ssl_connection(initial.s.ssl, initial.c.ssl, 0))
+                   && TEST_true(SSL_clear(initial.s.ssl))
+                   && TEST_true(SSL_clear(initial.c.ssl))))
+        && TEST_true(create_ssl_connection(initial.s.ssl, initial.c.ssl, 0))
+        && TEST_int_eq(SSL_CONNECTION_FROM_SSL_ONLY(initial.s.ssl)->hello_retry_request,
+            hrr ? SSL_HRR_COMPLETE : SSL_HRR_NONE)
+        && TEST_true(tls_shutdown(&initial))
+        && TEST_ptr(sess = SSL_get1_session(initial.c.ssl))
+        && TEST_true(SSL_set_session(resumed.c.ssl, sess))
+        && TEST_true(create_ssl_connection(resumed.s.ssl, resumed.c.ssl, 0))
+        && TEST_int_eq(SSL_session_reused(resumed.c.ssl), resumes)
+        && TEST_int_eq(SSL_SESSION_has_ticket(sess), resumes);
+
+end:
+    SSL_SESSION_free(sess);
+    tls_channel_fini(&initial);
+    tls_channel_fini(&resumed);
+    SSL_CTX_free(c);
+    SSL_CTX_free(s);
+    SSL_CTX_free(vhost);
+    return test;
+}
+
 /*
  * A client psk_use_session callback that returns a session with no master key
  * must be rejected (SSL_ERROR_SSL), not used to build a binder from an empty
@@ -3500,6 +3593,7 @@ int setup_tests(void)
     ADD_TEST(test_tls13_external_psk_no_master_key);
     ADD_TEST(test_tls13_ticket_sni_session_ctx);
     ADD_ALL_TESTS(test_tls13_ticket_sni_sid_ctx, 4);
+    ADD_ALL_TESTS(test_tls13_ticket_sni_clear_verify, 7);
     ADD_ALL_TESTS(test_tls13_ticket_unknown_late_cert, 2);
     ADD_ALL_TESTS(test_tls13_psk_unknown_identity_alert, 4);
     ADD_ALL_TESTS(test_tls13_psk_unknown_identity_callbacks, 3);

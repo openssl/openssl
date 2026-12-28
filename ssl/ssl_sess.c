@@ -654,6 +654,16 @@ int ssl_get_prev_session(SSL_CONNECTION *s, CLIENTHELLO_MSG *hello)
         }
     }
 
+    /*
+     * Record SSL_VERIFY_PEER without a sid_ctx for ssl_session_lacks_sid_ctx().
+     * A renegotiation does not start in the state of a new connection, and no
+     * session is looked up while a DTLS 1.3 cookie is pending.
+     */
+    if (SSL_IS_FIRST_HANDSHAKE(s)
+        && (s->verify_mode & SSL_VERIFY_PEER) != 0 && s->sid_ctx_length == 0
+        && !tls_hrr_cookie_pending(s))
+        s->lookup_lacks_sid_ctx = 1;
+
     if (ret == NULL)
         goto err;
 

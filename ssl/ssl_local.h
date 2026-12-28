@@ -1677,6 +1677,13 @@ struct ssl_connection_st {
      */
     size_t sid_ctx_length;
     unsigned char sid_ctx[SSL_MAX_SID_CTX_LENGTH];
+    /*
+     * Set if the session lookup in a first handshake on this SSL found
+     * SSL_VERIFY_PEER set and no sid_ctx, see ssl_session_lacks_sid_ctx().
+     * SSL_clear() keeps this field, as it keeps the verify mode that the
+     * servername callback set.
+     */
+    uint8_t lookup_lacks_sid_ctx;
     /* This can also be in the session once a session is established */
     SSL_SESSION *session;
     /* TLSv1.3 PSK session */
@@ -3040,13 +3047,15 @@ static ossl_inline int ssl_has_any_cert(const SSL_CONNECTION *s)
  * sid_ctx when SSL_VERIFY_PEER is set: resuming it fails the handshake in
  * ssl_get_prev_session().  The test uses the session's sid_ctx, which a
  * ticket carries, and not the connection's, which a servername callback
- * that switches the SSL_CTX can change after the session is created.
+ * that switches the SSL_CTX can change after the session is created.  That
+ * callback can also clear SSL_VERIFY_PEER, but it runs after the session
+ * lookup, so the state that the lookup found counts as well.
  *
  * Returns 1 if the session must not be offered for resumption, 0 otherwise.
  */
 static ossl_inline int ssl_session_lacks_sid_ctx(const SSL_CONNECTION *s)
 {
-    return (s->verify_mode & SSL_VERIFY_PEER) != 0
+    return ((s->verify_mode & SSL_VERIFY_PEER) != 0 || s->lookup_lacks_sid_ctx)
         && s->session->sid_ctx_length == 0;
 }
 

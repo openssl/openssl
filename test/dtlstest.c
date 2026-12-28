@@ -520,6 +520,12 @@ static int count_client_hello_cb(SSL *s, int *al, void *arg)
     return SSL_CLIENT_HELLO_SUCCESS;
 }
 
+static int clear_verify_servername_cb(SSL *s, int *al, void *arg)
+{
+    SSL_set_verify(s, SSL_VERIFY_NONE, NULL);
+    return SSL_TLSEXT_ERR_OK;
+}
+
 /*
  * Test SSL_OP_COOKIE_EXCHANGE without DTLSv1_listen():
  * 0: DTLS 1.2 client answered with a HelloVerifyRequest
@@ -529,6 +535,8 @@ static int count_client_hello_cb(SSL *s, int *al, void *arg)
  * 4: as 1 for a PSK-only resumption, where the HelloRetryRequest has no key_share
  * 5: as 1 for a resumption on a server that accepts early data, which keeps
  *    single-use tickets in its session cache
+ * 6: as 1 for a resumption without a sid_ctx, where the servername callback
+ *    clears SSL_VERIFY_PEER on the first ClientHello, before the PSK lookup
  */
 static int test_cookie_exchange(int idx)
 {
@@ -568,6 +576,10 @@ static int test_cookie_exchange(int idx)
      */
     if (idx == 5)
         SSL_CTX_set_max_early_data(sctx, 1024);
+    if (idx == 6) {
+        SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER, NULL);
+        SSL_CTX_set_tlsext_servername_callback(sctx, clear_verify_servername_cb);
+    }
     SSL_CTX_set_client_hello_cb(sctx, count_client_hello_cb, NULL);
 
     if (idx == 0
@@ -6030,7 +6042,7 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_cookie);
 #ifndef OPENSSL_NO_DTLS1_3
-    ADD_ALL_TESTS(test_cookie_exchange, 6);
+    ADD_ALL_TESTS(test_cookie_exchange, 7);
     ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
     ADD_ALL_TESTS(test_deferred_psk_ssl_clear, 2);
     ADD_ALL_TESTS(test_deferred_psk_first_hello_state, 8);
