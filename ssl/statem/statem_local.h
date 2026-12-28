@@ -531,12 +531,13 @@ int ossl_tls_valid_trust_anchor_list(const PACKET *list);
  * and CertificateRequest share.
  * @param s the SSL connection
  * @param pkt the WPACKET the extension is written to
+ * @param context the message the extension is for, one of SSL_EXT_*
  * @returns EXT_RETURN_SENT when written, EXT_RETURN_NOT_SENT when no list is
  *          configured and the default list has no source, EXT_RETURN_FAIL on
  *          error (a fatal alert has been scheduled).
  */
 EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
-    WPACKET *pkt);
+    WPACKET *pkt, unsigned int context);
 
 /**
  * @brief Parse the server's trust_anchors extension.

@@ -1436,7 +1436,7 @@ EXT_RETURN tls_construct_stoc_trust_anchors(SSL_CONNECTION *s, WPACKET *pkt,
 
     /* Asking for a client certificate, we are the relying party. */
     if (context == SSL_EXT_TLS1_3_CERTIFICATE_REQUEST)
-        return ossl_tls_construct_requested_trust_anchors(s, pkt);
+        return ossl_tls_construct_requested_trust_anchors(s, pkt, context);
 
     if (context != SSL_EXT_TLS1_3_CERTIFICATE
         || s->s3.tmp.credential == NULL || chainidx != 0)

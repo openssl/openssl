@@ -2690,6 +2690,77 @@ end:
     return res;
 }
 
+/* A RequestedTrustAnchorList with the one ID 32473.1 */
+static const unsigned char ta_request[] = { 0x04, 0x81, 0xfd, 0x59, 0x01 };
+
+/* Count the ClientHellos that carry ta_request in trust_anchors */
+static int ta_ch_cb(SSL *s, int *al, void *arg)
+{
+    const unsigned char *data;
+    size_t len;
+
+    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_trust_anchors, &data, &len)
+        && len == 2 + sizeof(ta_request)
+        && memcmp(data + 2, ta_request, sizeof(ta_request)) == 0)
+        (*(int *)arg)++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * A client that requests trust anchors and uses ECH: the server has to find
+ * the request in the inner ClientHello.  Test 0 sets the list, test 1 adds to
+ * the default one, and test 2 is with a HelloRetryRequest.
+ */
+static int test_ech_trust_anchors(int idx)
+{
+    int res = 0, seen = 0;
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    char *inner = NULL, *outer = NULL;
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            "example.com", hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es)))
+        goto end;
+    SSL_CTX_set_client_hello_cb(sctx, ta_ch_cb, &seen);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
+        || !TEST_true(idx == 1
+                ? SSL_add1_requested_trust_anchors(clientssl, ta_request,
+                      sizeof(ta_request))
+                : SSL_set1_requested_trust_anchors(clientssl, ta_request,
+                      sizeof(ta_request)))
+        || (idx == 2
+            && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(seen, idx == 2 ? 2 : 1))
+        goto end;
+    /* override cert verification */
+    SSL_set_verify_result(clientssl, X509_V_OK);
+    if (!TEST_int_eq(SSL_ech_get1_status(clientssl, &inner, &outer),
+            SSL_ECH_STATUS_SUCCESS))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(inner);
+    OPENSSL_free(outer);
+    OSSL_ECHSTORE_free(es);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
+}
+
 #endif
 
 int setup_tests(void)
@@ -2744,6 +2815,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_keylog_random, 4);
     ADD_TEST(ech_unauth_client_status_test);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
+    ADD_ALL_TESTS(test_ech_trust_anchors, 3);
     return 1;
 err:
     return 0;
