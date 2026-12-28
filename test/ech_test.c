@@ -3124,24 +3124,43 @@ end:
 
 #endif /* OPENSSL_NO_TLS1_2 */
 
-/* Count the ClientHellos that carry a session_ticket extension */
+/* The extension that ech_skipped_ext_test() tells the client not to send */
+static unsigned int skipped_ext_type = 0;
+
+/* Count the ClientHellos that carry the skipped extension */
 static int skipped_ext_ch_cb(SSL *s, int *al, void *arg)
 {
     const unsigned char *data;
     size_t len;
 
-    if (SSL_client_hello_get0_ext(s, TLSEXT_TYPE_session_ticket, &data, &len))
+    if (SSL_client_hello_get0_ext(s, skipped_ext_type, &data, &len))
         (*(int *)arg)++;
     return SSL_CLIENT_HELLO_SUCCESS;
 }
 
+/* A custom extension add callback that skips the extension */
+static int skipped_ext_add_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char **out, size_t *outlen, X509 *x,
+    size_t chainidx, int *al, void *add_arg)
+{
+    return 0;
+}
+
+static int skipped_ext_parse_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char *in, size_t inlen, X509 *x,
+    size_t chainidx, int *al, void *parse_arg)
+{
+    return 1;
+}
+
 /*
  * Test ECH with an extension that the application tells the client not to
- * send. Test 1 is with a HelloRetryRequest.
+ * send: session_ticket in tests 0 and 1, and a custom extension, next to one
+ * that is sent, in tests 2 and 3. Tests 1 and 3 are with a HelloRetryRequest.
  */
 static int ech_skipped_ext_test(int idx)
 {
-    int res = 0, seen = 0;
+    int res = 0, seen = 0, hrr = idx % 2, custom = idx >= 2;
     OSSL_ECHSTORE *es = NULL;
     OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
     SSL_CTX *cctx = NULL, *sctx = NULL;
@@ -3157,12 +3176,24 @@ static int ech_skipped_ext_test(int idx)
         || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
         || !TEST_true(SSL_CTX_set1_echstore(sctx, es)))
         goto end;
+    if (custom
+        && (!TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EXT_TYPE1,
+                SSL_EXT_CLIENT_HELLO, skipped_ext_add_cb, NULL, NULL, NULL,
+                NULL))
+            || !TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EXT_TYPE2,
+                SSL_EXT_CLIENT_HELLO, NULL, NULL, NULL, NULL, NULL))
+            || !TEST_true(SSL_CTX_add_custom_ext(sctx, TEST_EXT_TYPE1,
+                SSL_EXT_CLIENT_HELLO, NULL, NULL, NULL, skipped_ext_parse_cb,
+                NULL))))
+        goto end;
+    skipped_ext_type = custom ? TEST_EXT_TYPE1 : TLSEXT_TYPE_session_ticket;
     SSL_CTX_set_client_hello_cb(sctx, skipped_ext_ch_cb, &seen);
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
             NULL, NULL))
         || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
-        || !TEST_true(SSL_set_session_ticket_ext(clientssl, NULL, 0))
-        || (idx == 1
+        || (!custom
+            && !TEST_true(SSL_set_session_ticket_ext(clientssl, NULL, 0)))
+        || (hrr
             && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
         || !TEST_true(create_ssl_connection(serverssl, clientssl,
             SSL_ERROR_NONE))
@@ -3245,7 +3276,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_hrr_reject_test, 2);
     ADD_ALL_TESTS(test_ech_cb_server_random, 3);
     ADD_TEST(ech_resume_client_cache_test);
-    ADD_ALL_TESTS(ech_skipped_ext_test, 2);
+    ADD_ALL_TESTS(ech_skipped_ext_test, 4);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_v12_downgrade_sentinel_test);
 #endif
