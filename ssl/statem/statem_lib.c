@@ -243,6 +243,11 @@ int tls_setup_handshake(SSL_CONNECTION *s)
 
         s->s3.tmp.cert_req = 0;
 
+        if (!ossl_permute_extensions(s, ver_max)) {
+            /* SSLfatal() already called */
+            return 0;
+        }
+
         if (SSL_CONNECTION_IS_DTLS(s))
             s->statem.use_timer = 1;
     }

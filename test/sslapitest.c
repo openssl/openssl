@@ -145,6 +145,7 @@ static char *datadir = NULL;
 
 static int is_fips = 0;
 static int use_grease = 0;
+static int use_permute = 0;
 static int fips_ems_check = 0;
 
 #define LOG_BUFFER_SIZE 2048
@@ -1929,6 +1930,8 @@ static int test_client_hello_cb(void)
 
     if (use_grease)
         return TEST_skip("The expected ClientHello has no GREASE values");
+    if (use_permute)
+        return TEST_skip("The expected ClientHello has a fixed extension order");
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
             TLS_client_method(), TLS1_VERSION, 0,
@@ -21016,6 +21019,8 @@ static int test_ssl_trace(void)
 
     if (use_grease)
         return TEST_skip("The reference trace has no GREASE values");
+    if (use_permute)
+        return TEST_skip("The reference trace has a fixed extension order");
 
     if (!fips_provider_version_ge(libctx, 3, 5, 0))
         return TEST_skip("FIPS provider does not support MLKEM algorithms");
@@ -21359,6 +21364,243 @@ end:
 
     return testresult;
 }
+
+#define PERMUTE_MAX_EXTENSIONS 64
+#define PERMUTE_CUSTOM_EXT 0xff42
+
+typedef struct extension_order_st {
+    unsigned int types[PERMUTE_MAX_EXTENSIONS];
+    size_t count;
+    size_t last_len;
+} EXTENSION_ORDER;
+
+/* Get the extension types, in order, from a captured ClientHello */
+static int get_extension_order(const unsigned char *buf, size_t len,
+    EXTENSION_ORDER *order)
+{
+    PACKET pkt = { 0 }, session = { 0 }, ciphers = { 0 };
+    PACKET compression = { 0 }, exts = { 0 }, data = { 0 };
+
+    memset(order, 0, sizeof(*order));
+    if (!TEST_true(PACKET_buf_init(&pkt, buf, len))
+        || !TEST_true(PACKET_forward(&pkt, SSL3_HM_HEADER_LENGTH + CLIENT_VERSION_LEN + SSL3_RANDOM_SIZE))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &session))
+        || !TEST_true(PACKET_get_length_prefixed_2(&pkt, &ciphers))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &compression))
+        || !TEST_true(PACKET_as_length_prefixed_2(&pkt, &exts)))
+        return 0;
+
+    while (PACKET_remaining(&exts) > 0) {
+        if (!TEST_size_t_lt(order->count, PERMUTE_MAX_EXTENSIONS)
+            || !TEST_true(PACKET_get_net_2(&exts, &order->types[order->count]))
+            || !TEST_true(PACKET_get_length_prefixed_2(&exts, &data)))
+            return 0;
+        order->last_len = PACKET_remaining(&data);
+        order->count++;
+    }
+    return TEST_size_t_gt(order->count, 0);
+}
+
+static int find_extension(const EXTENSION_ORDER *order, unsigned int type,
+    size_t *pos)
+{
+    for (*pos = 0; *pos < order->count; (*pos)++) {
+        if (order->types[*pos] == type)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * Are the extensions that are in both |a| and |b| in the same order?  GREASE
+ * types differ between connections and are ignored.
+ */
+static int same_extension_order(const EXTENSION_ORDER *a,
+    const EXTENSION_ORDER *b)
+{
+    size_t i, pos, next = 0;
+
+    for (i = 0; i < a->count; i++) {
+        if (is_grease(a->types[i]) || !find_extension(b, a->types[i], &pos))
+            continue;
+        if (pos < next)
+            return 0;
+        next = pos + 1;
+    }
+    return 1;
+}
+
+/*
+ * Test the order of the ClientHello extensions with permutation enabled.
+ * Bit 0 of |idx|: set SSL_OP_GREASE
+ * Bit 1 of |idx|: the server sends a HelloRetryRequest
+ * Bit 2 of |idx|: the client has a custom extension with no content
+ */
+static int test_permute_extensions(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    GREASE_CAPTURE capture = { 0 };
+    EXTENSION_ORDER first = { 0 }, order = { 0 }, retry = { 0 };
+    int grease = (idx & 1) != 0, hrr = (idx & 2) != 0, custom = (idx & 4) != 0;
+    int permute, i, changed, testresult = 0;
+    size_t pos;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    if (grease)
+        SSL_CTX_set_options(cctx, SSL_OP_GREASE);
+    if (custom
+        && !TEST_true(SSL_CTX_add_custom_ext(cctx, PERMUTE_CUSTOM_EXT,
+            SSL_EXT_CLIENT_HELLO, NULL, NULL, NULL, NULL, NULL)))
+        goto end;
+
+    /* Not permuted, permuted by the SSL_CTX, and permuted by the SSL */
+    for (permute = 0; permute <= 2; permute++) {
+        changed = 0;
+        SSL_CTX_set_permute_extensions(cctx, permute == 1);
+
+        /*
+         * There are at least five extensions, so the chance of the same order
+         * every time is less than 2^-96.
+         */
+        for (i = 0; i < 15; i++) {
+            if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+                    &clientssl, NULL, NULL)))
+                goto end;
+            if (permute == 2)
+                SSL_set_permute_extensions(clientssl, 1);
+#if defined(OPENSSL_NO_EC)
+            if (hrr && !TEST_true(SSL_set1_groups_list(serverssl, "ffdhe3072")))
+                goto end;
+#else
+            if (hrr && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+                goto end;
+#endif
+            SSL_set_msg_callback(clientssl, grease_msg_cb);
+            SSL_set_msg_callback_arg(clientssl, &capture);
+            if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                    SSL_ERROR_NONE))
+                || !TEST_size_t_eq(capture.count, hrr ? 2 : 1)
+                || !TEST_true(get_extension_order(capture.buf[0],
+                    capture.len[0], &order)))
+                goto end;
+
+            /* The second ClientHello has the same order as the first */
+            if (hrr
+                && (!TEST_true(get_extension_order(capture.buf[1],
+                        capture.len[1], &retry))
+                    || !TEST_true(same_extension_order(&order, &retry))))
+                goto end;
+
+            if (custom
+                && !TEST_true(find_extension(&order, PERMUTE_CUSTOM_EXT, &pos)))
+                goto end;
+            /* Nothing is resumed, so there is no pre_shared_key extension */
+            if (!TEST_size_t_gt(order.last_len, 0))
+                goto end;
+            if (grease && permute != 0
+                && (!TEST_true(is_grease(order.types[0]))
+                    || !TEST_true(is_grease(order.types[order.count - 1]))))
+                goto end;
+
+            if (i == 0)
+                first = order;
+            else if (!same_extension_order(&first, &order))
+                changed = 1;
+
+            shutdown_ssl_connection(serverssl, clientssl);
+            serverssl = clientssl = NULL;
+            grease_capture_reset(&capture);
+        }
+        if (!TEST_int_eq(changed, permute != 0))
+            goto end;
+    }
+
+    testresult = 1;
+
+end:
+    grease_capture_reset(&capture);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Test the seed for the order of the ClientHello extensions. Each handshake
+ * after the first two uses the seed of an earlier one, and must have the same
+ * order. The first two use a random seed and a seed of 0.
+ */
+static int test_permute_extensions_seed(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    GREASE_CAPTURE capture = { 0 };
+    EXTENSION_ORDER orders[4] = { { { 0 } } };
+    uint64_t seeds[4] = { 0 }, seed = 0;
+    size_t i;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(),
+            TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+    SSL_CTX_set_permute_extensions(cctx, 1);
+
+    for (i = 0; i < OSSL_NELEM(orders); i++) {
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                NULL, NULL)))
+            goto end;
+        if (i >= 2)
+            seeds[i] = seeds[i - 2];
+        if (i > 0)
+            SSL_set_permute_extensions_seed(clientssl, seeds[i]);
+        /* There is no seed to get before the handshake */
+        if (!TEST_false(SSL_get_permute_extensions_seed(clientssl, &seed)))
+            goto end;
+
+        SSL_set_msg_callback(clientssl, grease_msg_cb);
+        SSL_set_msg_callback_arg(clientssl, &capture);
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_size_t_eq(capture.count, 1)
+            || !TEST_true(get_extension_order(capture.buf[0], capture.len[0],
+                &orders[i]))
+            || !TEST_true(SSL_get_permute_extensions_seed(clientssl, &seed)))
+            goto end;
+        if (i == 0)
+            seeds[i] = seed;
+        else if (!TEST_uint64_t_eq(seed, seeds[i]))
+            goto end;
+        if (i >= 2
+            && (!TEST_size_t_eq(orders[i].count, orders[i - 2].count)
+                || !TEST_true(same_extension_order(&orders[i],
+                    &orders[i - 2]))))
+            goto end;
+
+        shutdown_ssl_connection(serverssl, clientssl);
+        serverssl = clientssl = NULL;
+        grease_capture_reset(&capture);
+    }
+
+    testresult = 1;
+
+end:
+    grease_capture_reset(&capture);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 
 static int test_ssl_conf_flags(void)
@@ -21553,7 +21795,7 @@ end:
     return testresult;
 }
 
-OPT_TEST_DECLARE_USAGE("certsdir srpvfile tmpfile provider config dhfile [datadir [grease]]\n")
+OPT_TEST_DECLARE_USAGE("certsdir srpvfile tmpfile provider config dhfile [datadir [grease|permute]]\n")
 
 int setup_tests(void)
 {
@@ -21591,10 +21833,16 @@ int setup_tests(void)
     datadir = test_get_argument(6);
 
     if ((variant = test_get_argument(7)) != NULL) {
-        if (!TEST_str_eq(variant, "grease"))
+        if (strcmp(variant, "grease") == 0) {
+            use_grease = 1;
+            set_default_client_options(SSL_OP_GREASE);
+        } else if (strcmp(variant, "permute") == 0) {
+            use_permute = 1;
+            set_default_client_permute_extensions(1);
+        } else {
+            TEST_error("Unknown test variant %s", variant);
             return 0;
-        use_grease = 1;
-        set_default_client_options(SSL_OP_GREASE);
+        }
     }
 
     if (!TEST_true(OSSL_LIB_CTX_load_config(libctx, configfile)))
@@ -22013,6 +22261,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_http_verbs, 3);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_grease);
+    ADD_ALL_TESTS(test_permute_extensions, 8);
+    ADD_TEST(test_permute_extensions_seed);
 #endif
     return 1;
 

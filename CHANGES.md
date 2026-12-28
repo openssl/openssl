@@ -33,6 +33,18 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added SSL_CTX_set_permute_extensions() and SSL_set_permute_extensions(),
+   which make a TLS client send the extensions in its ClientHello in random
+   order.  This is off by default.
+
+   *Bob Beck*
+
+ * Added SSL_set_permute_extensions_seed() and SSL_get_permute_extensions_seed(),
+   which set and get the seed for the random order of the ClientHello
+   extensions, so that a handshake failure can be reproduced.
+
+   *Bob Beck*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

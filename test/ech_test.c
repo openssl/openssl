@@ -1286,6 +1286,8 @@ end:
 #define OSSL_ECH_TEST_CUSTOM_HRR 8 /* custom CH ext + HRR */
 #define OSSL_ECH_TEST_TLS_GREASE 9 /* RFC 8701 GREASE */
 #define OSSL_ECH_TEST_TLS_GREASE_HRR 10 /* RFC 8701 GREASE + HRR */
+#define OSSL_ECH_TEST_PERMUTE 11 /* permuted extensions, custom CH ext, GREASE */
+#define OSSL_ECH_TEST_PERMUTE_HRR 12 /* the same + HRR */
 /* note: early-data is prohibited after HRR so no tests for that */
 
 /*
@@ -1362,7 +1364,14 @@ static int test_ech_roundtrip_helper(int idx, int combo)
                 SSL3_RT_MAX_PLAIN_LENGTH)))
             goto end;
     }
-    if (combo == OSSL_ECH_TEST_CUSTOM || combo == OSSL_ECH_TEST_CUSTOM_HRR) {
+    if (combo == OSSL_ECH_TEST_PERMUTE || combo == OSSL_ECH_TEST_PERMUTE_HRR) {
+        SSL_CTX_set_permute_extensions(cctx, 1);
+        if (idx % 2 == 1)
+            SSL_CTX_set_options(cctx, SSL_OP_GREASE);
+    }
+    if (combo == OSSL_ECH_TEST_CUSTOM || combo == OSSL_ECH_TEST_CUSTOM_HRR
+        || combo == OSSL_ECH_TEST_PERMUTE
+        || combo == OSSL_ECH_TEST_PERMUTE_HRR) {
         context = SSL_EXT_CLIENT_HELLO; /* add custom CH ext to client/server */
         if (!TEST_true(SSL_CTX_add_custom_ext(cctx, TEST_EXT_TYPE1, context,
                 new_add_cb, new_free_cb,
@@ -1395,7 +1404,8 @@ static int test_ech_roundtrip_helper(int idx, int combo)
             &clientssl, NULL, NULL)))
         goto end;
     if ((combo == OSSL_ECH_TEST_HRR || combo == OSSL_ECH_TEST_CUSTOM_HRR
-            || combo == OSSL_ECH_TEST_TLS_GREASE_HRR)
+            || combo == OSSL_ECH_TEST_TLS_GREASE_HRR
+            || combo == OSSL_ECH_TEST_PERMUTE_HRR)
         && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
         goto end;
     if (combo != OSSL_ECH_TEST_NO_INNER
@@ -1444,7 +1454,9 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         || combo == OSSL_ECH_TEST_NO_INNER
         || combo == OSSL_ECH_TEST_CUSTOM_HRR
         || combo == OSSL_ECH_TEST_TLS_GREASE
-        || combo == OSSL_ECH_TEST_TLS_GREASE_HRR) {
+        || combo == OSSL_ECH_TEST_TLS_GREASE_HRR
+        || combo == OSSL_ECH_TEST_PERMUTE
+        || combo == OSSL_ECH_TEST_PERMUTE_HRR) {
         res = 1;
         goto end;
     }
@@ -1577,6 +1589,150 @@ static int ech_tls_grease_test(int idx)
         TEST_info("Doing: ech_tls_grease_test");
     return test_ech_roundtrip_helper(0,
         idx == 0 ? OSSL_ECH_TEST_TLS_GREASE : OSSL_ECH_TEST_TLS_GREASE_HRR);
+}
+
+/* Test a roundtrip with ECH and permuted extensions */
+static int ech_permute_test(int idx)
+{
+    if (verbose)
+        TEST_info("Doing: ech_permute_test");
+    return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_PERMUTE);
+}
+
+/* Test a roundtrip with ECH, permuted extensions and HRR */
+static int ech_permute_hrr_test(int idx)
+{
+    if (verbose)
+        TEST_info("Doing: ech_permute_hrr_test");
+    return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_PERMUTE_HRR);
+}
+
+#define PERMUTE_MAX_EXTENSIONS 64
+
+typedef struct extension_order_st {
+    uint16_t types[PERMUTE_MAX_EXTENSIONS];
+    size_t count;
+} EXTENSION_ORDER;
+
+/* Record the extension order of the inner ClientHello, on the server */
+static int inner_order_cb(SSL *ssl, int *al, void *arg)
+{
+    EXTENSION_ORDER *order = arg;
+
+    order->count = OSSL_NELEM(order->types);
+    if (!TEST_true(SSL_client_hello_get_extension_order(ssl, order->types,
+            &order->count)))
+        return SSL_CLIENT_HELLO_ERROR;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/* Record the extension order of the ClientHello on the wire, on the client */
+static void outer_order_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    EXTENSION_ORDER *order = arg;
+    const unsigned char *p = buf;
+    PACKET pkt = { 0 }, skipped = { 0 }, exts = { 0 }, data = { 0 };
+    unsigned int type;
+
+    if (write_p != 1 || content_type != SSL3_RT_HANDSHAKE
+        || len < SSL3_HM_HEADER_LENGTH || p[0] != SSL3_MT_CLIENT_HELLO)
+        return;
+    order->count = 0;
+    if (!TEST_true(PACKET_buf_init(&pkt, buf, len))
+        || !TEST_true(PACKET_forward(&pkt, SSL3_HM_HEADER_LENGTH + 2 + SSL3_RANDOM_SIZE))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &skipped))
+        || !TEST_true(PACKET_get_length_prefixed_2(&pkt, &skipped))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &skipped))
+        || !TEST_true(PACKET_as_length_prefixed_2(&pkt, &exts)))
+        return;
+    while (order->count < OSSL_NELEM(order->types)
+        && PACKET_get_net_2(&exts, &type)
+        && PACKET_get_length_prefixed_2(&exts, &data))
+        order->types[order->count++] = (uint16_t)type;
+}
+
+static int same_order(const EXTENSION_ORDER *a, const EXTENSION_ORDER *b)
+{
+    return a->count == b->count
+        && memcmp(a->types, b->types, a->count * sizeof(a->types[0])) == 0;
+}
+
+/*
+ * Test that the order changes in both the inner and the outer ClientHello when
+ * permutation is enabled (idx 1), and in neither when it is not (idx 0).
+ */
+static int ech_permute_order_test(int idx)
+{
+    OSSL_ECHSTORE *es = NULL;
+    OSSL_HPKE_SUITE hpke_suite = OSSL_HPKE_SUITE_DEFAULT;
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    EXTENSION_ORDER inner = { 0 }, outer = { 0 };
+    EXTENSION_ORDER first_inner = { 0 }, first_outer = { 0 };
+    char *sinner = NULL, *souter = NULL;
+    int i, inner_changed = 0, outer_changed = 0, res = 0;
+
+    if (!TEST_ptr(es = OSSL_ECHSTORE_new(libctx, propq))
+        || !TEST_true(OSSL_ECHSTORE_new_config(es, OSSL_ECH_CURRENT_VERSION, 0,
+            "example.com", hpke_suite))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_echstore(cctx, es))
+        || !TEST_true(SSL_CTX_set1_echstore(sctx, es)))
+        goto end;
+    SSL_CTX_set_permute_extensions(cctx, idx);
+    SSL_CTX_set_client_hello_cb(sctx, inner_order_cb, &inner);
+
+    /*
+     * There are at least five extensions, so the chance of the same order every
+     * time is less than 2^-96.
+     */
+    for (i = 0; i < 15; i++) {
+        memset(&inner, 0, sizeof(inner));
+        memset(&outer, 0, sizeof(outer));
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                NULL, NULL))
+            || !TEST_true(SSL_set_tlsext_host_name(clientssl,
+                "server.example")))
+            goto end;
+        SSL_set_msg_callback(clientssl, outer_order_cb);
+        SSL_set_msg_callback_arg(clientssl, &outer);
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(SSL_ech_get1_status(serverssl, &sinner, &souter),
+                SSL_ECH_STATUS_SUCCESS)
+            || !TEST_size_t_ge(inner.count, 5)
+            || !TEST_size_t_ge(outer.count, 5))
+            goto end;
+        if (i == 0) {
+            first_inner = inner;
+            first_outer = outer;
+        }
+        if (!same_order(&inner, &first_inner))
+            inner_changed = 1;
+        if (!same_order(&outer, &first_outer))
+            outer_changed = 1;
+        OPENSSL_free(sinner);
+        OPENSSL_free(souter);
+        sinner = souter = NULL;
+        SSL_free(serverssl);
+        SSL_free(clientssl);
+        serverssl = clientssl = NULL;
+    }
+    if (!TEST_int_eq(inner_changed, idx) || !TEST_int_eq(outer_changed, idx))
+        goto end;
+    res = 1;
+end:
+    OPENSSL_free(sinner);
+    OPENSSL_free(souter);
+    OSSL_ECHSTORE_free(es);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return res;
 }
 
 /* Test a roundtrip with No ECH, and early data */
@@ -3186,6 +3342,9 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_custom_test, suite_combos);
     ADD_ALL_TESTS(ech_custom_hrr_test, suite_combos);
     ADD_ALL_TESTS(ech_tls_grease_test, 2);
+    ADD_ALL_TESTS(ech_permute_test, suite_combos);
+    ADD_ALL_TESTS(ech_permute_hrr_test, suite_combos);
+    ADD_ALL_TESTS(ech_permute_order_test, 2);
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);

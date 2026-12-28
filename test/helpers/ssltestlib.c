@@ -1353,10 +1353,16 @@ static long no_retry_zero_ctrl(BIO *bio, int cmd, long num, void *ptr)
 }
 
 static uint64_t default_client_options = 0;
+static int default_client_permute_extensions = 0;
 
 void set_default_client_options(uint64_t options)
 {
     default_client_options = options;
+}
+
+void set_default_client_permute_extensions(int enabled)
+{
+    default_client_permute_extensions = enabled;
 }
 
 int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
@@ -1381,8 +1387,9 @@ int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
             clientctx = *cctx;
         else if (!TEST_ptr(clientctx = SSL_CTX_new_ex(libctx, NULL, cm)))
             goto err;
-        else
-            SSL_CTX_set_options(clientctx, default_client_options);
+        SSL_CTX_set_options(clientctx, default_client_options);
+        if (default_client_permute_extensions)
+            SSL_CTX_set_permute_extensions(clientctx, 1);
     }
 
 #if !defined(OPENSSL_NO_TLS1_3) \
@@ -1684,6 +1691,7 @@ int create_bare_ssl_connection_ex(SSL *serverssl, SSL *clientssl, int want,
     int clienterr = 0, servererr = 0;
     int isdtls = SSL_is_dtls(serverssl);
     int icm_count = 0, ism_count = 0;
+    uint64_t seed = 0;
 #ifndef OPENSSL_NO_SOCK
     BIO_ADDR *peer = NULL;
 
@@ -1795,6 +1803,10 @@ int create_bare_ssl_connection_ex(SSL *serverssl, SSL *clientssl, int want,
 
     ret = 1;
 err:
+    if (!ret && (want == SSL_ERROR_NONE || err != want)
+        && SSL_get_permute_extensions_seed(clientssl, &seed))
+        TEST_info("ClientHello extension permutation seed: 0x%016llx",
+            (unsigned long long)seed);
     if (cm_count != NULL)
         *cm_count = icm_count;
     if (sm_count != NULL)

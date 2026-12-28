@@ -1236,6 +1236,9 @@ struct ssl_ctx_st {
     /* Do we advertise Post-handshake auth support? */
     int pha_enabled;
 
+    /* Do we permute the ClientHello extensions? */
+    int permute_extensions;
+
     /* Callback for SSL async handling */
     SSL_async_callback_fn async_cb;
     void *async_cb_arg;
@@ -1892,6 +1895,16 @@ struct ssl_connection_st {
         OSSL_ECH_CONN ech;
 #endif
 
+        /*
+         * The order of the ClientHello extensions for this handshake, or NULL
+         * if they are not permuted. An index is a TLSEXT_INDEX, or
+         * TLSEXT_IDX_num_builtins plus an index into cert->custext. The
+         * RFC 8701 GREASE extensions and pre_shared_key have fixed positions
+         * and are left out.
+         */
+        size_t *permutation;
+        size_t permutation_count;
+
         /* RFC 8701 GREASE */
         uint8_t grease_seed[OSSL_GREASE_LAST_INDEX + 1];
 
@@ -2025,6 +2038,12 @@ struct ssl_connection_st {
     size_t pha_context_len;
     int certreqs_sent;
     EVP_MD_CTX *pha_dgst; /* this is just the digest through ClientFinished */
+
+    /* Do we permute the ClientHello extensions? */
+    int permute_extensions;
+    /* Is permute_seed used for every handshake, or a new one chosen for each? */
+    int permute_seed_fixed;
+    uint64_t permute_seed;
 
 #ifndef OPENSSL_NO_SRP
     /* ctx for SRP authentication */

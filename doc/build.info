@@ -2419,6 +2419,10 @@ DEPEND[html/man3/SSL_CTX_set_options.html]=man3/SSL_CTX_set_options.pod
 GENERATE[html/man3/SSL_CTX_set_options.html]=man3/SSL_CTX_set_options.pod
 DEPEND[man/man3/SSL_CTX_set_options.3]=man3/SSL_CTX_set_options.pod
 GENERATE[man/man3/SSL_CTX_set_options.3]=man3/SSL_CTX_set_options.pod
+DEPEND[html/man3/SSL_CTX_set_permute_extensions.html]=man3/SSL_CTX_set_permute_extensions.pod
+GENERATE[html/man3/SSL_CTX_set_permute_extensions.html]=man3/SSL_CTX_set_permute_extensions.pod
+DEPEND[man/man3/SSL_CTX_set_permute_extensions.3]=man3/SSL_CTX_set_permute_extensions.pod
+GENERATE[man/man3/SSL_CTX_set_permute_extensions.3]=man3/SSL_CTX_set_permute_extensions.pod
 DEPEND[html/man3/SSL_CTX_set_psk_client_callback.html]=man3/SSL_CTX_set_psk_client_callback.pod
 GENERATE[html/man3/SSL_CTX_set_psk_client_callback.html]=man3/SSL_CTX_set_psk_client_callback.pod
 DEPEND[man/man3/SSL_CTX_set_psk_client_callback.3]=man3/SSL_CTX_set_psk_client_callback.pod
@@ -3708,6 +3712,7 @@ html/man3/SSL_CTX_set_msg_callback.html \
 html/man3/SSL_CTX_set_new_pending_conn_cb.html \
 html/man3/SSL_CTX_set_num_tickets.html \
 html/man3/SSL_CTX_set_options.html \
+html/man3/SSL_CTX_set_permute_extensions.html \
 html/man3/SSL_CTX_set_psk_client_callback.html \
 html/man3/SSL_CTX_set_quiet_shutdown.html \
 html/man3/SSL_CTX_set_read_ahead.html \
@@ -4396,6 +4401,7 @@ man/man3/SSL_CTX_set_msg_callback.3 \
 man/man3/SSL_CTX_set_new_pending_conn_cb.3 \
 man/man3/SSL_CTX_set_num_tickets.3 \
 man/man3/SSL_CTX_set_options.3 \
+man/man3/SSL_CTX_set_permute_extensions.3 \
 man/man3/SSL_CTX_set_psk_client_callback.3 \
 man/man3/SSL_CTX_set_quiet_shutdown.3 \
 man/man3/SSL_CTX_set_read_ahead.3 \

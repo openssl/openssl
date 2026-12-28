@@ -26,6 +26,13 @@
  * @param options the SSL_OP_* options to set, or 0 for none
  */
 void set_default_client_options(uint64_t options);
+/**
+ * @brief Permute the extensions of every client SSL_CTX that
+ * create_ssl_ctx_pair() makes.
+ * A client SSL_CTX passed in to create_ssl_ctx_pair() is not affected.
+ * @param enabled 1 to permute the extensions, or 0 not to
+ */
+void set_default_client_permute_extensions(int enabled);
 int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
     const SSL_METHOD *cm, int min_proto_version,
     int max_proto_version, SSL_CTX **sctx, SSL_CTX **cctx,

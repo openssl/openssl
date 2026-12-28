@@ -2095,6 +2095,26 @@ int SSL_send_fatal_alert(SSL *s, uint8_t alert);
 __owur int SSL_verify_client_post_handshake(SSL *s);
 void SSL_CTX_set_post_handshake_auth(SSL_CTX *ctx, int val);
 void SSL_set_post_handshake_auth(SSL *s, int val);
+/**
+ * @brief Set whether clients send the ClientHello extensions in random order.
+ * @see SSL_CTX_set_permute_extensions(3)
+ */
+void SSL_CTX_set_permute_extensions(SSL_CTX *ctx, int enabled);
+/**
+ * @brief Set whether a client sends the ClientHello extensions in random order.
+ * @see SSL_set_permute_extensions(3)
+ */
+void SSL_set_permute_extensions(SSL *ssl, int enabled);
+/**
+ * @brief Set the seed that determines the random order of the extensions.
+ * @see SSL_set_permute_extensions_seed(3)
+ */
+void SSL_set_permute_extensions_seed(SSL *ssl, uint64_t seed);
+/**
+ * @brief Get the seed used for the order of the extensions.
+ * @see SSL_get_permute_extensions_seed(3)
+ */
+__owur int SSL_get_permute_extensions_seed(const SSL *ssl, uint64_t *seed);
 
 __owur const SSL_METHOD *SSL_CTX_get_ssl_method(const SSL_CTX *ctx);
 __owur const SSL_METHOD *SSL_get_ssl_method(const SSL *s);
