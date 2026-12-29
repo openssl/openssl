@@ -33,6 +33,66 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Fixed nonce truncation in provider CCM ciphers after post-key parameter
+   changes.
+
+   Severity: Low
+
+   Issue summary: An application that installs a CCM key before setting the IV
+   length, tag length or L value may have its nonce silently truncated, so that
+   distinct nonces produce identical ciphertext and tag.
+
+   Impact summary: An attacker who observes the resulting ciphertexts and knows
+   or guesses one plaintext can recover the other plaintext, because the reused
+   keystream reduces to a two-time pad. Applications that set the CCM
+   parameters before installing the key are not exposed.
+
+   Reported by: Enguerran Gillier.
+
+   ([CVE-2026-72896])
+   <!-- https://github.com/openssl/openssl/pull/33971 -->
+   <!-- https://github.com/openssl/openssl/pull/34590 -->
+   <!-- https://github.com/openssl/openssl/pull/34591 -->
+
+   *Daniel Kubec*
+
+ * Fixed CCM authentication bypass when AAD is split across update calls.
+
+   Severity: Low
+
+   Issue summary: When associated data (AAD) for a CCM cipher is supplied in
+   more than one `EVP_EncryptUpdate()` or `EVP_DecryptUpdate()` call, only the
+   final chunk is authenticated, and the call still reports success.
+
+   Impact summary: An attacker able to modify or remove associated data in any
+   chunk before the last one can have a forged message accepted by an
+   application that supplies CCM AAD across multiple calls.
+
+   Reported by: Jonathan Bateman (RIT Student) and Anthropic's OSS Scanner.
+
+   ([CVE-2026-107495])
+   <!-- https://github.com/openssl/openssl/pull/33903 -->
+
+   *Jonathan Bateman*
+
+ * Fixed NULL pointer dereference in RSA X9.31 signature verification.
+
+   Severity: Low
+
+   Issue summary: Verifying an RSA signature with X9.31 padding may dereference
+   a NULL pointer when the RSA operation produces a zero result.
+
+   Impact summary: An attacker can crash an application that verifies RSA
+   signatures with X9.31 padding, causing a Denial of Service. Most affected
+   configurations also require an attacker-controlled public key.
+
+   Reported by: Chris Rohlf (Anthropic Research).
+
+   ([CVE-2026-133887])
+   <!-- https://github.com/openssl/openssl/pull/34522 -->
+
+   *Jakub Zelenka*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
@@ -24832,6 +24892,7 @@ ndif
 [CVE-2026-63074]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63074
 [CVE-2026-63075]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63075
 [CVE-2026-63076]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63076
+[CVE-2026-72896]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72896
 [CVE-2026-72897]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72897
 [CVE-2026-75803]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75803
 [CVE-2026-75804]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75804
@@ -24842,6 +24903,8 @@ ndif
 [CVE-2026-84783]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84783
 [CVE-2026-84784]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84784
 [CVE-2026-95690]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95690
+[CVE-2026-107495]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107495
+[CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
