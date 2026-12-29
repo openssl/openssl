@@ -3914,6 +3914,163 @@ err:
     return testresult;
 }
 
+/*
+ * Token in a received Initial packet
+ * ----------------------------------
+ *
+ * The token in the header of a packet returned by the QRX must refer to memory
+ * owned by that packet. It must not refer to the URXE the packet was received
+ * in, which is reused once processed, nor to a previous allocation of the RXE.
+ */
+#define RX_TOKEN_TEST_VALIDATE (1 << 0) /* use validation path */
+#define RX_TOKEN_TEST_GROW (1 << 1) /* start with a small free RXE */
+#define NUM_RX_TOKEN_TESTS (1 << 2)
+
+static const QUIC_CONN_ID rx_token_dcid = {
+    8, { 0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08 }
+};
+
+struct rx_token_state {
+    struct rx_state rx;
+    int validate;
+    int validate_ok;
+};
+
+static void rx_token_demux_handler(QUIC_URXE *e, void *arg,
+    const QUIC_CONN_ID *dcid)
+{
+    struct rx_token_state *s = arg;
+
+    if (dcid != NULL && ossl_quic_conn_id_eq(dcid, &rx_token_dcid)) {
+        if (!s->validate) {
+            /* The QRX releases the URXE when it has processed it. */
+            ossl_qrx_inject_urxe(s->rx.qrx, e);
+            return;
+        }
+
+        s->validate_ok = ossl_qrx_validate_initial_packet(s->rx.qrx, e, dcid);
+
+        /* Simulate reuse of the URXE for another datagram. */
+        memset(ossl_quic_urxe_data(e), 0xff, e->data_len);
+    }
+
+    ossl_quic_demux_release_urxe(s->rx.demux, e);
+}
+
+/*
+ * Send an Initial packet from the QTX to the QRX, read it back and check that
+ * its token and payload are as expected.
+ */
+static int rx_token_check_pkt(struct rx_token_state *s, OSSL_QTX *qtx,
+    QUIC_PN pn, const unsigned char *token, size_t token_len,
+    const unsigned char *body, size_t body_len)
+{
+    int testresult = 0;
+    QUIC_PKT_HDR hdr = { 0 };
+    OSSL_QTX_IOVEC iovec;
+    OSSL_QTX_PKT tx_pkt = { 0 };
+    OSSL_QRX_PKT *pkt = NULL;
+    BIO_MSG msg = { 0 };
+    unsigned char junk[1472];
+
+    hdr.type = QUIC_PKT_TYPE_INITIAL;
+    hdr.pn_len = 4;
+    hdr.version = QUIC_VERSION_1;
+    hdr.dst_conn_id = rx_token_dcid;
+    hdr.token = token;
+    hdr.token_len = token_len;
+
+    iovec.buf = body;
+    iovec.buf_len = body_len;
+
+    tx_pkt.hdr = &hdr;
+    tx_pkt.iovec = &iovec;
+    tx_pkt.num_iovec = 1;
+    tx_pkt.pn = pn;
+
+    if (!TEST_true(ossl_qtx_write_pkt(qtx, &tx_pkt))
+        || !TEST_true(ossl_qtx_pop_net(qtx, &msg))
+        || !TEST_size_t_le(msg.data_len, sizeof(junk)))
+        goto err;
+
+    s->validate_ok = 0;
+    if (!TEST_true(ossl_quic_demux_inject(s->rx.demux, msg.data, msg.data_len,
+            NULL, NULL))
+        || !TEST_int_eq(s->validate_ok, s->validate)
+        || !TEST_true(ossl_qrx_read_pkt(s->rx.qrx, &pkt)))
+        goto err;
+
+    /*
+     * The URXE is back on the free list of the demuxer now. Have it reused for
+     * a datagram which is not a valid QUIC packet.
+     */
+    memset(junk, 0xff, sizeof(junk));
+    if (!TEST_true(ossl_quic_demux_inject(s->rx.demux, junk, msg.data_len,
+            NULL, NULL)))
+        goto err;
+
+    if (!TEST_int_eq(pkt->hdr->type, QUIC_PKT_TYPE_INITIAL)
+        || !TEST_mem_eq(pkt->hdr->token, pkt->hdr->token_len,
+            token, token_len)
+        || !TEST_mem_eq(pkt->hdr->data, pkt->hdr->len, body, body_len))
+        goto err;
+
+    testresult = 1;
+err:
+    ossl_qrx_pkt_release(pkt);
+    return testresult;
+}
+
+static int test_rx_token(int idx)
+{
+    int testresult = 0;
+    struct rx_token_state s = { 0 };
+    OSSL_QTX *qtx = NULL;
+    OSSL_QTX_ARGS qtx_args = { 0 };
+    QUIC_PN pn = 0;
+    unsigned char token[256], body[512];
+
+    memset(token, 0xa5, sizeof(token));
+    memset(body, 0x5a, sizeof(body));
+
+    s.validate = (idx & RX_TOKEN_TEST_VALIDATE) != 0;
+    s.rx.args.short_conn_id_len = rx_token_dcid.id_len;
+    qtx_args.mdpl = 1472;
+
+    if (!TEST_true(rx_state_ensure(&s.rx))
+        || !TEST_ptr(qtx = ossl_qtx_new(&qtx_args)))
+        goto err;
+
+    ossl_quic_demux_set_default_handler(s.rx.demux, rx_token_demux_handler, &s);
+
+    /* The QTX is the client and the QRX is the server. */
+    if (!TEST_true(ossl_quic_provide_initial_secret(NULL, NULL,
+            &rx_token_dcid, 0, NULL, qtx))
+        || !TEST_true(ossl_quic_provide_initial_secret(NULL, NULL,
+            &rx_token_dcid, 1, s.rx.qrx, NULL)))
+        goto err;
+
+    /*
+     * An RXE is allocated with the size of the datagram, so it normally does
+     * not need to grow. Process and release a small packet first to leave a
+     * small RXE on the free list. That RXE is then reallocated for the payload
+     * after the token has already been copied to it.
+     */
+    if ((idx & RX_TOKEN_TEST_GROW) != 0
+        && !TEST_true(rx_token_check_pkt(&s, qtx, pn++, NULL, 0, body, 16)))
+        goto err;
+
+    if (!TEST_true(rx_token_check_pkt(&s, qtx, pn, token, sizeof(token),
+            body, sizeof(body))))
+        goto err;
+
+    testresult = 1;
+err:
+    ossl_qtx_free(qtx);
+    rx_state_teardown(&s.rx);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     ADD_ALL_TESTS(test_rx_script, OSSL_NELEM(rx_scripts));
@@ -3929,5 +4086,6 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_wire_pkt_hdr, NUM_WIRE_PKT_HDR_TESTS + 1);
     ADD_ALL_TESTS(test_tx_script, OSSL_NELEM(tx_scripts));
     ADD_MFAIL_NO_CHECK_TEST(test_qrx_multipkt_alloc_failure);
+    ADD_ALL_TESTS(test_rx_token, NUM_RX_TOKEN_TESTS);
     return 1;
 }
