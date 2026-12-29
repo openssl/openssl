@@ -1,5 +1,5 @@
 /*
- * Copyright 2022-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2022-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -132,6 +132,68 @@ static int test_brotli(int n)
 {
     return do_bio_comp(BIO_f_brotli(), n);
 }
+
+static int test_brotli_wpending(void)
+{
+    BIO *bref = NULL;
+    BIO *bmem = NULL;
+    BIO *bcomp = NULL;
+    BIO *bpair = NULL;
+    BIO *bpeer = NULL;
+    BIO *bexp = NULL;
+    BIO *bin = NULL;
+    unsigned char buf[512], out[512], comp[1024];
+    int out_len, comp_len = 0, flushed, n;
+    int ret = 0;
+
+    if (!TEST_int_gt(RAND_bytes(buf, sizeof(buf)), 0))
+        goto err;
+    /* Compress the same input into a memory BIO to get the output length */
+    if (!TEST_ptr(BIO_f_brotli())
+        || !TEST_ptr(bref = BIO_new(BIO_f_brotli()))
+        || !TEST_ptr(bmem = BIO_new(BIO_s_mem())))
+        goto err;
+    BIO_push(bref, bmem);
+    if (!TEST_int_eq(BIO_write(bref, buf, (int)sizeof(buf)), (int)sizeof(buf)))
+        goto err;
+    out_len = BIO_pending(bmem);
+
+    if (!TEST_ptr(bcomp = BIO_new(BIO_f_brotli()))
+        || !TEST_true(BIO_new_bio_pair(&bpair, 16, &bpeer, sizeof(buf))))
+        goto err;
+    BIO_push(bcomp, bpair);
+    /* The small pair buffer cannot drain the output, so it stays pending */
+    if (!TEST_int_eq(BIO_write(bcomp, buf, (int)sizeof(buf)), (int)sizeof(buf)))
+        goto err;
+    if (!TEST_int_eq(BIO_wpending(bcomp), out_len - BIO_pending(bpeer)))
+        goto err;
+    /* Drain the pair and check that the queued output arrives intact */
+    do {
+        flushed = BIO_flush(bcomp);
+        n = BIO_read(bpeer, comp + comp_len, (int)sizeof(comp) - comp_len);
+        if (!TEST_int_gt(n, 0)
+            || (flushed <= 0 && !TEST_true(BIO_should_retry(bcomp))))
+            goto err;
+        comp_len += n;
+    } while (flushed <= 0);
+    if (!TEST_ptr(bin = BIO_new_mem_buf(comp, comp_len))
+        || !TEST_ptr(bexp = BIO_new(BIO_f_brotli())))
+        goto err;
+    BIO_push(bexp, bin);
+    if (!TEST_int_eq(BIO_read(bexp, out, (int)sizeof(out)), (int)sizeof(out))
+        || !TEST_mem_eq(out, sizeof(out), buf, sizeof(buf)))
+        goto err;
+    ret = 1;
+err:
+    BIO_free(bref);
+    BIO_free(bmem);
+    BIO_free(bcomp);
+    BIO_free(bpair);
+    BIO_free(bpeer);
+    BIO_free(bexp);
+    BIO_free(bin);
+    return ret;
+}
 #endif
 #ifndef OPENSSL_NO_ZLIB
 static int test_zlib(int n)
@@ -147,6 +209,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_BROTLI
     ADD_ALL_TESTS(test_brotli, NUM_SIZES * 4);
+    ADD_TEST(test_brotli_wpending);
 #endif
 #ifndef OPENSSL_NO_ZSTD
     ADD_ALL_TESTS(test_zstd, NUM_SIZES * 4);
