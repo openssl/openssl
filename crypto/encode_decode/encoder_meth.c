@@ -59,7 +59,7 @@ static OSSL_ENCODER *ossl_encoder_new(void)
     if ((encoder = OPENSSL_zalloc(sizeof(*encoder))) == NULL)
         return NULL;
     if (!CRYPTO_NEW_REF(&encoder->base.refcnt, 1)) {
-        OSSL_ENCODER_free(encoder);
+        OPENSSL_free(encoder);
         return NULL;
     }
 
@@ -415,7 +415,10 @@ inner_ossl_encoder_fetch(struct encoder_data_st *methdata,
                  * lives beyond the freeing of that tmp_store
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
-                OSSL_ENCODER_up_ref((OSSL_ENCODER *)method);
+                if (!OSSL_ENCODER_up_ref((OSSL_ENCODER *)method)) {
+                    methdata->flag_construct_error_occurred = 1;
+                    method = NULL;
+                }
 #endif
             }
         }

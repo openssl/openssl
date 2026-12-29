@@ -365,7 +365,10 @@ inner_loader_fetch(struct loader_data_st *methdata,
                  * lives beyond the freeing of that tmp_store
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
-                OSSL_STORE_LOADER_up_ref((OSSL_STORE_LOADER *)method);
+                if (!OSSL_STORE_LOADER_up_ref((OSSL_STORE_LOADER *)method)) {
+                    methdata->flag_construct_error_occurred = 1;
+                    method = NULL;
+                }
 #endif
             }
         }
