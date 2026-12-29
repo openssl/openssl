@@ -349,6 +349,10 @@ OpenSSL 4.2
 
    *Shivam Kumar*
 
+ * For TLS key exchange P-384 is now preferred over P-256.
+
+   *Dimitri John Ledkov*
+
 OpenSSL 4.1
 -----------
 

@@ -6615,7 +6615,7 @@ static int early_data_skip_helper(int testdtls, int testtype, int cipher, int id
         if (!TEST_true(SSL_set1_groups_list(serverssl, "ffdhe3072")))
             goto end;
 #else
-        if (!TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        if (!TEST_true(SSL_set1_groups_list(serverssl, "P-521")))
             goto end;
 #endif
     } else if (idx == 2) {
@@ -9173,7 +9173,7 @@ static int test_tls13_psk(int idx)
     if (!TEST_true(SSL_set1_groups_list(serverssl, "ffdhe3072")))
         goto end;
 #else
-    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-521")))
         goto end;
 #endif
 
@@ -10065,8 +10065,8 @@ end:
 #define AR_HRR_GROUP "ffdhe3072"
 #define AR_HRR_GROUP_NID NID_ffdhe3072
 #else
-#define AR_HRR_GROUP "P-384"
-#define AR_HRR_GROUP_NID NID_secp384r1
+#define AR_HRR_GROUP "P-521"
+#define AR_HRR_GROUP_NID NID_secp521r1
 #endif
 
 /*
@@ -21291,7 +21291,7 @@ static int test_grease(void)
     if (!TEST_true(SSL_set1_groups_list(serverssl, "ffdhe3072")))
         goto end;
 #else
-    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-521")))
         goto end;
 #endif
 

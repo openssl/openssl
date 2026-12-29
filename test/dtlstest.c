@@ -4685,7 +4685,7 @@ static int test_dtls13_early_data_retransmit(int idx)
 #ifdef OPENSSL_NO_EC
     if (hrr && !TEST_true(SSL_CTX_set1_groups_list(sctx, "ffdhe3072")))
 #else
-    if (hrr && !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384")))
+    if (hrr && !TEST_true(SSL_CTX_set1_groups_list(sctx, "P-521")))
 #endif
         goto end;
 

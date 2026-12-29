@@ -446,7 +446,7 @@ sub run_tests
     $proxy->clear();
     $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp");
-    $proxy->serverflags("-no_rx_cert_comp -curves P-384");
+    $proxy->serverflags("-no_rx_cert_comp -curves P-521");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::HRR_HANDSHAKE,
         checkhandshake::DEFAULT_EXTENSIONS
@@ -458,7 +458,7 @@ sub run_tests
     $proxy->clear();
     $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -sess_in " . $session);
-    $proxy->serverflags("-no_rx_cert_comp -curves P-384");
+    $proxy->serverflags("-no_rx_cert_comp -curves P-521");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::HRR_RESUME_HANDSHAKE,
         (checkhandshake::DEFAULT_EXTENSIONS
@@ -470,7 +470,7 @@ sub run_tests
     #Test 17: Acceptable but non preferred key_share
     $proxy->clear();
     $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
-    $proxy->clientflags("-no_rx_cert_comp -curves P-384");
+    $proxy->clientflags("-no_rx_cert_comp -curves P-256");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::DEFAULT_HANDSHAKE,
                    checkhandshake::DEFAULT_EXTENSIONS
