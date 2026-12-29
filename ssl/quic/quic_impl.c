@@ -2903,12 +2903,13 @@ int ossl_quic_write_flags(SSL *s, const void *buf, size_t len,
 {
     int ret;
     QCTX ctx;
-    int partial_write, err;
+    int partial_write, err, conclude;
 
     *written = 0;
+    conclude = (flags & SSL_WRITE_FLAG_CONCLUDE) != 0;
 
-    if (len == 0) {
-        /* Do not autocreate default XSO for zero-length writes. */
+    if (len == 0 && !conclude) {
+        /* Do not autocreate default XSO for empty writes without FIN. */
         if (!expect_quic_cs(s, &ctx))
             return 0;
 
@@ -2942,15 +2943,21 @@ int ossl_quic_write_flags(SSL *s, const void *buf, size_t len,
     }
 
     /* Ensure correct stream state, stream send part not concluded, etc. */
-    if (len > 0 && !quic_validate_for_write(ctx.xso, &err)) {
-        ret = QUIC_RAISE_NON_NORMAL_ERROR(&ctx, err, NULL);
+    if ((len > 0 || conclude) && !quic_validate_for_write(ctx.xso, &err)) {
+        /* Repeating an empty conclude is a successful no-op. */
+        if (len == 0 && err == SSL_R_STREAM_FINISHED)
+            ret = 1;
+        else
+            ret = QUIC_RAISE_NON_NORMAL_ERROR(&ctx, err, NULL);
         goto out;
     }
 
     if (len == 0) {
-        if ((flags & SSL_WRITE_FLAG_CONCLUDE) != 0)
-            quic_post_write(ctx.xso, 0, 1, flags,
-                qctx_should_autotick(&ctx));
+        if (conclude) {
+            /* Mark FIN before updating the stream's active state. */
+            ossl_quic_sstream_fin(ctx.xso->stream->sstream);
+            quic_post_write(ctx.xso, 1, 0, 0, qctx_should_autotick(&ctx));
+        }
 
         ret = 1;
         goto out;
