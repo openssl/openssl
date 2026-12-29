@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 231;
+plan tests => 233;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -419,7 +419,7 @@ ok(!verify("ee-cert-md5", "", ["root-cert"], ["ca-cert"]),
 
 # Explicit vs named curve tests
 SKIP: {
-    skip "EC is not supported by this OpenSSL build", 7
+    skip "EC is not supported by this OpenSSL build", 9
         if disabled("ec");
     ok(!verify("ee-cert-ec-explicit", "", ["root-cert"],
                ["ca-cert-ec-named"]),
@@ -438,6 +438,12 @@ SKIP: {
         "accept cert generated with EC and SHA3-384");
     ok(verify("ee-cert-ec-sha3-512", "", ["root-cert"], ["ca-cert-ec-named"], ),
         "accept cert generated with EC and SHA3-512");
+    ok(!verify("ee-cert-ec-hybrid", "", ["root-cert"],
+               ["ca-cert-ec-named"]),
+        "reject leaf with hybrid EC point");
+    ok(!verify("ee-cert-ec-named-hybrid", "", ["root-cert"],
+               ["ca-cert-ec-hybrid"]),
+        "reject intermediate with hybrid EC point");
 }
 
 # DSA chains using id-dsa-with-sha384 / id-dsa-with-sha512 (GitHub issue #30432)

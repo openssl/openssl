@@ -21,6 +21,7 @@
 #include <openssl/buffer.h>
 #include <openssl/evp.h>
 #include <openssl/asn1.h>
+#include <openssl/ec.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/ocsp.h>
@@ -74,6 +75,7 @@ static int check_cert_key_level(X509_STORE_CTX *ctx, X509 *cert);
 static int check_key_level(X509_STORE_CTX *ctx, EVP_PKEY *pkey);
 static int check_sig_level(X509_STORE_CTX *ctx, X509 *cert);
 static int check_curve(X509 *cert);
+static int check_point_form(const X509 *cert);
 
 static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer,
     unsigned int *preasons, X509_CRL *crl, X509 *x, STACK_OF(X509_NAME) **crldp_names,
@@ -694,6 +696,8 @@ static int check_extensions(X509_STORE_CTX *ctx)
             ret = check_curve(x);
             CB_FAIL_IF(ret < 0, ctx, x, i, X509_V_ERR_UNSPECIFIED);
             CB_FAIL_IF(ret == 0, ctx, x, i, X509_V_ERR_EC_KEY_EXPLICIT_PARAMS);
+            CB_FAIL_IF(!check_point_form(x),
+                ctx, x, i, X509_V_ERR_EC_KEY_HYBRID_POINT);
         }
         /*
          * Do the following set of checks only if strict checking is requested
@@ -4417,6 +4421,27 @@ static int check_curve(X509 *cert)
         OSSL_PKEY_PARAM_ec_decoded_from_explicit_params,
         &val);
     return ret == 1 ? !val : -1;
+}
+
+/*-
+ * Check the encoding of the point if ``cert`` has an elliptic curve public key.
+ * RFC 5480 section 2.2 only allows the uncompressed and compressed forms.
+ *
+ * Returns 0 if the point is in hybrid form, 1 otherwise.
+ */
+static int check_point_form(const X509 *cert)
+{
+    ASN1_OBJECT *alg;
+    const unsigned char *point;
+    int len;
+
+    if (!X509_PUBKEY_get0_param(&alg, &point, &len, NULL,
+            X509_get_X509_PUBKEY(cert))
+        || OBJ_obj2nid(alg) != NID_X9_62_id_ecPublicKey
+        || len == 0)
+        return 1;
+    /* The lowest bit is the parity of the y coordinate */
+    return (point[0] & ~1) != POINT_CONVERSION_HYBRID;
 }
 
 /*-
