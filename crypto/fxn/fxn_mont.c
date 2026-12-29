@@ -24,7 +24,70 @@
 
 OSSL_SAFE_MATH_ADDU(size_t, size_t, OSSL_SAFE_MATH_MAXU(size_t))
 OSSL_SAFE_MATH_MULU(size_t, size_t, OSSL_SAFE_MATH_MAXU(size_t))
-OSSL_SAFE_MATH_MULS(int, int, OSSL_SAFE_MATH_MINS(int), OSSL_SAFE_MATH_MAXS(int))
+
+/**
+ * Calculate the allocation size of a Montgomery context.
+ *
+ * @param[in]   limbs   The number of limbs to hold for each of N and RR
+ * @returns             The size in bytes, or 0 on arithmetic overflow.
+ */
+static size_t mont_ctx_totalsize(size_t limbs)
+{
+    int err = 0;
+    size_t size = safe_mul_size_t(2, ossl_fxn_totalsize(limbs), &err);
+
+    if (size == 0)
+        return 0;
+    size = safe_add_size_t(size, sizeof(OSSL_FXN_MONT_CTX), &err);
+    return err ? 0 : size;
+}
+
+/**
+ * Allocate a Montgomery context without a modulus: the common part of
+ * OSSL_FXN_MONT_CTX_new_limbs() and OSSL_FXN_MONT_CTX_secure_new_limbs().
+ *
+ * @param[in]   limbs     The widest modulus the context is to hold, in limbs
+ * @param[in]   securely  Whether to allocate from the secure heap
+ * @returns               The context, or NULL on error.
+ */
+static OSSL_FXN_MONT_CTX *mont_ctx_new_internal(size_t limbs, bool securely)
+{
+    size_t ctx_size;
+    OSSL_FXN_MONT_CTX *ctx;
+
+    if (limbs == 0) {
+        ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_INVALID_ARGUMENT);
+        return NULL;
+    }
+    /* |ri|, the bit width, must fit an int for any modulus up to |limbs| */
+    if (limbs > INT_MAX / OSSL_FXN_BITS
+        || (ctx_size = mont_ctx_totalsize(limbs)) == 0) {
+        ERR_raise(ERR_LIB_OSSL_FXN, OSSL_FXN_R_OVERFLOW);
+        return NULL;
+    }
+
+    ctx = securely ? OPENSSL_secure_zalloc(ctx_size) : OPENSSL_zalloc(ctx_size);
+    if (ctx == NULL)
+        return NULL;
+
+    /* ossl_fxn_totalsize() is a multiple of the limb size: no rounding here */
+    ctx->N = (OSSL_FXN *)ctx->memory;
+    ctx->RR = (OSSL_FXN *)(ctx->memory
+        + ossl_fxn_totalsize(limbs) / sizeof(OSSL_FXN_ULONG));
+    ctx->capacity = (int)limbs;
+    ctx->is_securely_allocated = securely;
+    return ctx;
+}
+
+OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new_limbs(size_t limbs)
+{
+    return mont_ctx_new_internal(limbs, false);
+}
+
+OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_secure_new_limbs(size_t limbs)
+{
+    return mont_ctx_new_internal(limbs, true);
+}
 
 /*
  * Precompute the Montgomery context (N, n0, RR) for a modulus.
@@ -49,53 +112,30 @@ OSSL_SAFE_MATH_MULS(int, int, OSSL_SAFE_MATH_MINS(int), OSSL_SAFE_MATH_MAXS(int)
  *     and OSSL_FXN_cmp compute in constant time but their returned values feed
  *     that control flow.
  */
-OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
+int OSSL_FXN_MONT_CTX_init(OSSL_FXN_MONT_CTX *ctx, const OSSL_FXN *mod)
 {
     size_t i, j;
-    int err = 0;
+    OSSL_FXN *N, *RR;
 
-    if (ossl_unlikely(mod == NULL)) {
+    if (ossl_unlikely(ctx == NULL || mod == NULL)) {
         ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_NULL_PARAMETER);
-        return NULL;
+        return 0;
     }
-    if (mod->dsize <= 0 || (mod->d[0] & OSSL_FXN_ULONG_C(1)) == 0) {
+    if (mod->dsize <= 0 || mod->dsize > ctx->capacity
+        || (mod->d[0] & OSSL_FXN_ULONG_C(1)) == 0) {
         ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_INVALID_ARGUMENT);
-        return NULL;
+        return 0;
     }
 
-    size_t mod_size = safe_mul_size_t(mod->dsize, sizeof(OSSL_FXN_ULONG), &err);
-    mod_size = safe_add_size_t(mod_size, sizeof(OSSL_FXN), &err);
-    size_t ctx_size = safe_mul_size_t(2, mod_size, &err);
-    ctx_size = safe_add_size_t(ctx_size, sizeof(OSSL_FXN_MONT_CTX), &err);
-    int ri = safe_mul_int(mod->dsize, OSSL_FXN_BITS, &err);
-    if (err) {
-        ERR_raise(ERR_LIB_OSSL_FXN, OSSL_FXN_R_OVERFLOW);
-        return NULL;
-    }
-    OSSL_FXN_MONT_CTX *ctx;
-    if (mod->is_securely_allocated)
-        ctx = OPENSSL_secure_zalloc(ctx_size);
-    else
-        ctx = OPENSSL_zalloc(ctx_size);
-    if (ctx == NULL)
-        return NULL;
-    ctx->is_securely_allocated = mod->is_securely_allocated;
+    /* Two numbers, with their headers */
+    memset(ctx->memory, 0, 2 * ossl_fxn_totalsize(ctx->capacity));
 
-    /*
-     * OSSL_FXN embeds a flexible array member of type OSSL_FXN_ULONG, so its
-     * alignment is at least alignof(OSSL_FXN_ULONG) and sizeof(OSSL_FXN) is
-     * therefore a multiple of sizeof(OSSL_FXN_ULONG).
-     * Hence mod_size is an exact multiple of sizeof(OSSL_FXN_ULONG),
-     * so the RR offset below (mod_size / sizeof(OSSL_FXN_ULONG)) divides evenly
-     * and the N and RR sub-blocks never overlap.
-     */
-    OSSL_FXN *N = (OSSL_FXN *)ctx->memory;
-    OSSL_FXN *RR = (OSSL_FXN *)(ctx->memory + mod_size / sizeof(OSSL_FXN_ULONG));
+    /* |ctx| owns both numbers; they are const for its users only */
+    N = (OSSL_FXN *)ctx->N;
+    RR = (OSSL_FXN *)ctx->RR;
     N->dsize = RR->dsize = mod->dsize;
-    ctx->N = N;
-    ctx->RR = RR;
-
-    ctx->ri = ri;
+    /* No overflow: checked for |capacity| when |ctx| was allocated */
+    ctx->ri = mod->dsize * OSSL_FXN_BITS;
 
     uint64_t tmod; /* The lower 64 bits of the modulus */
     if (ossl_unlikely(mod->dsize == 1))
@@ -126,13 +166,13 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
 
     /*
      * There is no need to use safe_mul_size_t() here,
-     * the absence of overflow was checked when calculating mod_size.
+     * the absence of overflow was checked when |ctx| was allocated.
      */
     memcpy(N->d, mod->d, mod->dsize * sizeof(OSSL_FXN_ULONG));
 
     size_t mod_len = OSSL_FXN_num_bits(mod);
     if (ossl_unlikely(mod_len <= 1))
-        return ctx;
+        return 1;
 
     RR->d[0] = 1;
     size_t rr_bits = 2 * (size_t)ctx->ri;
@@ -153,6 +193,26 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
         OSSL_FXN_sub(RR, RR, mod);
     }
 
+    return 1;
+}
+
+/*
+ * Constant-time profile: that of OSSL_FXN_MONT_CTX_init().
+ */
+OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new(const OSSL_FXN *mod)
+{
+    OSSL_FXN_MONT_CTX *ctx;
+
+    if (ossl_unlikely(mod == NULL)) {
+        ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_NULL_PARAMETER);
+        return NULL;
+    }
+
+    ctx = mont_ctx_new_internal(mod->dsize, mod->is_securely_allocated);
+    if (ctx != NULL && !OSSL_FXN_MONT_CTX_init(ctx, mod)) {
+        OSSL_FXN_MONT_CTX_free(ctx);
+        ctx = NULL;
+    }
     return ctx;
 }
 
@@ -217,7 +277,7 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_set_locked(OSSL_FXN_MONT_CTX **pmont,
  *   - What leaks: nothing about the modulus value.  The only value-dependent
  *     timing is that OPENSSL_secure_clear_free() zeroizes ctx_size bytes, so
  *     the free's duration scales with the buffer size -- a function of the
- *     public width N->dsize (read from the field, not computed from the limb
+ *     public allocated width (read from the field, not computed from the limb
  *     values).  No limb value is inspected.
  */
 void OSSL_FXN_MONT_CTX_free(OSSL_FXN_MONT_CTX *ctx)
@@ -225,13 +285,10 @@ void OSSL_FXN_MONT_CTX_free(OSSL_FXN_MONT_CTX *ctx)
     if (ctx == NULL)
         return;
 
-    if (ctx->is_securely_allocated) {
-        size_t mod_size = sizeof(OSSL_FXN) + ctx->N->dsize * sizeof(OSSL_FXN_ULONG);
-        size_t ctx_size = sizeof(OSSL_FXN_MONT_CTX) + 2 * mod_size;
-        OPENSSL_secure_clear_free(ctx, ctx_size);
-    } else {
+    if (ctx->is_securely_allocated)
+        OPENSSL_secure_clear_free(ctx, mont_ctx_totalsize(ctx->capacity));
+    else
         OPENSSL_free(ctx);
-    }
 }
 
 /*
@@ -241,7 +298,7 @@ void OSSL_FXN_MONT_CTX_free(OSSL_FXN_MONT_CTX *ctx)
  *   - There is no value-dependent control flow.
  *   - What leaks: nothing about the modulus value. The only value-dependent
  *     timing is that memcpy copies ctx_size bytes, so the duration scales with
- *     the buffer size -- a function of the public width N->dsize. The bytes
+ *     the buffer size -- a function of the public allocated width. The bytes
  *     are copied regardless of the limb values, so the modulus value does not
  *     leak.
  */
@@ -249,8 +306,7 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_dup(OSSL_FXN_MONT_CTX *ctx)
 {
     if (ctx == NULL)
         return NULL;
-    size_t mod_size = sizeof(OSSL_FXN) + ctx->N->dsize * sizeof(OSSL_FXN_ULONG);
-    size_t ctx_size = sizeof(OSSL_FXN_MONT_CTX) + 2 * mod_size;
+    size_t ctx_size = mont_ctx_totalsize(ctx->capacity);
     OSSL_FXN_MONT_CTX *ret;
     if (ctx->is_securely_allocated)
         ret = OPENSSL_secure_malloc(ctx_size);
@@ -260,7 +316,8 @@ OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_dup(OSSL_FXN_MONT_CTX *ctx)
         return NULL;
     memcpy(ret, ctx, ctx_size);
     ret->N = (OSSL_FXN *)ret->memory;
-    ret->RR = (OSSL_FXN *)(ret->memory + mod_size / sizeof(OSSL_FXN_ULONG));
+    ret->RR = (OSSL_FXN *)(ret->memory
+        + ossl_fxn_totalsize(ctx->capacity) / sizeof(OSSL_FXN_ULONG));
     return ret;
 }
 

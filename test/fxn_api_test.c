@@ -1158,8 +1158,9 @@ err:
 static int test_check_generated_prime(int idx)
 {
     int ret = 0;
-    OSSL_FXN *w = NULL;
+    OSSL_FXN *w = NULL, *prev = NULL;
     OSSL_FXN_CTX *ctx = NULL;
+    OSSL_FXN_MONT_CTX *mont = NULL;
     const struct prime_case_st *c = &prime_cases[idx];
 
     if (!TEST_ptr(w = OSSL_FXN_new_limbs(2))
@@ -1170,13 +1171,26 @@ static int test_check_generated_prime(int idx)
         goto err;
 
     /* check_generated_prime always trial-divides and does not clamp checks. */
-    if (!TEST_int_eq(ossl_fxn_check_generated_prime(w, 3, ctx, NULL, NULL),
+    if (!TEST_int_eq(ossl_fxn_check_generated_prime(w, 3, ctx, NULL, NULL, NULL),
+            c->is_prime))
+        goto err;
+
+    /* The verdict is the same with a context left from a wider candidate. */
+    if (!TEST_ptr(mont = OSSL_FXN_MONT_CTX_secure_new_limbs(2))
+        || !TEST_ptr(prev = OSSL_FXN_new_limbs(2))
+        || !TEST_true(OSSL_FXN_set_word(prev, 7))
+        || !TEST_true(OSSL_FXN_set_bit(prev, 2 * OSSL_FXN_BITS - 1))
+        || !TEST_true(OSSL_FXN_MONT_CTX_init(mont, prev))
+        || !TEST_int_eq(ossl_fxn_check_generated_prime(w, 3, ctx, mont, NULL,
+                            NULL),
             c->is_prime))
         goto err;
 
     ret = 1;
 err:
+    OSSL_FXN_MONT_CTX_free(mont);
     OSSL_FXN_CTX_free(ctx);
+    OSSL_FXN_free(prev);
     OSSL_FXN_free(w);
     return ret;
 }
@@ -1255,6 +1269,71 @@ err:
     return ret;
 }
 
+/**
+ * ossl_fxn_miller_rabin_is_prime() with a caller's Montgomery context: one
+ * context serves candidates of different widths in turn, whatever it held
+ * before, is left initialized for the last one, and is rejected when too
+ * narrow for the candidate.
+ *
+ * @returns     1 on success, 0 on failure.
+ */
+static int test_miller_rabin_mont_reuse(void)
+{
+    /* 2^e - 1 is prime for 13 and 127, and 23 * 89 for 11 */
+    static const struct {
+        int e;
+        int status;
+    } cases[] = {
+        { 127, BN_PRIMETEST_PROBABLY_PRIME },
+        { 11, BN_PRIMETEST_COMPOSITE },
+        { 13, BN_PRIMETEST_PROBABLY_PRIME },
+        { 127, BN_PRIMETEST_PROBABLY_PRIME },
+    };
+    const size_t wide = 128 / OSSL_FXN_BITS;
+    OSSL_FXN *w = NULL;
+    OSSL_FXN_CTX *ctx = NULL;
+    OSSL_FXN_MONT_CTX *mont = NULL, *narrow = NULL;
+    size_t i;
+    int status, ret = 0;
+
+    if (!TEST_ptr(w = OSSL_FXN_new_limbs(wide))
+        || !TEST_ptr(ctx = OSSL_FXN_CTX_new_size(NULL,
+                         ossl_fxn_miller_rabin_is_prime_ctx_size_from_nums(w)))
+        || !TEST_ptr(mont = OSSL_FXN_MONT_CTX_secure_new_limbs(wide))
+        || !TEST_ptr(narrow = OSSL_FXN_MONT_CTX_secure_new_limbs(wide - 1)))
+        goto err;
+
+    for (i = 0; i < OSSL_NELEM(cases); i++) {
+        status = -1;
+        if (!TEST_true(OSSL_FXN_one(w))
+            || !TEST_true(OSSL_FXN_lshift(w, w, cases[i].e))
+            || !TEST_true(OSSL_FXN_sub_word(w, 1))
+            || !TEST_true(ossl_fxn_miller_rabin_is_prime(w, 32, ctx, mont,
+                NULL, 0, &status, NULL))
+            || !TEST_int_eq(status, cases[i].status)
+            /* The test did work in this context, not in one of its own */
+            || !TEST_int_eq(OSSL_FXN_cmp(OSSL_FXN_MONT_CTX_get0_modulus(mont), w),
+                0)) {
+            TEST_info("candidate 2^%d - 1", cases[i].e);
+            goto err;
+        }
+    }
+
+    /* |w| is the widest candidate here */
+    if (!TEST_false(ossl_fxn_miller_rabin_is_prime(w, 32, ctx, narrow, NULL, 0,
+            &status, NULL)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    OSSL_FXN_MONT_CTX_free(mont);
+    OSSL_FXN_MONT_CTX_free(narrow);
+    OSSL_FXN_CTX_free(ctx);
+    OSSL_FXN_free(w);
+    return ret;
+}
+
 /*-
  * ossl_fxn_miller_rabin_is_prime() with the enhanced variant: the status code
  * distinguishes a plain composite from a composite with a small factor.
@@ -1273,7 +1352,7 @@ static int test_miller_rabin_enhanced(void)
 
     /* A prime reports BN_PRIMETEST_PROBABLY_PRIME. */
     if (!TEST_true(OSSL_FXN_set_word(w, 7919))
-        || !TEST_true(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, 1,
+        || !TEST_true(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, NULL, 1,
             &status, NULL))
         || !TEST_int_eq(status, BN_PRIMETEST_PROBABLY_PRIME))
         goto err;
@@ -1283,7 +1362,7 @@ static int test_miller_rabin_enhanced(void)
      * so accept either composite status. */
     status = -1;
     if (!TEST_true(OSSL_FXN_set_word(w, 7921)) /* 89 * 89 */
-        || !TEST_true(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, 1,
+        || !TEST_true(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, NULL, 1,
             &status, NULL))
         || !TEST_true(status == BN_PRIMETEST_COMPOSITE_WITH_FACTOR
             || status == BN_PRIMETEST_COMPOSITE_NOT_POWER_OF_PRIME))
@@ -1296,11 +1375,11 @@ static int test_miller_rabin_enhanced(void)
      */
     status = -1;
     if (!TEST_true(OSSL_FXN_set_word(w, 1))
-        || !TEST_false(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, 1,
+        || !TEST_false(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, NULL, 1,
             &status, NULL)))
         goto err;
     if (!TEST_true(OSSL_FXN_set_word(w, 3))
-        || !TEST_false(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, 1,
+        || !TEST_false(ossl_fxn_miller_rabin_is_prime(w, 8, ctx, NULL, NULL, 1,
             &status, NULL)))
         goto err;
 
@@ -6009,6 +6088,126 @@ err:
     return ret;
 }
 
+/**
+ * Check that a reused Montgomery context works like a fresh one for the same
+ * modulus: it reports that modulus and gives the same exponentiation result.
+ *
+ * @param[in]   mont    The context, already initialized for @p m
+ * @param[in]   m       The modulus
+ * @returns             1 on success, 0 on failure.
+ */
+static int check_mont_ctx_like_new(OSSL_FXN_MONT_CTX *mont, const OSSL_FXN *m)
+{
+    size_t w = ossl_fxn_get_dsize(m), size;
+    OSSL_FXN_MONT_CTX *fresh = NULL;
+    OSSL_FXN_CTX *ctx = NULL;
+    OSSL_FXN *a = NULL, *r1 = NULL, *r2 = NULL;
+    const OSSL_FXN *n;
+    int ret = 0;
+
+    if (!TEST_ptr(n = OSSL_FXN_MONT_CTX_get0_modulus(mont))
+        || !TEST_size_t_eq(ossl_fxn_get_dsize(n), w)
+        || !TEST_int_eq(OSSL_FXN_cmp(n, m), 0)
+        || !TEST_ptr(fresh = OSSL_FXN_MONT_CTX_new(m))
+        || !TEST_ptr(a = OSSL_FXN_new_limbs(w))
+        || !TEST_ptr(r1 = OSSL_FXN_new_limbs(w))
+        || !TEST_ptr(r2 = OSSL_FXN_new_limbs(w))
+        || !TEST_ptr(OSSL_FXN_copy(a, m))
+        || !TEST_true(OSSL_FXN_sub_word(a, 2)))
+        goto err;
+
+    size = OSSL_FXN_mod_exp_mont_ctx_size_from_nums(r1, a, a, m, fresh);
+    if (!TEST_ptr(ctx = OSSL_FXN_CTX_new_size(NULL, size))
+        || !TEST_true(OSSL_FXN_mod_exp_mont(r1, a, a, m, ctx, mont))
+        || !TEST_true(OSSL_FXN_mod_exp_mont(r2, a, a, m, ctx, fresh))
+        || !TEST_int_eq(OSSL_FXN_cmp(r1, r2), 0))
+        goto err;
+
+    ret = 1;
+err:
+    OSSL_FXN_MONT_CTX_free(fresh);
+    OSSL_FXN_CTX_free(ctx);
+    OSSL_FXN_free(a);
+    OSSL_FXN_free(r1);
+    OSSL_FXN_free(r2);
+    return ret;
+}
+
+/**
+ * OSSL_FXN_MONT_CTX_init(): one context serves moduli of different widths in
+ * turn, wide to narrow and back, a duplicate stays independent of it, and a
+ * rejected modulus leaves it as it was.
+ *
+ * @param[in]   securely  Whether to allocate the context securely
+ * @returns               1 on success, 0 on failure.
+ */
+static int test_mont_ctx_init(int securely)
+{
+    const size_t wide = LIMBSOF(exp_p256), narrow = LIMBSOF(mod_secp128r1_p);
+    OSSL_FXN_MONT_CTX *mont = NULL, *dup = NULL;
+    OSSL_FXN *mw = NULL, *mn = NULL, *even = NULL, *big = NULL;
+    size_t i;
+    int ret = 0;
+
+    if (!TEST_size_t_gt(wide, narrow)
+        || !TEST_ptr(mw = OSSL_FXN_new_limbs(wide))
+        || !TEST_ptr(mn = OSSL_FXN_new_limbs(narrow))
+        || !TEST_ptr(even = OSSL_FXN_new_limbs(narrow))
+        || !TEST_ptr(big = OSSL_FXN_new_limbs(wide + 1))
+        || !TEST_true(ossl_fxn_set_words(mw, exp_p256, wide))
+        || !TEST_true(OSSL_FXN_set_bit(mw, 0))
+        || !TEST_true(ossl_fxn_set_words(mn, mod_secp128r1_p, narrow))
+        || !TEST_true(OSSL_FXN_set_word(even, 6))
+        || !TEST_true(OSSL_FXN_set_word(big, 7))
+        || !TEST_ptr(mont = securely ? OSSL_FXN_MONT_CTX_secure_new_limbs(wide)
+                                     : OSSL_FXN_MONT_CTX_new_limbs(wide)))
+        goto err;
+
+    if (!TEST_true(OSSL_FXN_MONT_CTX_init(mont, mw))
+        || !check_mont_ctx_like_new(mont, mw)
+        || !TEST_true(OSSL_FXN_MONT_CTX_init(mont, mn))
+        || !check_mont_ctx_like_new(mont, mn)
+        || !TEST_ptr(dup = OSSL_FXN_MONT_CTX_dup(mont))
+        || !TEST_true(OSSL_FXN_MONT_CTX_init(mont, mw))
+        || !check_mont_ctx_like_new(mont, mw)
+        || !check_mont_ctx_like_new(dup, mn))
+        goto err;
+
+    /*
+     * Moduli of no special form, for which RR fills its whole width: nothing
+     * of the previous one may survive in it.
+     */
+    for (i = 0; i < 4; i++) {
+        OSSL_FXN_ULONG words[LIMBSOF(exp_p256)];
+        size_t j;
+
+        for (j = 0; j < wide; j++)
+            words[j] = (OSSL_FXN_ULONG)0 - (OSSL_FXN_ULONG)0x3c6ef372 * (i + 1) * (j + 3) - 1;
+        if (!TEST_true(ossl_fxn_set_words(mw, words, wide))
+            || !TEST_true(OSSL_FXN_MONT_CTX_init(mont, mw))
+            || !check_mont_ctx_like_new(mont, mw))
+            goto err;
+    }
+
+    /* An even modulus and one wider than the context are rejected. */
+    if (!TEST_false(OSSL_FXN_MONT_CTX_init(mont, even))
+        || !TEST_false(OSSL_FXN_MONT_CTX_init(mont, big))
+        || !check_mont_ctx_like_new(mont, mw)
+        || !TEST_ptr_null(OSSL_FXN_MONT_CTX_new_limbs(0)))
+        goto err;
+    ERR_clear_error();
+
+    ret = 1;
+err:
+    OSSL_FXN_MONT_CTX_free(mont);
+    OSSL_FXN_MONT_CTX_free(dup);
+    OSSL_FXN_free(mw);
+    OSSL_FXN_free(mn);
+    OSSL_FXN_free(even);
+    OSSL_FXN_free(big);
+    return ret;
+}
+
 /*
  * OSSL_FXN_MONT_CTX_set_locked(): lazy init fills the cache slot, a repeat
  * call returns the same pointer, and the cached context is usable for
@@ -7255,6 +7454,8 @@ static int test_null_params(void)
 
     /* fxn_mont.c */
     CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_new(NULL));
+    CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_init(NULL, m));
+    CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_init(mont, NULL));
     CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_set_locked(NULL, NULL, m));
     CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_set_locked(&slot, NULL, NULL));
     CHECK_NO_CRASH(OSSL_FXN_MONT_CTX_set_locked(&slot, NULL, m));
@@ -7451,6 +7652,7 @@ int setup_tests(void)
     ADD_TEST(test_mod_word);
     ADD_ALL_TESTS(test_check_prime, OSSL_NELEM(prime_cases));
     ADD_ALL_TESTS(test_check_generated_prime, OSSL_NELEM(prime_cases));
+    ADD_TEST(test_miller_rabin_mont_reuse);
     ADD_TEST(test_miller_rabin_enhanced);
     ADD_TEST(test_generate_prime);
     ADD_ALL_TESTS(test_add_word, OSSL_NELEM(add_word_cases));
@@ -7528,6 +7730,7 @@ int setup_tests(void)
     ADD_TEST(test_mod_exp_ctx_size);
     ADD_TEST(test_mod_exp_mont_in_mont);
     ADD_TEST(test_mod_exp_mont_in_mont_mismatch);
+    ADD_ALL_TESTS(test_mont_ctx_init, 2);
     ADD_TEST(test_mont_ctx_set_locked);
     ADD_TEST(test_mod_exp_mont_ctx_size);
     ADD_ALL_TESTS(test_kronecker, OSSL_NELEM(kronecker_cases));

@@ -106,6 +106,10 @@ size_t ossl_fxn_miller_rabin_is_prime_ctx_size_from_nums(const OSSL_FXN *w)
  * count), the iteration count, and the composite/prime verdict that is the
  * whole point of the test.
  *
+ * |mont| is storage for the Montgomery context, set to the candidate here, so
+ * that a prime search allocates it once and not for every candidate.  If it is
+ * NULL, the test allocates its own, securely as candidates are secret.
+ *
  * If |enhanced| is set, then |status| returns one of the following:
  *     BN_PRIMETEST_PROBABLY_PRIME
  *     BN_PRIMETEST_COMPOSITE_WITH_FACTOR
@@ -116,13 +120,13 @@ size_t ossl_fxn_miller_rabin_is_prime_ctx_size_from_nums(const OSSL_FXN *w)
  * Returns 1 on success (|status| is set), 0 on error.
  */
 int ossl_fxn_miller_rabin_is_prime(const OSSL_FXN *w, int iterations,
-    OSSL_FXN_CTX *ctx, BN_GENCB *cb, int enhanced, int *status,
-    OSSL_LIB_CTX *libctx)
+    OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *mont, BN_GENCB *cb, int enhanced,
+    int *status, OSSL_LIB_CTX *libctx)
 {
     int i, j, a, ret = 0;
     OSSL_FXN *g = NULL, *w1 = NULL, *w3 = NULL, *x = NULL, *m = NULL, *z = NULL,
              *b = NULL, *wn = NULL;
-    OSSL_FXN_MONT_CTX *mont = NULL;
+    OSSL_FXN_MONT_CTX *own_mont = NULL;
     const void *token = NULL;
     /*
      * The default round count is calibrated to the candidate's actual
@@ -176,8 +180,10 @@ int ossl_fxn_miller_rabin_is_prime(const OSSL_FXN *w, int iterations,
         goto err;
 
     /* Montgomery setup for computations mod w */
-    mont = OSSL_FXN_MONT_CTX_new(wn);
-    if (mont == NULL)
+    if (mont == NULL
+        && (mont = own_mont = OSSL_FXN_MONT_CTX_secure_new_limbs(wl)) == NULL)
+        goto err;
+    if (!OSSL_FXN_MONT_CTX_init(mont, wn))
         goto err;
 
     if (iterations == 0)
@@ -266,7 +272,7 @@ err:
     }
     if (token != NULL)
         OSSL_FXN_CTX_end(ctx, token);
-    OSSL_FXN_MONT_CTX_free(mont);
+    OSSL_FXN_MONT_CTX_free(own_mont);
     return ret;
 }
 
@@ -277,7 +283,8 @@ err:
  * Returns 0 when composite, 1 when probable prime, -1 on error.
  */
 static int ossl_fxn_is_prime_int(const OSSL_FXN *w, int checks, OSSL_FXN_CTX *ctx,
-    int do_trial_division, BN_GENCB *cb, OSSL_LIB_CTX *libctx)
+    OSSL_FXN_MONT_CTX *mont, int do_trial_division, BN_GENCB *cb,
+    OSSL_LIB_CTX *libctx)
 {
     int i, status, ret = -1;
     /*
@@ -317,8 +324,8 @@ static int ossl_fxn_is_prime_int(const OSSL_FXN *w, int checks, OSSL_FXN_CTX *ct
             return -1;
     }
 
-    if (!ossl_fxn_miller_rabin_is_prime(w, checks, ctx, cb, 0, &status,
-            libctx)) {
+    if (!ossl_fxn_miller_rabin_is_prime(w, checks, ctx, mont, cb, 0,
+            &status, libctx)) {
         ret = -1;
         goto err;
     }
@@ -339,7 +346,8 @@ int ossl_fxn_check_prime(const OSSL_FXN *w, int checks, OSSL_FXN_CTX *ctx,
     if (checks < min_checks)
         checks = min_checks;
 
-    return ossl_fxn_is_prime_int(w, checks, ctx, do_trial_division, cb, libctx);
+    return ossl_fxn_is_prime_int(w, checks, ctx, NULL, do_trial_division, cb,
+        libctx);
 }
 
 /*
@@ -348,9 +356,10 @@ int ossl_fxn_check_prime(const OSSL_FXN *w, int checks, OSSL_FXN_CTX *ctx,
  * is used without being clamped to a minimum value.
  */
 int ossl_fxn_check_generated_prime(const OSSL_FXN *w, int checks,
-    OSSL_FXN_CTX *ctx, BN_GENCB *cb, OSSL_LIB_CTX *libctx)
+    OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *mont, BN_GENCB *cb,
+    OSSL_LIB_CTX *libctx)
 {
-    return ossl_fxn_is_prime_int(w, checks, ctx, 1, cb, libctx);
+    return ossl_fxn_is_prime_int(w, checks, ctx, mont, 1, cb, libctx);
 }
 
 /*
@@ -575,6 +584,7 @@ int OSSL_FXN_generate_prime(OSSL_FXN *ret, size_t bits, int safe,
     int found = 0;
     int i, j, c1 = 0;
     prime_t *mods = NULL;
+    OSSL_FXN_MONT_CTX *mont = NULL;
     int checks = ossl_fxn_mr_min_checks(bits);
     size_t limbs = bits / OSSL_FXN_BITS + (bits % OSSL_FXN_BITS != 0);
     const void *token = NULL;
@@ -624,6 +634,9 @@ int OSSL_FXN_generate_prime(OSSL_FXN *ret, size_t bits, int safe,
     t = OSSL_FXN_CTX_get_limbs(ctx, token, limbs + 1);
     if (t == NULL || rntmp == NULL)
         goto err;
+    /* The candidates, and their halves, have at most |bits| bits */
+    if ((mont = OSSL_FXN_MONT_CTX_secure_new_limbs(limbs)) == NULL)
+        goto err;
 loop:
     /* make a random number and set the top and bottom bits */
     if (add == NULL) {
@@ -640,7 +653,7 @@ loop:
         goto err;
 
     if (!safe) {
-        i = ossl_fxn_is_prime_int(rntmp, checks, ctx, 0, cb, libctx);
+        i = ossl_fxn_is_prime_int(rntmp, checks, ctx, mont, 0, cb, libctx);
         if (i == -1)
             goto err;
         if (i == 0)
@@ -654,13 +667,13 @@ loop:
             goto err;
 
         for (i = 0; i < checks; i++) {
-            j = ossl_fxn_is_prime_int(rntmp, 1, ctx, 0, cb, libctx);
+            j = ossl_fxn_is_prime_int(rntmp, 1, ctx, mont, 0, cb, libctx);
             if (j == -1)
                 goto err;
             if (j == 0)
                 goto loop;
 
-            j = ossl_fxn_is_prime_int(t, 1, ctx, 0, cb, libctx);
+            j = ossl_fxn_is_prime_int(t, 1, ctx, mont, 0, cb, libctx);
             if (j == -1)
                 goto err;
             if (j == 0)
@@ -681,6 +694,7 @@ err:
          */
         OSSL_FXN_copy_truncate(ret, rntmp);
     OPENSSL_free(mods);
+    OSSL_FXN_MONT_CTX_free(mont);
     if (token != NULL)
         OSSL_FXN_CTX_end(ctx, token);
     return found;

@@ -295,6 +295,10 @@ int ossl_fxn_gen_dsa_nonce(OSSL_FXN *out, const OSSL_FXN *range,
  * @param[in]   w           the candidate to test, at any width.
  * @param[in]   iterations  the number of rounds.
  * @param[in]   ctx         the OSSL_FXN_CTX arena for scratch.
+ * @param[in]   mont        a Montgomery context to reuse for the candidate, at
+ *                          least as wide as its significant bits; whatever it
+ *                          held is replaced.  If NULL, one is allocated for
+ *                          the call.
  * @param[in]   cb          an optional BN_GENCB callback, may be NULL.
  * @param[in]   enhanced    nonzero to use the enhanced C.3.2 variant.
  * @param[out]  status      the primality verdict (a BN_PRIMETEST_* code).
@@ -302,8 +306,8 @@ int ossl_fxn_gen_dsa_nonce(OSSL_FXN *out, const OSSL_FXN *range,
  * @returns                 1 on success (|status| is set), 0 on error.
  */
 int ossl_fxn_miller_rabin_is_prime(const OSSL_FXN *w, int iterations,
-    OSSL_FXN_CTX *ctx, BN_GENCB *cb, int enhanced, int *status,
-    OSSL_LIB_CTX *libctx);
+    OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *mont, BN_GENCB *cb, int enhanced,
+    int *status, OSSL_LIB_CTX *libctx);
 
 /**
  * Calculate the arena payload size that ossl_fxn_miller_rabin_is_prime()
@@ -369,13 +373,16 @@ size_t ossl_fxn_check_prime_ctx_size_from_sizes(size_t w_dsize);
  * @param[in]   w           the candidate to test.
  * @param[in]   checks      the number of rounds.
  * @param[in]   ctx         the OSSL_FXN_CTX arena for scratch.
+ * @param[in]   mont        a Montgomery context to reuse, or NULL, as for
+ *                          ossl_fxn_miller_rabin_is_prime().
  * @param[in]   cb          an optional BN_GENCB callback, may be NULL.
  * @param[in]   libctx      the library context.
  * @returns                 1 when probably prime, 0 when composite,
  *                          -1 on error.
  */
 int ossl_fxn_check_generated_prime(const OSSL_FXN *w, int checks,
-    OSSL_FXN_CTX *ctx, BN_GENCB *cb, OSSL_LIB_CTX *libctx);
+    OSSL_FXN_CTX *ctx, OSSL_FXN_MONT_CTX *mont, BN_GENCB *cb,
+    OSSL_LIB_CTX *libctx);
 
 /**
  * Calculate the arena payload size that ossl_fxn_check_generated_prime()

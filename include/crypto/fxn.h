@@ -1911,7 +1911,40 @@ size_t OSSL_FXN_sqr_ctx_size_from_nums(const OSSL_FXN *r, const OSSL_FXN *a);
 size_t OSSL_FXN_sqr_ctx_size_from_sizes(size_t r_dsize, size_t a_dsize);
 
 /**
- * Initialize a Montgomery context for modulus mod.
+ * Allocate a Montgomery context without a modulus, for use with
+ * OSSL_FXN_MONT_CTX_init().  Until it is initialized, the only other valid
+ * operation on it is OSSL_FXN_MONT_CTX_free().
+ *
+ * @param[in]   limbs   The widest modulus the context is to hold, in limbs
+ * @returns             An allocated OSSL_FXN_MONT_CTX, or NULL on error.
+ */
+OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_new_limbs(size_t limbs);
+
+/**
+ * Same as OSSL_FXN_MONT_CTX_new_limbs(), but allocates from the secure heap.
+ * The context is cleared when freed.  For secret moduli.
+ *
+ * @param[in]   limbs   The widest modulus the context is to hold, in limbs
+ * @returns             An allocated OSSL_FXN_MONT_CTX, or NULL on error.
+ */
+OSSL_FXN_MONT_CTX *OSSL_FXN_MONT_CTX_secure_new_limbs(size_t limbs);
+
+/**
+ * Initialize an allocated Montgomery context for modulus mod.  It may be
+ * called repeatedly on the same context, each time replacing the modulus,
+ * whose width may differ from the previous one's.
+ *
+ * @param[in,out]  ctx  The Montgomery context
+ * @param[in]      mod  The modulus, odd and no wider than @p ctx was
+ *                      allocated for.  It must not be the one @p ctx holds.
+ * @returns             1 on success, 0 on error, with @p ctx unchanged.
+ */
+int OSSL_FXN_MONT_CTX_init(OSSL_FXN_MONT_CTX *ctx, const OSSL_FXN *mod);
+
+/**
+ * Allocate a Montgomery context of modulus mod's width and initialize it for
+ * mod.  It comes from the secure heap if mod does.
+ *
  * @param[in]   mod     The modulus
  * @returns             An allocated OSSL_FXN_MONT_CTX, or NULL on error.
  */

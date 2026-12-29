@@ -118,8 +118,12 @@ static int ossl_fxn_rsa_fips186_5_find_aux_prob_prime(const OSSL_FXN *Xp1,
     int ret = 0;
     int i = 0;
     int tmp = 0;
+    OSSL_FXN_MONT_CTX *mont = NULL;
 
     if (OSSL_FXN_copy(p1, Xp1) == NULL)
+        return 0;
+    /* One Montgomery context serves all the candidates */
+    if ((mont = OSSL_FXN_MONT_CTX_secure_new_limbs((size_t)p1->dsize)) == NULL)
         return 0;
 
     /* Find the first odd number >= Xp1 that is probably prime */
@@ -128,7 +132,8 @@ static int ossl_fxn_rsa_fips186_5_find_aux_prob_prime(const OSSL_FXN *Xp1,
         if (!BN_GENCB_call(cb, 0, i))
             goto err;
         /* MR test with trial division */
-        tmp = ossl_fxn_check_generated_prime(p1, rounds, ctx, cb, libctx);
+        tmp = ossl_fxn_check_generated_prime(p1, rounds, ctx, mont, cb,
+            libctx);
         if (tmp > 0)
             break;
         if (tmp < 0)
@@ -141,6 +146,7 @@ static int ossl_fxn_rsa_fips186_5_find_aux_prob_prime(const OSSL_FXN *Xp1,
         goto err;
     ret = 1;
 err:
+    OSSL_FXN_MONT_CTX_free(mont);
     return ret;
 }
 
@@ -262,6 +268,7 @@ int ossl_fxn_rsa_fips186_5_derive_prime(OSSL_FXN *Y, OSSL_FXN *X,
     OSSL_FXN *tmp, *R, *r1r2x2, *r1r2x2_step, *y1, *r1x2;
     OSSL_FXN *base, *range, *g;
     const OSSL_FXN *step;
+    OSSL_FXN_MONT_CTX *mont = NULL;
     const void *token = NULL;
 
     if ((token = OSSL_FXN_CTX_start(ctx)) == NULL)
@@ -277,6 +284,9 @@ int ossl_fxn_rsa_fips186_5_derive_prime(OSSL_FXN *Y, OSSL_FXN *X,
     g = OSSL_FXN_CTX_get_limbs(ctx, token, (size_t)Y->dsize);
     r1r2x2_step = OSSL_FXN_CTX_get_limbs(ctx, token, r1r2x2_limbs + 1);
     if (r1r2x2_step == NULL)
+        goto err;
+    /* One Montgomery context serves all the candidates */
+    if ((mont = OSSL_FXN_MONT_CTX_secure_new_limbs((size_t)Y->dsize)) == NULL)
         goto err;
 
     if (Xin != NULL && OSSL_FXN_copy(X, Xin) == NULL)
@@ -384,8 +394,8 @@ int ossl_fxn_rsa_fips186_5_derive_prime(OSSL_FXN *Y, OSSL_FXN *X,
             if (!OSSL_FXN_gcd(g, y1, e, ctx))
                 goto err;
             if (OSSL_FXN_is_one(g)) {
-                int rv = ossl_fxn_check_generated_prime(Y, rounds, ctx, cb,
-                    libctx);
+                int rv = ossl_fxn_check_generated_prime(Y, rounds, ctx, mont,
+                    cb, libctx);
 
                 if (rv > 0)
                     goto end;
@@ -416,6 +426,7 @@ err:
         OSSL_FXN_clear(y1);
         OSSL_FXN_clear(g);
     }
+    OSSL_FXN_MONT_CTX_free(mont);
     if (!OSSL_FXN_CTX_end(ctx, token))
         ret = 0;
     return ret;
