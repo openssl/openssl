@@ -426,7 +426,7 @@ int ossl_ml_kem_i2d_prvkey(const ML_KEM_KEY *key, uint8_t **out,
 end:
     OPENSSL_free(fmt_slots);
     if (ret == 0)
-        OPENSSL_free(buf);
+        OPENSSL_clear_free(buf, (size_t)len);
     return ret;
 }
 

@@ -406,7 +406,7 @@ int ossl_ml_dsa_i2d_prvkey(const ML_DSA_KEY *key, uint8_t **out,
 end:
     OPENSSL_free(fmt_slots);
     if (ret == 0)
-        OPENSSL_free(buf);
+        OPENSSL_clear_free(buf, (size_t)len);
     return ret;
 }
 
