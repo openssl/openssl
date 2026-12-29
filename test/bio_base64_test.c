@@ -426,6 +426,60 @@ static int test_bio_base64_corner_case_bug(int idx)
     return generic_case(&t, 0);
 }
 
+/*
+ * Ways the input can end after a read that asked to retry. Once the base64 BIO
+ * has seen the end it no longer reads from the next BIO, so it must not report
+ * that BIO's retry state, nor the result of the earlier retried read.
+ */
+static const struct {
+    const char *tail; /* written after the retry */
+    const char *out; /* decoded from the tail */
+    int end; /* result of every later read */
+} b64_end_cases[] = {
+    { "-----END FOO-----\n", "", 0 }, /* soft EOF */
+    { "QQ==\n", "A", 0 }, /* padding */
+    { "!\n", "", -1 }, /* decoding error */
+};
+
+static int test_bio_base64_end_after_retry(int idx)
+{
+    BIO *b64 = NULL, *mem = NULL;
+    const char *out = b64_end_cases[idx].out;
+    int outlen = (int)strlen(out);
+    char buf[16];
+    int i, ok = 0;
+
+    if (!TEST_ptr(b64 = BIO_new(BIO_f_base64()))
+        || !TEST_ptr(mem = BIO_new(BIO_s_mem())))
+        goto done;
+    BIO_push(b64, mem);
+
+    /* An empty memory BIO asks to retry */
+    if (!TEST_int_gt(BIO_puts(mem, "QUJD\n"), 0)
+        || !TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), 3)
+        || !TEST_mem_eq(buf, 3, "ABC", 3)
+        || !TEST_int_lt(BIO_read(b64, buf, sizeof(buf)), 0)
+        || !TEST_true(BIO_should_retry(b64))
+        || !TEST_int_gt(BIO_puts(mem, b64_end_cases[idx].tail), 0))
+        goto done;
+
+    if (outlen > 0
+        && (!TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), outlen)
+            || !TEST_mem_eq(buf, outlen, out, outlen)))
+        goto done;
+
+    for (i = 0; i < 2; i++)
+        if (!TEST_int_eq(BIO_read(b64, buf, sizeof(buf)), b64_end_cases[idx].end)
+            || !TEST_false(BIO_should_retry(b64)))
+            goto done;
+
+    ok = 1;
+done:
+    BIO_free(b64);
+    BIO_free(mem);
+    return ok;
+}
+
 int setup_tests(void)
 {
     int numidx;
@@ -481,5 +535,6 @@ int setup_tests(void)
     numidx = 2 * 2;
     ADD_ALL_TESTS(test_bio_base64_corner_case_bug, numidx);
 
+    ADD_ALL_TESTS(test_bio_base64_end_after_retry, OSSL_NELEM(b64_end_cases));
     return 1;
 }
