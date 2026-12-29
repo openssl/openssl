@@ -1360,8 +1360,7 @@ static int rsa_ossl_mod_exp(BIGNUM *r0, const BIGNUM *I, RSA *rsa, BN_CTX *ctx)
     if (fxn_size == 0)
         goto err;
 
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 

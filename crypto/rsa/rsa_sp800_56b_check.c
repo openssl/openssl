@@ -81,9 +81,8 @@ int ossl_rsa_check_crt_components(const RSA *rsa, BN_CTX *ctx)
         OSSL_FXN_mod_mul_ctx_size_from_nums(r, fxn_dmq1, fxn_e, q1));
     size = ossl_fxn_ctx_max_size(size,
         OSSL_FXN_mod_mul_ctx_size_from_nums(r, fxn_iqmp, fxn_q, fxn_p));
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
     if (size == 0
-        || (fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, size)) == NULL)
+        || (fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, size)) == NULL)
         goto err;
 
     ret = /* (a) 1 < dP < (p – 1). */
@@ -208,7 +207,7 @@ int ossl_rsa_check_prime_factor(BIGNUM *p, BIGNUM *e, int nbits, BN_CTX *ctx)
     /* (Steps 5 a-b) prime test */
     size = ossl_fxn_check_prime_ctx_size_from_nums(fxn_p);
     if (size == 0
-        || (fxn_ctx = OSSL_FXN_CTX_new_size(libctx, size)) == NULL)
+        || (fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, size)) == NULL)
         return 0;
     ret = ossl_fxn_check_prime(fxn_p, 0, fxn_ctx, 1, NULL, libctx);
     OSSL_FXN_CTX_free(fxn_ctx);
@@ -227,9 +226,8 @@ int ossl_rsa_check_prime_factor(BIGNUM *p, BIGNUM *e, int nbits, BN_CTX *ctx)
     if (!OSSL_FXN_copy(p1, fxn_p) || !OSSL_FXN_sub_word(p1, 1))
         goto err;
     size = OSSL_FXN_gcd_ctx_size_from_nums(p1, fxn_e);
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
     if (size == 0
-        || (fxn_ctx = OSSL_FXN_CTX_new_size(NULL, size)) == NULL)
+        || (fxn_ctx = OSSL_FXN_CTX_secure_new_size(NULL, size)) == NULL)
         goto err;
     ret = OSSL_FXN_gcd(gcd, p1, fxn_e, fxn_ctx)
         && OSSL_FXN_is_one(gcd);
@@ -302,9 +300,8 @@ int ossl_rsa_check_private_exponent(const RSA *rsa, int nbits, BN_CTX *ctx)
     if (r == NULL)
         goto end;
     size = OSSL_FXN_mod_mul_ctx_size_from_nums(r, fxn_e, fxn_d, fxn_lcm);
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
     if (size == 0
-        || (fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, size)) == NULL)
+        || (fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, size)) == NULL)
         goto end;
     ret = OSSL_FXN_mod_mul(r, fxn_e, fxn_d, fxn_lcm, fxn_ctx)
         && OSSL_FXN_is_one(r);
@@ -458,8 +455,7 @@ int ossl_rsa_get_lcm(BN_CTX *ctx, const BIGNUM *p, const BIGNUM *q,
         OSSL_FXN_div_ctx_size_from_nums(fxn_lcm, NULL, fxn_p1q1, fxn_gcd));
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(NULL, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(NULL, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -659,9 +655,8 @@ int ossl_rsa_sp800_56b_check_keypair(const RSA *rsa, const BIGNUM *efixed,
     if (prod == NULL)
         goto err;
     size = OSSL_FXN_mul_ctx_size_from_nums(prod, fxn_p, fxn_q);
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
     if (size == 0
-        || (fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, size)) == NULL)
+        || (fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, size)) == NULL)
         goto err;
     if (!OSSL_FXN_mul(prod, fxn_p, fxn_q, fxn_ctx))
         goto err;

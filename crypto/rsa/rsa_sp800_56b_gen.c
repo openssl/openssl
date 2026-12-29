@@ -82,8 +82,7 @@ static int rsa_fxn_gen_prob_prime(BIGNUM *p_bn, BIGNUM *Xpo_bn,
         fxn_p, fxn_Xpo, fxn_p1, fxn_p2, fxn_Xp1, fxn_Xp2, nbits, fxn_e);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -392,8 +391,7 @@ int ossl_rsa_sp800_56b_derive_params_from_pq(RSA *rsa, int nbits,
         fxn_size = OSSL_FXN_mod_inverse_ctx_size_from_nums(fxn_d, fxn_e, fxn_lcm);
         if (fxn_size == 0)
             goto err;
-        /* TODO(FIXNUM): a secure arena is a possible future consideration */
-        fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
         if (fxn_ctx == NULL)
             goto err;
         if (!OSSL_FXN_mod_inverse(fxn_d, fxn_e, fxn_lcm, fxn_ctx))
@@ -424,7 +422,7 @@ int ossl_rsa_sp800_56b_derive_params_from_pq(RSA *rsa, int nbits,
         fxn_size = OSSL_FXN_mul_ctx_size_from_nums(fxn_n, fxn_p, fxn_q);
         if (fxn_size == 0)
             goto err;
-        fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
         if (fxn_ctx == NULL)
             goto err;
         if (!OSSL_FXN_mul(fxn_n, fxn_p, fxn_q, fxn_ctx))
@@ -499,8 +497,7 @@ derived:
             OSSL_FXN_mod_inverse_ctx_size_from_nums(fxn_iqmp, fxn_q, fxn_p));
         if (fxn_size == 0)
             goto err;
-        /* TODO(FIXNUM): a secure arena is a possible future consideration */
-        fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
         if (fxn_ctx == NULL)
             goto err;
 
@@ -669,8 +666,7 @@ int ossl_rsa_sp800_56b_pairwise_test(RSA *rsa, BN_CTX *ctx)
         OSSL_FXN_mod_exp_mont_ctx_size_from_nums(tmp, tmp, fxn_d, fxn_n, NULL));
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 

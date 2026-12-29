@@ -63,8 +63,7 @@ static int rsa_fxn_x931_derive_prime(BIGNUM *p, BIGNUM *p1, BIGNUM *p2,
         fxn_Xp, fxn_Xp1, fxn_Xp2, fxn_e);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -211,8 +210,7 @@ int RSA_X931_derive_ex(RSA *rsa, BIGNUM *p1, BIGNUM *p2, BIGNUM *q1,
         OSSL_FXN_mod_inverse_ctx_size_from_nums(fxn_iqmp, fxn_q, fxn_p));
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -278,8 +276,7 @@ int RSA_X931_generate_key_ex(RSA *rsa, int bits, const BIGNUM *e,
     fxn_size = OSSL_FXN_X931_generate_Xpq_ctx_size_from_nums(Xp);
     if (fxn_size == 0)
         goto error;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto error;
     if (!OSSL_FXN_X931_generate_Xpq(Xp, Xq, bits, fxn_ctx, rsa->libctx))
@@ -308,8 +305,7 @@ int RSA_X931_generate_key_ex(RSA *rsa, int bits, const BIGNUM *e,
             fxn_p, NULL, NULL, Xp, fxn_e);
         if (fxn_size == 0)
             goto x931_err;
-        /* TODO(FIXNUM): a secure arena is a possible future consideration */
-        fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
         if (fxn_ctx == NULL)
             goto x931_err;
         if (!OSSL_FXN_X931_generate_prime(fxn_p, NULL, NULL, NULL, NULL,
@@ -322,8 +318,7 @@ int RSA_X931_generate_key_ex(RSA *rsa, int bits, const BIGNUM *e,
             fxn_q, NULL, NULL, Xq, fxn_e);
         if (fxn_size == 0)
             goto x931_err;
-        /* TODO(FIXNUM): a secure arena is a possible future consideration */
-        fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
         if (fxn_ctx == NULL)
             goto x931_err;
         if (!OSSL_FXN_X931_generate_prime(fxn_q, NULL, NULL, NULL, NULL,
