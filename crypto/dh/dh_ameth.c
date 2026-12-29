@@ -59,7 +59,7 @@ static void int_dh_free(EVP_PKEY *pkey)
 
 static int dh_pub_decode(EVP_PKEY *pkey, const X509_PUBKEY *pubkey)
 {
-    const unsigned char *p, *pm;
+    const unsigned char *p, *pm, *end;
     int pklen, pmlen;
     int ptype;
     const void *pval;
@@ -87,7 +87,8 @@ static int dh_pub_decode(EVP_PKEY *pkey, const X509_PUBKEY *pubkey)
         goto err;
     }
 
-    if ((public_key = d2i_ASN1_INTEGER(NULL, &p, pklen)) == NULL) {
+    end = p + pklen;
+    if ((public_key = d2i_ASN1_INTEGER(NULL, &p, pklen)) == NULL || p != end) {
         ERR_raise(ERR_LIB_DH, DH_R_DECODE_ERROR);
         goto err;
     }

@@ -37,7 +37,8 @@ OpenSSL 4.2
    silently ignored before.  Certificates and CRLs with such an extension of a
    supported type are treated as invalid, X509V3_EXT_d2i() and
    X509V3_get_d2i() fail, and X509V3_EXT_print() no longer prints the value as
-   if it were valid.
+   if it were valid.  The same applies to data after an RSA, DSA or DH public
+   key in a SubjectPublicKeyInfo.
 
    *Ievgen Bondarenko*
 
