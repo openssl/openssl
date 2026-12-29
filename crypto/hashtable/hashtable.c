@@ -590,8 +590,10 @@ static int ossl_ht_insert_locked(HT *h, uint64_t hash,
                 if (cbi == NULL)
                     return 0;
                 if (!CRYPTO_atomic_store(&md->neighborhoods[neigh_idx].entries[j].hash,
-                        hash, h->atomic_lock))
+                        hash, h->atomic_lock)) {
+                    ossl_rcu_cb_item_free(cbi);
                     return 0;
+                }
                 *olddata = (HT_VALUE *)md->neighborhoods[neigh_idx].entries[j].value;
                 ossl_rcu_assign_ptr(&md->neighborhoods[neigh_idx].entries[j].value,
                     &newval);
@@ -762,8 +764,10 @@ int ossl_ht_delete(HT *h, HT_KEY *key)
             if (cbi == NULL)
                 break;
             if (!CRYPTO_atomic_store(&h->md->neighborhoods[neigh_idx].entries[j].hash,
-                    0, h->atomic_lock))
+                    0, h->atomic_lock)) {
+                ossl_rcu_cb_item_free(cbi);
                 break;
+            }
             h->wpd.value_count--;
             ossl_rcu_assign_ptr(&h->md->neighborhoods[neigh_idx].entries[j].value,
                 &nv);
