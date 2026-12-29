@@ -23,6 +23,7 @@
 #include "internal/tsan_assist.h"
 #include "prov/providercommon.h"
 #include "crypto/rand.h"
+#include "crypto/context.h"
 
 /*
  * We're cheating here. Normally we don't allow RUN_ONCE usage inside the FIPS
@@ -201,6 +202,7 @@ DEP_FINI_ATTRIBUTE void cleanup(void)
 {
     CRYPTO_THREAD_lock_free(self_test_lock);
     CRYPTO_THREAD_clean_local();
+    ossl_fips_prov_clean_global_lock();
 }
 #endif
 

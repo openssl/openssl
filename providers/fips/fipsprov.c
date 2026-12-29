@@ -108,27 +108,54 @@ typedef struct fips_global_st {
 
 } FIPS_GLOBAL;
 
+static CRYPTO_ONCE fips_global_lock_init = CRYPTO_ONCE_STATIC_INIT;
+static CRYPTO_RWLOCK *fips_global_lock = NULL;
+
+void ossl_fips_prov_clean_global_lock(void)
+{
+    CRYPTO_THREAD_lock_free(fips_global_lock);
+    fips_global_lock = NULL;
+}
+
 static ossl_inline FIPS_PARAMS *get_fips_params(FIPS_GLOBAL *fgbl)
 {
     return &fgbl->fips_params;
 }
 
+static void do_fips_global_lock_init(void)
+{
+    fips_global_lock = CRYPTO_THREAD_lock_new();
+    return;
+}
+
 void *ossl_fips_prov_ossl_ctx_new(OSSL_LIB_CTX *libctx)
 {
-    FIPS_GLOBAL *fgbl = OPENSSL_zalloc(sizeof(*fgbl));
+    FIPS_GLOBAL *fgbl = NULL;
+
+    /*
+     * create a global lock for all fips contexts to share
+     */
+    CRYPTO_THREAD_run_once(&fips_global_lock_init, do_fips_global_lock_init);
+
+    if (fips_global_lock == NULL)
+        return NULL;
+
+    fgbl = OPENSSL_zalloc(sizeof(*fgbl));
 
     if (fgbl == NULL)
         return NULL;
 
     init_fips_params(&fgbl->fips_params);
+    /*
+     * All contexts need to share a lock to protect the integrity of the self test data
+     */
+    fgbl->deferred_lock = fips_global_lock;
 
     return fgbl;
 }
 
 void ossl_fips_prov_ossl_ctx_free(void *fgbl)
 {
-    if (((FIPS_GLOBAL *)fgbl)->deferred_lock)
-        CRYPTO_THREAD_lock_free(((FIPS_GLOBAL *)fgbl)->deferred_lock);
     OPENSSL_free(fgbl);
 }
 
@@ -1031,12 +1058,6 @@ int OSSL_provider_init_int(const OSSL_CORE_HANDLE *handle,
         SELF_TEST_disable_conditional_error_state();
 
     ossl_prov_cache_exported_algorithms(fips_ciphers, exported_fips_ciphers);
-
-    /* initialize deferred self-test infrastructure */
-    if ((fgbl->deferred_lock = CRYPTO_THREAD_lock_new()) == NULL) {
-        ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_CREATE_LOCK);
-        goto err;
-    }
 
     if (!SELF_TEST_post(&fgbl->selftest_params, fgbl, 0)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_SELF_TEST_POST_FAILURE);
