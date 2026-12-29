@@ -1502,6 +1502,44 @@ static int tls_psk_not_found(SSL_CONNECTION *s)
     return 1;
 }
 
+/*
+ * RFC 9973: select the ciphersuite for a HelloRetryRequest that is sent before
+ * the PSKs are looked up. It must match the hash of the external PSK, so infer
+ * the hash from the length of the binders. This depends only on the
+ * ClientHello, not on which identities are known. SM3 has the same size as
+ * SHA-256, but its ciphersuites can't be used with DTLSv1.3. Malformed binders
+ * are ignored here and refused in the retried ClientHello.
+ */
+static void tls_cert_with_extern_psk_defer(SSL_CONNECTION *s, PACKET psk)
+{
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+    const EVP_MD *cur = ssl_md(sctx, s->s3.tmp.new_cipher->algorithm2);
+    const SSL_CIPHER *cipher = NULL;
+    PACKET identities, binders, binder;
+
+    if (!PACKET_get_length_prefixed_2(&psk, &identities)
+        || !PACKET_get_length_prefixed_2(&psk, &binders))
+        return;
+
+    while (PACKET_get_length_prefixed_1(&binders, &binder)) {
+        const EVP_MD *md = NULL;
+
+        if (PACKET_remaining(&binder) == SHA256_DIGEST_LENGTH)
+            md = ssl_md(sctx, SSL_HANDSHAKE_MAC_SHA256);
+        else if (PACKET_remaining(&binder) == SHA384_DIGEST_LENGTH)
+            md = ssl_md(sctx, SSL_HANDSHAKE_MAC_SHA384);
+
+        /* The selected ciphersuite already fits one of the PSKs */
+        if (md != NULL && md == cur)
+            return;
+        if (cipher == NULL)
+            cipher = tls_cert_with_extern_psk_cipher(s, md);
+    }
+
+    if (cipher != NULL)
+        s->s3.tmp.new_cipher = cipher;
+}
+
 int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     X509 *x, size_t chainidx)
 {
@@ -1553,6 +1591,8 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
      * ClientHello, which carries the valid cookie, is checked as usual.
      */
     if (tls_hrr_cookie_pending(s)) {
+        if (cert_with_extern_psk)
+            tls_cert_with_extern_psk_defer(s, *pkt);
         s->ext.psk_deferred = 1;
         return 1;
     }

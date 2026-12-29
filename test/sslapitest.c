@@ -11227,6 +11227,100 @@ end:
 }
 
 /*
+ * RFC 9973 with a DTLSv1.3 server that requires a cookie. It sends the
+ * HelloRetryRequest, which fixes the ciphersuite, before it looks the external
+ * PSK up, so it has to infer the PSK's hash from the ClientHello.
+ * Test 0: The client prefers a ciphersuite of another hash
+ * Test 1: Like test 0, but the server doesn't know the PSK
+ * Test 2: The client prefers a ciphersuite of the PSK's hash
+ * Test 3: Like test 0 with a SHA-384 PSK
+ * Test 4: Like test 0, but both peers also enable a ciphersuite with SM3,
+ *         which has the same size as the PSK's SHA-256
+ */
+static int test_cert_with_extern_psk_dtls_cookie(int idx)
+{
+    static const char *const suites[] = {
+        "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256",
+        "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256",
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384",
+        "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384",
+        "TLS_AES_256_GCM_SHA384:TLS_SM4_GCM_SM3:TLS_AES_128_GCM_SHA256"
+    };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    char *rootcert = NULL;
+    int negotiated = idx != 1;
+    int testresult = 0, ret;
+
+#ifdef OSSL_NO_USABLE_DTLS1_3
+    return TEST_skip("DTLSv1.3 is not usable");
+#endif
+#if defined(OPENSSL_NO_SM3) || defined(OPENSSL_NO_SM4)
+    if (idx == 4)
+        return TEST_skip("SM3 or SM4 is disabled");
+#endif
+    if (idx == 4 && is_fips)
+        return TEST_skip("SM3 and SM4 are not available with FIPS");
+
+    if (!TEST_ptr(rootcert = test_mk_file_path(certsdir, "rootcert.pem"))
+        || !TEST_true(setup_cert_with_extern_psk_test(&sctx, &cctx, rootcert, 1))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx, suites[idx]))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx, suites[idx])))
+        goto end;
+
+    SSL_CTX_set_options(cctx, SSL_OP_CERT_WITH_EXTERN_PSK);
+    SSL_CTX_set_options(sctx,
+        SSL_OP_CERT_WITH_EXTERN_PSK | SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx, generate_stateless_cookie_callback);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_callback);
+    if (!negotiated)
+        srvid = "Unknown identity";
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    clientpsk = create_a_psk(clientssl,
+        idx == 3 ? SHA384_DIGEST_LENGTH : SHA256_DIGEST_LENGTH);
+    if (!TEST_ptr(clientpsk)
+        || !TEST_true(SSL_SESSION_set_protocol_version(clientpsk,
+            DTLS1_3_VERSION))
+        || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+        goto end;
+    serverpsk = clientpsk;
+
+    /* The first ClientHello gets the cookie without a PSK lookup */
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(find_session_cb_cnt, 0)
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(find_session_cb_cnt, 1)
+        || !TEST_int_eq(SSL_cert_with_extern_psk_negotiated(clientssl),
+            negotiated)
+        || !TEST_int_eq(SSL_cert_with_extern_psk_negotiated(serverssl),
+            negotiated)
+        || !TEST_ptr(SSL_get0_peer_certificate(clientssl))
+        || !TEST_str_eq(SSL_get_cipher_name(clientssl),
+            idx == 3 ? "TLS_AES_256_GCM_SHA384" : "TLS_AES_128_GCM_SHA256"))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(rootcert);
+    return testresult;
+}
+
+/*
  * With anti-replay (max_early_data > 0 and no SSL_OP_NO_ANTI_REPLAY) the
  * server keeps its tickets in the session cache and uses each one only once.
  * These tests check when a ticket is used up, over TLS and DTLS 1.3.
@@ -23126,6 +23220,7 @@ int setup_tests(void)
     ADD_TEST(test_stateless_cookie_ctx_switch);
     ADD_TEST(test_stateless_psk);
     ADD_TEST(test_cert_with_extern_psk_stateless);
+    ADD_ALL_TESTS(test_cert_with_extern_psk_dtls_cookie, 5);
     ADD_ALL_TESTS(test_anti_replay_ticket_kept, 2 * AR_MODES);
     ADD_ALL_TESTS(test_anti_replay_single_use, 4 * (AR_MODES - 1));
     ADD_ALL_TESTS(test_anti_replay_session_released, 2 * AR_MODES);
