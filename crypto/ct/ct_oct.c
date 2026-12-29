@@ -374,15 +374,15 @@ STACK_OF(SCT) *d2i_SCT_LIST(STACK_OF(SCT) **a, const unsigned char **pp,
 {
     ASN1_OCTET_STRING *oct = NULL;
     STACK_OF(SCT) *sk = NULL;
-    const unsigned char *p;
+    const unsigned char *p, *end;
 
-    p = *pp;
-    if (d2i_ASN1_OCTET_STRING(&oct, &p, len) == NULL)
+    end = *pp;
+    if (d2i_ASN1_OCTET_STRING(&oct, &end, len) == NULL)
         return NULL;
 
     p = ASN1_STRING_get0_data(oct);
     if ((sk = o2i_SCT_LIST(a, &p, ASN1_STRING_get_length(oct))) != NULL)
-        *pp += len;
+        *pp = end;
 
     ASN1_OCTET_STRING_free(oct);
     return sk;

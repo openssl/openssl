@@ -62,6 +62,7 @@ to I<flags>.
 X509V3_EXT_d2i() attempts to decode the ASN.1 data contained in extension
 I<ext> and returns a pointer to an extension specific structure or NULL
 if the extension could not be decoded (invalid syntax or not supported).
+Data after the ASN.1 value is an error.
 
 X509V3_EXT_i2d() encodes the extension specific structure I<ext_struc>
 with OID I<ext_nid> and criticality I<crit>.
@@ -250,6 +251,8 @@ L<X509_verify_cert(3)>
 
 X509_ACERT_get_ext_d2i(), X509_ACERT_add1_ext_i2d(),
 X509_ACERT_get0_extensions() were added in OpenSSL 3.4.
+
+Data after the ASN.1 value of an extension was ignored before OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

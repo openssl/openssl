@@ -161,25 +161,45 @@ int ossl_ignored_x509_extension(const X509_EXTENSION *ex, int flags)
     return 0;
 }
 
+/*
+ * Decode the value of |ext| with |method|.  According to RFC 5280 the value is
+ * the DER encoding of a single ASN.1 value, so nothing may follow it.
+ */
+void *ossl_v3_ext_d2i(const X509V3_EXT_METHOD *method,
+    const X509_EXTENSION *ext)
+{
+    const ASN1_STRING *extvalue = X509_EXTENSION_get_data(ext);
+    const unsigned char *data = ASN1_STRING_get0_data(extvalue);
+    const unsigned char *p = data;
+    size_t extlen = ASN1_STRING_get_length(extvalue);
+    void *ret;
+
+    if (extlen > INT_MAX)
+        return NULL;
+    if (method->it != NULL)
+        ret = ASN1_item_d2i(NULL, &p, (int)extlen, ASN1_ITEM_ptr(method->it));
+    else
+        ret = method->d2i(NULL, &p, (int)extlen);
+    if (ret == NULL)
+        return NULL;
+    if (p == data + extlen)
+        return ret;
+
+    ERR_raise(ERR_LIB_X509V3, X509V3_R_TRAILING_DATA_IN_EXTENSION);
+    if (method->it != NULL)
+        ASN1_item_free(ret, ASN1_ITEM_ptr(method->it));
+    else
+        method->ext_free(ret);
+    return NULL;
+}
+
 /* Return an extension internal structure */
 
 void *X509V3_EXT_d2i(const X509_EXTENSION *ext)
 {
-    const X509V3_EXT_METHOD *method;
-    const unsigned char *p;
-    const ASN1_STRING *extvalue;
-    size_t extlen;
+    const X509V3_EXT_METHOD *method = X509V3_EXT_get(ext);
 
-    if ((method = X509V3_EXT_get(ext)) == NULL)
-        return NULL;
-    extvalue = X509_EXTENSION_get_data(ext);
-    p = ASN1_STRING_get0_data(extvalue);
-    extlen = ASN1_STRING_get_length(extvalue);
-    if (extlen > INT_MAX)
-        return NULL;
-    if (method->it)
-        return ASN1_item_d2i(NULL, &p, (int)extlen, ASN1_ITEM_ptr(method->it));
-    return method->d2i(NULL, &p, (int)extlen);
+    return method == NULL ? NULL : ossl_v3_ext_d2i(method, ext);
 }
 
 /*-

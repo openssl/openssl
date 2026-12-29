@@ -33,6 +33,14 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Data after the ASN.1 value of an X.509 extension is now an error.  It was
+   silently ignored before.  Certificates and CRLs with such an extension of a
+   supported type are treated as invalid, X509V3_EXT_d2i() and
+   X509V3_get_d2i() fail, and X509V3_EXT_print() no longer prints the value as
+   if it were valid.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
