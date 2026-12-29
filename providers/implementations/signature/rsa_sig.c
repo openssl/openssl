@@ -34,6 +34,7 @@
 #include "prov/der_rsa.h"
 #include "prov/securitycheck.h"
 #include "internal/fips.h"
+#include "internal/usdt.h"
 
 #define rsa_set_ctx_params_no_digest_st rsa_set_ctx_params_st
 
@@ -616,6 +617,12 @@ rsa_signverify_init(PROV_RSA_CTX *prsactx, void *vrsa,
             prsactx->rsa, desc, protect))
         return 0;
 #endif
+
+    OSSL_USDT_new_context_with_data(prsactx,
+        (operation & (EVP_PKEY_OP_SIGN | EVP_PKEY_OP_SIGNMSG)) != 0 ? "pk::sign" : "pk::verify",
+        { "pk::algorithm", OSSL_USDT_STRING("RSA") },
+        { "pk::bits", OSSL_USDT_WORD(RSA_bits(prsactx->rsa)) },
+        { "pk::hash", OSSL_USDT_STRING(prsactx->mdname[0] != '\0' ? prsactx->mdname : NULL) });
     return 1;
 }
 

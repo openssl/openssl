@@ -21,6 +21,7 @@
 #include "crypto/asn1.h"
 #include "crypto/evp.h"
 #include "crypto/rsa.h"
+#include "internal/usdt.h"
 
 #ifndef OPENSSL_NO_DEPRECATED_3_0
 
@@ -227,8 +228,11 @@ int ASN1_item_verify_ex(const ASN1_ITEM *it, const X509_ALGOR *alg,
     int rv = -1;
 
     if ((ctx = evp_md_ctx_new_ex(pkey, id, libctx, propq)) != NULL) {
+        /* Callers may assert a parent of |data|, e.g., X509_STORE_CTX */
+        OSSL_USDT_new_child(data, ctx);
         rv = item_verify(it, alg, signature, data, ctx, libctx, propq);
         EVP_PKEY_CTX_free(EVP_MD_CTX_get_pkey_ctx(ctx));
+        OSSL_USDT_release_context(ctx);
         EVP_MD_CTX_free(ctx);
     }
     return rv;

@@ -21,6 +21,7 @@
 #include <openssl/core_names.h>
 #include "crypto/asn1.h"
 #include "crypto/evp.h"
+#include "internal/usdt.h"
 #include "asn1_local.h"
 
 #ifndef OPENSSL_NO_DEPRECATED_3_0
@@ -140,6 +141,7 @@ int ASN1_item_sign_ex(const ASN1_ITEM *it, X509_ALGOR *algor1,
 
 err:
     EVP_PKEY_CTX_free(EVP_MD_CTX_get_pkey_ctx(ctx));
+    OSSL_USDT_release_context(ctx);
     EVP_MD_CTX_free(ctx);
     return rv;
 }
