@@ -29,6 +29,17 @@ int ossl_thread_register_fips(OSSL_LIB_CTX *);
 int ossl_thread_event_ctx_new(OSSL_LIB_CTX *);
 void *ossl_fips_prov_ossl_ctx_new(OSSL_LIB_CTX *);
 #ifdef FIPS_MODULE
+/**
+ * @brief Free the FIPS provider's global lock.
+ *
+ * Releases the lock held in fips_global_lock and resets the pointer to NULL,
+ * so a repeated call is a harmless no-op, as is a call made when the lock was
+ * never allocated.
+ *
+ * @note This function does no synchronization of its own. The caller must
+ *       ensure that no other thread holds, is waiting on, or may still attempt
+ *       to acquire the lock. It is intended for use during teardown only.
+ */
 void ossl_fips_prov_clean_global_lock(void);
 #endif
 #if defined(OPENSSL_THREADS)
