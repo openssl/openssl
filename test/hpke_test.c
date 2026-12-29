@@ -1640,6 +1640,10 @@ static int test_hpke_oddcalls(void)
     /* seal with NULL pt and non-zero ptlen */
     if (!TEST_false(OSSL_HPKE_seal(ctx, cipher, &cipherlen, NULL, 0, NULL, 1)))
         goto end;
+    /* seal with NULL aad and non-zero aadlen */
+    if (!TEST_false(OSSL_HPKE_seal(ctx, cipher, &cipherlen, NULL, 16,
+            plain, plainlen)))
+        goto end;
     /* seal with NULL output buffer */
     if (!TEST_false(OSSL_HPKE_seal(ctx, NULL, &cipherlen, NULL, 0,
             plain, plainlen)))
