@@ -145,19 +145,23 @@ static ossl_inline int key_to_params(const EC_KEY *eckey, OSSL_PARAM_BLD *tmpl,
 
     if (pub_point != NULL) {
         OSSL_PARAM *p = NULL, *px = NULL, *py = NULL;
-        /*
-         * EC_POINT_point2buf() can generate random numbers in some
-         * implementations so we need to ensure we use the correct libctx.
-         */
-        bnctx = BN_CTX_new_ex(ossl_ec_key_get_libctx(eckey));
-        if (bnctx == NULL)
-            goto err;
 
         /* If we are doing a get then check first before decoding the point */
         if (tmpl == NULL && params != NULL) {
             p = params->pub;
             px = params->pub_x;
             py = params->pub_y;
+        }
+
+        /*
+         * EC_POINT_point2buf() can generate random numbers in some
+         * implementations so we need to ensure we use the correct libctx.
+         * A get that asks for none of the public key params needs no BN_CTX.
+         */
+        if (p != NULL || px != NULL || py != NULL || tmpl != NULL) {
+            bnctx = BN_CTX_new_ex(ossl_ec_key_get_libctx(eckey));
+            if (bnctx == NULL)
+                goto err;
         }
 
         if (p != NULL || tmpl != NULL) {
@@ -710,10 +714,20 @@ static int common_get_params(void *key, OSSL_PARAM params[], int sm2)
     libctx = ossl_ec_key_get_libctx(eck);
     propq = ossl_ec_key_get0_propq(eck);
 
-    bnctx = BN_CTX_new_ex(libctx);
-    if (bnctx == NULL)
-        return 0;
-    BN_CTX_start(bnctx);
+    /*
+     * Allocate the BN_CTX only for the params that use one: the explicit curve
+     * parameters, the generator, and writing out the encoded public key.
+     * Other queries, e.g. for bits and sizes after keygen, or for the length of
+     * the encoded public key, then cannot fail on that allocation, which some
+     * callers like evp_keymgmt_util_cache_keyinfo() would not report.
+     */
+    if (p.p != NULL || p.a != NULL || p.b != NULL || p.generator != NULL
+        || (p.encoded_pub != NULL && p.encoded_pub->data != NULL)) {
+        bnctx = BN_CTX_new_ex(libctx);
+        if (bnctx == NULL)
+            return 0;
+        BN_CTX_start(bnctx);
+    }
 
     if (p.maxsize != NULL && !OSSL_PARAM_set_int(p.maxsize, ECDSA_size(eck)))
         goto err;
