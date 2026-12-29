@@ -53,6 +53,10 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed NULL pointer dereference in RSA X9.31 signature verification.
     ([CVE-2026-133887])
 
+  * Fixed client certificate verification bypass in TLS renegotiation with GOST
+    key exchange.
+    ([CVE-2026-136763])
+
 ### Major changes between OpenSSL 4.0.3 and OpenSSL 4.0.4 [1 Dec 2026]
 
 OpenSSL 4.0.4 is a security patch release.  The most severe CVE fixed
@@ -2705,6 +2709,7 @@ OpenSSL 0.9.x
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
+[CVE-2026-136763]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-136763
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
 [README-QUIC.md]: ./README-QUIC.md

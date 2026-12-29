@@ -155,6 +155,29 @@ OpenSSL 4.0
 
    *Jakub Zelenka*
 
+ * Fixed client certificate verification bypass in TLS renegotiation with GOST
+   key exchange.
+
+   Severity: Low
+
+   Issue summary: A server that uses GOST key exchange cipher suites and
+   requests a client certificate may complete a renegotiation without a
+   CertificateVerify message, because a flag set during the GOST key exchange
+   is not cleared for the next handshake.
+
+   Impact summary: A client able to perform the GOST key exchange, against a
+   server configured with GOST cipher suites and client certificate
+   authentication, can present any certificate the server trusts in a
+   renegotiation and be accepted as its owner without holding the corresponding
+   private key.
+
+   Reported by: Areg Gasparyan.
+
+   ([CVE-2026-136763])
+   <!-- https://github.com/openssl/openssl/pull/34059 -->
+
+   *Areg Gasparyan*
+
 ### Changes between 4.0.3 and 4.0.4 [1 Dec 2026]
 
  * Fixed ECH server name verification bypass after `HelloRetryRequest`.
@@ -24420,6 +24443,7 @@ ndif
 [CVE-2026-123780]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-123780
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
 [CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
+[CVE-2026-136763]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-136763
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211
