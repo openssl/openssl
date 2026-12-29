@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Name constraints of type dNSName can no longer be bypassed by adding a NUL or
+   a trailing dot to a name.  X509_verify_cert() rejects such a dNSName, and
+   NAME_CONSTRAINTS_check_CN() checks a commonName with a trailing dot like the
+   name without it.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

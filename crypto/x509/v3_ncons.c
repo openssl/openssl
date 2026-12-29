@@ -385,6 +385,10 @@ static int cn2dnsid(const ASN1_STRING *cn, unsigned char **dnsid, size_t *idlen)
         return X509_V_ERR_UNSUPPORTED_NAME_SYNTAX;
     }
 
+    /* With a trailing dot it is still the same DNS name */
+    if (utf8_length > 0 && utf8_value[utf8_length - 1] == '.')
+        --utf8_length;
+
     /*
      * XXX: Deviation from strict DNS name syntax, also check names with '_'
      * Check DNS name syntax, any '-' or '.' must be internal,
@@ -626,6 +630,19 @@ static int nc_dn(const X509_NAME *nm, const X509_NAME *base)
     return X509_V_OK;
 }
 
+/*
+ * A name with a NUL or a trailing dot is not in the preferred name syntax that
+ * RFC 5280 requires for a dNSName.  It must not be compared as it is, because
+ * applications that use C strings or ignore the trailing dot take it for a
+ * different name.
+ */
+static int nc_dns_syntax_ok(const ASN1_IA5STRING *dns)
+{
+    return dns->length == 0
+        || (dns->data[dns->length - 1] != '.'
+            && memchr(dns->data, 0, dns->length) == NULL);
+}
+
 static int nc_dns(ASN1_IA5STRING *dns, ASN1_IA5STRING *base)
 {
     char *baseptr = (char *)base->data;
@@ -634,6 +651,11 @@ static int nc_dns(ASN1_IA5STRING *dns, ASN1_IA5STRING *base)
     /* Empty matches everything */
     if (base->length == 0)
         return X509_V_OK;
+
+    if (!nc_dns_syntax_ok(base))
+        return X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX;
+    if (!nc_dns_syntax_ok(dns))
+        return X509_V_ERR_UNSUPPORTED_NAME_SYNTAX;
 
     if (dns->length < base->length)
         return X509_V_ERR_PERMITTED_VIOLATION;

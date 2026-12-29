@@ -83,6 +83,10 @@ without awareness of any specific higher-level protocol, additional
 matching rules defined by later or more specific protocols must be
 applied independently of this function to the certificate chain.
 
+A B<dNSName> that contains a NUL or ends with a dot cannot be matched. It is
+rejected with B<X509_V_ERR_UNSUPPORTED_NAME_SYNTAX>, or with
+B<X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX> if it is the base of a subtree.
+
 NAME_CONSTRAINTS_check() performs only the constraint match for a single
 certificate against a single constraint set. It does B<not> perform the
 chain-wide enforcement of RFC 5280 section 6.1.4(g)-(j): callers wishing to
@@ -137,6 +141,10 @@ The list of supported types is given in the DESCRIPTION above.
 A name in the certificate is encoded in a way that cannot be matched (for
 example, an B<emailAddress> attribute in the subject that is not encoded
 as an B<IA5String>).
+
+=item B<X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX>
+
+The base of a subtree in I<nc> is encoded in a way that cannot be matched.
 
 =item B<X509_V_ERR_UNSPECIFIED>
 
@@ -198,6 +206,9 @@ L<X509_VERIFY_PARAM_set_flags(3)>
 NAME_CONSTRAINTS_check() was added in OpenSSL 1.0.0.
 
 NAME_CONSTRAINTS_check_CN() was added in OpenSSL 1.1.0.
+
+NAME_CONSTRAINTS_check() rejects B<dNSName> entries that contain a NUL or end
+with a dot since OpenSSL 4.2.
 
 =head1 COPYRIGHT
 
