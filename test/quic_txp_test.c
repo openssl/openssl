@@ -2405,6 +2405,82 @@ static const struct script_op pto_script_12[] = {
     { OPK_END }
 };
 
+/*
+ * Client 1-RTT PTO with lost STREAM data and more data queued. Without the
+ * byte reserved for PING, the lost data appears to fill the packet. Its frame
+ * then omits the length and leaves 3 bytes, enough to try another STREAM
+ * frame.
+ */
+static unsigned char pto_stream_13a[1166];
+static unsigned char pto_stream_13b[16];
+
+static int confirm_handshake_13(struct helper *h)
+{
+    return TEST_true(ossl_ackm_on_handshake_confirmed(h->args.ackm));
+}
+
+static int rx_ack_13(struct helper *h)
+{
+    OSSL_QUIC_ACK_RANGE range = { 1, 3 };
+    OSSL_QUIC_FRAME_ACK ack = { 0 };
+    QUIC_STREAM *s = ossl_quic_stream_map_get_by_id(h->args.qsm, 0);
+
+    ack.ack_ranges = &range;
+    ack.num_ack_ranges = 1;
+    if (!TEST_ptr(s)
+        || !TEST_true(ossl_ackm_on_rx_ack_frame(h->args.ackm, &ack,
+            QUIC_PN_SPACE_APP, fake_now(NULL))))
+        return 0;
+
+    /* MAX_STREAM_DATA would release the byte reserved for PING */
+    s->want_max_stream_data = 0;
+    return 1;
+}
+
+static int check_lost_13(struct helper *h)
+{
+    return TEST_uint64_t_eq(h->frame.stream.offset, 0)
+        && TEST_mem_eq(h->frame.stream.data, (size_t)h->frame.stream.len,
+            pto_stream_13a, sizeof(pto_stream_13a));
+}
+
+static const struct script_op pto_script_13[] = {
+    { OPK_PROVIDE_SECRET, QUIC_ENC_LEVEL_1RTT, QRL_SUITE_AES128GCM,
+        secret_1, sizeof(secret_1) },
+    { OPK_HANDSHAKE_COMPLETE },
+    { OPK_CHECK, 0, 0, NULL, 0, confirm_handshake_13 },
+    { OPK_STREAM_NEW, 0 },
+    { OPK_CONN_TXFC_BUMP, 2048 },
+    { OPK_STREAM_TXFC_BUMP, 2048, 0 },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13a, sizeof(pto_stream_13a) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13b, sizeof(pto_stream_13b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13b, sizeof(pto_stream_13b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13b, sizeof(pto_stream_13b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13b, sizeof(pto_stream_13b) },
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    /* packets 1 to 3 are acknowledged, so packet 0 is lost */
+    { OPK_CHECK, 0, 0, NULL, 0, rx_ack_13 },
+    { OPK_STREAM_SEND, 0, 0, pto_stream_13b, sizeof(pto_stream_13b) },
+    { OPK_CHECK, 0, 0, NULL, 0, trigger_pto },
+    /* the probe resends all the lost data */
+    { OPK_TXP_GENERATE },
+    { OPK_RX_PKT },
+    { OPK_NEXT_FRAME },
+    { OPK_EXPECT_FRAME, OSSL_QUIC_FRAME_TYPE_STREAM_LEN },
+    { OPK_CHECK, 0, 0, NULL, 0, check_lost_13 },
+    { OPK_EXPECT_NO_FRAME },
+    { OPK_END }
+};
+
 static const struct script_op *const pto_scripts[] = {
     pto_script_1,
     pto_script_2,
@@ -2418,6 +2494,7 @@ static const struct script_op *const pto_scripts[] = {
     pto_script_10,
     pto_script_11,
     pto_script_12,
+    pto_script_13,
 };
 
 static int test_pto_script(int idx)
@@ -2523,6 +2600,7 @@ int setup_tests(void)
     fill_pto_crypto(pto_stream_11, sizeof(pto_stream_11));
     fill_pto_crypto(pto_crypto_12a, sizeof(pto_crypto_12a));
     fill_pto_crypto(pto_crypto_12b, sizeof(pto_crypto_12b));
+    fill_pto_crypto(pto_stream_13a, sizeof(pto_stream_13a));
     ADD_ALL_TESTS(test_pto_script, OSSL_NELEM(pto_scripts));
     ADD_ALL_TESTS(test_script, OSSL_NELEM(scripts));
     ADD_ALL_TESTS(test_dyn_script_1,
