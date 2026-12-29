@@ -300,6 +300,8 @@ struct x509_store_ctx_st { /* X509_STORE_CTX */
     int current_crl_score;
     /* Reason mask */
     unsigned int current_reasons;
+    /* issuerAltName of current_cert, only set during its CRL check */
+    GENERAL_NAMES *current_issuer_altname;
     /* For CRL path validation: parent context */
     X509_STORE_CTX *parent;
     CRYPTO_EX_DATA ex_data;
