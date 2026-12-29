@@ -119,8 +119,7 @@ static BIGNUM *rsa_fxn_mod_new(const BIGNUM *a, const BIGNUM *m,
     fxn_size = OSSL_FXN_mod_ctx_size_from_nums(fxn_r, fxn_a, fxn_m);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -198,8 +197,7 @@ static BIGNUM *rsa_fxn_mul_new(const BIGNUM *a, const BIGNUM *b,
     fxn_size = OSSL_FXN_mul_ctx_size_from_nums(fxn_r, fxn_a, fxn_b);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -243,8 +241,7 @@ static BIGNUM *rsa_fxn_mod_inverse_new(const BIGNUM *a, const BIGNUM *m,
     fxn_size = OSSL_FXN_mod_inverse_ctx_size_from_nums(fxn_r, fxn_a, fxn_m);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -456,8 +453,7 @@ static int rsa_fxn_generate_prime(BIGNUM *prime, int bits, BN_GENCB *cb,
         fxn_p, (size_t)bits, 0, NULL, NULL);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -501,8 +497,7 @@ static int rsa_fxn_coprime_with_e(const BIGNUM *prime, const BIGNUM *e,
     fxn_size = OSSL_FXN_mod_inverse_ctx_size_from_nums(inv, fxn_e, pm1);
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -563,7 +558,7 @@ static int rsa_fxn_mul(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
     fxn_size = OSSL_FXN_mul_ctx_size_from_nums(fxn_r, fxn_a, fxn_b);
     if (fxn_size == 0)
         goto err;
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 
@@ -661,8 +656,7 @@ static int rsa_fxn_calculate_d(RSA *rsa, int primes,
         OSSL_FXN_mod_inverse_ctx_size_from_nums(fxn_d, fxn_e, fxn_L));
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(rsa->libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(rsa->libctx, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 

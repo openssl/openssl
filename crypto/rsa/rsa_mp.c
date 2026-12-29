@@ -103,8 +103,7 @@ int ossl_rsa_multip_calc_product(RSA *rsa)
         fxn_size = OSSL_FXN_mul_ctx_size_from_nums(fxn_pp, fxn_p1, fxn_p2);
         if (fxn_size == 0)
             goto err;
-        /* TODO(FIXNUM): a secure arena is a possible future consideration */
-        fxn_ctx = OSSL_FXN_CTX_new_size(NULL, fxn_size);
+        fxn_ctx = OSSL_FXN_CTX_secure_new_size(NULL, fxn_size);
         if (fxn_ctx == NULL)
             goto err;
         if (!OSSL_FXN_mul(fxn_pp, fxn_p1, fxn_p2, fxn_ctx)) {

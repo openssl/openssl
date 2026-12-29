@@ -129,8 +129,7 @@ static BIGNUM *rsa_get_public_exp(const BIGNUM *d, const BIGNUM *p,
             nl));
     if (fxn_size == 0)
         goto err;
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    fxn_ctx = OSSL_FXN_CTX_new_size(NULL, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(NULL, fxn_size);
     if (fxn_ctx == NULL)
         goto err;
 

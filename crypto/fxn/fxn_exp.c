@@ -13,6 +13,7 @@
 #include "crypto/fxnerr.h"
 #include "fxn_local.h"
 #include "../bn/bn_local.h"
+#include "../bn/rsaz_exp.h"
 
 /*
  * Exponentiation strategy macros.
@@ -130,6 +131,98 @@ static int mod_exp_mont_asm5(size_t window, size_t ml)
     return 0;
 #endif
 }
+
+#ifdef RSAZ_ENABLED
+/**
+ * Tell whether a modulus fills all the bits of |ml| limbs, as the RSAZ
+ * kernels require.
+ *
+ * @param[in]   m   The modulus.
+ * @param[in]   ml  The kernel's width, in limbs; must be non-zero.
+ * @returns         1 if |m| is |ml| limbs wide and its top bit is set,
+ *                  0 otherwise.
+ *
+ * @note The result depends on |m|'s top bit, so a caller branching on it
+ *       reveals that bit.
+ */
+static int mod_exp_rsaz_full_width(const OSSL_FXN *m, size_t ml)
+{
+    return (size_t)m->dsize == ml
+        && (m->d[ml - 1] & OSSL_FXN_HIGH_BIT_MASK) != 0;
+}
+
+/**
+ * Tell whether OSSL_FXN_mod_exp_mont() can hand its exponentiation to a
+ * single-exponentiation RSAZ kernel: RSAZ_512_mod_exp() for an 8-limb
+ * (512-bit) modulus, or RSAZ_1024_mod_exp_avx2() for a 16-limb (1024-bit)
+ * one where rsaz_avx2_eligible() holds.
+ *
+ * @param[in]   p  The exponent; the kernels need it as wide as |m|.
+ * @param[in]   m  The modulus; the kernels need it to fill its width.
+ * @returns        1 if a kernel applies, 0 otherwise.
+ */
+static int mod_exp_rsaz_x1(const OSSL_FXN *p, const OSSL_FXN *m)
+{
+    size_t ml = (size_t)m->dsize;
+
+    if ((size_t)p->dsize != ml || !mod_exp_rsaz_full_width(m, ml))
+        return 0;
+    return ml == 8 || (ml == 16 && rsaz_avx2_eligible());
+}
+
+/**
+ * Tell whether OSSL_FXN_mod_exp_mont_x2() can hand both exponentiations to
+ * the dual RSAZ kernel ossl_rsaz_mod_exp_avx512_x2(): both moduli 16, 24 or
+ * 32 limbs (1024, 1536 or 2048 bits) wide and filling that width, both
+ * exponents as wide as the moduli, and the processor having AVX512_IFMA or
+ * AVX-IFMA.
+ *
+ * @param[in]   p1  The first exponent.
+ * @param[in]   m1  The first modulus.
+ * @param[in]   p2  The second exponent.
+ * @param[in]   m2  The second modulus.
+ * @returns         1 if the kernel applies, 0 otherwise.
+ */
+static int mod_exp_rsaz_x2(const OSSL_FXN *p1, const OSSL_FXN *m1,
+    const OSSL_FXN *p2, const OSSL_FXN *m2)
+{
+    size_t ml = (size_t)m1->dsize;
+
+    if (ml != 16 && ml != 24 && ml != 32)
+        return 0;
+    if ((size_t)p1->dsize != ml || (size_t)p2->dsize != ml
+        || !mod_exp_rsaz_full_width(m1, ml)
+        || !mod_exp_rsaz_full_width(m2, ml))
+        return 0;
+    return ossl_rsaz_avx512ifma_eligible() || ossl_rsaz_avxifma_eligible();
+}
+
+/**
+ * Reduce a base below the modulus, in the normal (not Montgomery) domain,
+ * as the RSAZ kernels take it.  The reduction is chosen by the widths
+ * alone, as OSSL_FXN_mod_exp_mont() does: a base no wider than the modulus
+ * is reduced with Montgomery reductions, a wider one goes through
+ * to_mont()'s division and back.
+ *
+ * @param[out]  b     The reduced base, a mod N; ml limbs wide, ml being
+ *                    the width of |mont|'s modulus N.
+ * @param[out]  tmp   Scratch, ml limbs wide; used for a base wider than
+ *                    N only.  Must not alias |b| or |a|.
+ * @param[in]   a     The base, of any width.
+ * @param[in]   mont  The Montgomery context of the modulus.
+ * @param[in]   ctx   A context to get temporary OSSL_FXN instances from,
+ *                    with mod_exp_mont_nested()'s budget for |a|'s width.
+ * @returns           1 on success, 0 on error.
+ */
+static int mod_exp_reduce_base(OSSL_FXN *b, OSSL_FXN *tmp,
+    const OSSL_FXN *a, OSSL_FXN_MONT_CTX *mont, OSSL_FXN_CTX *ctx)
+{
+    if (a->dsize <= mont->N->dsize)
+        return OSSL_FXN_mont_reduce(b, a, mont, ctx);
+    return OSSL_FXN_to_mont(tmp, a, mont, ctx)
+        && OSSL_FXN_from_mont(b, tmp, mont, ctx);
+}
+#endif
 
 /*
  * Read a limb's worth of exponent bits starting at |bitpos|.  Reads at
@@ -319,8 +412,55 @@ size_t OSSL_FXN_mod_exp_mont_ctx_size_from_nums(const OSSL_FXN *r,
 }
 
 /*
- * OSSL_FXN_mod_exp_simple_ctx_size_from_sizes() -- arena sizing for
- * OSSL_FXN_mod_exp_simple().
+ * Arena sizing for OSSL_FXN_mod_exp_mont_x2().
+ */
+size_t OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes(size_t r1_dsize,
+    size_t a1_dsize, size_t p1_dsize, size_t m1_dsize, size_t in_mont1_dsize,
+    size_t r2_dsize, size_t a2_dsize, size_t p2_dsize, size_t m2_dsize,
+    size_t in_mont2_dsize)
+{
+    size_t size = ossl_fxn_ctx_max_size(
+        OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(r1_dsize, a1_dsize,
+            p1_dsize, m1_dsize, in_mont1_dsize),
+        OSSL_FXN_mod_exp_mont_ctx_size_from_sizes(r2_dsize, a2_dsize,
+            p2_dsize, m2_dsize, in_mont2_dsize));
+
+#ifdef RSAZ_ENABLED
+    if (size != 0 && m1_dsize == m2_dsize) {
+        size_t ml = m1_dsize;
+
+        /* reduced bases |b1| and |b2|, reduction scratch |tmp| */
+        size = ossl_fxn_ctx_max_size(size,
+            ossl_fxn_ctx_add_size(OSSL_FXN_CTX_size(1, 3, 3 * ml),
+                ossl_fxn_ctx_max_size(mod_exp_mont_nested(a1_dsize, ml),
+                    mod_exp_mont_nested(a2_dsize, ml))));
+    }
+#endif
+    return size;
+}
+
+/*
+ * Arena sizing for OSSL_FXN_mod_exp_mont_x2().
+ */
+size_t OSSL_FXN_mod_exp_mont_x2_ctx_size_from_nums(const OSSL_FXN *r1,
+    const OSSL_FXN *a1, const OSSL_FXN *p1, const OSSL_FXN *m1,
+    OSSL_FXN_MONT_CTX *in_mont1,
+    const OSSL_FXN *r2, const OSSL_FXN *a2, const OSSL_FXN *p2,
+    const OSSL_FXN *m2, OSSL_FXN_MONT_CTX *in_mont2)
+{
+    if (a1 == NULL || p1 == NULL || m1 == NULL
+        || a2 == NULL || p2 == NULL || m2 == NULL)
+        return 0;
+
+    return OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes(
+        OSSL_FXN_size_limbs(r1), a1->dsize, p1->dsize, m1->dsize,
+        in_mont1 == NULL ? 0 : OSSL_FXN_size_limbs(in_mont1->N),
+        OSSL_FXN_size_limbs(r2), a2->dsize, p2->dsize, m2->dsize,
+        in_mont2 == NULL ? 0 : OSSL_FXN_size_limbs(in_mont2->N));
+}
+
+/*
+ * Arena sizing for OSSL_FXN_mod_exp_simple().
  */
 size_t OSSL_FXN_mod_exp_simple_ctx_size_from_sizes(size_t r_dsize,
     size_t a_dsize, size_t p_dsize, size_t m_dsize)
@@ -348,6 +488,9 @@ size_t OSSL_FXN_mod_exp_simple_ctx_size_from_sizes(size_t r_dsize,
     return ossl_fxn_ctx_add_size(own_size, nested_size);
 }
 
+/*
+ * Arena sizing for OSSL_FXN_mod_exp_simple().
+ */
 size_t OSSL_FXN_mod_exp_simple_ctx_size_from_nums(const OSSL_FXN *r,
     const OSSL_FXN *a, const OSSL_FXN *p, const OSSL_FXN *m)
 {
@@ -604,11 +747,18 @@ err:
  *     gathered with value-masked selection (every table entry is read at
  *     fixed offsets and combined with masks), so the table access pattern
  *     does not depend on the exponent's value.
- *   - What may leak: the operand widths (which set the window size and
- *     iteration count) and the modulus: the m == 1 early exit (a degenerate
- *     case that never occurs in cryptographic calculations), the parity
- *     dispatch, and the mont(1) init branch on m's top bit all branch on
- *     the modulus, which is public.
+ *   - Where an RSAZ kernel applies (see mod_exp_rsaz_x1()), it replaces
+ *     the window loop and the table; the kernels (crypto/bn/rsaz_exp*.c)
+ *     are likewise fixed-window with table access independent of the
+ *     exponent's value.
+ *   - What may leak: the operand widths (which set the window size, the
+ *     iteration count and whether an RSAZ kernel applies) and properties
+ *     of the modulus, though not its value: the m == 1 early exit (a
+ *     degenerate case that never occurs in cryptographic calculations),
+ *     the parity dispatch, and whether m's top bit is set, on which the
+ *     mont(1) init and the RSAZ kernel choice both branch.  The latter is
+ *     not public for every caller: with the secret primes of an RSA CRT,
+ *     it reveals whether a prime fills its width.
  *
  * Fixed-width: OSSL_FXN_mul_mont_quick requires ml-limb, <N operands,
  * so the algorithm runs in ml-limb accumulators, copy-truncated
@@ -725,6 +875,28 @@ int OSSL_FXN_mod_exp_mont(OSSL_FXN *r, const OSSL_FXN *a, const OSSL_FXN *p,
         if (mont == NULL)
             goto err;
     }
+
+#ifdef RSAZ_ENABLED
+    if (mod_exp_rsaz_x1(p, m)) {
+        if (!mod_exp_reduce_base(am, tmp, a, mont, ctx))
+            goto err;
+        if (ml == 16) {
+            RSAZ_1024_mod_exp_avx2(am->d, am->d, p->d, mont->N->d,
+                mont->RR->d, mont->n0[0]);
+        } else if (ml == 8) {
+            RSAZ_512_mod_exp(am->d, am->d, p->d, mont->N->d, mont->n0[0],
+                mont->RR->d);
+        } else {
+            /* mod_exp_rsaz_x1() admits no other width */
+            ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_INTERNAL_ERROR);
+            goto err;
+        }
+        if (OSSL_FXN_copy_truncate(r, am) == NULL)
+            goto err;
+        ret = 1;
+        goto err;
+    }
+#endif
 
     /*
      * a^0 = mont(1) = R mod N.  When N's top bit is set, R mod N == R - N
@@ -937,6 +1109,137 @@ err:
         OSSL_FXN_MONT_CTX_free(mont);
     OSSL_FXN_CTX_end(ctx, token);
     return ret;
+}
+
+#ifdef RSAZ_ENABLED
+/**
+ * Calculate  r1 = a1^p1 mod m1  and  r2 = a2^p2 mod m2  at once with the
+ * dual RSAZ kernel: the body of OSSL_FXN_mod_exp_mont_x2() for operands
+ * that pass mod_exp_rsaz_x2(), which the caller has checked.  The kernel
+ * allows each result to alias its base, so ml-limb temporaries carry the
+ * reduced bases in and the results out, and the results are copied out
+ * last.
+ *
+ * @param[out]  r1        The first result, of any width (truncated or
+ *                        zero-padded).  May alias any input but |r2|,
+ *                        |m1| and |m2|.
+ * @param[in]   a1        The first base, of any width.
+ * @param[in]   p1        The first exponent.
+ * @param[in]   m1        The first modulus.
+ * @param[in]   in_mont1  A reusable Montgomery context for |m1|, or NULL
+ *                        to build and free a temporary one.  When non-NULL
+ *                        it is borrowed and its modulus must be |m1|.
+ * @param[out]  r2        The second result, as for |r1|.  May alias any
+ *                        input but |r1|, |m1| and |m2|.
+ * @param[in]   a2        The second base.
+ * @param[in]   p2        The second exponent.
+ * @param[in]   m2        The second modulus.
+ * @param[in]   in_mont2  A reusable Montgomery context for |m2|, or NULL,
+ *                        as for |in_mont1|.
+ * @param[in]   ctx       A context to get temporary OSSL_FXN instances
+ *                        from, sized per
+ *                        OSSL_FXN_mod_exp_mont_x2_ctx_size_from_sizes().
+ * @returns               1 on success, 0 on error.
+ */
+static int mod_exp_mont_x2_rsaz(OSSL_FXN *r1, const OSSL_FXN *a1,
+    const OSSL_FXN *p1, const OSSL_FXN *m1, OSSL_FXN_MONT_CTX *in_mont1,
+    OSSL_FXN *r2, const OSSL_FXN *a2, const OSSL_FXN *p2, const OSSL_FXN *m2,
+    OSSL_FXN_MONT_CTX *in_mont2, OSSL_FXN_CTX *ctx)
+{
+    const void *token = OSSL_FXN_CTX_start(ctx);
+    OSSL_FXN_MONT_CTX *mont1 = in_mont1, *mont2 = in_mont2;
+    OSSL_FXN *b1, *b2, *tmp;
+    size_t ml = (size_t)m1->dsize;
+    int ret = 0;
+
+    if (token == NULL)
+        return 0;
+
+    if (r1 == r2 || r1 == m1 || r1 == m2 || r2 == m1 || r2 == m2) {
+        ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_INVALID_ARGUMENT);
+        goto err;
+    }
+
+    b1 = OSSL_FXN_CTX_get_limbs(ctx, token, ml);
+    b2 = OSSL_FXN_CTX_get_limbs(ctx, token, ml);
+    tmp = OSSL_FXN_CTX_get_limbs(ctx, token, ml);
+    if (b1 == NULL || b2 == NULL || tmp == NULL)
+        goto err;
+
+    /* As in OSSL_FXN_mod_exp_mont(), a borrowed context must be for |m|. */
+    if (in_mont1 != NULL) {
+        if (m1->dsize != in_mont1->N->dsize
+            || OSSL_FXN_cmp(m1, in_mont1->N) != 0) {
+            ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_INVALID_ARGUMENT);
+            goto err;
+        }
+    } else if ((mont1 = OSSL_FXN_MONT_CTX_new(m1)) == NULL) {
+        goto err;
+    }
+    if (in_mont2 != NULL) {
+        if (m2->dsize != in_mont2->N->dsize
+            || OSSL_FXN_cmp(m2, in_mont2->N) != 0) {
+            ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_INVALID_ARGUMENT);
+            goto err;
+        }
+    } else if ((mont2 = OSSL_FXN_MONT_CTX_new(m2)) == NULL) {
+        goto err;
+    }
+
+    if (!mod_exp_reduce_base(b1, tmp, a1, mont1, ctx)
+        || !mod_exp_reduce_base(b2, tmp, a2, mont2, ctx)
+        || !ossl_rsaz_mod_exp_avx512_x2(b1->d, b1->d, p1->d, mont1->N->d,
+            mont1->RR->d, mont1->n0[0],
+            b2->d, b2->d, p2->d, mont2->N->d,
+            mont2->RR->d, mont2->n0[0],
+            (int)(ml * OSSL_FXN_BITS))
+        || OSSL_FXN_copy_truncate(r1, b1) == NULL
+        || OSSL_FXN_copy_truncate(r2, b2) == NULL)
+        goto err;
+    ret = 1;
+
+err:
+    if (in_mont1 == NULL)
+        OSSL_FXN_MONT_CTX_free(mont1);
+    if (in_mont2 == NULL)
+        OSSL_FXN_MONT_CTX_free(mont2);
+    OSSL_FXN_CTX_end(ctx, token);
+    return ret;
+}
+#endif
+
+/*-
+ * OSSL_FXN_mod_exp_mont_x2() -- two independent Montgomery exponentiations,
+ * the counterpart of BN_mod_exp_mont_consttime_x2().  Where the dual RSAZ
+ * kernel applies (equal moduli widths of 1024, 1536 or 2048 bits, full-width
+ * exponents, AVX512_IFMA or AVX-IFMA), it computes both at once, which is
+ * what an RSA CRT private-key operation needs; otherwise this is
+ * OSSL_FXN_mod_exp_mont() twice.
+ *
+ * Constant-time profile: as for OSSL_FXN_mod_exp_mont().  The path
+ * selection depends on the operand widths, the moduli's top bits and the
+ * processor only, so, as there, whether each modulus fills its width may
+ * leak.
+ */
+int OSSL_FXN_mod_exp_mont_x2(OSSL_FXN *r1, const OSSL_FXN *a1,
+    const OSSL_FXN *p1, const OSSL_FXN *m1, OSSL_FXN_MONT_CTX *in_mont1,
+    OSSL_FXN *r2, const OSSL_FXN *a2, const OSSL_FXN *p2, const OSSL_FXN *m2,
+    OSSL_FXN_MONT_CTX *in_mont2, OSSL_FXN_CTX *ctx)
+{
+    if (ossl_unlikely(r1 == NULL || a1 == NULL || p1 == NULL || m1 == NULL
+            || r2 == NULL || a2 == NULL || p2 == NULL || m2 == NULL)) {
+        ERR_raise(ERR_LIB_OSSL_FXN, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+#ifdef RSAZ_ENABLED
+    if (mod_exp_rsaz_x2(p1, m1, p2, m2))
+        return mod_exp_mont_x2_rsaz(r1, a1, p1, m1, in_mont1,
+            r2, a2, p2, m2, in_mont2, ctx);
+#endif
+
+    return OSSL_FXN_mod_exp_mont(r1, a1, p1, m1, ctx, in_mont1)
+        && OSSL_FXN_mod_exp_mont(r2, a2, p2, m2, ctx, in_mont2);
 }
 
 /*-

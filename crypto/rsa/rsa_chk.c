@@ -39,7 +39,7 @@ static int rsa_fxn_check_prime(const BIGNUM *w, BN_GENCB *cb,
     fxn_size = ossl_fxn_check_prime_ctx_size_from_nums(fxn_w);
     if (fxn_size == 0)
         return -1;
-    fxn_ctx = OSSL_FXN_CTX_new_size(libctx, fxn_size);
+    fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, fxn_size);
     if (fxn_ctx == NULL)
         return -1;
     ret = ossl_fxn_check_prime(fxn_w, 0, fxn_ctx, 1, cb, libctx);
@@ -47,13 +47,18 @@ static int rsa_fxn_check_prime(const BIGNUM *w, BN_GENCB *cb,
     return ret;
 }
 
-/* Create an arena of |size| bytes, reporting OOM on failure. */
+/**
+ * Create a secure arena, reporting OOM on failure.
+ *
+ * @param[in]   size    The arena payload size in bytes, 0 being an error.
+ * @param[in]   libctx  The library context for the arena.
+ * @returns             The arena, or NULL on error.
+ */
 static OSSL_FXN_CTX *rsa_fxn_ctx_new(size_t size, OSSL_LIB_CTX *libctx)
 {
     OSSL_FXN_CTX *fxn_ctx;
 
-    /* TODO(FIXNUM): a secure arena is a possible future consideration */
-    if (size != 0 && (fxn_ctx = OSSL_FXN_CTX_new_size(libctx, size)) != NULL)
+    if (size != 0 && (fxn_ctx = OSSL_FXN_CTX_secure_new_size(libctx, size)) != NULL)
         return fxn_ctx;
 
     ERR_raise(ERR_LIB_RSA, ERR_R_BN_LIB);

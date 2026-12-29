@@ -173,6 +173,7 @@ struct ossl_fxn_mont_ctx_st {
                           possibly zero-padded */
     OSSL_FXN_ULONG n0[2]; /* least significant word(s) of Ni */
     int ri; /* number of bits in R */
+    int capacity; /* Limbs allocated for each of N and RR */
     unsigned int is_securely_allocated : 1; /* Flag: alloced securely */
     OSSL_FXN_ULONG memory[];
 };

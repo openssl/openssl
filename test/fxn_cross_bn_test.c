@@ -632,6 +632,185 @@ static int test_fxn_deterministic_nonce(void)
             priv, sizeof(priv), hm, sizeof(hm), "SHA512");
 }
 
+/**
+ * @struct mod_exp_mont_case_st
+ * @brief An operand shape for test_mod_exp_mont_cross_bn().
+ * The cases cover the shapes the accelerated fixed-size kernels take
+ * (full-width moduli of 512 to 2048 bits, exponents of the moduli's width)
+ * as well as near misses that must fall back: a modulus one bit short, an
+ * exponent one limb short, and moduli of different widths in one x2 call.
+ */
+static const struct mod_exp_mont_case_st {
+    int m1_bits; /**< The first modulus' bit length */
+    int m2_bits; /**< The second modulus' bit length */
+    int a_limbs_extra; /**< Base width beyond the modulus' width, in limbs */
+    int p_limbs_short; /**< Exponent width short of the modulus', in limbs */
+} mod_exp_mont_cases[] = {
+    { 512, 512, 0, 0 },
+    { 512, 512, 8, 0 },
+    { 1024, 1024, 0, 0 },
+    { 1024, 1024, 16, 0 },
+    { 1536, 1536, 0, 0 },
+    { 2048, 2048, 0, 0 },
+    { 2048, 2048, 32, 0 },
+    { 1023, 1023, 0, 0 },
+    { 2047, 2048, 0, 0 },
+    { 2048, 2048, 0, 1 },
+    { 1024, 2048, 0, 0 },
+};
+
+/**
+ * Make a fixed-width OSSL_FXN copy of a BIGNUM.
+ *
+ * @param[in]   bn     The number to copy.
+ * @param[in]   limbs  The width of the copy, in limbs; a wider |bn| is
+ *                     truncated.
+ * @returns            The copy, owned by the caller, or NULL on error.
+ */
+static OSSL_FXN *fxn_from_bn(const BIGNUM *bn, size_t limbs)
+{
+    OSSL_FXN *f = OSSL_FXN_new_limbs(limbs);
+
+    if (f != NULL && OSSL_FXN_copy_truncate(f, bn_get_ossl_fxn(bn)) == NULL) {
+        OSSL_FXN_free(f);
+        f = NULL;
+    }
+    return f;
+}
+
+/**
+ * Cross-check OSSL_FXN_mod_exp_mont() and OSSL_FXN_mod_exp_mont_x2() against
+ * BN_mod_exp_mont() (without BN_FLG_CONSTTIME, so on the generic path), on
+ * random operands of one shape: single exponentiations with and without a
+ * borrowed Montgomery context, both at once likewise, and both at once with
+ * each result in place of its base.  Which kernels actually run depends on
+ * the processor; the test recipe also runs this with processor capabilities
+ * masked.
+ *
+ * @param[in]   idx  The index of the shape in mod_exp_mont_cases[].
+ * @returns          1 if every result matches, 0 otherwise.
+ */
+static int test_mod_exp_mont_cross_bn(int idx)
+{
+    const struct mod_exp_mont_case_st *tc = &mod_exp_mont_cases[idx];
+    BN_CTX *bctx = NULL;
+    BIGNUM *bm[2] = { NULL }, *ba[2] = { NULL }, *bp[2] = { NULL };
+    BIGNUM *bref[2] = { NULL };
+    OSSL_FXN *m[2] = { NULL }, *a[2] = { NULL }, *p[2] = { NULL };
+    OSSL_FXN *r[2] = { NULL }, *ra[2] = { NULL };
+    OSSL_FXN_MONT_CTX *mont[2] = { NULL };
+    OSSL_FXN_CTX *ctx = NULL;
+    size_t ml[2], size;
+    int i, iter, ret = 0;
+
+    if (!TEST_ptr(bctx = BN_CTX_new()))
+        goto err;
+
+    for (i = 0; i < 2; i++) {
+        int bits = i == 0 ? tc->m1_bits : tc->m2_bits;
+
+        ml[i] = ((size_t)bits + OSSL_FXN_BITS - 1) / OSSL_FXN_BITS;
+        if (!TEST_ptr(bm[i] = BN_new()) || !TEST_ptr(ba[i] = BN_new())
+            || !TEST_ptr(bp[i] = BN_new()) || !TEST_ptr(bref[i] = BN_new())
+            || !TEST_ptr(r[i] = OSSL_FXN_new_limbs(ml[i])))
+            goto err;
+    }
+
+    for (iter = 0; iter < 4; iter++) {
+        for (i = 0; i < 2; i++) {
+            int bits = i == 0 ? tc->m1_bits : tc->m2_bits;
+            size_t al = ml[i] + (size_t)tc->a_limbs_extra;
+            size_t pl = ml[i] - (size_t)tc->p_limbs_short;
+
+            OSSL_FXN_free(m[i]);
+            OSSL_FXN_free(a[i]);
+            OSSL_FXN_free(p[i]);
+            OSSL_FXN_free(ra[i]);
+            OSSL_FXN_MONT_CTX_free(mont[i]);
+            m[i] = a[i] = p[i] = ra[i] = NULL;
+            mont[i] = NULL;
+            if (!TEST_true(BN_rand(bm[i], bits, BN_RAND_TOP_ONE,
+                    BN_RAND_BOTTOM_ODD))
+                || !TEST_true(BN_rand(ba[i], (int)(al * OSSL_FXN_BITS),
+                    BN_RAND_TOP_ANY, BN_RAND_BOTTOM_ANY))
+                || !TEST_true(BN_rand(bp[i], (int)(pl * OSSL_FXN_BITS),
+                    BN_RAND_TOP_ANY, BN_RAND_BOTTOM_ANY))
+                || !TEST_true(BN_mod_exp_mont(bref[i], ba[i], bp[i], bm[i],
+                    bctx, NULL))
+                || !TEST_ptr(m[i] = fxn_from_bn(bm[i], ml[i]))
+                || !TEST_ptr(a[i] = fxn_from_bn(ba[i], al))
+                || !TEST_ptr(p[i] = fxn_from_bn(bp[i], pl))
+                || !TEST_ptr(mont[i] = OSSL_FXN_MONT_CTX_new(m[i])))
+                goto err;
+            /* An ml-wide copy of the base, to be overwritten by the result */
+            if (al == ml[i] && !TEST_ptr(ra[i] = fxn_from_bn(ba[i], al)))
+                goto err;
+        }
+
+        size = OSSL_FXN_mod_exp_mont_x2_ctx_size_from_nums(r[0], a[0], p[0],
+            m[0], mont[0], r[1], a[1], p[1], m[1], mont[1]);
+        OSSL_FXN_CTX_free(ctx);
+        if (!TEST_size_t_ne(size, 0)
+            || !TEST_ptr(ctx = OSSL_FXN_CTX_new_size(NULL, size)))
+            goto err;
+
+        /* Single exponentiations, with and without a borrowed context */
+        for (i = 0; i < 2; i++) {
+            if (!TEST_true(OSSL_FXN_mod_exp_mont(r[i], a[i], p[i], m[i], ctx,
+                    NULL))
+                || !TEST_int_eq(OSSL_FXN_cmp(r[i], bn_get_ossl_fxn(bref[i])), 0))
+                goto err;
+            OSSL_FXN_clear(r[i]);
+            if (!TEST_true(OSSL_FXN_mod_exp_mont(r[i], a[i], p[i], m[i], ctx,
+                    mont[i]))
+                || !TEST_int_eq(OSSL_FXN_cmp(r[i], bn_get_ossl_fxn(bref[i])), 0))
+                goto err;
+        }
+
+        /* Both at once, with and without borrowed contexts */
+        OSSL_FXN_clear(r[0]);
+        OSSL_FXN_clear(r[1]);
+        if (!TEST_true(OSSL_FXN_mod_exp_mont_x2(r[0], a[0], p[0], m[0], NULL,
+                r[1], a[1], p[1], m[1], NULL, ctx))
+            || !TEST_int_eq(OSSL_FXN_cmp(r[0], bn_get_ossl_fxn(bref[0])), 0)
+            || !TEST_int_eq(OSSL_FXN_cmp(r[1], bn_get_ossl_fxn(bref[1])), 0))
+            goto err;
+        OSSL_FXN_clear(r[0]);
+        OSSL_FXN_clear(r[1]);
+        if (!TEST_true(OSSL_FXN_mod_exp_mont_x2(r[0], a[0], p[0], m[0],
+                mont[0], r[1], a[1], p[1], m[1], mont[1], ctx))
+            || !TEST_int_eq(OSSL_FXN_cmp(r[0], bn_get_ossl_fxn(bref[0])), 0)
+            || !TEST_int_eq(OSSL_FXN_cmp(r[1], bn_get_ossl_fxn(bref[1])), 0))
+            goto err;
+
+        /* Each result in place of its base, as the RSA CRT does */
+        if (ra[0] != NULL && ra[1] != NULL
+            && (!TEST_true(OSSL_FXN_mod_exp_mont_x2(ra[0], ra[0], p[0], m[0],
+                    mont[0], ra[1], ra[1], p[1], m[1], mont[1], ctx))
+                || !TEST_int_eq(OSSL_FXN_cmp(ra[0], bn_get_ossl_fxn(bref[0])), 0)
+                || !TEST_int_eq(OSSL_FXN_cmp(ra[1], bn_get_ossl_fxn(bref[1])), 0)))
+            goto err;
+    }
+
+    ret = 1;
+err:
+    for (i = 0; i < 2; i++) {
+        BN_free(bm[i]);
+        BN_free(ba[i]);
+        BN_free(bp[i]);
+        BN_free(bref[i]);
+        OSSL_FXN_free(m[i]);
+        OSSL_FXN_free(a[i]);
+        OSSL_FXN_free(p[i]);
+        OSSL_FXN_free(r[i]);
+        OSSL_FXN_free(ra[i]);
+        OSSL_FXN_MONT_CTX_free(mont[i]);
+    }
+    OSSL_FXN_CTX_free(ctx);
+    BN_CTX_free(bctx);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_check_zero_bn);
@@ -642,5 +821,6 @@ int setup_tests(void)
     ADD_TEST(test_x931_derive_prime_cross_bn);
 #endif
     ADD_ALL_TESTS(test_rsa_fips186_5_gen_prob_primes_cross_bn, 6);
+    ADD_ALL_TESTS(test_mod_exp_mont_cross_bn, OSSL_NELEM(mod_exp_mont_cases));
     return 1;
 }
