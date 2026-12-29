@@ -388,7 +388,7 @@ a different type than they expect. This allows for example having a certificate
 The old B<PrivateKey> write routines are retained for compatibility.
 New applications should write private keys using the
 PEM_write_bio_PKCS8PrivateKey() or PEM_write_PKCS8PrivateKey() routines
-because they are more secure (they use an iteration count of 2048 whereas
+because they are more secure (they use an iteration count of 600000 whereas
 the traditional routines use a count of 1) unless compatibility with older
 versions of OpenSSL is important.
 

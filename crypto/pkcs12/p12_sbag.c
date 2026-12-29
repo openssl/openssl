@@ -386,6 +386,10 @@ PKCS12_SAFEBAG *PKCS12_SAFEBAG_create_pkcs8_encrypt_ex(int pbe_nid,
     if (pbe_ciph != NULL)
         pbe_nid = -1;
 
+    /* The default of PKCS8_encrypt_ex() is for private key files */
+    if (iter <= 0)
+        iter = PKCS12_DEFAULT_ITER;
+
     p8 = PKCS8_encrypt_ex(pbe_nid, pbe_ciph, pass, passlen, salt, saltlen, iter,
         p8inf, ctx, propq);
     if (p8 == NULL)

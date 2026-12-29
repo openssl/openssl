@@ -105,6 +105,7 @@ When password input is interrupted, the output file is not touched.
 When creating new PKCS#8 containers, use a given number of iterations on
 the password in deriving the encryption key for the PKCS#8 output.
 High values increase the time required to brute-force a PKCS#8 container.
+The default is 600000.
 
 =item B<-noiter>
 
@@ -282,6 +283,8 @@ L<openssl-gendsa(1)>
 =head1 HISTORY
 
 The B<-iter> option was added in OpenSSL 1.1.0.
+
+The default iteration count was changed from 2048 to 600000 in OpenSSL 4.2.
 
 The B<-engine> option was removed in OpenSSL 4.0.
 

@@ -50,6 +50,8 @@ use OpenSSL::stackhash qw(generate_stack_macros);
 #define PKCS5_SALT_LEN 8
 /* Default PKCS#5 iteration count */
 #define PKCS5_DEFAULT_ITER 2048
+/* Default iteration count for the encryption of PKCS#8 private keys */
+#define PKCS8_DEFAULT_ITER 600000
 
 #include <openssl/objects.h>
 
