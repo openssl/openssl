@@ -21546,6 +21546,163 @@ end:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_DTLS1_3) && !defined(OPENSSL_NO_ML_KEM)
+#define TEST_NOVEL_GROUP_ID 0xfe01
+
+static const struct group_limits_test_case {
+    const char *name;
+    const char *algorithm;
+    unsigned int id;
+    unsigned int is_kem;
+    int reported_tls;
+    int expected_tls_min;
+    int expected_tls_max;
+    int expected_dtls_min;
+    int expected_dtls_max;
+} group_limits_cases[] = {
+    { "test-legacy-mlkem", "ML-KEM-512", OSSL_TLS_GROUP_ID_mlkem512, 1,
+        -1, TLS1_3_VERSION, 0, DTLS1_3_VERSION, 0 },
+#ifndef OPENSSL_NO_DH
+    { "test-known-ffdhe", "DH", OSSL_TLS_GROUP_ID_ffdhe2048, 0,
+        TLS1_2_VERSION, TLS1_VERSION, 0, DTLS1_VERSION, 0 },
+#endif
+    { "test-novel-group-dtls-opt-out", "ML-KEM-512", TEST_NOVEL_GROUP_ID, 1,
+        TLS1_2_VERSION, TLS1_2_VERSION, TLS1_2_VERSION, -1, -1 },
+};
+
+static int group_limits_provider_capabilities(void *provctx,
+    const char *capability, OSSL_CALLBACK *cb, void *arg)
+{
+    size_t i;
+
+    if (strcmp(capability, "TLS-GROUP") != 0)
+        return 1;
+
+    for (i = 0; i < OSSL_NELEM(group_limits_cases); i++) {
+        const struct group_limits_test_case *tc = &group_limits_cases[i];
+        unsigned int id = tc->id, is_kem = tc->is_kem, security_bits = 128;
+        int tls_version = tc->reported_tls;
+        int dtls_version = -1;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_utf8_string(OSSL_CAPABILITY_TLS_GROUP_NAME, (char *)tc->name, 0),
+            OSSL_PARAM_utf8_string(OSSL_CAPABILITY_TLS_GROUP_NAME_INTERNAL, "", 0),
+            OSSL_PARAM_utf8_string(OSSL_CAPABILITY_TLS_GROUP_ALG, (char *)tc->algorithm, 0),
+            OSSL_PARAM_uint(OSSL_CAPABILITY_TLS_GROUP_ID, &id),
+            OSSL_PARAM_uint(OSSL_CAPABILITY_TLS_GROUP_SECURITY_BITS, &security_bits),
+            OSSL_PARAM_uint(OSSL_CAPABILITY_TLS_GROUP_IS_KEM, &is_kem),
+            OSSL_PARAM_int(OSSL_CAPABILITY_TLS_GROUP_MIN_TLS, &tls_version),
+            OSSL_PARAM_int(OSSL_CAPABILITY_TLS_GROUP_MAX_TLS, &tls_version),
+            OSSL_PARAM_int(OSSL_CAPABILITY_TLS_GROUP_MIN_DTLS, &dtls_version),
+            OSSL_PARAM_int(OSSL_CAPABILITY_TLS_GROUP_MAX_DTLS, &dtls_version),
+            OSSL_PARAM_END,
+        };
+
+        if (!cb(params, arg))
+            return 0;
+    }
+    return 1;
+}
+
+static int group_limits_provider_init(const OSSL_CORE_HANDLE *handle,
+    const OSSL_DISPATCH *in, const OSSL_DISPATCH **out, void **provctx)
+{
+    static const OSSL_DISPATCH dispatch[] = {
+        { OSSL_FUNC_PROVIDER_GET_CAPABILITIES, (void (*)(void))group_limits_provider_capabilities },
+        OSSL_DISPATCH_END,
+    };
+
+    *provctx = NULL;
+    *out = dispatch;
+    return 1;
+}
+
+static int test_provider_group_protocol_limits(void)
+{
+    OSSL_LIB_CTX *ctx = NULL;
+    OSSL_PROVIDER *def = NULL, *test = NULL;
+    SSL_CTX *sslctx = NULL;
+    size_t i, j;
+    int ret = 0;
+
+    if (!TEST_ptr(ctx = OSSL_LIB_CTX_new())
+        || !TEST_true(OSSL_PROVIDER_add_builtin(ctx, "group-limits-test",
+            group_limits_provider_init))
+        || !TEST_ptr(def = OSSL_PROVIDER_load(ctx, "default"))
+        || !TEST_ptr(test = OSSL_PROVIDER_load(ctx, "group-limits-test"))
+        || !TEST_ptr(sslctx = SSL_CTX_new_ex(ctx, NULL, DTLS_method())))
+        goto end;
+
+    for (i = 0; i < OSSL_NELEM(group_limits_cases); i++) {
+        const struct group_limits_test_case *tc = &group_limits_cases[i];
+        const TLS_GROUP_INFO *group = NULL;
+
+        for (j = 0; j < sslctx->group_list_len; j++) {
+            if (strcmp(sslctx->group_list[j].tlsname, tc->name) == 0) {
+                group = &sslctx->group_list[j];
+                break;
+            }
+        }
+        if (!TEST_ptr(group)
+            || !TEST_int_eq(group->mintls, tc->expected_tls_min)
+            || !TEST_int_eq(group->maxtls, tc->expected_tls_max)
+            || !TEST_int_eq(group->mindtls, tc->expected_dtls_min)
+            || !TEST_int_eq(group->maxdtls, tc->expected_dtls_max))
+            goto end;
+    }
+    ret = 1;
+
+end:
+    SSL_CTX_free(sslctx);
+    OSSL_PROVIDER_unload(test);
+    OSSL_PROVIDER_unload(def);
+    OSSL_LIB_CTX_free(ctx);
+    return ret;
+}
+
+static const char *const dtls13_fips_groups[] = {
+    "MLKEM512",
+    "MLKEM768",
+    "MLKEM1024",
+#ifndef OPENSSL_NO_EC
+    "SecP256r1MLKEM768",
+    "SecP384r1MLKEM1024",
+#ifndef OPENSSL_NO_ECX
+    "X25519MLKEM768",
+#endif
+#endif
+#ifndef OPENSSL_NO_DH
+    "ffdhe2048",
+#endif
+};
+
+static int test_dtls13_fips_groups(int idx)
+{
+    const char *group = dtls13_fips_groups[idx];
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    int ret = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx,
+            DTLS_server_method(), DTLS_client_method(),
+            DTLS1_3_VERSION, DTLS1_3_VERSION, &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set1_groups_list(sctx, group))
+        || !TEST_true(SSL_CTX_set1_groups_list(cctx, group))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL)))
+        goto end;
+
+    ret = TEST_true(create_ssl_connection(server, client, SSL_ERROR_NONE))
+        && TEST_int_eq(SSL_version(client), DTLS1_3_VERSION)
+        && TEST_str_eq(SSL_group_to_name(client, SSL_get_negotiated_group(client)), group);
+
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ret;
+}
+#endif /* !defined(OPENSSL_NO_DTLS1_3) && !defined(OPENSSL_NO_ML_KEM) */
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
 
 int setup_tests(void)
@@ -21689,6 +21846,10 @@ int setup_tests(void)
 #endif
         return 1;
     }
+#if !defined(OPENSSL_NO_DTLS1_3) && !defined(OPENSSL_NO_ML_KEM)
+    if (is_fips && fips_provider_version_ge(libctx, 3, 5, 0))
+        ADD_ALL_TESTS(test_dtls13_fips_groups, OSSL_NELEM(dtls13_fips_groups));
+#endif
 #if !defined(OPENSSL_NO_KTLS) && !defined(OPENSSL_NO_SOCK)
 #if !defined(OPENSSL_NO_TLS1_2) || !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_ktls, NUM_KTLS_TEST_CIPHERS * 4);
@@ -21994,6 +22155,9 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_ssl_set_groups_unsupported_keyshare, 2);
     ADD_TEST(test_ssl_conf_flags);
+#if !defined(OPENSSL_NO_DTLS1_3) && !defined(OPENSSL_NO_ML_KEM)
+    ADD_TEST(test_provider_group_protocol_limits);
+#endif
     ADD_TEST(test_ssl_conf_sigalgs_without_ctx);
     ADD_ALL_TESTS(test_http_verbs, 3);
 #if !defined(OSSL_NO_USABLE_TLS1_3)

@@ -33,6 +33,10 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Use libssl's built-in TLS and DTLS version limits for known groups and
+   the provider's limits for unknown groups. This allows DTLS 1.3 to use
+   groups from providers that predate DTLS 1.3.
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
