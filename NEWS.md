@@ -39,6 +39,10 @@ OpenSSL 4.2
   * Fixed NULL pointer dereference in RSA X9.31 signature verification.
     ([CVE-2026-133887])
 
+  * Fixed client certificate verification bypass in TLS renegotiation with GOST
+    key exchange.
+    ([CVE-2026-136763])
+
   * TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
   * Added support for Java keytool PKCS#12 files with symmetric keys.
@@ -2697,6 +2701,7 @@ OpenSSL 0.9.x
 [CVE-2026-84784]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84784
 [CVE-2026-107495]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107495
 [CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
+[CVE-2026-136763]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-136763
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
 [README-QUIC.md]: ./README-QUIC.md
