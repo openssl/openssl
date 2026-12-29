@@ -72,6 +72,25 @@ OpenSSL 3.5
 
    *Ryan Hooper*
 
+ * Fixed CCM authentication bypass when AAD is split across update calls.
+
+   Severity: Low
+
+   Issue summary: When associated data (AAD) for a CCM cipher is supplied in
+   more than one `EVP_EncryptUpdate()` or `EVP_DecryptUpdate()` call, only the
+   final chunk is authenticated, and the call still reports success.
+
+   Impact summary: An attacker able to modify or remove associated data in any
+   chunk before the last one can have a forged message accepted by an
+   application that supplies CCM AAD across multiple calls.
+
+   Reported by: Jonathan Bateman (RIT Student) and Anthropic's OSS Scanner.
+
+   ([CVE-2026-107495])
+   <!-- https://github.com/openssl/openssl/pull/33903 -->
+
+   *Jonathan Bateman*
+
  * Fixed quadratic RFC 3779 path validation cost on non-canonical IPAddrBlocks
    extensions.
 
@@ -95,6 +114,24 @@ OpenSSL 3.5
    <!-- https://github.com/openssl/openssl/pull/34350 -->
 
    *Bob Beck*
+
+ * Fixed NULL pointer dereference in RSA X9.31 signature verification.
+
+   Severity: Low
+
+   Issue summary: Verifying an RSA signature with X9.31 padding may dereference
+   a NULL pointer when the RSA operation produces a zero result.
+
+   Impact summary: An attacker can crash an application that verifies RSA
+   signatures with X9.31 padding, causing a Denial of Service. Most affected
+   configurations also require an attacker-controlled public key.
+
+   Reported by: Chris Rohlf (Anthropic Research).
+
+   ([CVE-2026-133887])
+   <!-- https://github.com/openssl/openssl/pull/34522 -->
+
+   *Jakub Zelenka*
 
 ### Changes between 3.5.9 and 3.5.10 [1 Dec 2026]
 
@@ -23198,11 +23235,13 @@ ndif
 [CVE-2026-95692]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95692
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
+[CVE-2026-107495]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107495
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
 [CVE-2026-120664]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120664
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
+[CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [RFC 2578 (STD 58), section 3.5]: https://datatracker.ietf.org/doc/html/rfc2578#section-3.5
 [RFC 3211]: https://datatracker.ietf.org/doc/html/rfc3211

@@ -37,9 +37,15 @@ This release incorporates the following bug fixes and mitigations:
   * Fixed excessive memory allocation in DTLS handshake message reassembly.
     ([CVE-2026-95690])
 
+  * Fixed CCM authentication bypass when AAD is split across update calls.
+    ([CVE-2026-107495])
+
   * Fixed quadratic RFC 3779 path validation cost on non-canonical IPAddrBlocks
     extensions.
     ([CVE-2026-120664])
+
+  * Fixed NULL pointer dereference in RSA X9.31 signature verification.
+    ([CVE-2026-133887])
 
 ### Major changes between OpenSSL 3.5.9 and OpenSSL 3.5.10 [1 Dec 2026]
 
@@ -2496,11 +2502,13 @@ OpenSSL 0.9.x
 [CVE-2026-95692]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95692
 [CVE-2026-107493]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107493
 [CVE-2026-107494]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107494
+[CVE-2026-107495]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107495
 [CVE-2026-107496]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-107496
 [CVE-2026-120664]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120664
 [CVE-2026-120666]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120666
 [CVE-2026-121482]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121482
 [CVE-2026-124709]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-124709
+[CVE-2026-133887]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-133887
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://www.openssl.org/docs/manmaster/man7/ossl-guide-introduction.html
 [README-QUIC.md]: ./README-QUIC.md
