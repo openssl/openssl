@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * RSA key generation now fails with a `modulus too large` error if the
+   requested size is greater than `OPENSSL_RSA_MAX_MODULUS_BITS` (16384 bits by
+   default). Previously OpenSSL generated such keys, but then refused to use
+   them for public key operations.
+
+   *Ketan Keshava*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

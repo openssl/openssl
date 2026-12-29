@@ -619,6 +619,35 @@ static RSA *load_key(int priv)
     return rsa;
 }
 
+static int test_rsa_keygen_too_large(void)
+{
+    RSA *rsa = NULL;
+    BIGNUM *e = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    if (!TEST_ptr(rsa = RSA_new())
+        || !TEST_ptr(e = BN_new())
+        || !TEST_true(BN_set_word(e, RSA_F4))
+        || !TEST_int_le(RSA_generate_multi_prime_key(rsa,
+                            OPENSSL_RSA_MAX_MODULUS_BITS + 1, 3, e, NULL),
+            0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), RSA_R_MODULUS_TOO_LARGE))
+        goto err;
+
+    ERR_clear_error();
+    if (!TEST_int_le(RSA_generate_key_ex(rsa, OPENSSL_RSA_MAX_MODULUS_BITS + 1, e, NULL), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), RSA_R_MODULUS_TOO_LARGE))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    BN_free(e);
+    RSA_free(rsa);
+    return ret;
+}
+
 static int test_rsa_saos(void)
 {
     int ret = 0;
@@ -761,6 +790,7 @@ int setup_tests(void)
     ADD_MFAIL_ALL_TESTS(test_rsa_oaep_mfail, 3);
     ADD_ALL_TESTS(test_rsa_security_bit, OSSL_NELEM(rsa_security_bits_cases));
     ADD_TEST(test_rsa_saos);
+    ADD_TEST(test_rsa_keygen_too_large);
     ADD_TEST(test_EVP_rsa_legacy_key);
     return 1;
 }

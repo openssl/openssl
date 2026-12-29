@@ -5628,6 +5628,34 @@ static int test_EVP_rsa_pss_with_keygen_bits(void)
     return ret;
 }
 
+/* Only sets the size, as generating a key at the limit is too slow */
+static int test_EVP_rsa_keygen_max_bits(int idx)
+{
+    static const char *const algs[] = { "RSA", "RSA-PSS" };
+    EVP_PKEY_CTX *ctx = NULL;
+    int ret = 0;
+
+    /* Older FIPS providers do not enforce the limit */
+    if (!fips_provider_version_ge(testctx, 4, 2, 0))
+        return TEST_skip("FIPS provider does not limit the RSA key size");
+
+    if (!TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(testctx, algs[idx], testpropq))
+        || !TEST_int_gt(EVP_PKEY_keygen_init(ctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, OPENSSL_RSA_MAX_MODULUS_BITS), 0))
+        goto err;
+
+    ERR_clear_error();
+    if (!TEST_int_le(EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, OPENSSL_RSA_MAX_MODULUS_BITS + 1), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), RSA_R_MODULUS_TOO_LARGE))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    EVP_PKEY_CTX_free(ctx);
+    return ret;
+}
+
 static int test_EVP_rsa_pss_set_saltlen(void)
 {
     int ret = 0;
@@ -9678,6 +9706,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_bf_default_keylen, 4);
 #endif
     ADD_TEST(test_EVP_rsa_pss_with_keygen_bits);
+    ADD_ALL_TESTS(test_EVP_rsa_keygen_max_bits, 2);
     ADD_TEST(test_EVP_rsa_pss_set_saltlen);
     ADD_TEST(test_EVP_rsa_invalid_key);
 #ifndef OPENSSL_NO_EC
