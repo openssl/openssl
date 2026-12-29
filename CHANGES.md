@@ -33,6 +33,29 @@ OpenSSL 4.1
 
 ### Changes between 4.1.1 and 4.1.2 [xx XXX xxxx]
 
+ * Fixed nonce truncation in provider CCM ciphers after post-key parameter
+   changes.
+
+   Severity: Low
+
+   Issue summary: An application that installs a CCM key before setting the IV
+   length, tag length or L value may have its nonce silently truncated, so that
+   distinct nonces produce identical ciphertext and tag.
+
+   Impact summary: An attacker who observes the resulting ciphertexts and knows
+   or guesses one plaintext can recover the other plaintext, because the reused
+   keystream reduces to a two-time pad. Applications that set the CCM
+   parameters before installing the key are not exposed.
+
+   Reported by: Enguerran Gillier.
+
+   ([CVE-2026-72896])
+   <!-- https://github.com/openssl/openssl/pull/33971 -->
+   <!-- https://github.com/openssl/openssl/pull/34590 -->
+   <!-- https://github.com/openssl/openssl/pull/34591 -->
+
+   *Daniel Kubec*
+
  * Fixed excessive memory allocation for incomplete DTLS handshake messages.
 
    Severity: Low
@@ -24930,6 +24953,7 @@ ndif
 [CVE-2026-63074]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63074
 [CVE-2026-63075]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63075
 [CVE-2026-63076]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63076
+[CVE-2026-72896]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72896
 [CVE-2026-72897]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72897
 [CVE-2026-75803]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75803
 [CVE-2026-75804]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75804

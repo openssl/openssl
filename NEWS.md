@@ -33,6 +33,10 @@ in this release is Low.
 
 This release incorporates the following bug fixes and mitigations:
 
+  * Fixed nonce truncation in provider CCM ciphers after post-key parameter
+    changes.
+    ([CVE-2026-72896])
+
   * Fixed excessive memory allocation in DTLS handshake message reassembly.
     ([CVE-2026-95690])
 
@@ -2748,6 +2752,7 @@ OpenSSL 0.9.x
 [CVE-2026-63074]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63074
 [CVE-2026-63075]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63075
 [CVE-2026-63076]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63076
+[CVE-2026-72896]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72896
 [CVE-2026-72897]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72897
 [CVE-2026-75803]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75803
 [CVE-2026-75804]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75804
