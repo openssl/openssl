@@ -758,11 +758,15 @@ static void rcu_order_del_reader_fn(void)
             }
             found[p->key] = 1;
         }
-        ossl_rcu_read_unlock_fast(&ret_lock, token);
-        /* What it no longer finds was marked retired first */
+        /*
+         * What it no longer finds was marked retired first. This is checked
+         * before the unlock, which is a full barrier on some platforms and
+         * would hide that the walk is missing its acquire.
+         */
         for (i = 0; i < RET_ELEMS; i++)
             if (!found[i] && ret_retired[i] != 1)
                 errs++;
+        ossl_rcu_read_unlock_fast(&ret_lock, token);
     }
     rcu_reader_done(errs);
 }
@@ -923,11 +927,12 @@ static size_t pf_walk_del(OSSL_QUEUE *q)
 
     OSSL_QUEUE_FOREACH_DELSAFE (p, pn, pf, q) {
         OSSL_CPU_PREFETCH(pn);
-        if (pos++ % 2 == 1) {
+        if (pos % 2 == 1) {
             ossl_queue_pf_del(p);
             memset(p, 0xa5, sizeof(*p));
             removed++;
         }
+        pos++;
     }
     return removed;
 }
