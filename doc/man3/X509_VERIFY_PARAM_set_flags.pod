@@ -93,8 +93,8 @@ applications should not use; see L</BUGS>. There is no public getter
 for the trust selector.
 
 X509_VERIFY_PARAM_set_time() sets the verification time in I<param> to
-I<t>, which is then used as the reference time for certificate and CRL
-validity-period checks in place of the current time. Calling this
+I<t>, which is then used as the reference time for certificate, CRL and
+OCSP response validity-period checks in place of the current time. Calling this
 function automatically sets the B<X509_V_FLAG_USE_CHECK_TIME> flag (see
 L</Validity period (time)>). If X509_VERIFY_PARAM_set_time() has not
 been called, validity checks are performed against the current time.
@@ -206,6 +206,8 @@ enabled, and is otherwise ignored.
 
 For both OCSP flags, response expiry is checked against B<nextUpdate> when
 that field is present. No maximum response age is imposed when it is absent.
+If a verification time was set with X509_VERIFY_PARAM_set_time(), it is used
+for the response and for the certificate of the OCSP responder.
 
 If B<X509_V_FLAG_EXTENDED_CRL_SUPPORT> is set, some additional features
 such as indirect CRLs and CRLs signed by different keys are enabled. By

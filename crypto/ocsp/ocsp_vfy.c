@@ -10,6 +10,7 @@
 #include <string.h>
 #include <openssl/ocsp.h>
 #include <openssl/err.h>
+#include "crypto/ocsp.h"
 #include "internal/sizes.h"
 #include "ocsp_local.h"
 
@@ -28,7 +29,7 @@ static int ocsp_req_find_signer(X509 **psigner, OCSP_REQUEST *req,
 
 /* Returns 1 on success, 0 on failure, or -1 on fatal error */
 static int ocsp_verify_signer(X509 *signer, int response,
-    X509_STORE *st, unsigned long flags,
+    X509_STORE *st, unsigned long flags, const X509_VERIFY_PARAM *vpm,
     STACK_OF(X509) *untrusted, STACK_OF(X509) **chain)
 {
     OSSL_LIB_CTX *libctx;
@@ -51,6 +52,9 @@ static int ocsp_verify_signer(X509 *signer, int response,
         goto end;
     if ((flags & OCSP_PARTIAL_CHAIN) != 0)
         X509_VERIFY_PARAM_set_flags(vp, X509_V_FLAG_PARTIAL_CHAIN);
+    if (vpm != NULL
+        && (X509_VERIFY_PARAM_get_flags(vpm) & X509_V_FLAG_USE_CHECK_TIME) != 0)
+        X509_VERIFY_PARAM_set_time(vp, X509_VERIFY_PARAM_get_time(vpm));
     if (response
         && X509_get_ext_by_NID(signer, NID_id_pkix_OCSP_noCheck, -1) >= 0)
         /*
@@ -105,6 +109,12 @@ static int ocsp_verify(OCSP_REQUEST *req, OCSP_BASICRESP *bs,
 int OCSP_basic_verify(OCSP_BASICRESP *bs, const STACK_OF(X509) *certs,
     X509_STORE *st, unsigned long flags)
 {
+    return ossl_ocsp_basic_verify(bs, certs, st, flags, NULL);
+}
+
+int ossl_ocsp_basic_verify(OCSP_BASICRESP *bs, const STACK_OF(X509) *certs,
+    X509_STORE *st, unsigned long flags, const X509_VERIFY_PARAM *vpm)
+{
     X509 *signer, *x;
     STACK_OF(X509) *chain = NULL;
     STACK_OF(X509) *untrusted = NULL;
@@ -127,7 +137,7 @@ int OCSP_basic_verify(OCSP_BASICRESP *bs, const STACK_OF(X509) *certs,
             if (!X509_add_certs(untrusted, certs, X509_ADD_FLAG_DEFAULT))
                 goto end;
         }
-        ret = ocsp_verify_signer(signer, 1, st, flags, untrusted, &chain);
+        ret = ocsp_verify_signer(signer, 1, st, flags, vpm, untrusted, &chain);
         if (ret <= 0)
             goto end;
         if ((flags & OCSP_NOCHECKS) != 0) {
@@ -414,7 +424,7 @@ int OCSP_request_verify(OCSP_REQUEST *req, const STACK_OF(X509) *certs,
         return 0; /* not returning 'ret' here for backward compatibility*/
     if ((flags & OCSP_NOVERIFY) != 0)
         return 1;
-    return ocsp_verify_signer(signer, 0, store, flags,
+    return ocsp_verify_signer(signer, 0, store, flags, NULL,
                (flags & OCSP_NOCHAIN) != 0 ? NULL : req->optionalSignature->certs, NULL)
         > 0;
     /* using '> 0' here to avoid breaking backward compatibility returning -1 */

@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The OCSP response checks that are enabled with `X509_V_FLAG_OCSP_RESP_CHECK`
+   now use the verification time set by X509_VERIFY_PARAM_set_time() or
+   X509_STORE_CTX_set_time() instead of the current time.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

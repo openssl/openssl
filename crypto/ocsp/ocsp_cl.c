@@ -17,6 +17,7 @@
 #include <openssl/x509v3.h>
 #include <openssl/ocsp.h>
 #include <openssl/posix_time.h>
+#include "crypto/ocsp.h"
 #include "ocsp_local.h"
 
 /*
@@ -322,20 +323,26 @@ static int gentime_to_posix(ASN1_GENERALIZEDTIME *time, int64_t *out_time)
 int OCSP_check_validity(ASN1_GENERALIZEDTIME *thisupd,
     ASN1_GENERALIZEDTIME *nextupd, long nsec, long maxsec)
 {
-    int64_t t_now, this_time, next_time;
+    return ossl_ocsp_check_validity(thisupd, nextupd, nsec, maxsec,
+        (int64_t)time(NULL));
+}
+
+int ossl_ocsp_check_validity(ASN1_GENERALIZEDTIME *thisupd,
+    ASN1_GENERALIZEDTIME *nextupd, long nsec, long maxsec, int64_t now)
+{
+    int64_t this_time, next_time;
     int ret = 0;
 
     if (nsec < 0)
         nsec = 0;
 
-    t_now = (int64_t)time(NULL);
     /* Check thisUpdate is valid */
     if (!gentime_to_posix(thisupd, &this_time)) {
         ERR_raise(ERR_LIB_OCSP, OCSP_R_ERROR_IN_THISUPDATE_FIELD);
         goto err;
     }
     /* Check if thisUpdate is more than nsec in the future */
-    if (this_time > t_now + nsec) {
+    if (this_time - nsec > now) {
         ERR_raise(ERR_LIB_OCSP, OCSP_R_STATUS_NOT_YET_VALID);
         goto err;
     }
@@ -343,7 +350,7 @@ int OCSP_check_validity(ASN1_GENERALIZEDTIME *thisupd,
      * If maxsec specified check thisUpdate is not more than maxsec in
      * the past
      */
-    if (maxsec >= 0 && this_time < t_now - maxsec) {
+    if (maxsec >= 0 && this_time < now - maxsec) {
         ERR_raise(ERR_LIB_OCSP, OCSP_R_STATUS_TOO_OLD);
         goto err;
     }
@@ -354,7 +361,7 @@ int OCSP_check_validity(ASN1_GENERALIZEDTIME *thisupd,
             goto err;
         }
         /* Check nextUpdate is not more than nsec in the past */
-        if (next_time < t_now - nsec) {
+        if (next_time + nsec < now) {
             ERR_raise(ERR_LIB_OCSP, OCSP_R_STATUS_EXPIRED);
             goto err;
         }

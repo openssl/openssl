@@ -28,6 +28,7 @@
 #include <openssl/posix_time.h>
 #include <openssl/core_names.h>
 #include "internal/dane.h"
+#include "crypto/ocsp.h"
 #include "crypto/x509.h"
 #include "x509_local.h"
 
@@ -65,6 +66,8 @@ static int check_trust(X509_STORE_CTX *ctx, int num_untrusted);
 static int check_revocation(X509_STORE_CTX *ctx);
 static int revocation_check_end(X509_STORE_CTX *ctx, int check_all);
 #ifndef OPENSSL_NO_OCSP
+static int get_verification_time(const X509_VERIFY_PARAM *vpm,
+    int64_t *verification_time);
 static int check_cert_ocsp_resp(X509_STORE_CTX *ctx);
 #endif
 static int check_cert_crl(X509_STORE_CTX *ctx);
@@ -1327,6 +1330,7 @@ static int check_cert_ocsp_resp(X509_STORE_CTX *ctx)
     OCSP_CERTID *cert_id = NULL;
     int ret = V_OCSP_CERTSTATUS_UNKNOWN;
     int num;
+    int64_t verification_time;
 
     num = sk_OCSP_RESPONSE_num(ctx->ocsp_resp);
 
@@ -1355,7 +1359,7 @@ static int check_cert_ocsp_resp(X509_STORE_CTX *ctx)
         goto end;
     }
 
-    if (OCSP_basic_verify(bs, ctx->chain, ctx->store, 0) <= 0) {
+    if (ossl_ocsp_basic_verify(bs, ctx->chain, ctx->store, 0, ctx->param) <= 0) {
         ret = X509_V_ERR_OCSP_SIGNATURE_FAILURE;
         goto end;
     }
@@ -1408,7 +1412,9 @@ static int check_cert_ocsp_resp(X509_STORE_CTX *ctx)
          * A OCSP stapling result will be accepted up to 5 minutes
          * after it expired!
          */
-        if (!OCSP_check_validity(thisupd, nextupd, 300L, -1L))
+        (void)get_verification_time(ctx->param, &verification_time);
+        if (!ossl_ocsp_check_validity(thisupd, nextupd, 300L, -1L,
+                verification_time))
             ret = X509_V_ERR_OCSP_HAS_EXPIRED;
         else
             ret = V_OCSP_CERTSTATUS_GOOD;
