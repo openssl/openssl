@@ -162,3 +162,26 @@ default_policy	= tsa_policy1		# Policy if request did not specify it
 					# (optional)
 other_policies	= tsa_policy2, tsa_policy3	# acceptable policies (optional)
 digests     = sha1, sha256, sha384, sha512  # Acceptable message digests (mandatory)
+
+[ tsa_config3 ]
+
+# This configuration uses a signing digest other than the default.
+dir		= .
+serial		= $dir/tsa_serial
+signer_cert	= $dir/tsa_cert1.pem
+certs		= $dir/tsaca.pem
+signer_key	= $dir/tsa_key1.pem
+signer_digest	= sha512
+default_policy	= tsa_policy1
+digests		= sha256
+
+[ tsa_config4 ]
+
+# This configuration does not set signer_digest.
+dir		= .
+serial		= $dir/tsa_serial
+signer_cert	= $dir/tsa_cert1.pem
+certs		= $dir/tsaca.pem
+signer_key	= $dir/tsa_key1.pem
+default_policy	= tsa_policy1
+digests		= sha256

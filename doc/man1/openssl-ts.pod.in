@@ -245,7 +245,7 @@ B<signer_key> config file option. (Optional)
 =item B<-I<digest>>
 
 Signing digest to use. Overrides the B<signer_digest> config file
-option. (Mandatory unless specified in the config file)
+option. The default is SHA-256 if neither is specified. (Optional)
 
 =item B<-chain> I<certs_file.pem>
 
@@ -424,8 +424,7 @@ command line option. (Optional)
 =item B<signer_digest>
 
 Signing digest to use. The same as the
-B<-I<digest>> command line option. (Mandatory unless specified on the command
-line)
+B<-I<digest>> command line option. The default is SHA-256. (Optional)
 
 =item B<default_policy>
 
