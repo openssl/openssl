@@ -68,6 +68,15 @@ static ossl_inline uint64_t ossl_time2ticks(OSSL_TIME t)
     return t.t;
 }
 
+/*
+ * Convert a time to milliseconds, rounded up. For the length of a wait:
+ * ossl_time2ms() rounds down, which would end the wait too early.
+ */
+static ossl_inline uint64_t ossl_time2ms_ceil(OSSL_TIME t)
+{
+    return t.t / OSSL_TIME_MS + (t.t % OSSL_TIME_MS != 0);
+}
+
 /* Get current time */
 OSSL_TIME ossl_time_now(void);
 
