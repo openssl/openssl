@@ -693,11 +693,13 @@ static int create_quic_connection_blocking(SSL *listener, SSL *clientssl, SSL **
      * SSL_connect() returns once the client has queued its Finished, which
      * the client may not have sent yet, for example while its congestion
      * window is full. The server needs the Finished to confirm the
-     * handshake, so keep ticking the client until the server is done.
+     * handshake, so keep ticking the client until the server is done or the
+     * client connection is closed.
      */
     while (ret > 0 && !paused && !server_is_done(&h)) {
         OSSL_sleep(1);
-        if (!SSL_handle_events(clientssl))
+        (void)SSL_handle_events(clientssl);
+        if (ossl_quic_channel_is_term_any(h.client))
             ret = -1;
     }
 

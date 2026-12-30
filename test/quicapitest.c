@@ -1421,6 +1421,10 @@ end:
 struct cwnd_filler {
     QUIC_CHANNEL *ch; /* The client channel */
     int filled; /* Set once the client's congestion window is used up */
+    uint64_t injected; /* Bytes still added to the client's bytes in flight */
+    int ticks; /* Client ticks since the bytes were added */
+    void (*tick_cb)(QUIC_TICK_RESULT *res, void *arg, uint32_t flags);
+    void *tick_arg;
 };
 
 /* Use up the client's congestion window when the client queues its Finished. */
@@ -1433,9 +1437,28 @@ static void fill_cwnd_on_finished(int write_p, int version, int content_type,
         || ((const unsigned char *)buf)[0] != SSL3_MT_FINISHED)
         return;
 
-    f->ch->cc_method->on_data_sent(f->ch->cc_data,
-        f->ch->cc_method->get_tx_allowance(f->ch->cc_data));
+    f->injected = f->ch->cc_method->get_tx_allowance(f->ch->cc_data);
+    f->ch->cc_method->on_data_sent(f->ch->cc_data, f->injected);
     f->filled = 1;
+}
+
+/*
+ * SSL_connect() returns in the tick that queues the Finished, and the helper
+ * ticks the client once more right after it returns. Give the window back
+ * on the tick after that, so that the Finished goes out at once, without
+ * waiting for a probe timeout that depends on the RTT, but only if the
+ * helper keeps ticking the client.
+ */
+static void release_cwnd_on_tick(QUIC_TICK_RESULT *res, void *arg,
+    uint32_t flags)
+{
+    struct cwnd_filler *f = arg;
+
+    if (f->injected > 0 && ++f->ticks == 2) {
+        f->ch->cc_method->on_data_invalidated(f->ch->cc_data, f->injected);
+        f->injected = 0;
+    }
+    f->tick_cb(res, f->tick_arg, flags);
 }
 
 /*
@@ -1447,7 +1470,8 @@ static int test_blocking_quic_connect_unsent_finished(void)
 {
     SSL_CTX *cctx = NULL;
     SSL *listener = NULL, *client = NULL, *server = NULL;
-    struct cwnd_filler f = { NULL, 0 };
+    struct cwnd_filler f = { 0 };
+    QUIC_REACTOR *reactor;
     int ret = 0;
 
     if (!qtest_supports_blocking())
@@ -1459,6 +1483,11 @@ static int test_blocking_quic_connect_unsent_finished(void)
         || !TEST_ptr(f.ch = ossl_quic_conn_get_channel(client)))
         goto end;
 
+    reactor = ossl_quic_channel_get_reactor(f.ch);
+    f.tick_cb = reactor->tick_cb;
+    f.tick_arg = reactor->tick_cb_arg;
+    reactor->tick_cb = release_cwnd_on_tick;
+    reactor->tick_cb_arg = &f;
     SSL_set_msg_callback(client, fill_cwnd_on_finished);
     SSL_set_msg_callback_arg(client, &f);
     if (!TEST_true(qtest_create_quic_connection_ssl(listener, client, &server))
