@@ -7,7 +7,11 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <string.h>
+#include <openssl/bn.h>
 #include <openssl/crypto.h>
+#include <openssl/err.h>
+#include <openssl/rand.h>
 
 #include "testutil.h"
 #include "internal/e_os.h"
@@ -174,9 +178,132 @@ err:
 #endif
 }
 
+/* Inspect the temporary allocation while it is still live. */
+static size_t bn_rand_expected_used;
+static int bn_rand_expected_secure;
+static int bn_rand_calls;
+static int bn_rand_fail;
+static int bn_rand_checks_ok;
+
+static int bn_rand_check_temp(unsigned char *out, size_t outlen,
+    ossl_unused const char *name, ossl_unused EVP_RAND_CTX *randctx)
+{
+    ++bn_rand_calls;
+    if (!TEST_size_t_eq(CRYPTO_secure_used(), bn_rand_expected_used)
+        || !TEST_int_eq(CRYPTO_secure_allocated(out), bn_rand_expected_secure)) {
+        bn_rand_checks_ok = 0;
+        return 0;
+    }
+
+    /* Synthetic random data, generated only in the isolated test context. */
+    memset(out, 0x5a, outlen);
+    return !bn_rand_fail;
+}
+
+static int bn_rand_generate(int operation, BIGNUM *out, const BIGNUM *range,
+    const BIGNUM *priv, BN_CTX *ctx)
+{
+    static const unsigned char message[] = "test message";
+
+    switch (operation) {
+    case 0:
+        return BN_rand_range_ex(out, range, 0, ctx);
+    case 1:
+        return BN_priv_rand_range_ex(out, range, 0, ctx);
+    default:
+        return BN_generate_dsa_nonce(out, range, priv, message,
+            sizeof(message) - 1, ctx);
+    }
+}
+
+static int test_bn_rand_temp(int idx)
+{
+    const int operation = idx % 3;
+    const int secure = (idx / 3) % 2;
+    const int use_heap = idx / 6;
+    OSSL_LIB_CTX *libctx = NULL;
+    OSSL_PROVIDER *fake_rand = NULL;
+    BN_CTX *ctx = NULL;
+    BIGNUM *out = NULL, *range = NULL, *priv = NULL;
+    size_t initial_used;
+    int heap_initialized = 0, ret = 0;
+
+    /* Initialize the fake provider before creating the secure heap. */
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(fake_rand = fake_rand_start(libctx))
+        || !TEST_ptr(ctx = BN_CTX_new_ex(libctx))
+        || !TEST_ptr(range = BN_new())
+        || !TEST_ptr(priv = BN_new())
+        || !TEST_true(BN_set_bit(range, 128))
+        || !TEST_true(BN_sub_word(range, 1))
+        || !TEST_true(BN_set_word(priv, 123)))
+        goto end;
+
+    if (use_heap) {
+        if (!TEST_true(CRYPTO_secure_malloc_init(4096, 32)))
+            goto end;
+        heap_initialized = 1;
+    }
+
+    /* Preallocate the destination's limbs before measuring heap usage. */
+    if (!TEST_ptr(out = secure ? BN_secure_new() : BN_new())
+        || !TEST_true(BN_set_bit(out, 255)))
+        goto end;
+
+    initial_used = CRYPTO_secure_used();
+    /*
+     * Both the 16-byte random buffer and the 17-byte nonce buffer consume
+     * one 32-byte secure-heap slot. The nonce's RAND output is on the stack,
+     * so its allocation is checked via the live heap usage instead.
+     */
+    bn_rand_expected_used = initial_used + (secure && use_heap ? 32 : 0);
+    bn_rand_expected_secure = secure && use_heap && operation != 2;
+    fake_rand_set_public_private_callbacks(libctx, bn_rand_check_temp);
+
+    bn_rand_calls = 0;
+    bn_rand_checks_ok = 1;
+    bn_rand_fail = 0;
+    if (!TEST_true(bn_rand_generate(operation, out, range, priv, ctx))
+        || !TEST_int_gt(bn_rand_calls, 0)
+        || !TEST_true(bn_rand_checks_ok)
+        || !TEST_BN_ge_zero(out)
+        || !TEST_BN_lt(out, range)
+        || !TEST_size_t_eq(CRYPTO_secure_used(), initial_used))
+        goto end;
+
+    /* The failure path must also release the temporary allocation. */
+    bn_rand_calls = 0;
+    bn_rand_checks_ok = 1;
+    bn_rand_fail = 1;
+    if (!TEST_false(bn_rand_generate(operation, out, range, priv, ctx))
+        || !TEST_int_gt(bn_rand_calls, 0)
+        || !TEST_true(bn_rand_checks_ok)
+        || !TEST_size_t_eq(CRYPTO_secure_used(), initial_used))
+        goto end;
+    ERR_clear_error();
+    ret = 1;
+end:
+    BN_free(out);
+    BN_free(range);
+    BN_free(priv);
+    BN_CTX_free(ctx);
+    if (fake_rand != NULL)
+        fake_rand_finish(fake_rand);
+    OSSL_LIB_CTX_free(libctx);
+    if (heap_initialized && (!TEST_size_t_eq(CRYPTO_secure_used(), 0)
+            || !TEST_true(CRYPTO_secure_malloc_done())))
+        ret = 0;
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_sec_mem);
     ADD_TEST(test_sec_mem_clear);
+#ifndef OPENSSL_NO_SECURE_MEMORY
+    ADD_ALL_TESTS(test_bn_rand_temp, 12);
+#else
+    ADD_ALL_TESTS(test_bn_rand_temp, 6);
+#endif
     return 1;
 }
