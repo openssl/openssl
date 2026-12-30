@@ -15162,10 +15162,26 @@ static int test_pss_mgf1_mismatch(int tst)
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
             TLS_client_method(), prot, prot, &sctx, &cctx, certfile, keyfile))
-        || !TEST_true(SSL_CTX_set1_sigalgs_list(cctx, "rsa_pss_pss_sha256"))
-        || (prot == TLS1_2_VERSION
-            && !TEST_true(SSL_CTX_set_cipher_list(cctx, "ECDHE-RSA-AES128-GCM-SHA256")))
-        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+        || !TEST_true(SSL_CTX_set1_sigalgs_list(cctx, "rsa_pss_pss_sha256")))
+        goto end;
+
+    if (prot == TLS1_2_VERSION) {
+        /*
+         * Any forward-secret suite authenticated by the server's RSA-PSS key
+         * will do; which ones exist depends on the build configuration.
+         */
+        if (!SSL_CTX_set_cipher_list(cctx, "aRSA:!kRSA")) {
+            ERR_clear_error();
+            testresult = TEST_skip("No suitable TLS 1.2 cipher suites");
+            goto end;
+        }
+#ifndef OPENSSL_NO_DH
+        if (!TEST_true(SSL_CTX_set_dh_auto(sctx, 1)))
+            goto end;
+#endif /* OPENSSL_NO_DH */
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
             NULL, NULL)))
         goto end;
 
