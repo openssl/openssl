@@ -5,7 +5,7 @@
 OSSL_TIME, OSSL_TIME_SECOND, OSSL_TIME_MS, OSSL_TIME_US,
 ossl_time_infinite, ossl_time_zero, ossl_time_now,
 ossl_ticks2time, ossl_time2ticks, ossl_seconds2time, ossl_time2seconds,
-ossl_ms2time, ossl_us2time, ossl_time2ms, ossl_time2us,
+ossl_ms2time, ossl_us2time, ossl_time2ms, ossl_time2ms_ceil, ossl_time2us,
 ossl_time_to_timeval, ossl_time_from_timeval,
 ossl_time_to_time_t, ossl_time_from_time_t,
 ossl_time_compare, ossl_time_is_zero, ossl_time_is_infinite,
@@ -30,6 +30,7 @@ ossl_time_min - times and durations
  uint64_t ossl_time2seconds(OSSL_TIME t);
  OSSL_TIME ossl_ms2time(uint64_t);
  uint64_t ossl_time2ms(OSSL_TIME t);
+ uint64_t ossl_time2ms_ceil(OSSL_TIME t);
  OSSL_TIME ossl_us2time(uint64_t);
  uint64_t ossl_time2us(OSSL_TIME t);
 
@@ -84,6 +85,10 @@ B<ossl_time2seconds>, B<ossl_time2ms> and B<ossl_time2us> convert a
 time to an integral number of second, milliseconds and microseconds
 respectively.  These functions truncates any fractional seconds and are
 implemented as macros.
+
+B<ossl_time2ms_ceil> converts a time to milliseconds as B<ossl_time2ms> does,
+but rounds up.  Use it for the length of a wait, which would otherwise end too
+early.
 
 B<ossl_time_zero> returns the smallest representable B<OSSL_TIME>.
 This value represents the time Epoch and it is returned when an underflow
@@ -155,9 +160,9 @@ B<ossl_ticks2time>, B<ossl_seconds2time>, B<ossl_ms2time> and B<ossl_us2time>
 return the duration specified in ticks, seconds, milliseconds and microseconds
 respectively.
 
-B<ossl_time2ticks>, B<ossl_time2seconds>, B<ossl_time2ms> and B<ossl_time2us>
-return the number of ticks, seconds, microseconds and microseconds respectively
-that the time object represents.
+B<ossl_time2ticks>, B<ossl_time2seconds>, B<ossl_time2ms>, B<ossl_time2ms_ceil>
+and B<ossl_time2us> return the number of ticks, seconds, milliseconds,
+milliseconds and microseconds respectively that the time object represents.
 
 B<ossl_time_to_timeval>, B<ossl_time_from_timeval>, B<ossl_time_to_time_t> and
 B<ossl_time_from_time_t> all return the converted time.

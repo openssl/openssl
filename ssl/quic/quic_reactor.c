@@ -10,6 +10,7 @@
 #include "internal/common.h"
 #include "internal/thread_arch.h"
 #include <assert.h>
+#include <limits.h>
 
 #if defined(OPENSSL_SYS_WINDOWS)
 #include <winsock2.h>
@@ -343,7 +344,6 @@ static int poll_two_fds(int rfd, int rfd_want_read,
     return pres < 0 ? 0 : 1;
 #else
     int pres, timeout_ms;
-    OSSL_TIME now, timeout;
     struct pollfd pfds[3] = { 0 };
     size_t npfd = 0;
 
@@ -384,9 +384,11 @@ static int poll_two_fds(int rfd, int rfd_want_read,
         if (ossl_time_is_infinite(deadline)) {
             timeout_ms = -1;
         } else {
-            now = ossl_time_now();
-            timeout = ossl_time_subtract(deadline, now);
-            timeout_ms = ossl_time2ms(timeout);
+            uint64_t left = ossl_time2ms_ceil(ossl_time_subtract(deadline,
+                ossl_time_now()));
+
+            /* The caller waits again if this ends before the deadline */
+            timeout_ms = left < INT_MAX ? (int)left : INT_MAX;
         }
 
         pres = poll(pfds, npfd, timeout_ms);
