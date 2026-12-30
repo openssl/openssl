@@ -19,7 +19,7 @@ find_package(OpenSSL CONFIG REQUIRED
              PATHS "${CMAKE_PREFIX_PATH}"
              NO_DEFAULT_PATH)
 
-# We build the same dummy program in three variants, covering the ways
+# We build the same dummy program in four variants, covering the ways
 # CMake's FindOpenSSL.cmake has traditionally promoted for linking against
 # OpenSSL:
 #
@@ -31,6 +31,9 @@ find_package(OpenSSL CONFIG REQUIRED
 # ossl_config_dummy_sslonly links with the OpenSSL::SSL target alone, and
 #                           only calls libssl functions directly, relying
 #                           on the implied libcrypto dependency
+# ossl_config_dummy_sslonly_direct links with OpenSSL::SSL alone, but
+#                                  calls libssl and libcrypto functions
+#                                  directly
 
 add_executable(ossl_config_dummy_vars dummy.c)
 target_compile_definitions(ossl_config_dummy_vars PRIVATE DIRECT_CRYPTO_CALLS)
@@ -44,10 +47,16 @@ target_link_libraries(ossl_config_dummy_tgt PRIVATE OpenSSL::SSL OpenSSL::Crypto
 add_executable(ossl_config_dummy_sslonly dummy.c)
 target_link_libraries(ossl_config_dummy_sslonly PRIVATE OpenSSL::SSL)
 
+add_executable(ossl_config_dummy_sslonly_direct dummy.c)
+target_compile_definitions(ossl_config_dummy_sslonly_direct PRIVATE DIRECT_CRYPTO_CALLS)
+target_link_libraries(ossl_config_dummy_sslonly_direct PRIVATE OpenSSL::SSL)
+
 set(all_dummies
-    ossl_config_dummy_vars ossl_config_dummy_tgt ossl_config_dummy_sslonly)
+    ossl_config_dummy_vars ossl_config_dummy_tgt
+    ossl_config_dummy_sslonly ossl_config_dummy_sslonly_direct)
 set(crypto_dummies
-    ossl_config_dummy_vars ossl_config_dummy_tgt)
+    ossl_config_dummy_vars ossl_config_dummy_tgt
+    ossl_config_dummy_sslonly_direct)
 
 if(WIN32)
     # Console applications linking against the OpenSSL DLLs need applink,

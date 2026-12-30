@@ -224,6 +224,8 @@ else()
   set_target_properties(OpenSSL::SSL PROPERTIES
     IMPORTED_LINK_INTERFACE_LANGUAGES "C"
     IMPORTED_LOCATION ${OPENSSL_LIBSSL_SHARED})
+  set_property(TARGET OpenSSL::SSL
+    PROPERTY INTERFACE_LINK_LIBRARIES OpenSSL::Crypto)
 
   # Directories and names compatible with CMake's FindOpenSSL.cmake
   set(OPENSSL_CRYPTO_LIBRARY ${OPENSSL_LIBCRYPTO_SHARED})
