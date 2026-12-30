@@ -291,9 +291,9 @@ succeed.
 
 =item B<SSL_POLL_EVENT_IC>
 
-This event, which is only raised by a QUIC listener SSL object, is raised when
-one or more incoming QUIC connections are available to be accepted using
-L<SSL_accept_connection(3)>.
+This event, which is only raised by a QUIC or DTLS listener SSL object, is
+raised when one or more incoming connections are available to be accepted using
+L<SSL_accept_connection(3)> or L<SSL_listen_ex(3)>.
 
 =item B<SSL_POLL_EVENT_ISB>
 

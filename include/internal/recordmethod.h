@@ -368,6 +368,19 @@ struct ossl_record_method_st {
      * of the previous record layer.
      */
     int (*set_prev_epoch_rl)(OSSL_RECORD_LAYER *rl, OSSL_RECORD_LAYER *prev);
+
+    /*
+     * DTLS only. Rebind the callback argument of a record layer, and of any
+     * previous epoch it retains.
+     *
+     * rl->cbarg is normally set once, permanently, at record layer creation
+     * time and handed back verbatim to every OSSL_FUNC_rlayer_* callback.
+     * This exists solely for DTLS connection transplantation
+     * (SSL_listen_ex()), where a live record layer moves to a new owning
+     * SSL_CONNECTION and its callbacks must follow it there, rather than
+     * continuing to call back into the connection it left behind.
+     */
+    void (*set_cbarg)(OSSL_RECORD_LAYER *rl, void *cbarg);
 };
 
 /* Standard built-in record methods */
