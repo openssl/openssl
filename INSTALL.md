@@ -1198,6 +1198,11 @@ Similarly `no-dtls` will disable `dtls1`, `dtls1_2` and `dtls1_3`.
 OpenSSL will still provide the methods for applications to explicitly select
 the individual protocol versions.
 
+### no-md5
+
+Don't build MD5 support. This also disables negotiation of TLS 1.0, TLS 1.1,
+and DTLS 1.0 because those protocol versions require MD5.
+
 ### no-integrity-only-ciphers
 
 Don't build support for integrity only ciphers in tls.

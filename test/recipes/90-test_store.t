@@ -52,36 +52,35 @@ my @generated_files =
      ### generated locally
 
      "rsa-key-pkcs1.pem", "rsa-key-pkcs1.der",
-     "rsa-key-pkcs1-aes128.pem",
      "rsa-key-pkcs8.pem", "rsa-key-pkcs8.der",
      "rsa-key-pkcs8-pbes2-sha1.pem", "rsa-key-pkcs8-pbes2-sha1.der",
      "rsa-key-pkcs8-pbes2-sha256.pem", "rsa-key-pkcs8-pbes2-sha256.der",
     );
+push(@generated_files, "rsa-key-pkcs1-aes128.pem") if $use_md5;
 push(@generated_files, (
      "rsa-key-pkcs8-pbes1-sha1-3des.pem", "rsa-key-pkcs8-pbes1-sha1-3des.der",
     )) if $use_des;
 push(@generated_files, (
      "rsa-key-sha1-3des-sha1.p12", "rsa-key-sha1-3des-sha256.p12",
-     "rsa-key-aes256-cbc-sha256.p12",
-     "rsa-key-md5-des-sha1.p12",
-     "rsa-key-aes256-cbc-md5-des-sha256.p12"
+     "rsa-key-aes256-cbc-sha256.p12"
      )) if $use_des;
 push(@generated_files, (
-     "rsa-key-pkcs8-pbes1-md5-des.pem", "rsa-key-pkcs8-pbes1-md5-des.der"
+     "rsa-key-pkcs8-pbes1-md5-des.pem", "rsa-key-pkcs8-pbes1-md5-des.der",
+     "rsa-key-md5-des-sha1.p12", "rsa-key-aes256-cbc-md5-des-sha256.p12"
      )) if $use_md5 && $use_des;
 push(@generated_files, (
      "dsa-key-pkcs1.pem", "dsa-key-pkcs1.der",
-     "dsa-key-pkcs1-aes128.pem",
      "dsa-key-pkcs8.pem", "dsa-key-pkcs8.der",
      "dsa-key-pkcs8-pbes2-sha1.pem", "dsa-key-pkcs8-pbes2-sha1.der",
      )) if $use_dsa;
+push(@generated_files, "dsa-key-pkcs1-aes128.pem") if $use_dsa && $use_md5;
 push(@generated_files, "dsa-key-aes256-cbc-sha256.p12") if $use_dsa && $use_des;
 push(@generated_files, (
      "ec-key-pkcs1.pem", "ec-key-pkcs1.der",
-     "ec-key-pkcs1-aes128.pem",
      "ec-key-pkcs8.pem", "ec-key-pkcs8.der",
      "ec-key-pkcs8-pbes2-sha1.pem", "ec-key-pkcs8-pbes2-sha1.der",
      )) if $use_ecc;
+push(@generated_files, "ec-key-pkcs1-aes128.pem") if $use_ecc && $use_md5;
 push(@generated_files, "ec-key-aes256-cbc-sha256.p12") if $use_ecc && $use_des;
 my %generated_file_files =
     $^O eq 'linux'
@@ -292,17 +291,18 @@ sub init {
                      "-in", data_file("rsa-key-2432.pem"),
                      "-out", "rsa-key-pkcs1.pem"]))
             # rsa-key-pkcs1-aes128.pem
-            && run(app(["openssl", "rsa", @std_args,
-                        "-passout", "pass:password", "-aes128",
-                        "-in", "rsa-key-pkcs1.pem",
-                        "-out", "rsa-key-pkcs1-aes128.pem"]))
+            && (!$use_md5
+                || run(app(["openssl", "rsa", @std_args,
+                            "-passout", "pass:password", "-aes128",
+                            "-in", "rsa-key-pkcs1.pem",
+                            "-out", "rsa-key-pkcs1-aes128.pem"])))
             # dsa-key-pkcs1.pem
             && (!$use_dsa
                 || run(app(["openssl", "gendsa", @std_args,
                             "-out", "dsa-key-pkcs1.pem",
                             data_file("dsaparam.pem")])))
             # dsa-key-pkcs1-aes128.pem
-            && (!$use_dsa
+            && (!($use_dsa && $use_md5)
                 || run(app(["openssl", "dsa", @std_args,
                             "-passout", "pass:password", "-aes128",
                             "-in", "dsa-key-pkcs1.pem",
@@ -314,7 +314,7 @@ sub init {
                             "-name", "prime256v1",
                             "-out", "ec-key-pkcs1.pem"])))
             # ec-key-pkcs1-aes128.pem
-            && (!$use_ecc
+            && (!($use_ecc && $use_md5)
                 || run(app(["openssl", "ec", @std_args,
                             "-passout", "pass:password", "-aes128",
                             "-in", "ec-key-pkcs1.pem",

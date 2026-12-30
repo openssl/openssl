@@ -21,7 +21,7 @@ my @kdf_tests = (
       desc => 'TLS1-PRF SHA256' },
     { cmd => [qw{openssl kdf -keylen 16 -digest MD5-SHA1 -kdfopt secret:secret -kdfopt seed:seed TLS1-PRF}],
       expected => '65:6F:31:CB:04:03:D6:51:E2:E8:71:F8:20:04:AB:BA',
-      desc => 'TLS1-PRF MD5-SHA1' },
+      requires_md5 => 1, desc => 'TLS1-PRF MD5-SHA1' },
     { cmd => [qw{openssl kdf -keylen 10 -digest SHA256 -kdfopt key:secret -kdfopt salt:salt -kdfopt info:label HKDF}],
       expected => '2a:c4:36:9f:52:59:96:f8:de:13',
       desc => 'HKDF SHA256' },
@@ -38,7 +38,7 @@ my @kdf_tests = (
       desc => 'TLS1-PRF SHA256' },
     { cmd => [qw{openssl kdf -keylen 16 -kdfopt digest:MD5-SHA1 -kdfopt secret:secret -kdfopt seed:seed TLS1-PRF}],
       expected => '65:6F:31:CB:04:03:D6:51:E2:E8:71:F8:20:04:AB:BA',
-      desc => 'TLS1-PRF MD5-SHA1' },
+      requires_md5 => 1, desc => 'TLS1-PRF MD5-SHA1' },
     { cmd => [qw{openssl kdf -keylen 10 -kdfopt digest:SHA256 -kdfopt key:secret -kdfopt salt:salt -kdfopt info:label HKDF}],
       expected => '2a:c4:36:9f:52:59:96:f8:de:13',
       desc => 'HKDF SHA256' },
@@ -190,7 +190,11 @@ plan tests => scalar @kdf_tests + scalar @kdf_multi_tests
     + scalar @kdf_tls13_multi_tests + scalar @kdf_bin_tests;
 
 foreach (@kdf_tests) {
-    ok(compareline($_->{cmd}, $_->{expected}), $_->{desc});
+    SKIP: {
+        skip "MD5 is not supported by this OpenSSL build", 1
+            if $_->{requires_md5} && disabled("md5");
+        ok(compareline($_->{cmd}, $_->{expected}), $_->{desc});
+    }
 }
 
 foreach (@kdf_multi_tests) {

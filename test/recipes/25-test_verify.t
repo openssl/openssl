@@ -408,12 +408,12 @@ ok(verify("ee-cert", "", ["root-cert-md5"], ["ca-cert"], "-auth_level", "2"),
    "accept md5 self-signed TA at auth level 2");
 ok(verify("ee-cert", "", ["ca-cert-md5-any"], [], "-auth_level", "2"),
    "accept md5 intermediate TA at auth level 2");
-ok(verify("ee-cert", "", ["root-cert"], ["ca-cert-md5"], "-auth_level", "0"),
-   "accept md5 intermediate at auth level 0");
+is(!!verify("ee-cert", "", ["root-cert"], ["ca-cert-md5"], "-auth_level", "0"),
+   !disabled("md5"), "accept md5 intermediate at auth level 0 only with MD5");
 ok(!verify("ee-cert", "", ["root-cert"], ["ca-cert-md5"]),
    "reject md5 intermediate at auth level 1");
-ok(verify("ee-cert-md5", "", ["root-cert"], ["ca-cert"], "-auth_level", "0"),
-   "accept md5 leaf at auth level 0");
+is(!!verify("ee-cert-md5", "", ["root-cert"], ["ca-cert"], "-auth_level", "0"),
+   !disabled("md5"), "accept md5 leaf at auth level 0 only with MD5");
 ok(!verify("ee-cert-md5", "", ["root-cert"], ["ca-cert"]),
    "reject md5 leaf at auth level 1");
 

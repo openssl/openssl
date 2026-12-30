@@ -832,6 +832,9 @@ static int check_protected_legacy_PEM(const char *file, const int line,
 
 static int test_protected_via_legacy_PEM(const char *type, EVP_PKEY *key)
 {
+#ifdef OPENSSL_NO_MD5
+    return TEST_skip("Encrypted traditional PEM requires MD5");
+#endif
     if (!default_libctx || is_fips)
         return TEST_skip("Test not available if using a non-default library context or FIPS provider");
 

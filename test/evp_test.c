@@ -5925,7 +5925,8 @@ static int is_digest_disabled(const char *name)
         return 1;
 #endif
 #ifdef OPENSSL_NO_MD5
-    if (OPENSSL_strcasecmp(name, "MD5") == 0)
+    if (OPENSSL_strcasecmp(name, "MD5") == 0
+        || OPENSSL_strcasecmp(name, "MD5-SHA1") == 0)
         return 1;
 #endif
 #ifdef OPENSSL_NO_RMD160
