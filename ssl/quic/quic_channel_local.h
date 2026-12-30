@@ -539,6 +539,10 @@ struct quic_channel_st {
     /* number of path response frames sent */
     unsigned int path_response_tx;
     uint64_t on_new_conn_id_handled;
+    /* number of stream chunks held in stream reassembly buffers */
+    uint64_t conn_schunks;
+    /* number of continuous ranges held in stream reassembly buffers */
+    uint64_t conn_sranges;
 };
 
 #endif

@@ -425,6 +425,12 @@ size_t ossl_quic_rstream_get_range_count(QUIC_RSTREAM *qrs);
 
 QUIC_RSTREAM_QPARM *ossl_quic_rstream_qparm_new(QUIC_CHANNEL *ch);
 void ossl_quic_rstream_qparm_destroy(QUIC_RSTREAM_QPARM *rsqp);
+/**
+ * ossl_quic_rstream_flatten() function collapses list of chunks
+ * at each continuous range into single chunk.
+ * @param qrs pointer to RX-stream
+ */
+void ossl_quic_rstream_flatten(QUIC_RSTREAM *qrs);
 #endif
 
 #endif

@@ -249,3 +249,9 @@ size_t ossl_quic_rstream_get_range_count(QUIC_RSTREAM *qrs)
 {
     return qrs->fs.stream_ranges;
 }
+
+void ossl_quic_rstream_flatten(QUIC_RSTREAM *qrs)
+{
+    if (qrs != NULL)
+        ossl_sframe_set_flatten_ranges(&qrs->fs);
+}

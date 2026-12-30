@@ -559,6 +559,57 @@ uint64_t ossl_quic_channel_get_on_new_conn_id_handled(const QUIC_CHANNEL *ch);
  * @returns pointer to initial destination connection id used by connect()
  */
 const QUIC_CONN_ID *ossl_quic_channel_get_init_dcid(const QUIC_CHANNEL *ch);
+/**
+ * void ossl_quic_channel_srange_added() advances counter of continuous
+ * stream ranges the connection/channel keeps. Called when new stream range
+ * is created.
+ * @param ch pointer to QUIC_CHANNEL
+ */
+void ossl_quic_channel_srange_added(QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_srange_removed() decrements counter of continuous
+ * stream ranges the connection/channel keeps. Called when stream range
+ * is removed.
+ * @param ch pointer to QUIC_CHANNEL
+ */
+void ossl_quic_channel_srange_removed(QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_sranges() returns number of continuous stream ranges
+ * kept by connection/channel.
+ * @param ch pointer to QUIC_CHANNEL
+ * @returns number of stream ranges kept in channel/connection
+ */
+uint64_t ossl_quic_channel_sranges(const QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_schunk_added() advances counter of stream chunks
+ * connection/channel keeps. Called when new chunk of data is added
+ * to reassembly buffer.
+ * @param ch pointer to QUIC_CHANNEL
+ */
+void ossl_quic_channel_schunk_added(QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_schunk_removed() decrements counter of stream chunks
+ * connection/channel keeps. Called when chunk is removed from reassembly
+ * buffer.
+ * @param ch pointer to QUIC_CHANNEL
+ */
+void ossl_quic_channel_schunk_removed(QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_schunks() returns number of chunks kept in
+ * channel/connection.
+ * @param ch pointer to QUIC_CHANNEL
+ * @returns number of stream chunks kept in reassembly buffers
+ */
+uint64_t ossl_quic_channel_schunks(const QUIC_CHANNEL *ch);
+/**
+ * ossl_quic_channel_flatten_sranges() Stream reassembly module uses
+ * this function to tell channel to flatten stream ranges. The channel
+ * then walks its list of all receives streams and collapses list of
+ * continuous chunks into single chunk.
+ * @param ch pointer to QUIC_CHANNEL
+ */
+void ossl_quic_channel_flatten_sranges(QUIC_CHANNEL *ch);
+
 #endif
 
 #endif
