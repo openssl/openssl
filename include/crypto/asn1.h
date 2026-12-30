@@ -177,6 +177,15 @@ EVP_PKEY *ossl_d2i_PrivateKey_legacy(int keytype, EVP_PKEY **a,
     const unsigned char **pp, long length,
     OSSL_LIB_CTX *libctx, const char *propq);
 X509_ALGOR *ossl_X509_ALGOR_from_nid(int nid, int ptype, void *pval);
+/**
+ * @brief Replace the contents of alg with the decoded DER. Does not free alg.
+ * @param alg the algorithm identifier to update
+ * @param der the DER-encoded AlgorithmIdentifier
+ * @param len the length of der
+ * @returns 1 on success, 0 on failure
+ */
+int ossl_x509_algor_set1_from_der(X509_ALGOR *alg, const unsigned char *der,
+    size_t len);
 
 void ossl_asn1_bit_string_clear_unused_bits(ASN1_STRING *str);
 void ossl_asn1_bit_string_set_unused_bits(ASN1_STRING *str, unsigned int num);

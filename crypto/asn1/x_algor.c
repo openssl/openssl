@@ -153,6 +153,22 @@ int X509_ALGOR_copy(X509_ALGOR *dest, const X509_ALGOR *src)
     return 1;
 }
 
+int ossl_x509_algor_set1_from_der(X509_ALGOR *alg, const unsigned char *der,
+    size_t len)
+{
+    X509_ALGOR *tmp;
+    int ret;
+
+    /* as a workaround for d2i_*() freeing its first argument, using NULL instead: */
+    if ((tmp = d2i_X509_ALGOR(NULL, &der, (long)len)) == NULL) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_DECODE_ERROR);
+        return 0;
+    }
+    ret = X509_ALGOR_copy(alg, tmp);
+    X509_ALGOR_free(tmp);
+    return ret;
+}
+
 /* allocate and set algorithm ID from EVP_MD, default SHA1 */
 int ossl_x509_algor_new_from_md(X509_ALGOR **palg, const EVP_MD *md)
 {

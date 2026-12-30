@@ -707,15 +707,11 @@ static int rsa_item_sign(EVP_MD_CTX *ctx, const ASN1_ITEM *it, const void *asn,
             return 0;
 
         if (alg1 != NULL) {
-            const unsigned char *pp = aid;
-
-            if (d2i_X509_ALGOR(&alg1, &pp, (long)aid_len) == NULL)
+            if (!ossl_x509_algor_set1_from_der(alg1, aid, aid_len))
                 return 0;
         }
         if (alg2 != NULL) {
-            const unsigned char *pp = aid;
-
-            if (d2i_X509_ALGOR(&alg2, &pp, (long)aid_len) == NULL)
+            if (!ossl_x509_algor_set1_from_der(alg2, aid, aid_len))
                 return 0;
         }
 
