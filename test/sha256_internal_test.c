@@ -54,6 +54,16 @@ static const unsigned char expected_sha256[][SHA256_DIGEST_LENGTH] = {
         0x04, 0x6d, 0x39, 0xcc, 0xc7, 0x11, 0x2c, 0xd0 }
 };
 
+/**
+ * @brief Hash repeated message pieces with split SHA-224 or SHA-256 updates.
+ * @param sha224 Nonzero selects SHA-224; zero selects SHA-256.
+ * @param input Message piece containing at least len bytes.
+ * @param len Length of each piece in bytes; must be positive.
+ * @param count Number of times to repeat the message piece.
+ * @param output Buffer for at least SHA224_DIGEST_LENGTH or SHA256_DIGEST_LENGTH
+ * bytes, according to sha224.
+ * @returns 1 on success, or 0 if initialization, an update or finalization fails.
+ */
 static int digest(int sha224, const unsigned char *input, size_t len,
     size_t count, unsigned char *output)
 {
@@ -74,6 +84,14 @@ static int digest(int sha224, const unsigned char *input, size_t len,
     return final(output, &ctx);
 }
 
+/**
+ * @brief Check one digest and capability configuration against known answers.
+ * @param idx Index from 0 to 5. Even indices select SHA-256 and odd indices
+ * select SHA-224. The quotient idx / 2 selects both capabilities disabled,
+ * SHA alone, or SHA with SSSE3, respectively.
+ * @returns 1 if all checks pass or the accelerated case is skipped, or 0 on
+ * failure.
+ */
 static int test_sha256_dispatch(int idx)
 {
     static const unsigned char abc[] = "abc";
@@ -122,7 +140,9 @@ static int test_sha256_dispatch(int idx)
     }
     return 1;
 }
-#endif
+#endif /* defined(OPENSSL_CPUID_OBJ) && !defined(OPENSSL_NO_ASM) \
+        * && (defined(__x86_64) || defined(__x86_64__)           \
+        *     || defined(_M_AMD64) || defined(_M_X64)) */
 
 int setup_tests(void)
 {
@@ -132,5 +152,5 @@ int setup_tests(void)
     return 1;
 #else
     return TEST_skip("x86-64 SHA assembly dispatch is not available");
-#endif
+#endif /* defined(SHA256_DISPATCH_TEST) */
 }
