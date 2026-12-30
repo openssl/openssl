@@ -24,6 +24,45 @@
 #include "crypto/ml_dsa.h"
 #include "testutil.h"
 
+#if !defined(OPENSSL_NO_ASM) && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64))
+#include "internal/cryptlib.h"
+#define ML_DSA_NTT_ASM
+
+int ml_dsa_ntt_avx2_capable(void);
+
+/**
+ * @brief Check that ML-DSA NTT dispatch requires both AVX and AVX2.
+ * @returns 1 on success, 0 on failure, or the test framework's skip code
+ * if the assembler generated a stub.
+ */
+static int test_ntt_avx2_capable(void)
+{
+    const unsigned int avx = 1u << 28, avx2 = 1u << 5;
+    unsigned int saved1 = OPENSSL_ia32cap_P[1];
+    unsigned int saved2 = OPENSSL_ia32cap_P[2];
+    int neither, avx_only, both, avx2_only;
+
+    /* Only call the capability helper while synthetic bits are set. */
+    OPENSSL_ia32cap_P[1] &= ~avx;
+    OPENSSL_ia32cap_P[2] &= ~avx2;
+    neither = ml_dsa_ntt_avx2_capable();
+    OPENSSL_ia32cap_P[1] |= avx;
+    avx_only = ml_dsa_ntt_avx2_capable();
+    OPENSSL_ia32cap_P[2] |= avx2;
+    both = ml_dsa_ntt_avx2_capable();
+    OPENSSL_ia32cap_P[1] &= ~avx;
+    avx2_only = ml_dsa_ntt_avx2_capable();
+    OPENSSL_ia32cap_P[1] = saved1;
+    OPENSSL_ia32cap_P[2] = saved2;
+
+    if (!TEST_false(neither) || !TEST_false(avx_only) || !TEST_false(avx2_only))
+        return 0;
+    if (!both)
+        return TEST_skip("ML-DSA AVX2 assembly is unavailable");
+    return 1;
+}
+#endif /* !defined(OPENSSL_NO_ASM) && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) */
+
 #if defined(OPENSSL_ML_DSA_S390X)
 /*
  * ml_dsa_local.h and ml_dsa_poly.h are internal headers from crypto/ml_dsa/.
@@ -169,6 +208,9 @@ static int test_ml_dsa_87(void) { return test_sign_verify(EVP_PKEY_ML_DSA_87); }
 
 int setup_tests(void)
 {
+#if defined(ML_DSA_NTT_ASM)
+    ADD_TEST(test_ntt_avx2_capable);
+#endif /* defined(ML_DSA_NTT_ASM) */
     ADD_TEST(test_ml_dsa_44);
     ADD_TEST(test_ml_dsa_65);
     ADD_TEST(test_ml_dsa_87);
