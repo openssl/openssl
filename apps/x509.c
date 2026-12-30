@@ -908,7 +908,7 @@ int x509_main(int argc, char **argv)
             if (clrext && ext_copy != EXT_COPY_NONE) {
                 BIO_puts(bio_err, "Must not use -clrext together with -copy_extensions\n");
                 goto err;
-            } else if (!copy_extensions(x, req, ext_copy)) {
+            } else if (!copy_extensions(x, req, ext_copy, NULL)) {
                 BIO_puts(bio_err, "Error copying extensions from request\n");
                 goto err;
             }

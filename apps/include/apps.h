@@ -139,7 +139,18 @@ int set_dateopt(unsigned long *dateopt, const char *arg);
 int set_cert_ex(unsigned long *flags, const char *arg);
 int set_name_ex(unsigned long *flags, const char *arg);
 int set_ext_copy(int *copy_type, const char *arg);
-int copy_extensions(X509 *x, X509_REQ *req, int copy_type);
+/**
+ * @brief Copy selected extensions from a certificate request.
+ *
+ * @param x Destination certificate.
+ * @param req Source certificate request.
+ * @param copy_type EXT_COPY_NONE to skip copying, EXT_COPY_ADD to keep
+ *                  existing extensions, or EXT_COPY_ALL to replace them.
+ * @param oids OIDs eligible for copying, or NULL for all extensions.
+ * @returns 1 on success, 0 on failure.
+ */
+int copy_extensions(X509 *x, X509_REQ *req, int copy_type,
+    const STACK_OF(ASN1_OBJECT) *oids);
 char *get_passwd(const char *pass, const char *desc);
 int app_passwd(const char *arg1, const char *arg2, char **pass1, char **pass2);
 int add_oid_section(CONF *conf);

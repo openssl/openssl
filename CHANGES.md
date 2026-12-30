@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The `openssl ca` configuration option `copy_extensions` now accepts a
+   comma-separated list of extension names or numeric OIDs. Only listed
+   extensions that the CA has not already set are copied from the request.
+
+   *Christian Sagstetter*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
