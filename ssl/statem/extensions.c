@@ -128,7 +128,7 @@ int ossl_tls_valid_trust_anchor_list(const PACKET *list)
 }
 
 EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
-    WPACKET *pkt)
+    WPACKET *pkt, unsigned int context)
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
     const uint8_t *ids = NULL;
@@ -173,6 +173,9 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
     }
 
     if (explicit_list) {
+#ifndef OPENSSL_NO_ECH
+        ECH_SAME_EXT(s, context, pkt)
+#endif
         /* Send the configured RequestedTrustAnchorList verbatim. */
         if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_trust_anchors)
             || !WPACKET_start_sub_packet_u16(pkt)
@@ -199,6 +202,9 @@ EXT_RETURN ossl_tls_construct_requested_trust_anchors(SSL_CONNECTION *s,
         && !sctx->ext.added_trust_anchors_set
         && !s->ext.added_trust_anchors_set)
         return EXT_RETURN_NOT_SENT;
+#ifndef OPENSSL_NO_ECH
+    ECH_SAME_EXT(s, context, pkt)
+#endif
 
     if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_trust_anchors)
         || !WPACKET_start_sub_packet_u16(pkt)

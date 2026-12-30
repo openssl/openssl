@@ -1800,7 +1800,7 @@ EXT_RETURN tls_construct_ctos_trust_anchors(SSL_CONNECTION *s, WPACKET *pkt,
     if ((context & SSL_EXT_CLIENT_HELLO) == 0)
         return EXT_RETURN_NOT_SENT;
 
-    return ossl_tls_construct_requested_trust_anchors(s, pkt);
+    return ossl_tls_construct_requested_trust_anchors(s, pkt, context);
 }
 
 /*
