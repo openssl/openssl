@@ -172,8 +172,8 @@ static int mem_buf_free(BIO *a)
 }
 
 /*
- * Reallocate memory buffer if read pointer differs
- * NOT FOR RDONLY
+ * Move the unread data to the start of the buffer if the read pointer differs.
+ * For a read only BIO, only call this through mem_rdonly_sync().
  */
 static int mem_buf_sync(BIO *b)
 {
@@ -184,9 +184,28 @@ static int mem_buf_sync(BIO *b)
             memmove(bbm->buf->data, bbm->readp->data, bbm->readp->length);
             bbm->buf->length = bbm->readp->length;
             bbm->readp->data = bbm->buf->data;
+            bbm->readp->max = bbm->buf->max;
         }
     }
     return 0;
+}
+
+/*
+ * A read write BIO that was read from and then switched to read only still
+ * has its unread data at readp.  Move it to the start of buf, which is what
+ * the read only mode reads from and BIO_reset() rewinds to.  In that case readp
+ * is the tail of buf; if not, the caller changed the BUF_MEM, so leave it alone.
+ */
+static void mem_rdonly_sync(BIO *b)
+{
+    BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)b->ptr;
+
+    if ((b->flags & BIO_FLAGS_MEM_RDONLY) != 0
+        && bbm->buf->data != NULL
+        && bbm->readp->data > bbm->buf->data
+        && bbm->readp->data + bbm->readp->length
+            == bbm->buf->data + bbm->buf->length)
+        mem_buf_sync(b);
 }
 
 static int mem_read(BIO *b, char *out, int outl)
@@ -195,6 +214,7 @@ static int mem_read(BIO *b, char *out, int outl)
     BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)b->ptr;
     BUF_MEM *bm = bbm->readp;
 
+    mem_rdonly_sync(b);
     if (b->flags & BIO_FLAGS_MEM_RDONLY)
         bm = bbm->buf;
     BIO_clear_retry_flags(b);
@@ -248,6 +268,7 @@ static long mem_ctrl(BIO *b, int cmd, long num, void *ptr)
     BUF_MEM *bm, *bo; /* bio_mem, bio_other */
     ossl_ssize_t off, remain;
 
+    mem_rdonly_sync(b);
     if (b->flags & BIO_FLAGS_MEM_RDONLY) {
         bm = bbm->buf;
         bo = bbm->readp;
@@ -353,6 +374,7 @@ static int mem_gets(BIO *bp, char *buf, int size)
     BIO_BUF_MEM *bbm = (BIO_BUF_MEM *)bp->ptr;
     BUF_MEM *bm = bbm->readp;
 
+    mem_rdonly_sync(bp);
     if (bp->flags & BIO_FLAGS_MEM_RDONLY)
         bm = bbm->buf;
     BIO_clear_retry_flags(bp);
