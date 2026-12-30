@@ -255,11 +255,11 @@ static int ssl_compress_one_cert(SSL *ssl, CERT_PKEY *cpk, int alg)
 }
 
 /* alg_in can be 0, meaning any/all algorithms */
-static int ssl_compress_certs(SSL *ssl, CERT_PKEY *cpks, int alg_in)
+static int ssl_compress_certs(SSL *ssl, CERT_PKEY *cpks, size_t num, int alg_in)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
     int i;
-    int j;
+    size_t j;
     int alg;
     int count = 0;
 
@@ -278,7 +278,7 @@ static int ssl_compress_certs(SSL *ssl, CERT_PKEY *cpks, int alg_in)
         if ((alg_in == 0 && alg != TLSEXT_comp_cert_none)
             || (alg_in != 0 && alg == alg_in)) {
 
-            for (j = 0; j < SSL_PKEY_NUM; j++) {
+            for (j = 0; j < num; j++) {
                 /* No cert, move on */
                 if (cpks[j].x509 == NULL)
                     continue;
@@ -389,7 +389,7 @@ int SSL_compress_certs(SSL *ssl, int alg)
     if (sc == NULL || sc->cert == NULL)
         return 0;
 
-    return ssl_compress_certs(ssl, sc->cert->pkeys, alg);
+    return ssl_compress_certs(ssl, sc->cert->pkeys, sc->cert->ssl_pkey_num, alg);
 #endif
     return 0;
 }
@@ -403,7 +403,7 @@ int SSL_CTX_compress_certs(SSL_CTX *ctx, int alg)
     if (new == NULL)
         return 0;
 
-    ret = ssl_compress_certs(new, ctx->cert->pkeys, alg);
+    ret = ssl_compress_certs(new, ctx->cert->pkeys, ctx->cert->ssl_pkey_num, alg);
     SSL_free(new);
 #endif
     return ret;
