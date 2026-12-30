@@ -23,5 +23,8 @@ SOURCE[../../libcrypto]=\
 IF[{- !$disabled{'deprecated-3.0'} -}]
   SOURCE[../../libcrypto]=x509type.c
 ENDIF
+IF[{- !$disabled{'suiteb'} -}]
+  SOURCE[../../libcrypto]=x509_suiteb.c
+ENDIF
 
 DEPEND[v3_purp.o]=../objects/obj_dat.h
