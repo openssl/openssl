@@ -572,6 +572,87 @@ err:
     return testresult;
 }
 
+/* What client_hello_cb() saw in the first ClientHello the client sent */
+struct client_hello_info {
+    int seen;
+    int grease;
+};
+
+/* Record whether the first cipher suite offered is a GREASE value (0x?A?A) */
+static void client_hello_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    struct client_hello_info *info = arg;
+    PACKET pkt, session_id, ciphers;
+    unsigned int suite;
+
+    if (!write_p || content_type != SSL3_RT_HANDSHAKE || info->seen
+        || len == 0 || *(const unsigned char *)buf != SSL3_MT_CLIENT_HELLO)
+        return;
+
+    if (!PACKET_buf_init(&pkt, buf, len)
+        || !PACKET_forward(&pkt, SSL3_HM_HEADER_LENGTH + 2 + SSL3_RANDOM_SIZE)
+        || !PACKET_get_length_prefixed_1(&pkt, &session_id)
+        || !PACKET_get_length_prefixed_2(&pkt, &ciphers)
+        || !PACKET_get_net_2(&ciphers, &suite))
+        return;
+
+    info->seen = 1;
+    info->grease = (suite & 0x0f0f) == 0x0a0a && (suite >> 8) == (suite & 0xff);
+}
+
+/*
+ * Test that SSL_OP_GREASE takes effect on a QUIC client, and that the handshake
+ * still completes.
+ * Test 0: Option not set
+ * Test 1: Option set on the SSL_CTX
+ * Test 2: Option set on the connection
+ * Test 3: Option set on the SSL_CTX and cleared on the connection
+ */
+static int test_quic_grease(int idx)
+{
+    SSL_CTX *cctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_client_method());
+    SSL *clientquic = NULL, *listener = NULL, *serverquic = NULL;
+    struct client_hello_info info = { 0, 0 };
+    int expected = (idx == 1 || idx == 2);
+    int testresult = 0;
+
+    if (!TEST_ptr(cctx))
+        goto err;
+
+    if (idx == 1 || idx == 3)
+        SSL_CTX_set_options(cctx, SSL_OP_GREASE);
+
+    if (!TEST_true(qtest_create_quic_objects_ex(libctx, cctx, NULL, cert,
+            privkey, 0, &listener,
+            &clientquic, NULL, NULL)))
+        goto err;
+
+    if (idx == 2)
+        SSL_set_options(clientquic, SSL_OP_GREASE);
+    else if (idx == 3)
+        SSL_clear_options(clientquic, SSL_OP_GREASE);
+
+    SSL_set_msg_callback(clientquic, client_hello_cb);
+    SSL_set_msg_callback_arg(clientquic, &info);
+
+    if (!TEST_int_eq((SSL_get_options(clientquic) & SSL_OP_GREASE) != 0, expected)
+        || !TEST_true(qtest_create_quic_connection_ssl(listener, clientquic,
+            &serverquic))
+        || !TEST_true(info.seen)
+        || !TEST_int_eq(info.grease, expected))
+        goto err;
+
+    testresult = 1;
+err:
+    SSL_free(serverquic);
+    SSL_free(listener);
+    SSL_free(clientquic);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
 #if defined(DO_SSL_TRACE_TEST)
 /*
  * Tests that the SSL_trace() msg_callback works as expected with a QUIC
@@ -6497,6 +6578,7 @@ int setup_tests(void)
     ADD_TEST(test_cipher_find);
     ADD_TEST(test_send_fatal_alert);
     ADD_TEST(test_version);
+    ADD_ALL_TESTS(test_quic_grease, 4);
 #if defined(DO_SSL_TRACE_TEST)
     ADD_TEST(test_ssl_trace);
 #endif
