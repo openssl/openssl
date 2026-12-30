@@ -778,7 +778,7 @@ $code .= <<___;
     j       2f
 1:
     li      a0,-1
-    ret
+    j       5f
 2:
     la      $RCON,AES_rcon
     la      $TBL,AES_Te0
