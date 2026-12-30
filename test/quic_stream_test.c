@@ -3645,6 +3645,91 @@ err:
     return ok;
 }
 
+#define CONN_LIMIT_PAIRS 11000
+
+static uint64_t stream_limit_test_chunk_limit(int uni, void *unused)
+{
+    return 1;
+}
+
+/*
+ * The limits on chunks and ranges apply to the whole connection, a peer must
+ * not be able to avoid them by spreading tiny fragments over many streams.
+ */
+/* ARGSUSED */
+static int test_rstream_conn_chunk_limit(void)
+{
+    QUIC_STREAM *stream = NULL;
+    QUIC_CHANNEL *ch = NULL;
+    QUIC_RSTREAM_QPARM *rsqp = NULL;
+    OSSL_QRX_PKT *pkt = NULL;
+    unsigned char *data = NULL, *buf = NULL;
+    const size_t len = 2 * CONN_LIMIT_PAIRS + 2;
+    const size_t limit = 10 * QUIC_SFRAME_SET_MAX_RANGES;
+    size_t i, j, total, readbytes;
+    int fin, ok, ret = 0;
+
+    if (!TEST_ptr(data = OPENSSL_malloc(len))
+        || !TEST_ptr(buf = OPENSSL_malloc(len))
+        || !TEST_ptr(pkt = pkt_test_new(1200))
+        || !TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL)))
+        || !TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
+        goto err;
+
+    ok = ossl_quic_stream_map_init(&ch->qsm, stream_limit_test_chunk_limit,
+        NULL, NULL, NULL, ch);
+    if (!TEST_true(ok))
+        goto err;
+
+    for (i = 0; i < len; i++)
+        data[i] = (unsigned char)(i * 7 + (i >> 8));
+
+    if (!TEST_ptr(stream = ossl_quic_stream_map_alloc(&ch->qsm, i + 1, 0)))
+        goto err;
+    stream->rstream = ossl_quic_rstream_new(NULL, NULL, rsqp);
+    if (!TEST_ptr(stream->rstream))
+        goto err;
+
+    if (!TEST_true(ossl_quic_rstream_queue_data(stream->rstream, pkt, 1,
+            data + 1, 1, 0)))
+        goto err;
+    for (j = 2; j + 1 < len; j += 2)
+        if (!TEST_true(ossl_quic_rstream_queue_data(stream->rstream, pkt, j + 1,
+                data + j + 1, 1, 0))
+            || !TEST_true(ossl_quic_rstream_queue_data(stream->rstream, pkt, j,
+                data + j, 1, 0)))
+            goto err;
+
+    total = ossl_quic_rstream_get_chunk_count(stream->rstream);
+    if (!TEST_size_t_le(total, limit))
+        goto err;
+
+    if (!TEST_int_eq(ch->protocol_error, 0))
+        goto err;
+
+    /* data must survive flattening */
+    if (!TEST_true(ossl_quic_rstream_queue_data(stream->rstream, pkt, 0,
+            data, 1, 0))
+        || !TEST_true(ossl_quic_rstream_read(stream->rstream, buf, len,
+            &readbytes, &fin))
+        || !TEST_mem_eq(buf, readbytes, data, len))
+        goto err;
+
+    ret = 1;
+
+err:
+    if (ch != NULL) {
+        ossl_quic_stream_map_release(&ch->qsm, stream);
+        ossl_quic_stream_map_cleanup(&ch->qsm);
+    }
+    ossl_quic_rstream_qparm_destroy(rsqp);
+    pkt_test_free(pkt);
+    ossl_quic_channel_free(ch);
+    OPENSSL_free(data);
+    OPENSSL_free(buf);
+    return ret;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_sstream_simple);
@@ -3672,6 +3757,7 @@ int setup_tests(void)
     ADD_TEST(test_trim_right);
     ADD_TEST(test_dstorage_cleanse);
     ADD_TEST(test_heap_overlap);
+    ADD_TEST(test_rstream_conn_chunk_limit);
 
     return 1;
 }

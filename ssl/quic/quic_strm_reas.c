@@ -31,6 +31,26 @@
 #define PKT_BUFFER_OVERHEAD_TRESHOLD (65535)
 
 /*
+ * The number of chunks the QUIC stack is willing to keep in ranges. Let there
+ * be 10 chunks per range in average. A connection may hold
+ * QUIC_SFRAME_SET_MAX_RANGES gaps plus the first range of every stream which
+ * holds data, so the limit grows with the number of such streams. The
+ * number of streams is not bounded by our own MAX_STREAMS, because the peer
+ * may let the application open any number of local bidirectional streams.
+ */
+#define STREAM_CHUNKS_PER_RANGE 10
+#define STREAM_CHUNK_LIMIT 	\
+    (STREAM_CHUNKS_PER_RANGE * ((uint64_t)QUIC_SFRAME_SET_MAX_RANGES))
+/*
+ * When STREAM_CHUNK_LIMIT is reached, the QUIC stack collapses chunks in
+ * stream ranges into single chunk. The ranges with 5 chunks or less are
+ * skipped. The STREAM_FLATTEN_THRESHOLD must stay well below
+ * STREAM_CHUNKS_PER_RANGE, otherwise QUIC stack won't be able to enforce
+ * STREAM_CHUNK_LIMIT.
+ */
+#define STREAM_FLATTEN_THRESHOLD 5
+
+/*
  * storage type indicates where stream data bytes
  * are stored.
  */
@@ -871,6 +891,107 @@ static struct stream_range_t *append_range(SFRAME_SET *fs,
 }
 
 /*
+ * replaces all chunks attached to range by single chunk with
+ * data placed to single continuous buffer.
+ */
+static int flatten_range(SFRAME_SET *fs, struct stream_range_t *sr)
+{
+    struct stream_chunk_t *sc, *save_sc, *new_sc, *append_sc;
+    unsigned char *buf, *buf_w;
+    size_t buf_sz;
+    int ok = 0;
+    UINT_RANGE range;
+
+    assert(ossl_list_sc_num(&sr->sr_chunks) > 0);
+
+    if (ossl_list_sc_num(&sr->sr_chunks) == 1)
+        return 1;
+
+    append_sc = NULL;
+    if (sr == OSSL_RBT_MIN(srange, &fs->ranges)) {
+        /*
+         * the first range may contain chunks that
+         * are locked. Locked chunks must be excluded
+         * from flattening, because their buffers must
+         * not be reallocated.
+         */
+        sc = ossl_list_sc_head(&sr->sr_chunks);
+        if (fs->range_locked) {
+            while (sc->sc_range.start < fs->locked_range.end) {
+                append_sc = sc;
+                sc = ossl_list_sc_next(sc);
+            }
+        }
+        buf_sz = UINT64_TO_SIZE_T(sr->sr_range.end - sc->sc_range.start);
+        range.start = sc->sc_range.start;
+        range.end = sr->sr_range.end;
+    } else {
+        buf_sz = UINT64_TO_SIZE_T(SRANGE_SIZE(sr));
+        sc = ossl_list_sc_head(&sr->sr_chunks);
+        range = sr->sr_range;
+    }
+    buf = OPENSSL_malloc(buf_sz);
+    if (buf == NULL)
+        goto err;
+    buf_w = buf;
+
+    new_sc = OPENSSL_zalloc(sizeof(*sc));
+    if (new_sc == NULL)
+        goto err;
+
+    new_sc->sc_range = range;
+    new_sc->sc_st = ST_TYPE_HEAP;
+    new_sc->sc_buf = buf;
+    new_sc->sc_data_w = new_sc->sc_buf;
+    buf = NULL;
+
+    OSSL_LIST_FOREACH_DELSAFE_FROM (sc, save_sc, /* name  */ sc, /* start */ sc) {
+        memcpy(buf_w, sc->sc_data, UINT64_TO_SIZE_T(SCHUNK_SIZE(sc)));
+        buf_w += SCHUNK_SIZE(sc);
+        ossl_list_sc_remove(&sr->sr_chunks, sc);
+        destroy_schunk(fs, sc);
+        fs->stream_chunks--;
+    }
+
+    if (append_sc == NULL)
+        ossl_list_sc_insert_head(&sr->sr_chunks, new_sc);
+    else
+        ossl_list_sc_insert_after(&sr->sr_chunks, append_sc, new_sc);
+    fs->stream_chunks++;
+
+    /* invalidate iterator */
+    sr->sr_it_sc = NULL;
+
+    ok = 1;
+err:
+    OPENSSL_free(buf);
+
+    return ok;
+}
+
+static void flatten_ranges(SFRAME_SET *fs)
+{
+    struct stream_range_t *sr;
+
+    OSSL_RBT_FOREACH (sr, srange, &fs->ranges) {
+        if (ossl_list_sc_num(&sr->sr_chunks) > STREAM_FLATTEN_THRESHOLD) {
+            DEBUG_PRINT(stderr, "%s chunk STREAM_FLATTEN_THRESHOLD (%d) "
+                                "exceeded (%zu) for range %p\n",
+                OPENSSL_FUNC, STREAM_FLATTEN_THRESHOLD,
+                ossl_list_sc_num(&sr->sr_chunks), (void *)sr);
+            /*
+             * error is non-fatal. Memory allocation for continuous
+             * chunk has failed.
+             */
+            if (flatten_range(fs, sr) == 0)
+                DEBUG_PRINT(stderr,
+                    "%s flatten_range() failed due to malloc\n",
+                    OPENSSL_FUNC);
+        }
+    }
+}
+
+/*
  * receives a chunk of data from stream frame.
  * note there is a tri-state return value:
  */
@@ -1137,6 +1258,9 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
             adjacent_sr = OSSL_RBT_INSERT(srange, &fs->ranges, sr);
         }
         fs->stream_ranges++;
+
+        if (fs->stream_chunks >= STREAM_CHUNK_LIMIT)
+            flatten_ranges(fs);
     }
 
 done:
