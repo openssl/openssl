@@ -1417,7 +1417,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
             return 0;
         }
         s->ext.ech.attempted_type = TLSEXT_TYPE_ech;
-        s->ext.ech.attempted_cid = ee->config_id;
+        if (s->hello_retry_request == SSL_HRR_NONE)
+            s->ext.ech.attempted_cid = ee->config_id;
         s->ext.ech.attempted = 1;
         if (s->ext.ech.outer_hostname == NULL && ee->public_name != NULL) {
             s->ext.ech.outer_hostname = OPENSSL_strdup((char *)ee->public_name);
