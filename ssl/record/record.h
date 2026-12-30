@@ -113,6 +113,8 @@ typedef struct record_layer_st {
 
     /* number of bytes sent so far */
     size_t wnum;
+    /* Application write progress while a KeyUpdate handshake is pending */
+    size_t app_wnum;
     unsigned char handshake_fragment[4];
     size_t handshake_fragment_len;
     /* partial write - check the numbers match */

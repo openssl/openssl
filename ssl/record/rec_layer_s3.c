@@ -40,6 +40,7 @@ int RECORD_LAYER_clear(RECORD_LAYER *rl)
             0);
 
     rl->wnum = 0;
+    rl->app_wnum = 0;
     memset(rl->handshake_fragment, 0, sizeof(rl->handshake_fragment));
     rl->handshake_fragment_len = 0;
     rl->wpend_tot = 0;
@@ -281,6 +282,7 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
     const unsigned char *buf = buf_;
     size_t tot;
     size_t n, max_send_fragment, split_send_fragment, maxpipes;
+    size_t *wnum;
     int i;
     SSL_CONNECTION *s = SSL_CONNECTION_FROM_SSL_ONLY(ssl);
     OSSL_RECORD_TEMPLATE tmpls[SSL_MAX_PIPELINES];
@@ -289,8 +291,14 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
     if (s == NULL)
         return -1;
 
+    /*
+     * A KeyUpdate can be driven while this application write is in progress.
+     * Its handshake records must not overwrite the application's retry offset.
+     */
+    wnum = type == SSL3_RT_APPLICATION_DATA
+           ? &s->rlayer.app_wnum : &s->rlayer.wnum;
     s->rwstate = SSL_NOTHING;
-    tot = s->rlayer.wnum;
+    tot = *wnum;
     /*
      * ensure that if we end up with a smaller value of data to write out
      * than the original len from a write which didn't complete for
@@ -300,9 +308,10 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
      * promptly send beyond the end of the users buffer ... so we trap and
      * report the error in a way the user will notice
      */
-    if ((len < s->rlayer.wnum)
+    if ((len < tot)
         || ((s->rlayer.wpend_tot != 0)
-            && (len < (s->rlayer.wnum + s->rlayer.wpend_tot)))) {
+            && s->rlayer.wpend_type == type
+            && (s->rlayer.wpend_tot > len - tot))) {
         SSLfatal(s, SSL_AD_INTERNAL_ERROR, SSL_R_BAD_LENGTH);
         return -1;
     }
@@ -313,7 +322,7 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
         return -1;
     }
 
-    s->rlayer.wnum = 0;
+    *wnum = 0;
 
     /*
      * If we are supposed to be sending a KeyUpdate or NewSessionTicket then go
@@ -332,31 +341,13 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
         && s->early_data_state != SSL_EARLY_DATA_UNAUTH_WRITING) {
         i = s->handshake_func(ssl);
         /* SSLfatal() already called */
-        if (i < 0)
+        if (i < 0) {
+            *wnum = tot;
             return i;
-        if (i == 0) {
-            return -1;
         }
-    }
-
-    if (s->rlayer.wpend_tot == 0 && SSL_is_init_finished(ssl)
-        && s->key_update == SSL_KEY_UPDATE_NONE
-        && s->rlayer.wrlmethod->key_update_due != NULL
-        && s->rlayer.wrlmethod->key_update_due(s->rlayer.wrl)) {
-        /*
-         * Start the update well before the hard record-layer limit. Do this
-         * after driving existing post-handshake work so a pending message,
-         * such as a CertificateRequest, is not displaced by the KeyUpdate.
-         */
-        s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
-        ossl_statem_set_in_init(s, 1);
-        if (!ossl_statem_get_in_handshake(s)) {
-            i = s->handshake_func(ssl);
-            /* SSLfatal() already called */
-            if (i < 0)
-                return i;
-            if (i == 0)
-                return -1;
+        if (i == 0) {
+            *wnum = tot;
+            return -1;
         }
     }
 
@@ -369,19 +360,15 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
         i = HANDLE_RLAYER_WRITE_RETURN(s,
             s->rlayer.wrlmethod->retry_write_records(s->rlayer.wrl));
         if (i <= 0) {
-            s->rlayer.wnum = tot;
+            *wnum = tot;
             return i;
         }
         tot += s->rlayer.wpend_tot;
         s->rlayer.wpend_tot = 0;
     } /* else no retry required */
 
-    if (tot == 0) {
-        /*
-         * We've not previously sent any data for this write so memorize
-         * arguments so that we can detect bad write retries later
-         */
-        s->rlayer.wpend_tot = 0;
+    if (s->rlayer.wpend_tot == 0) {
+        /* A nested KeyUpdate may have replaced these application arguments. */
         s->rlayer.wpend_type = type;
         s->rlayer.wpend_buf = buf;
     }
@@ -396,7 +383,7 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
         i = ssl->method->ssl_dispatch_alert(ssl);
         if (i <= 0) {
             /* SSLfatal() already called if appropriate */
-            s->rlayer.wnum = tot;
+            *wnum = tot;
             return i;
         }
         /* if it went, fall through and send more stuff */
@@ -432,6 +419,28 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
     for (;;) {
         size_t tmppipelen, remain;
         size_t j, lensofar = 0;
+
+        if (type == SSL3_RT_APPLICATION_DATA && SSL_is_init_finished(ssl)
+            && s->key_update == SSL_KEY_UPDATE_NONE
+            && s->rlayer.wrlmethod->key_update_due != NULL
+            && s->rlayer.wrlmethod->key_update_due(s->rlayer.wrl)) {
+            /*
+             * Check between records in the same SSL_write_ex() call. Existing
+             * post-handshake work was handled before entering this loop.
+             */
+            s->key_update = SSL_KEY_UPDATE_NOT_REQUESTED;
+            ossl_statem_set_in_init(s, 1);
+            if (!ossl_statem_get_in_handshake(s)) {
+                i = s->handshake_func(ssl);
+                /* SSLfatal() already called */
+                if (i <= 0) {
+                    *wnum = tot;
+                    return i < 0 ? i : -1;
+                }
+            }
+            s->rlayer.wpend_type = type;
+            s->rlayer.wpend_buf = buf;
+        }
 
         /*
          * Ask the record layer how it would like to split the amount of data
@@ -497,7 +506,7 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
             s->rlayer.wrlmethod->write_records(s->rlayer.wrl, tmpls, maxpipes));
         if (i <= 0) {
             /* SSLfatal() already called if appropriate */
-            s->rlayer.wnum = tot;
+            *wnum = tot;
             return i;
         }
 
@@ -511,6 +520,7 @@ int ssl3_write_bytes(SSL *ssl, uint8_t type, const void *buf_, size_t len,
 
         n -= s->rlayer.wpend_tot;
         tot += s->rlayer.wpend_tot;
+        s->rlayer.wpend_tot = 0;
     }
 }
 

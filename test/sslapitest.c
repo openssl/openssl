@@ -11201,6 +11201,148 @@ end:
     return testresult;
 }
 
+/* One SSL_write_ex can cross the update threshold before it finishes. */
+static int test_tls13_aead_usage_limit_large_write(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    static const unsigned char in[] = "ABCDEFGHIJKLM";
+    unsigned char out[sizeof(in) - 1];
+    size_t written = 0, read = 0, total = 0;
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_true(SSL_set_split_send_fragment(clientssl, 1)))
+        goto end;
+
+    /* A small temporary limit exercises the same record accounting. */
+    clientsc->rlayer.wrl->max_sequence = 12;
+
+    if (!TEST_true(SSL_write_ex(clientssl, in, sizeof(out), &written))
+        || !TEST_size_t_eq(written, sizeof(out)))
+        goto end;
+
+    while (total < sizeof(out)) {
+        if (!TEST_true(SSL_read_ex(serverssl, out + total,
+                sizeof(out) - total, &read))
+            || !TEST_size_t_gt(read, 0))
+            goto end;
+        total += read;
+    }
+
+    if (!TEST_mem_eq(out, sizeof(out), in, sizeof(out))
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence, 7)
+        || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence, 7))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/* Resume a partially sent application write across a blocked KeyUpdate. */
+static int test_tls13_aead_usage_limit_large_write_retry(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    BIO *bretry = BIO_new(bio_s_maybe_retry()), *oldbio = NULL;
+    BIO *retrybio = NULL;
+    static const unsigned char in[] = "ABCDEFGHIJKLM";
+    unsigned char out[sizeof(in) - 1];
+    size_t written = 0, read = 0, total = 0;
+    int testresult = 0;
+
+    if (!TEST_ptr(bretry)
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(sctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_true(SSL_set_split_send_fragment(clientssl, 1)))
+        goto end;
+
+    clientsc->rlayer.wrl->max_sequence = 12;
+
+    oldbio = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(oldbio) || !TEST_true(BIO_up_ref(oldbio)))
+        goto end;
+    BIO_push(bretry, oldbio);
+    oldbio = NULL;
+    SSL_set0_wbio(clientssl, bretry);
+    retrybio = bretry;
+    bretry = NULL;
+
+    /*
+     * The first variant blocks while flushing the KeyUpdate. The second
+     * blocks on the first application record after the KeyUpdate.
+     */
+    if (!TEST_true(BIO_ctrl(retrybio, MAYBE_RETRY_CTRL_SET_RETRY_AFTER_CNT,
+            idx == 0 ? 6 : 8, NULL))
+        || !TEST_false(SSL_write_ex(clientssl, in, sizeof(out), &written))
+        || !TEST_int_eq(SSL_get_error(clientssl, 0), SSL_ERROR_WANT_WRITE)
+        || !TEST_size_t_eq(clientsc->rlayer.app_wnum, 6)
+        || !TEST_int_eq(SSL_in_init(clientssl), idx == 0)
+        || !TEST_false(SSL_write_ex(clientssl, in, sizeof(out), &written))
+        || !TEST_int_eq(SSL_get_error(clientssl, 0), SSL_ERROR_WANT_WRITE)
+        || !TEST_size_t_eq(clientsc->rlayer.app_wnum, 6))
+        goto end;
+
+    if (!TEST_true(BIO_ctrl(retrybio, MAYBE_RETRY_CTRL_SET_RETRY_AFTER_CNT,
+            100, NULL))
+        || !TEST_true(SSL_write_ex(clientssl, in, sizeof(out), &written))
+        || !TEST_size_t_eq(written, sizeof(out)))
+        goto end;
+
+    while (total < sizeof(out)) {
+        if (!TEST_true(SSL_read_ex(serverssl, out + total,
+                sizeof(out) - total, &read))
+            || !TEST_size_t_gt(read, 0))
+            goto end;
+        total += read;
+    }
+
+    if (!TEST_mem_eq(out, sizeof(out), in, sizeof(out))
+        || !TEST_uint64_t_eq(clientsc->rlayer.wrl->sequence, 7)
+        || !TEST_uint64_t_eq(serversc->rlayer.rrl->sequence, 7))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    BIO_free(oldbio);
+    BIO_free(bretry);
+    return testresult;
+}
+
 /* Reassess the update trigger after pending session tickets are sent. */
 static int test_tls13_aead_usage_limit_ticket(int idx)
 {
@@ -21958,6 +22100,8 @@ int setup_tests(void)
         OSSL_NELEM(tls13_aead_usage_limit_tests));
     ADD_TEST(test_tls13_aead_usage_limit_retry);
     ADD_TEST(test_tls13_aead_usage_limit_split);
+    ADD_TEST(test_tls13_aead_usage_limit_large_write);
+    ADD_ALL_TESTS(test_tls13_aead_usage_limit_large_write_retry, 2);
     ADD_ALL_TESTS(test_tls13_aead_usage_limit_ticket, 2);
     ADD_TEST(test_tls13_aead_usage_limit_enforcement);
     ADD_TEST(test_tls13_aead_usage_limit_partial_write);
