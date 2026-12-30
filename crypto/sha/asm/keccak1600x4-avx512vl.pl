@@ -112,6 +112,7 @@ ___
 
 if ($avx512vl>0) {{{
 
+my $avx_mask = (1<<28);                         # AVX in OPENSSL_ia32cap_P[1]
 my $avx512_mask = (1<<31)|(1<<30)|(1<<17)|(1<<16);  # AVX512VL|BW|DQ|F
 
 $code .= <<___;
@@ -125,10 +126,13 @@ $code .= <<___;
 SHA3_avx512vl_capable:
     mov     OPENSSL_ia32cap_P+8(%rip), %ecx
     xor     %eax, %eax
+    testl   \$$avx_mask, OPENSSL_ia32cap_P+4(%rip)
+    jz      .Lno_avx512vl
     # 1<<31|1<<30|1<<17|1<<16: AVX512VL|AVX512BW|AVX512DQ|AVX512F
     and     \$$avx512_mask, %ecx
     cmp     \$$avx512_mask, %ecx
     cmove   %ecx, %eax
+.Lno_avx512vl:
     ret
 .size   SHA3_avx512vl_capable, .-SHA3_avx512vl_capable
 ___
