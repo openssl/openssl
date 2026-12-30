@@ -89,8 +89,8 @@ static int digest(int sha224, const unsigned char *input, size_t len,
  * @param idx Index from 0 to 5. Even indices select SHA-256 and odd indices
  * select SHA-224. The quotient idx / 2 selects both capabilities disabled,
  * SHA alone, or SHA with SSSE3, respectively.
- * @returns 1 if all checks pass or the accelerated case is skipped, or 0 on
- * failure.
+ * @returns 1 on success, 0 on failure, or the result of TEST_skip() if the
+ * accelerated case is unavailable.
  */
 static int test_sha256_dispatch(int idx)
 {
