@@ -661,6 +661,148 @@ err:
 }
 
 /*
+ * TX ACK (Largest Acknowledged Not In History) Test
+ * ******************************************************************
+ *
+ * The largest acknowledged packet is not in the TX history if it carried only
+ * an ACK frame or if it has already been acknowledged.
+ */
+struct tx_ack_missing_test_case {
+    size_t num_pkts; /* PNs 0..num_pkts-1 are sent */
+    QUIC_PN ack_only_pn; /* first PN sent as an ACK-only packet */
+    size_t num_ack_only;
+    OSSL_QUIC_ACK_RANGE first_ack[2]; /* optional, not used if num is 0 */
+    size_t num_first_ack;
+    OSSL_QUIC_ACK_RANGE ack;
+    const char *expect; /* after the ACKs: 'A' acked, 'L' lost, '.' neither */
+    const char *expect_timeout; /* after loss timer; NULL if not to be armed */
+};
+
+static const struct tx_ack_missing_test_case tx_ack_missing_cases[] = {
+    /* Largest is an ACK-only packet, older packets are acknowledged. */
+    { 11, 10, 1, { { 0 } }, 0, { 0, 10 }, "AAAAAAAAAA.", NULL },
+    /* Largest is already acknowledged, PN 3 was received late. */
+    { 5, 0, 0, { { 4, 4 }, { 0, 2 } }, 2, { 0, 4 }, "AAAAA", NULL },
+    /*
+     * Only an ACK-only packet is acknowledged. Packets 0-7 exceed the packet
+     * threshold, 8 and 9 are lost once the loss timer expires. Newer packets
+     * are not affected.
+     */
+    { 21, 10, 1, { { 0 } }, 0, { 10, 10 },
+        "LLLLLLLL.............", "LLLLLLLLLL..........." },
+    /*
+     * Only an ACK-only packet is acknowledged and nothing is left in flight,
+     * so the timer must be cancelled.
+     */
+    { 9, 5, 4, { { 0 } }, 0, { 8, 8 }, "LLLLL....", NULL },
+};
+
+static int check_tx_pkts(const struct helper *h, const char *expect)
+{
+    size_t i;
+
+    for (i = 0; i < h->num_pkts; ++i)
+        if (!TEST_int_eq(h->pkts[i].acked, expect[i] == 'A')
+            || !TEST_int_eq(h->pkts[i].lost, expect[i] == 'L')
+            || !TEST_int_eq(h->pkts[i].discarded, 0)) {
+            TEST_info("unexpected state of packet %zu", i);
+            return 0;
+        }
+
+    return 1;
+}
+
+static int test_tx_ack_missing(int tidx)
+{
+    int testresult = 0;
+    const struct tx_ack_missing_test_case *c = &tx_ack_missing_cases[tidx];
+    struct helper h;
+    OSSL_ACKM_TX_PKT *tx;
+    OSSL_QUIC_FRAME_ACK ack = { 0 };
+    OSSL_QUIC_ACK_RANGE ranges[2];
+    OSSL_TIME pto_deadline, deadline;
+    size_t i;
+    int ack_only;
+
+    if (!TEST_int_eq(helper_init(&h, c->num_pkts), 1))
+        goto err;
+
+    if (!TEST_int_eq(ossl_ackm_on_handshake_confirmed(h.ackm), 1))
+        goto err;
+
+    for (i = 0; i < c->num_pkts; ++i) {
+        h.pkts[i].pkt = tx = OPENSSL_zalloc(sizeof(*tx));
+        if (!TEST_ptr(tx))
+            goto err;
+
+        ack_only = i >= c->ack_only_pn && i < c->ack_only_pn + c->num_ack_only;
+
+        tx->pkt_num = i;
+        tx->pkt_space = QUIC_PN_SPACE_APP;
+        tx->is_inflight = !ack_only;
+        tx->is_ack_eliciting = !ack_only;
+        tx->num_bytes = 123;
+        tx->largest_acked = QUIC_PN_INVALID;
+        tx->on_lost = on_lost;
+        tx->on_acked = on_acked;
+        tx->on_discarded = on_discarded;
+        tx->cb_arg = &h.pkts[i];
+        tx->time = fake_time;
+
+        if (!TEST_int_eq(ack_only ? ossl_ackm_on_tx_ack_only_packet(h.ackm, tx)
+                                  : ossl_ackm_on_tx_packet(h.ackm, tx),
+                1))
+            goto err;
+    }
+
+    pto_deadline = ossl_ackm_get_loss_detection_deadline(h.ackm);
+    if (!TEST_false(ossl_time_is_zero(pto_deadline)))
+        goto err;
+
+    if (c->num_first_ack > 0) {
+        memcpy(ranges, c->first_ack, sizeof(ranges));
+        ack.ack_ranges = ranges;
+        ack.num_ack_ranges = c->num_first_ack;
+        if (!TEST_int_eq(ossl_ackm_on_rx_ack_frame(h.ackm, &ack,
+                             QUIC_PN_SPACE_APP, fake_time),
+                1))
+            goto err;
+    }
+
+    ranges[0] = c->ack;
+    ack.ack_ranges = ranges;
+    ack.num_ack_ranges = 1;
+    if (!TEST_int_eq(ossl_ackm_on_rx_ack_frame(h.ackm, &ack,
+                         QUIC_PN_SPACE_APP, fake_time),
+            1))
+        goto err;
+
+    if (!TEST_true(check_tx_pkts(&h, c->expect)))
+        goto err;
+
+    deadline = ossl_ackm_get_loss_detection_deadline(h.ackm);
+    if (c->expect_timeout == NULL) {
+        if (!TEST_true(ossl_time_is_zero(deadline)))
+            goto err;
+    } else {
+        /* The loss timer must replace the later PTO. */
+        if (!TEST_false(ossl_time_is_zero(deadline))
+            || !TEST_int_lt(ossl_time_compare(deadline, pto_deadline), 0))
+            goto err;
+
+        fake_time = deadline;
+        if (!TEST_int_eq(ossl_ackm_on_timeout(h.ackm), 1)
+            || !TEST_true(check_tx_pkts(&h, c->expect_timeout)))
+            goto err;
+    }
+
+    testresult = 1;
+err:
+    helper_destroy(&h);
+    return testresult;
+}
+
+/*
  * RX ACK Test
  * ******************************************************************
  */
@@ -1264,6 +1406,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_tx_ack_case,
         OSSL_NELEM(tx_ack_cases) * MODE_NUM * QUIC_PN_SPACE_NUM);
     ADD_ALL_TESTS(test_tx_ack_time_script, OSSL_NELEM(tx_ack_time_scripts));
+    ADD_ALL_TESTS(test_tx_ack_missing, OSSL_NELEM(tx_ack_missing_cases));
     ADD_ALL_TESTS(test_rx_ack, OSSL_NELEM(rx_test_scripts) * QUIC_PN_SPACE_NUM);
     ADD_TEST(test_tx_pseudo_loss);
     return 1;
