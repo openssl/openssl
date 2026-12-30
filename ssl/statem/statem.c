@@ -1045,10 +1045,16 @@ int statem_flush(SSL_CONNECTION *s)
         if (SSL_CONNECTION_IS_DTLS(s) && s->d1 != NULL
             && s->d1->listener != NULL && BIO_should_retry(s->wbio)
             && ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s))) {
-            if (ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s)))
+            int ret = ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s));
+
+            if (ret > 0)
                 continue;
             BIO_clear_retry_flags(s->wbio);
-            s->statem.error_state = ERROR_STATE_SYSCALL;
+            if (ret < 0)
+                /* The listener failed: so does this connection, with its error. */
+                ossl_dtls_conn_apply_shared_failure(s);
+            else
+                s->statem.error_state = ERROR_STATE_SYSCALL;
         }
 #endif
         return 0;
