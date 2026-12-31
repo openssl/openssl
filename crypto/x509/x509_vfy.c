@@ -1193,16 +1193,21 @@ trusted:
 
 /*
  * Return the last chain depth whose revocation status should be checked.
- * With X509_V_FLAG_*_CHECK_ALL and X509_V_FLAG_PARTIAL_CHAIN, revocation
- * checking stops before the first trusted certificate in the chain.
+ * With X509_V_FLAG_*_CHECK_ALL, the trust anchor at the end of the chain is
+ * not checked. With X509_V_FLAG_PARTIAL_CHAIN, revocation checking stops
+ * before the first trusted certificate in the chain.
+ * A chain that ends at a bare DANE-TA public key has no trust anchor
+ * certificate, and its last certificate is checked.
  */
 static int revocation_check_end(X509_STORE_CTX *ctx, int check_all)
 {
+    int last = sk_X509_num(ctx->chain) - 1;
+
     if (!check_all)
         return 0;
-    return (ctx->param->flags & X509_V_FLAG_PARTIAL_CHAIN) == 0
-        ? sk_X509_num(ctx->chain) - 1
-        : ctx->num_untrusted - 1;
+    if ((ctx->param->flags & X509_V_FLAG_PARTIAL_CHAIN) != 0)
+        return ctx->num_untrusted - 1;
+    return ctx->num_untrusted <= last ? last - 1 : last;
 }
 
 /* Sadly, returns 0 also on internal error. */

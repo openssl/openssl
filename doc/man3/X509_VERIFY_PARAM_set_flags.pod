@@ -193,16 +193,16 @@ B<X509_V_FLAG_CRL_CHECK> enables CRL checking for the certificate chain
 leaf certificate. An error occurs if a suitable CRL cannot be found.
 
 B<X509_V_FLAG_CRL_CHECK_ALL> expands CRL checking to the entire
-certificate chain if B<X509_V_FLAG_CRL_CHECK> has also been enabled, and
-is otherwise ignored.
+certificate chain except the trust anchor if B<X509_V_FLAG_CRL_CHECK> has
+also been enabled, and is otherwise ignored.
 
 B<X509_V_FLAG_OCSP_RESP_CHECK> enables Online Certificate Status Protocol
 (OCSP) checking for the certificate chain leaf certificate. An error
 occurs if a suitable OCSP response cannot be found.
 
 B<X509_V_FLAG_OCSP_RESP_CHECK_ALL> expands OCSP checking to the entire
-certificate chain if B<X509_V_FLAG_OCSP_RESP_CHECK> has also been
-enabled, and is otherwise ignored.
+certificate chain except the trust anchor if B<X509_V_FLAG_OCSP_RESP_CHECK>
+has also been enabled, and is otherwise ignored.
 
 For both OCSP flags, response expiry is checked against B<nextUpdate> when
 that field is present. No maximum response age is imposed when it is absent.
