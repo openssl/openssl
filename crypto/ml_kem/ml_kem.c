@@ -428,7 +428,7 @@ static __owur int sample_scalar(scalar *out, EVP_MD_CTX *mdctx)
 
 static CRYPTO_ONCE ml_kem_ntt_once = CRYPTO_ONCE_STATIC_INIT;
 
-#if defined(_ARCH_PPC64)
+#if defined(_ARCH_PPC64) || defined(MLKEM_NTT_PPCBE_ASM)
 #include "arch/ppc_arch.h"
 #endif
 #if defined(MLKEM_NTT_ARMV8_ASM) && !defined(__AARCH64EB__)
@@ -490,6 +490,21 @@ static ml_kem_scalar_inverse_ntt_fn scalar_inverse_ntt = ossl_ml_kem_scalar_inve
  * factor R^-1 left by inner_product_montgomery_vec128.
  */
 static ml_kem_scalar_inverse_ntt_demontgomerize_fn scalar_inverse_ntt_demontgomerize = ossl_ml_kem_scalar_inverse_ntt_generic;
+
+#if defined(MLKEM_NTT_PPCBE_ASM) && defined(_AIX) && !defined(OPENSSL_NO_ASM)
+void mlkem_ntt_ppcbe(uint16_t *c);
+void mlkem_inverse_ntt_ppcbe(uint16_t *c);
+
+static void scalar_ntt_ppcbe(scalar *s)
+{
+    mlkem_ntt_ppcbe(s->c);
+}
+
+static void scalar_inverse_ntt_ppcbe(scalar *s)
+{
+    mlkem_inverse_ntt_ppcbe(s->c);
+}
+#endif
 
 #if defined(MLKEM_AVX2_X86_64_ASM)
 int mlkem_avx2_capable(void);
@@ -641,6 +656,13 @@ static ml_kem_matrix_mult_transpose_add_fn matrix_mult_transpose_add = matrix_mu
 
 static void ml_kem_ntt_init(void)
 {
+#if defined(MLKEM_NTT_PPCBE_ASM) && defined(_AIX) && !defined(OPENSSL_NO_ASM)
+    if (OPENSSL_ppccap_P & PPC_CRYPTO207) {
+        scalar_ntt = scalar_ntt_ppcbe;
+        scalar_inverse_ntt = scalar_inverse_ntt_ppcbe;
+        scalar_inverse_ntt_demontgomerize = scalar_inverse_ntt_ppcbe;
+    }
+#endif
 #if defined(MLKEM_AVX2_X86_64_ASM)
     if (mlkem_avx2_capable()) {
         scalar_ntt = scalar_ntt_avx2;
