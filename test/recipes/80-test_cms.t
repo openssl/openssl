@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -1746,6 +1746,42 @@ subtest "SLH-DSA tests for CMS" => sub {
                     "-inform", "DER", "-certfile", catfile($smdir, "sm_slhdsa_shake_256s.pem"),
                     "-noverify", "-content", $smcont])),
            "accept CMS verify with SLH-DSA-SHAKE-256s and -noattr");
+    }
+};
+
+subtest "signed receipts for messages signed with a SHAKE digest" => sub {
+    my @signers = (
+        [ "ML-DSA-44", "ml-dsa", "sm_mldsa44.pem", "shake256" ],
+        [ "SLH-DSA-SHAKE-128s", "slh-dsa", "sm_slhdsa_shake_128s.pem", "shake128" ],
+    );
+
+    plan tests => 3 * scalar @signers;
+
+    foreach (@signers) {
+        my ($name, $feature, $signer, $md) = @$_;
+
+        SKIP: {
+            skip "$name is not supported in this build", 3
+                if disabled($feature) || $no_pqc;
+
+            my $msg = "receipt-$feature-msg.cms";
+            my $receipt = "receipt-$feature.cms";
+
+            ok(run(app(["openssl", "cms", @prov, "-sign", "-in", $smcont,
+                        "-nodetach", "-md", $md,
+                        "-signer", catfile($smdir, $signer),
+                        "-receipt_request_to", "test\@openssl.org",
+                        "-receipt_request_all", "-out", $msg])),
+               "sign with $name and $md and request a receipt");
+
+            ok(run(app(["openssl", "cms", @prov, "-sign_receipt", "-in", $msg,
+                        "-signer", $smrsa1, "-out", $receipt])),
+               "sign a receipt for the $name message");
+
+            ok(run(app(["openssl", "cms", @prov, "-verify_receipt", $receipt,
+                        "-in", $msg, "-CAfile", $smroot])),
+               "verify the receipt for the $name message");
+        }
     }
 };
 
