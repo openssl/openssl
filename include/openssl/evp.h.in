@@ -687,10 +687,13 @@ int EVP_read_pw_string_min(char *buf, int minlen, int maxlen,
 void EVP_set_pw_prompt(const char *prompt);
 char *EVP_get_pw_prompt(void);
 
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+OSSL_DEPRECATEDIN_4_2_FOR("use PBKDF2 for new applications")
 __owur int EVP_BytesToKey(const EVP_CIPHER *type, const EVP_MD *md,
     const unsigned char *salt,
     const unsigned char *data, int datal, int count,
     unsigned char *key, unsigned char *iv);
+#endif
 
 void EVP_CIPHER_CTX_set_flags(EVP_CIPHER_CTX *ctx, int flags);
 void EVP_CIPHER_CTX_clear_flags(EVP_CIPHER_CTX *ctx, int flags);

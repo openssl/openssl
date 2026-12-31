@@ -930,7 +930,7 @@ EVP_read_pw_string
 EVP_read_pw_string_min
 EVP_set_pw_prompt
 EVP_get_pw_prompt
-EVP_BytesToKey
+EVP_BytesToKey                                          DEPRECATED_4_2
 EVP_CIPHER_CTX_set_flags
 EVP_CIPHER_CTX_clear_flags
 EVP_CIPHER_CTX_test_flags

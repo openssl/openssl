@@ -8,6 +8,11 @@ EVP_BytesToKey - password based encryption routine
 
  #include <openssl/evp.h>
 
+The following function has been deprecated since OpenSSL 4.2.
+It can be hidden entirely by defining B<OPENSSL_NO_DEPRECATED> with
+B<OPENSSL_API_COMPAT> set to 40200 (OpenSSL 4.2) or higher.
+See L<openssl_user_macros(7)>.
+
  int EVP_BytesToKey(const EVP_CIPHER *type, const EVP_MD *md,
                     const unsigned char *salt,
                     const unsigned char *data, int datal, int count,
@@ -36,8 +41,11 @@ If the total key and IV length is less than the digest length and
 B<MD5> is used then the derivation algorithm is compatible with PKCS#5 v1.5
 otherwise a non standard extension is used to derive the extra data.
 
-Newer applications should use a more modern algorithm such as PBKDF2 as
-defined in PKCS#5v2.1 and provided by PKCS5_PBKDF2_HMAC.
+For new applications, use a password-based key derivation function such
+as L<EVP_KDF-PBKDF2(7)> or L<PKCS5_PBKDF2_HMAC(3)> and generate the IV
+separately as required by the cipher. PBKDF2 produces different output
+from EVP_BytesToKey(). To migrate existing ciphertext, decrypt it using
+the original derivation parameters and re-encrypt it using the new scheme.
 
 =head1 KEY DERIVATION ALGORITHM
 
@@ -66,9 +74,13 @@ L<evp(7)>, L<RAND_bytes(3)>,
 L<PKCS5_PBKDF2_HMAC(3)>,
 L<EVP_EncryptInit(3)>
 
+=head1 HISTORY
+
+EVP_BytesToKey() was deprecated in OpenSSL 4.2.
+
 =head1 COPYRIGHT
 
-Copyright 2001-2016 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2001-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
