@@ -579,3 +579,15 @@ OPENSSL_KEYALG=ec OPENSSL_KEYBITS=prime256v1 ./mkcert.sh genca \
     "ECC CA" mixed-ca-key mixed-ca-cert root-key root-cert
 OPENSSL_KEYALG=rsa OPENSSL_KEYBITS=2048 ./mkcert.sh genee \
     "server mixed ECC/RSA" mixed-ee-key mixed-ee-cert mixed-ca-key mixed-ca-cert
+
+# EC certs with the public key in hybrid form, which RFC 5480 does not allow
+for key in ca-key-ec-hybrid ee-key-ec-hybrid; do
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 |
+        openssl ec -conv_form hybrid -out "$key.pem"
+done
+./mkcert.sh genca "CA" ca-key-ec-hybrid ca-cert-ec-hybrid root-key root-cert
+./mkcert.sh genee server.example ee-key-ec-hybrid ee-cert-ec-hybrid \
+    ca-key-ec-named ca-cert-ec-named
+OPENSSL_KEYALG=ec OPENSSL_KEYBITS=prime256v1 ./mkcert.sh genee server.example \
+    ee-key-ec-named-hybrid ee-cert-ec-named-hybrid \
+    ca-key-ec-hybrid ca-cert-ec-hybrid

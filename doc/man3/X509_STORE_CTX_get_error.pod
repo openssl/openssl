@@ -522,6 +522,11 @@ Authority Key Identifier issuer and serial number must be paired.
 
 Certificate includes more than one instance of a particular extension.
 
+=item B<X509_V_ERR_EC_KEY_HYBRID_POINT: certificate public key uses the hybrid ECC point encoding>
+
+The elliptic curve public key of a certificate is a point in hybrid form.
+RFC 5480 does not allow this form in certificates.
+
 =back
 
 =head1 NOTES
