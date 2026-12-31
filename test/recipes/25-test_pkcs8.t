@@ -16,7 +16,7 @@ use OpenSSL::Test qw/:DEFAULT srctop_file ok_nofips is_nofips/;
 
 setup("test_pkcs8");
 
-plan tests => 20;
+plan tests => 21;
 
 my $pc5_key = srctop_file('test', 'certs', 'pc5-key.pem');
 
@@ -43,6 +43,13 @@ ok(run(app(([ 'openssl', 'asn1parse',
               '-in', 'pbkdf2_default_saltlen.pem',
               '-offset', '34', '-length', '18']))),
    "Check the default size of the PBKDF2 PARAM 'salt length' is 16");
+
+# The iteration count follows the salt.
+like((run(app([ 'openssl', 'asn1parse',
+                '-in', 'pbkdf2_default_saltlen.pem',
+                '-offset', '52', '-length', '5']), capture => 1))[0],
+     qr/INTEGER\s+:0927C0/,
+     "Check the default PBKDF2 PARAM 'iteration count' is 600000");
 
 SKIP: {
     skip "scrypt is not supported by this OpenSSL build", 4

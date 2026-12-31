@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The default iteration count for the encryption of PKCS#8 private keys was
+   raised from 2048 to 600000. This affects PKCS8_encrypt() with an iteration
+   count of 0, PEM_write_PKCS8PrivateKey() and similar functions, the encoders,
+   and the commands that write encrypted private keys. Encrypting or
+   decrypting such a key now takes noticeably longer. Existing keys and
+   PKCS#12 files are not affected.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

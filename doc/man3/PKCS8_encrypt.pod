@@ -32,6 +32,7 @@ PKCS8_set0_pbe, PKCS8_set0_pbe_ex - PKCS8 encrypt/decrypt functions
 PKCS8_encrypt() and PKCS8_encrypt_ex() perform encryption of an object I<p8> using
 the password I<pass> of length I<passlen>, salt I<salt> of length I<saltlen>
 and iteration count I<iter>.
+If I<iter> is 0, B<PKCS8_DEFAULT_ITER> (currently 600000) is used.
 The resulting B<X509_SIG> contains the encoded algorithm parameters and encrypted
 key.
 
@@ -65,6 +66,9 @@ L<crypto(7)>
 
 PKCS8_decrypt_ex(), PKCS8_encrypt_ex() and PKCS8_set0_pbe_ex() were added in
 OpenSSL 3.0.
+
+B<PKCS8_DEFAULT_ITER> was added in OpenSSL 4.2. Before that the default
+iteration count was 2048.
 
 =head1 COPYRIGHT
 

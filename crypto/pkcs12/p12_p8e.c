@@ -23,6 +23,9 @@ X509_SIG *PKCS8_encrypt_ex(int pbe_nid, const EVP_CIPHER *cipher,
     X509_ALGOR *pbe;
     ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
+    if (iter <= 0)
+        iter = PKCS8_DEFAULT_ITER;
+
     if (pbe_nid == -1) {
         if (cipher == NULL) {
             ERR_raise(ERR_LIB_PKCS12, ERR_R_PASSED_NULL_PARAMETER);
