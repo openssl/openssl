@@ -182,6 +182,11 @@ static int item_verify(const ASN1_ITEM *it, const X509_ALGOR *alg,
                 ret = 0;
                 goto err;
             }
+            /* ecdsa-with-Specified/Recommended use the default digest */
+            if (mdnid == NID_undef
+                && pknid != NID_X9_62_id_ecPublicKey
+                && !ossl_x509_algor_check_sig(alg, EVP_MD_CTX_get_pkey_ctx(ctx)))
+                goto err;
         }
     }
 
