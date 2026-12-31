@@ -87,7 +87,8 @@ my $inverse_degree_montgomery = 41978;
 
 if ($avx2>0) {{{
 
-# avx2 feature bit
+# AVX and AVX2 are in OPENSSL_ia32cap_P[1] and [2], respectively.
+my $avx_mask = (1<<28);
 my $avx2_mask = (1<<5);
 
 $code .= <<___;
@@ -99,9 +100,10 @@ $code .= <<___;
 .type   ml_dsa_ntt_avx2_capable,\@abi-omnipotent
 .align 32
 ml_dsa_ntt_avx2_capable:
-    mov     OPENSSL_ia32cap_P+8(%rip), %rcx
+    mov     OPENSSL_ia32cap_P+8(%rip), %ecx
     xor     %eax, %eax
     and     \$$avx2_mask, %ecx
+    testl   \$$avx_mask, OPENSSL_ia32cap_P+4(%rip)
     cmovnz  %ecx, %eax
     ret
 .size   ml_dsa_ntt_avx2_capable, .-ml_dsa_ntt_avx2_capable
