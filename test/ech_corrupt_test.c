@@ -502,6 +502,17 @@ static const unsigned char encoded_inner_no_ech[] = {
     0x00, 0x00
 };
 
+/* inner postfix with no SNI and an ECH of type outer, the rest is zero */
+static const unsigned char outer_ech_inner_post[sizeof(encoded_inner_post)] = {
+    0xfe, 0x0d, 0x00, 0x19, 0x00, 0x00, 0x01, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x00, 0x0f
+};
+
+/* inner postfix with no SNI and extra octets after the ECH type (inner) */
+static const unsigned char long_ech_inner_post[sizeof(encoded_inner_post)] = {
+    0xfe, 0x0d, 0x00, 0x19, 0x01
+};
+
 /* A set of test vectors */
 static TEST_ECHINNER test_inners[] = {
     /* 1. basic case - copy to show test code works with no change */
@@ -685,6 +696,18 @@ static TEST_ECHINNER test_inners[] = {
         encoded_inner_no_ech, sizeof(encoded_inner_no_ech),
         NULL, 0,
         0, /* expected result */ SSL_R_ECH_REQUIRED },
+    /* 27. inner ECH of type outer */
+    { encoded_inner_pre, sizeof(encoded_inner_pre),
+        encoded_inner_outers, sizeof(encoded_inner_outers),
+        outer_ech_inner_post, sizeof(outer_ech_inner_post),
+        0, /* expected result */
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+    /* 28. inner ECH with extra octets after the type */
+    { encoded_inner_pre, sizeof(encoded_inner_pre),
+        encoded_inner_outers, sizeof(encoded_inner_outers),
+        long_ech_inner_post, sizeof(long_ech_inner_post),
+        0, /* expected result */
+        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
 };
 
 /*
@@ -1533,6 +1556,10 @@ static int test_ch_corrupt(int testidx)
         err_reason = ERR_GET_REASON(ti->err_expected);
         TEST_info("Expected error: %d/%s", err_reason, err_str);
     }
+    /* the client reads the server's alert for test cases 27 and 28 */
+    if ((testidx == 26 || testidx == 27)
+        && !TEST_int_le(SSL_connect(client), 0))
+        goto end;
     if (connrv == 0) {
         do {
             err = ERR_get_error();
