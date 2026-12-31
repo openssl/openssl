@@ -154,6 +154,7 @@ void ossl_dgram_demux_set_bio(DGRAM_DEMUX *demux, BIO *net_bio)
     long mtu;
 
     demux->net_bio = net_bio;
+    demux->use_local_addr = 0;
 
     if (net_bio == NULL)
         return;
