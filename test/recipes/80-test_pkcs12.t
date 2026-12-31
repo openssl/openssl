@@ -57,7 +57,7 @@ $ENV{OPENSSL_WIN32_UTF8}=1;
 my $no_fips = disabled('fips') || ($ENV{NO_FIPS} // 0);
 my $no_err =  disabled('err') || disabled('autoerrinit');
 
-plan tests => 122 + ($no_fips ? 0 : 5);
+plan tests => 125 + ($no_fips ? 0 : 5);
 
 # Test different PKCS#12 formats
 ok(run(test(["pkcs12_format_test"])), "test pkcs12 formats");
@@ -266,6 +266,19 @@ for my $file ("pbmac1_256_256.bad-iter.p12", "pbmac1_256_256.bad-salt.p12",
         sub {
             ok(run(app(["openssl", "pkcs12", "-in", $path, "-password", "pass:1234", "-noenc"])),
             "test pbmac1 pkcs12 bad file $file");
+            }
+        );
+}
+
+# Test pkcs12 files with an iteration count or key length of 2^32 + n
+for my $file ("sha256mac.iter-over-int.p12", "pbmac1_256_256.iter-over-int.p12",
+              "pbmac1_256_256.len-over-int.p12")
+{
+    my $path = srctop_file("test", "recipes", "80-test_pkcs12_data", $file);
+    with({ exit_checker => sub { return shift == 1; } },
+        sub {
+            ok(run(app(["openssl", "pkcs12", "-in", $path, "-password", "pass:1234", "-noenc"])),
+            "test pkcs12 bad file $file");
             }
         );
 }

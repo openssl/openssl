@@ -242,7 +242,10 @@ int PKCS5_v2_PBKDF2_keyivgen_ex(EVP_CIPHER_CTX *ctx, const char *pass,
     /* it seems that its all OK */
     salt = kdf->salt->value.octet_string->data;
     saltlen = kdf->salt->value.octet_string->length;
-    iter = ASN1_INTEGER_get(kdf->iter);
+    if (!ossl_asn1_integer_get_int(&iter, kdf->iter)) {
+        ERR_raise(ERR_LIB_EVP, EVP_R_DECODE_ERROR);
+        goto err;
+    }
     if (!ossl_pkcs5_pbkdf2_hmac_ex(pass, passlen, salt, saltlen, iter, prfmd,
             keylen, key, libctx, propq))
         goto err;
