@@ -222,6 +222,7 @@ int X509_sign(X509 *x, EVP_PKEY *pkey, const EVP_MD *md)
      * which exist below are the same.
      */
     x->cert_info.enc.modified = 1;
+    ossl_x509_reset_cache(x); /* also the info cached from the contents may be outdated */
     ossl_x509_get0_libctx(x, &libctx, &propq);
     return ASN1_item_sign_ex(ASN1_ITEM_rptr(X509_CINF), &x->cert_info.signature,
         &x->sig_alg, &x->signature, &x->cert_info, NULL,
@@ -242,6 +243,7 @@ int X509_sign_ctx(X509 *x, EVP_MD_CTX *ctx)
         && !X509_set_version(x, X509_VERSION_3))
         return 0;
     x->cert_info.enc.modified = 1;
+    ossl_x509_reset_cache(x); /* also the info cached from the contents may be outdated */
     return ASN1_item_sign_ctx(ASN1_ITEM_rptr(X509_CINF),
         &x->cert_info.signature,
         &x->sig_alg, &x->signature, &x->cert_info, ctx);

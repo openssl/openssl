@@ -33,6 +33,49 @@ IMPLEMENT_ASN1_FUNCTIONS(X509_CINF)
 
 extern void ossl_policy_cache_free(X509_POLICY_CACHE *cache);
 
+/* Free the info cached by ossl_x509v3_cache_extensions() and ossl_policy_cache_set() */
+static void x509_cache_free(X509 *x)
+{
+    ASN1_OCTET_STRING_free(x->skid);
+    AUTHORITY_KEYID_free(x->akid);
+    CRL_DIST_POINTS_free(x->crldp);
+    ossl_policy_cache_free(x->policy_cache);
+    GENERAL_NAMES_free(x->altname);
+    NAME_CONSTRAINTS_free(x->nc);
+#ifndef OPENSSL_NO_RFC3779
+    sk_IPAddressFamily_pop_free(x->rfc3779_addr, IPAddressFamily_free);
+    ASIdentifiers_free(x->rfc3779_asid);
+#endif
+}
+
+/* Initialize the cached info such that it will be computed on next use */
+static void x509_cache_init(X509 *x)
+{
+    x->ex_cached = 0;
+    x->ex_kusage = 0;
+    x->ex_xkusage = 0;
+    x->ex_nscert = 0;
+    x->ex_flags = 0;
+    x->ex_pathlen = -1;
+    x->ex_pcpathlen = -1;
+    x->skid = NULL;
+    x->akid = NULL;
+    x->crldp = NULL;
+    x->policy_cache = NULL;
+    x->altname = NULL;
+    x->nc = NULL;
+#ifndef OPENSSL_NO_RFC3779
+    x->rfc3779_addr = NULL;
+    x->rfc3779_asid = NULL;
+#endif
+}
+
+void ossl_x509_reset_cache(X509 *x)
+{
+    x509_cache_free(x);
+    x509_cache_init(x);
+}
+
 static int x509_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
     void *exarg)
 {
@@ -43,40 +86,15 @@ static int x509_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
     case ASN1_OP_D2I_PRE:
         CRYPTO_free_ex_data(CRYPTO_EX_INDEX_X509, ret, &ret->ex_data);
         X509_CERT_AUX_free(ret->aux);
-        ASN1_OCTET_STRING_free(ret->skid);
-        AUTHORITY_KEYID_free(ret->akid);
-        CRL_DIST_POINTS_free(ret->crldp);
-        ossl_policy_cache_free(ret->policy_cache);
-        GENERAL_NAMES_free(ret->altname);
-        NAME_CONSTRAINTS_free(ret->nc);
-#ifndef OPENSSL_NO_RFC3779
-        sk_IPAddressFamily_pop_free(ret->rfc3779_addr, IPAddressFamily_free);
-        ASIdentifiers_free(ret->rfc3779_asid);
-#endif
+        x509_cache_free(ret);
         ASN1_OCTET_STRING_free(ret->distinguishing_id);
 
         /* fall through */
 
     case ASN1_OP_NEW_POST:
-        ret->ex_cached = 0;
-        ret->ex_kusage = 0;
-        ret->ex_xkusage = 0;
-        ret->ex_nscert = 0;
-        ret->ex_flags = 0;
-        ret->ex_pathlen = -1;
-        ret->ex_pcpathlen = -1;
-        ret->skid = NULL;
-        ret->akid = NULL;
-        ret->policy_cache = NULL;
-        ret->altname = NULL;
-        ret->nc = NULL;
-#ifndef OPENSSL_NO_RFC3779
-        ret->rfc3779_addr = NULL;
-        ret->rfc3779_asid = NULL;
-#endif
+        x509_cache_init(ret);
         ret->distinguishing_id = NULL;
         ret->aux = NULL;
-        ret->crldp = NULL;
         if (!CRYPTO_new_ex_data(CRYPTO_EX_INDEX_X509, ret, &ret->ex_data))
             return 0;
         break;
@@ -84,16 +102,7 @@ static int x509_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
     case ASN1_OP_FREE_POST:
         CRYPTO_free_ex_data(CRYPTO_EX_INDEX_X509, ret, &ret->ex_data);
         X509_CERT_AUX_free(ret->aux);
-        ASN1_OCTET_STRING_free(ret->skid);
-        AUTHORITY_KEYID_free(ret->akid);
-        CRL_DIST_POINTS_free(ret->crldp);
-        ossl_policy_cache_free(ret->policy_cache);
-        GENERAL_NAMES_free(ret->altname);
-        NAME_CONSTRAINTS_free(ret->nc);
-#ifndef OPENSSL_NO_RFC3779
-        sk_IPAddressFamily_pop_free(ret->rfc3779_addr, IPAddressFamily_free);
-        ASIdentifiers_free(ret->rfc3779_asid);
-#endif
+        x509_cache_free(ret);
         ASN1_OCTET_STRING_free(ret->distinguishing_id);
         break;
 
