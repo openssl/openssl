@@ -224,43 +224,15 @@ The length of the "blocksize" parameter should not exceed that of a B<size_t>.
 The digest output size.
 The length of the "size" parameter should not exceed that of a B<size_t>.
 
-=item "flags" (B<OSSL_DIGEST_PARAM_FLAGS>) <unsigned integer>
+=item "xof" (B<OSSL_DIGEST_PARAM_xof>) <integer>
 
-Diverse flags that describe exceptional behaviour for the digest:
+Returns 1 if this digest is an extensible-output function (XOF), or 0
+otherwise.
 
-=over 4
+=item "algid-absent" (B<OSSL_DIGEST_PARAM_algid_absent>) <integer>
 
-=item B<EVP_MD_FLAG_ONESHOT>
-
-This digest method can only handle one block of input.
-
-=item B<EVP_MD_FLAG_XOF>
-
-This digest method is an extensible-output function (XOF).
-
-=item B<EVP_MD_FLAG_DIGALGID_NULL>
-
-When setting up a DigestAlgorithmIdentifier, this flag will have the
-parameter set to NULL by default.  Use this for PKCS#1.  I<Note: if
-combined with EVP_MD_FLAG_DIGALGID_ABSENT, the latter will override.>
-
-=item B<EVP_MD_FLAG_DIGALGID_ABSENT>
-
-When setting up a DigestAlgorithmIdentifier, this flag will have the
-parameter be left absent by default.  I<Note: if combined with
-EVP_MD_FLAG_DIGALGID_NULL, the latter will be overridden.>
-
-=item B<EVP_MD_FLAG_DIGALGID_CUSTOM>
-
-Custom DigestAlgorithmIdentifier handling via ctrl, with
-B<EVP_MD_FLAG_DIGALGID_ABSENT> as default.  I<Note: if combined with
-EVP_MD_FLAG_DIGALGID_NULL, the latter will be overridden.>
-Currently unused.
-
-=back
-
-The length of the "flags" parameter should equal that of an
-B<unsigned long int>.
+Returns 1 if the parameters field should be left absent by default when
+setting up a DigestAlgorithmIdentifier, or 0 otherwise.
 
 =back
 
