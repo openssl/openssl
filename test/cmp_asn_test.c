@@ -118,6 +118,59 @@ static int test_ASN1_OCTET_STRING_set_tgt_is_src(void)
     return result;
 }
 
+/* InfoTypeAndValue with infoType 1.2.3.4.5 not specifically supported, UTF8String "en" */
+static const unsigned char itav_generic_der[] = {
+    0x30, 0x0a, 0x06, 0x04, 0x2a, 0x03, 0x04, 0x05, 0x0c, 0x02, 'e', 'n'
+};
+
+/* InfoTypeAndValue with infoType id-it-confirmWaitTime, GeneralizedTime */
+static const unsigned char itav_confirmWaitTime_der[] = {
+    0x30, 0x1b, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x04, 0x0e,
+    0x18, 0x0f, '2', '0', '2', '6', '0', '1', '0', '1', '0', '0', '0', '0', '0', '0', 'Z'
+};
+
+static int test_ITAV_get0_value(void)
+{
+    const unsigned char *p1 = itav_generic_der, *p2 = itav_confirmWaitTime_der;
+    OSSL_CMP_ITAV *itav_generic = d2i_OSSL_CMP_ITAV(NULL, &p1, sizeof(itav_generic_der));
+    OSSL_CMP_ITAV *itav_confirmWaitTime = d2i_OSSL_CMP_ITAV(NULL, &p2, sizeof(itav_confirmWaitTime_der));
+    ASN1_TYPE *val;
+    int res = TEST_ptr(itav_generic)
+        && TEST_ptr(val = OSSL_CMP_ITAV_get0_value(itav_generic))
+        && TEST_int_eq(ASN1_TYPE_get(val), V_ASN1_UTF8STRING)
+        && TEST_ptr(itav_confirmWaitTime)
+        /* the value is held as ASN1_GENERALIZEDTIME, not as ASN1_TYPE */
+        && TEST_ptr_null(OSSL_CMP_ITAV_get0_value(itav_confirmWaitTime));
+
+    OSSL_CMP_ITAV_free(itav_generic);
+    OSSL_CMP_ITAV_free(itav_confirmWaitTime);
+    return res;
+}
+
+static int test_ATAV_get0_value(void)
+{
+    ASN1_OBJECT *type = OBJ_txt2obj("1.2.3.4.5", 1);
+    ASN1_TYPE *val = ASN1_TYPE_new();
+    OSSL_CMP_ATAV *atav_generic = NULL, *atav_rsaKeyLen = NULL;
+    int res = 0;
+
+    if (!TEST_ptr(type) || !TEST_ptr(val)
+        || !TEST_ptr((ASN1_TYPE_set(val, V_ASN1_NULL, NULL),
+            atav_generic = OSSL_CMP_ATAV_create(type, val)))) {
+        ASN1_OBJECT_free(type);
+        ASN1_TYPE_free(val);
+        return 0;
+    }
+    res = TEST_ptr_eq(OSSL_CMP_ATAV_get0_value(atav_generic), val)
+        && TEST_ptr(atav_rsaKeyLen = OSSL_CMP_ATAV_new_rsaKeyLen(2048))
+        /* the value is held as ASN1_INTEGER, not as ASN1_TYPE */
+        && TEST_ptr_null(OSSL_CMP_ATAV_get0_value(atav_rsaKeyLen));
+
+    OSSL_CMP_ATAV_free(atav_generic);
+    OSSL_CMP_ATAV_free(atav_rsaKeyLen);
+    return res;
+}
+
 void cleanup_tests(void)
 {
     return;
@@ -130,5 +183,7 @@ int setup_tests(void)
     ADD_TEST(test_cmp_asn1_get_int);
     ADD_TEST(test_ASN1_OCTET_STRING_set);
     ADD_TEST(test_ASN1_OCTET_STRING_set_tgt_is_src);
+    ADD_TEST(test_ITAV_get0_value);
+    ADD_TEST(test_ATAV_get0_value);
     return 1;
 }

@@ -57,6 +57,10 @@ in the I<atav> unless it is NULL.
 
 OSSL_CMP_ATAV_get0_value() returns a direct pointer to the infoValue
 in the I<atav> as generic B<ASN1_TYPE> pointer unless I<atav> is NULL.
+This is possible only for types that OpenSSL does not specifically support,
+i.e., which are not held as B<ASN1_TYPE> internally;
+for the other types, the respective type-specific getter function
+should be used where available, such as OSSL_CMP_ATAV_get0_algId().
 
 OSSL_CMP_ATAV_new_algId() creates a new B<OSSL_CMP_ATAV> structure of type
 B<algId> and fills it in with a copy of the given I<alg>.
@@ -93,6 +97,8 @@ OSSL_CMP_ATAV_set0() and OSSL_CMP_ATAV_free() do not return a value.
 OSSL_CMP_ATAV_get0_type(), OSSL_CMP_ATAV_get0_value(), and
 OSSL_CMP_ATAV_get0_algId()
 return the respective pointer or NULL if their input is NULL.
+OSSL_CMP_ATAV_get0_value() also returns NULL (and raises an error)
+if the type of I<atav> is specifically supported by OpenSSL.
 
 OSSL_CMP_ATAV_get_rsaKeyLen() return a key length in bits or < 0 on error.
 
@@ -105,6 +111,9 @@ L<OSSL_CMP_ITAV_new0_certReqTemplate(3)>, L<ASN1_TYPE_set(3)>
 =head1 HISTORY
 
 The B<OSSL_CMP_ATAV> type and related functions were added in OpenSSL 3.4.
+
+Since OpenSSL 4.2, OSSL_CMP_ATAV_get0_value() returns NULL
+for types that are specifically supported by OpenSSL.
 
 =head1 COPYRIGHT
 
