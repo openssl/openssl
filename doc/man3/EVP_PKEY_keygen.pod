@@ -146,6 +146,13 @@ The functions EVP_PKEY_keygen() and EVP_PKEY_paramgen() can be called more than
 once on the same context if several operations are performed using the same
 parameters.
 
+If a caller supplies a seed for key generation, such as the "seed" or
+"dhkem-ikm" parameter, whether that seed is retained for subsequent calls to
+EVP_PKEY_generate() or EVP_PKEY_keygen() on the same context is
+implementation-defined. Some implementations consume the seed during the first
+call, while others retain it for later calls. Applications should not depend
+on this behaviour.
+
 The meaning of the parameters passed to the callback will depend on the
 algorithm and the specific implementation of the algorithm. Some might not
 give any useful information at all during key or parameter generation. Others
