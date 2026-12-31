@@ -335,6 +335,20 @@ key exchange, or NID_undef if there was no negotiated group.
 
 =head1 EXAMPLES
 
+For a TLS 1.3 server configured with C<X25519MLKEM768:X25519>, both groups
+belong to the same tuple. If a client supports both groups but sends only an
+C<X25519> key share, the server accepts that share without sending an HRR.
+The resulting key exchange is classical, even though both peers support the
+hybrid group C<X25519MLKEM768>. This applies with either client or server
+preference.
+
+To prefer hybrid key exchange over accepting an available classical key share,
+configure the server with C<X25519MLKEM768/X25519> instead. The groups then
+belong to separate tuples, and in the same scenario the server sends an HRR
+requesting an C<X25519MLKEM768> key share. Clients that do not support
+C<X25519MLKEM768> can still negotiate C<X25519>, so this configuration prefers
+post-quantum protection but does not require it.
+
 Assume the server I<list> is "P-521:P-256/P-384/X25519:ffdhe2048" and client
 I<list> is "P-521:*P-384" when connecting to such a server, meaning that the
 client supports C<P-521> but does not send a key share for this group to the
