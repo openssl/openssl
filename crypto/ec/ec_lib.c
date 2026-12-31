@@ -156,6 +156,7 @@ void EC_GROUP_clear_free(EC_GROUP *group)
     BN_clear_free(group->order);
     BN_clear_free(group->cofactor);
     OPENSSL_clear_free(group->seed, group->seed_len);
+    OPENSSL_free(group->propq);
     OPENSSL_clear_free(group, sizeof(*group));
 }
 #endif
