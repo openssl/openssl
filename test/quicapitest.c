@@ -5025,7 +5025,6 @@ end:
     return ret;
 }
 
-
 #define PENDING_LIMIT 5
 #define HANDSHAKE_STEPS 10
 static int test_pending_limit(void)
@@ -5146,6 +5145,182 @@ end:
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
 
+    return testresult;
+}
+
+/* Check both the write result and the error reported for an empty FIN. */
+static int check_zero_len_conclude(SSL *stream, int reason)
+{
+    size_t written = 1;
+    int ret;
+
+    ERR_clear_error();
+    ret = SSL_write_ex2(stream, NULL, 0, SSL_WRITE_FLAG_CONCLUDE, &written);
+    if (!TEST_size_t_eq(written, 0))
+        return 0;
+    if (reason == 0)
+        return TEST_int_eq(ret, 1) && TEST_ulong_eq(ERR_peek_error(), 0);
+
+    if (!TEST_int_eq(ret, 0)
+        || !TEST_int_eq(SSL_get_error(stream, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), reason))
+        return 0;
+    ERR_clear_error();
+    return 1;
+}
+
+/*
+ * Test empty SSL_WRITE_FLAG_CONCLUDE writes on:
+ *   0: a connection with its default stream disabled;
+ *   1: a peer-initiated, receive-only stream;
+ *   2: a stream reset in response to peer STOP_SENDING;
+ *   3: a locally reset stream;
+ *   4: a fresh bidirectional stream;
+ *   5: an automatically created default stream.
+ * The last two cases also repeat the call before and after acknowledging FIN.
+ */
+static int test_write_ex2_zero_conclude(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *qlistener = NULL;
+    SSL *cstream = NULL, *sstream = NULL, *write_ssl;
+    QUIC_CHANNEL *ch;
+    QUIC_STREAM_MAP *qsm;
+    QUIC_STREAM *qs;
+    unsigned char buf[16];
+    size_t written = 1, readbytes = 0;
+    int testresult = 0, ret, i;
+
+    if (!TEST_ptr(sctx = create_server_ctx())
+        || !TEST_ptr(cctx = create_client_ctx())
+        || !create_quic_ssl_objects(sctx, cctx, &qlistener, &clientssl))
+        goto err;
+
+    for (i = 0; i < 2; i++) {
+        ret = SSL_connect(clientssl);
+        if (!TEST_int_le(ret, 0)
+            || !TEST_int_eq(SSL_get_error(clientssl, ret),
+                SSL_ERROR_WANT_READ))
+            goto err;
+        SSL_handle_events(qlistener);
+    }
+
+    if (!TEST_ptr(serverssl = SSL_accept_connection(qlistener, 0))
+        || !TEST_true(create_bare_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE, 0, 0))
+        || !TEST_true(SSL_set_incoming_stream_policy(clientssl,
+            SSL_INCOMING_STREAM_POLICY_ACCEPT, 0))
+        || !TEST_true(SSL_set_incoming_stream_policy(serverssl,
+            SSL_INCOMING_STREAM_POLICY_ACCEPT, 0)))
+        goto err;
+
+    if (idx == 0) {
+        if (!TEST_true(SSL_set_default_stream_mode(clientssl,
+                SSL_DEFAULT_STREAM_MODE_NONE))
+            || !TEST_true(SSL_write_ex(clientssl, NULL, 0, &written))
+            || !TEST_size_t_eq(written, 0)
+            || !check_zero_len_conclude(clientssl, SSL_R_NO_STREAM))
+            goto err;
+    } else if (idx == 1) {
+        if (!TEST_ptr(sstream = SSL_new_stream(serverssl, SSL_STREAM_FLAG_UNI))
+            || !TEST_true(SSL_write_ex(sstream, "x", 1, &written)))
+            goto err;
+        for (i = 0; i < 10 && cstream == NULL; i++) {
+            if (!TEST_true(SSL_handle_events(serverssl))
+                || !TEST_true(SSL_handle_events(clientssl)))
+                goto err;
+            cstream = SSL_accept_stream(clientssl, SSL_ACCEPT_STREAM_NO_BLOCK);
+        }
+        if (!TEST_ptr(cstream)
+            || !check_zero_len_conclude(cstream, SSL_R_STREAM_RECV_ONLY))
+            goto err;
+    } else if (idx == 2 || idx == 3) {
+        if (!TEST_true(SSL_set_incoming_stream_policy(serverssl,
+                SSL_INCOMING_STREAM_POLICY_REJECT, 42))
+            || !TEST_ptr(cstream = SSL_new_stream(clientssl, 0))
+            || !TEST_true(SSL_write_ex(cstream, "x", 1, &written)))
+            goto err;
+        if (idx == 3 && !TEST_true(SSL_stream_reset(cstream, NULL, 0)))
+            goto err;
+        for (i = 0; i < 10; i++) {
+            if (!TEST_true(SSL_handle_events(serverssl))
+                || !TEST_true(SSL_handle_events(clientssl)))
+                goto err;
+            if (SSL_get_stream_write_state(cstream) == SSL_STREAM_STATE_RESET_LOCAL)
+                break;
+        }
+        if (!TEST_int_eq(SSL_get_stream_write_state(cstream),
+                SSL_STREAM_STATE_RESET_LOCAL)
+            || !check_zero_len_conclude(cstream, SSL_R_STREAM_RESET))
+            goto err;
+    } else {
+        if (idx == 4) {
+            if (!TEST_ptr(cstream = SSL_new_stream(clientssl, 0)))
+                goto err;
+            write_ssl = cstream;
+        } else {
+            /* A plain empty write must not create the default stream. */
+            if (!TEST_true(SSL_write_ex(clientssl, NULL, 0, &written))
+                || !TEST_size_t_eq(written, 0)
+                || !TEST_uint64_t_eq(SSL_get_stream_id(clientssl), UINT64_MAX)
+                || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                    SSL_R_NO_STREAM))
+                goto err;
+            write_ssl = clientssl;
+        }
+
+        if (!check_zero_len_conclude(write_ssl, 0)
+            || !check_zero_len_conclude(write_ssl, 0)
+            || !TEST_ptr(ch = ossl_quic_conn_get_channel(clientssl)))
+            goto err;
+        qsm = ossl_quic_channel_get_qsm(ch);
+        if (!TEST_ptr(qs = ossl_quic_stream_map_get_by_id(qsm,
+                          SSL_get_stream_id(write_ssl))))
+            goto err;
+
+        for (i = 0; i < 10 && sstream == NULL; i++) {
+            if (!TEST_true(SSL_handle_events(clientssl))
+                || !TEST_true(SSL_handle_events(serverssl)))
+                goto err;
+            sstream = SSL_accept_stream(serverssl, SSL_ACCEPT_STREAM_NO_BLOCK);
+        }
+        if (!TEST_ptr(sstream)
+            || !TEST_false(SSL_read_ex(sstream, buf, sizeof(buf), &readbytes))
+            || !TEST_int_eq(SSL_get_error(sstream, 0), SSL_ERROR_ZERO_RETURN)
+            || !TEST_size_t_eq(readbytes, 0))
+            goto err;
+
+        /* Process the delayed ACK until the send buffer has been released. */
+        for (i = 0; i < 1000 && qs->send_state != QUIC_SSTREAM_STATE_DATA_RECVD; i++) {
+            if (!TEST_true(SSL_handle_events(serverssl))
+                || !TEST_true(SSL_handle_events(clientssl)))
+                goto err;
+            OSSL_sleep(1);
+        }
+        if (!TEST_int_eq(qs->send_state, QUIC_SSTREAM_STATE_DATA_RECVD)
+            || !TEST_ptr_null(qs->sstream)
+            || !check_zero_len_conclude(write_ssl, 0))
+            goto err;
+
+        /* Idempotent empty FINs must not allow subsequent data writes. */
+        if (!TEST_false(SSL_write_ex2(write_ssl, "x", 1,
+                SSL_WRITE_FLAG_CONCLUDE, &written))
+            || !TEST_size_t_eq(written, 0)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                SSL_R_STREAM_FINISHED))
+            goto err;
+        ERR_clear_error();
+    }
+
+    testresult = 1;
+err:
+    SSL_free(cstream);
+    SSL_free(sstream);
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    SSL_free(qlistener);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
     return testresult;
 }
 
@@ -5394,6 +5569,7 @@ int setup_tests(void)
     ADD_TEST(test_pending_limit);
     ADD_TEST(test_reject_pending_conn);
     ADD_TEST(test_quic_set0_bio_leak);
+    ADD_ALL_TESTS(test_write_ex2_zero_conclude, 6);
 
     return 1;
 err:
