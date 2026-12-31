@@ -280,7 +280,7 @@ int tls_parse_ctos_sig_algs_cert(SSL_CONNECTION *s, PACKET *pkt,
      * get asked for PHA we need to always save the sigalgs regardless
      * of whether it was a resumption or not.
      */
-    if ((!s->server || (s->server && !s->hit))
+    if ((!s->server || !s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
         && !tls1_save_sigalgs(s, &supported_sig_algs, 1)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
         return 0;
@@ -305,7 +305,7 @@ int tls_parse_ctos_sig_algs(SSL_CONNECTION *s, PACKET *pkt,
      * get asked for PHA we need to always save the sigalgs regardless
      * of whether it was a resumption or not.
      */
-    if ((!s->server || (s->server && !s->hit))
+    if ((!s->server || !s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
         && !tls1_save_sigalgs(s, &supported_sig_algs, 0)) {
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
         return 0;
@@ -322,7 +322,7 @@ int tls_parse_ctos_status_request(SSL_CONNECTION *s, PACKET *pkt,
     PACKET responder_id_list, exts;
 
     /* We ignore this in a resumption handshake, or one that may still be */
-    if (s->hit || s->ext.psk_deferred)
+    if ((s->hit && !SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s)) || s->ext.psk_deferred)
         return 1;
 
     /* Not defined if we get one of these in a client Certificate */
@@ -559,6 +559,24 @@ int tls_parse_ctos_etm(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     return 1;
 }
 
+int tls_cert_with_extern_psk_offered(SSL_CONNECTION *s)
+{
+    return (s->options & SSL_OP_CERT_WITH_EXTERN_PSK) != 0
+        && s->clienthello != NULL
+        && s->clienthello->pre_proc_exts[TLSEXT_IDX_cert_with_extern_psk].present;
+}
+
+const SSL_CIPHER *tls_cert_with_extern_psk_cipher(SSL_CONNECTION *s,
+    const EVP_MD *md)
+{
+    /* tls_early_post_process_client_hello() set s->peer_ciphers */
+    if (md == NULL || s->peer_ciphers == NULL)
+        return NULL;
+
+    return ssl3_choose_cipher_md(s, s->peer_ciphers,
+        SSL_get_ciphers(SSL_CONNECTION_GET_SSL(s)), md);
+}
+
 /*
  * Process a psk_kex_modes extension received in the ClientHello. |pkt| contains
  * the raw PACKET data for the extension. Returns 1 on success or 0 on failure.
@@ -586,7 +604,9 @@ int tls_parse_ctos_psk_kex_modes(SSL_CONNECTION *s, PACKET *pkt,
     }
 
     if (((s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE) != 0)
-        && (s->options & SSL_OP_PREFER_NO_DHE_KEX) != 0) {
+        && (s->options & SSL_OP_PREFER_NO_DHE_KEX) != 0
+        /* RFC 9973 needs DHE PSK, see tls_parse_ctos_psk() */
+        && !tls_cert_with_extern_psk_offered(s)) {
 
         /*
          * If NO_DHE is supported and preferred, then we only remember this
@@ -1023,6 +1043,7 @@ int tls_parse_ctos_cookie(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     PACKET cookie, raw, chhash, appcookie;
     WPACKET hrrpkt;
     const unsigned char *data, *mdin, *ciphdata;
+    const SSL_CIPHER *cookie_cipher;
     unsigned char hmac[SHA256_DIGEST_LENGTH];
     unsigned char hrr[MAX_HRR_SIZE];
     size_t rawlen, hmaclen, hrrlen, ciphlen;
@@ -1135,13 +1156,27 @@ int tls_parse_ctos_cookie(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
         return 0;
     }
-    if (s->s3.tmp.new_cipher != ssl_get_cipher_by_char(s, ciphdata, 0)) {
+    cookie_cipher = ssl_get_cipher_by_char(s, ciphdata, 0);
+    if (s->s3.tmp.new_cipher != cookie_cipher) {
         /*
-         * We chose a different cipher this time around to what is in the
-         * cookie. Something must have changed.
+         * RFC 9973: the cookie may hold a ciphersuite of the external PSK's
+         * hash, see tls_parse_ctos_psk(). Keep it if that hash still selects
+         * it.
          */
-        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_CIPHER);
-        return 0;
+        if (cookie_cipher != NULL
+            && tls_cert_with_extern_psk_offered(s)
+            && tls_cert_with_extern_psk_cipher(s,
+                   ssl_md(sctx, cookie_cipher->algorithm2))
+                == cookie_cipher) {
+            s->s3.tmp.new_cipher = cookie_cipher;
+        } else {
+            /*
+             * We chose a different cipher this time around to what is in the
+             * cookie. Something must have changed.
+             */
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_CIPHER);
+            return 0;
+        }
     }
 
     if (!PACKET_get_1(&cookie, &key_share)
@@ -1365,6 +1400,79 @@ static SSL_TICKET_STATUS tls_get_stateful_ticket(SSL_CONNECTION *s, PACKET *tick
 }
 
 /*
+ * Look up the resumption PSK |identity| in the session cache or by decrypting
+ * it as a ticket.
+ */
+static SSL_TICKET_STATUS tls_get_psk_ticket(SSL_CONNECTION *s,
+    PACKET *identity, SSL_SESSION **sess)
+{
+    /*
+     * If we are using anti-replay protection then we behave as if
+     * SSL_OP_NO_TICKET is set - we are caching tickets anyway so there
+     * is no point in using full stateless tickets.
+     */
+    if ((s->options & SSL_OP_NO_TICKET) != 0
+        || (s->max_early_data > 0
+            && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0))
+        return tls_get_stateful_ticket(s, identity, sess);
+
+    return tls_decrypt_ticket(s, PACKET_data(identity),
+        PACKET_remaining(identity), NULL, 0, sess);
+}
+
+/*
+ * RFC 9973 Section 5.1: check that none of the remaining |identities|, the
+ * first of which has index |id|, is a resumption PSK. Like the PSK selection,
+ * this examines at most MAX_PRE_SHARED_KEYS identities, so an offer with more
+ * is refused too.
+ * Returns 1 on success, or 0 after calling SSLfatal().
+ */
+static int tls_psk_check_no_resumption(SSL_CONNECTION *s, PACKET *identities,
+    unsigned int id)
+{
+    for (; PACKET_remaining(identities) != 0; id++) {
+        PACKET identity;
+        SSL_SESSION *sess = NULL;
+        SSL_TICKET_STATUS ret;
+
+        if (id >= MAX_PRE_SHARED_KEYS) {
+            /* This and the following identities could be resumption PSKs */
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_PSK);
+            return 0;
+        }
+
+        /* Skip obfuscated_ticket_age */
+        if (!PACKET_get_length_prefixed_2(identities, &identity)
+            || !PACKET_forward(identities, 4)
+            || PACKET_remaining(&identity) == 0) {
+            SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
+            return 0;
+        }
+
+        ret = tls_get_psk_ticket(s, &identity, &sess);
+        SSL_SESSION_free(sess);
+
+        switch (ret) {
+        case SSL_TICKET_NONE:
+        case SSL_TICKET_NO_DECRYPT:
+            break;
+        case SSL_TICKET_SUCCESS:
+        case SSL_TICKET_SUCCESS_RENEW:
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_PSK);
+            return 0;
+        case SSL_TICKET_EMPTY:
+            SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
+            return 0;
+        default:
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+            return 0;
+        }
+    }
+
+    return 1;
+}
+
+/*
  * No PSK in the ClientHello can be used. Returns 1 to continue with a full
  * handshake, or 0 after SSLfatal() when there is nothing to fall back to.
  */
@@ -1394,6 +1502,44 @@ static int tls_psk_not_found(SSL_CONNECTION *s)
     return 1;
 }
 
+/*
+ * RFC 9973: select the ciphersuite for a HelloRetryRequest that is sent before
+ * the PSKs are looked up. It must match the hash of the external PSK, so infer
+ * the hash from the length of the binders. This depends only on the
+ * ClientHello, not on which identities are known. SM3 has the same size as
+ * SHA-256, but its ciphersuites can't be used with DTLSv1.3. Malformed binders
+ * are ignored here and refused in the retried ClientHello.
+ */
+static void tls_cert_with_extern_psk_defer(SSL_CONNECTION *s, PACKET psk)
+{
+    SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
+    const EVP_MD *cur = ssl_md(sctx, s->s3.tmp.new_cipher->algorithm2);
+    const SSL_CIPHER *cipher = NULL;
+    PACKET identities, binders, binder;
+
+    if (!PACKET_get_length_prefixed_2(&psk, &identities)
+        || !PACKET_get_length_prefixed_2(&psk, &binders))
+        return;
+
+    while (PACKET_get_length_prefixed_1(&binders, &binder)) {
+        const EVP_MD *md = NULL;
+
+        if (PACKET_remaining(&binder) == SHA256_DIGEST_LENGTH)
+            md = ssl_md(sctx, SSL_HANDSHAKE_MAC_SHA256);
+        else if (PACKET_remaining(&binder) == SHA384_DIGEST_LENGTH)
+            md = ssl_md(sctx, SSL_HANDSHAKE_MAC_SHA384);
+
+        /* The selected ciphersuite already fits one of the PSKs */
+        if (md != NULL && md == cur)
+            return;
+        if (cipher == NULL)
+            cipher = tls_cert_with_extern_psk_cipher(s, md);
+    }
+
+    if (cipher != NULL)
+        s->s3.tmp.new_cipher = cipher;
+}
+
 int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     X509 *x, size_t chainidx)
 {
@@ -1404,9 +1550,25 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     unsigned int id, i, ext = 0;
     const EVP_MD *md = NULL;
     SSL *ussl = SSL_CONNECTION_GET_USER_SSL(s);
+    int cert_with_extern_psk = tls_cert_with_extern_psk_offered(s);
     /* Each ticket is used only once, see "Check for replay" below */
     int anti_replay = s->max_early_data > 0
         && (s->options & SSL_OP_NO_ANTI_REPLAY) == 0;
+
+    /*
+     * RFC 9973 Section 5.1: the extension requires psk_dhe_ke. Without it, use
+     * no PSK, but still refuse a resumption PSK. While a cookie is pending, no
+     * PSK is looked up, see below.
+     */
+    if (cert_with_extern_psk
+        && (s->ext.psk_kex_mode & TLSEXT_KEX_MODE_FLAG_KE_DHE) == 0
+        && !tls_hrr_cookie_pending(s)) {
+        if (!PACKET_get_length_prefixed_2(pkt, &identities)) {
+            SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
+            return 0;
+        }
+        return tls_psk_check_no_resumption(s, &identities, 0);
+    }
 
     /*
      * If we have no PSK kex mode that we recognise then we can't resume so
@@ -1417,6 +1579,9 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         == 0)
         return 1;
 
+    if (cert_with_extern_psk)
+        s->ext.psk_kex_mode = TLSEXT_KEX_MODE_FLAG_KE_DHE;
+
     /*
      * A DTLS 1.3 server that has not validated the client's address answers
      * this ClientHello with a HelloRetryRequest. Do not look the identities
@@ -1426,6 +1591,8 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
      * ClientHello, which carries the valid cookie, is checked as usual.
      */
     if (tls_hrr_cookie_pending(s)) {
+        if (cert_with_extern_psk)
+            tls_cert_with_extern_psk_defer(s, *pkt);
         s->ext.psk_deferred = 1;
         return 1;
     }
@@ -1520,6 +1687,22 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         }
 #endif /* OPENSSL_NO_PSK */
 
+        /*
+         * RFC 9973 Section 7: with the option, an external PSK must not be the
+         * sole basis for authentication, so only use it with the extension.
+         * Nor use one too short to protect against a CRQC. Treat it like an
+         * unknown identity instead, so a full handshake may follow, which
+         * issues tickets as usual.
+         */
+        if (sess != NULL && (s->options & SSL_OP_CERT_WITH_EXTERN_PSK) != 0
+            && (!cert_with_extern_psk
+                || sess->master_key_length < SSL_CERT_WITH_EXTERN_PSK_MIN_LEN)) {
+            SSL_SESSION_free(sess);
+            sess = NULL;
+            s->ext.ticket_expected = 1;
+            continue;
+        }
+
         if (sess != NULL) {
             /*
              * We found an external (not a resumption) PSK - duplicate the
@@ -1548,11 +1731,6 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             OSSL_TIME t, age, expire;
             int ret;
 
-            /*
-             * If we are using anti-replay protection then we behave as if
-             * SSL_OP_NO_TICKET is set - we are caching tickets anyway so there
-             * is no point in using full stateless tickets.
-             */
             if (anti_replay
                 && s->hello_retry_request == SSL_HRR_PENDING
                 && s->ext.anti_replay_session != NULL
@@ -1567,12 +1745,8 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
                 sess = s->ext.anti_replay_session;
                 s->ext.ticket_expected = 1;
                 ret = SSL_TICKET_SUCCESS;
-            } else if ((s->options & SSL_OP_NO_TICKET) != 0 || anti_replay) {
-                ret = tls_get_stateful_ticket(s, &identity, &sess);
             } else {
-                ret = tls_decrypt_ticket(s, PACKET_data(&identity),
-                    PACKET_remaining(&identity), NULL, 0,
-                    &sess);
+                ret = tls_get_psk_ticket(s, &identity, &sess);
             }
 
             if (ret == SSL_TICKET_EMPTY) {
@@ -1587,6 +1761,12 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
             }
             if (ret == SSL_TICKET_NONE || ret == SSL_TICKET_NO_DECRYPT)
                 continue;
+
+            /* RFC 9973 Section 5.1: only external PSKs are allowed */
+            if (cert_with_extern_psk) {
+                SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_PSK);
+                goto err;
+            }
 
             /* Undo ticket age obfuscation modulo 2^32 (RFC 9846, 4.3.11.1). */
             age = ossl_ms2time((uint32_t)(ticket_agel - sess->ext.tick_age_add));
@@ -1652,17 +1832,31 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         if (!EVP_MD_is_a(md,
                 EVP_MD_get0_name(ssl_md(SSL_CONNECTION_GET_CTX(s),
                     s->s3.tmp.new_cipher->algorithm2)))) {
-            /* The ciphersuite is not compatible with this session. */
-            SSL_SESSION_free(sess);
-            sess = NULL;
-            s->ext.early_data_ok = 0;
+            const SSL_CIPHER *cipher = NULL;
+
             /*
-             * We fall back to a full handshake. The new session ticket will be
-             * issued to the client with the newly negotiated ciphersuite,
-             * allowing successful resumption on future connections.
+             * RFC 9973: switch to a ciphersuite of the external PSK's hash,
+             * unless a HelloRetryRequest has already fixed it.
              */
-            s->ext.ticket_expected = 1;
-            continue;
+            if (cert_with_extern_psk && ext
+                && s->hello_retry_request == SSL_HRR_NONE)
+                cipher = tls_cert_with_extern_psk_cipher(s, md);
+
+            if (cipher == NULL) {
+                /* The ciphersuite is not compatible with this session. */
+                SSL_SESSION_free(sess);
+                sess = NULL;
+                s->ext.early_data_ok = 0;
+                /*
+                 * We fall back to a full handshake. The new session ticket will
+                 * be issued to the client with the newly negotiated
+                 * ciphersuite, allowing successful resumption on future
+                 * connections.
+                 */
+                s->ext.ticket_expected = 1;
+                continue;
+            }
+            s->s3.tmp.new_cipher = cipher;
         }
         /*
          * Same-hash ciphersuite changes are allowed for TLSv1.3 PSK
@@ -1672,6 +1866,17 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
         if (sess->cipher->id != s->s3.tmp.new_cipher->id)
             s->ext.early_data_ok = 0;
         break;
+    }
+
+    /*
+     * A resumption PSK may also follow the selected external PSK, or the
+     * identities examined without selecting one
+     */
+    if (cert_with_extern_psk
+        && !tls_psk_check_no_resumption(s, &identities,
+            sess != NULL ? id + 1 : id)) {
+        /* SSLfatal() already called */
+        goto err;
     }
 
     if (sess == NULL)
@@ -1736,6 +1941,7 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
     }
 
     s->ext.tick_identity = id;
+    s->ext.cert_with_extern_psk = cert_with_extern_psk;
 
     SSL_SESSION_free(s->session);
     s->session = sess;
@@ -1743,6 +1949,28 @@ int tls_parse_ctos_psk(SSL_CONNECTION *s, PACKET *pkt, unsigned int context,
 err:
     SSL_SESSION_free(sess);
     return 0;
+}
+
+int tls_parse_ctos_cert_with_extern_psk(SSL_CONNECTION *s, PACKET *pkt,
+    unsigned int context,
+    X509 *x, size_t chainidx)
+{
+    if ((s->options & SSL_OP_CERT_WITH_EXTERN_PSK) == 0)
+        return 1;
+
+    if (PACKET_remaining(pkt) != 0) {
+        SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_BAD_EXTENSION);
+        return 0;
+    }
+
+    /* RFC 9973 Section 4: not allowed together with early_data */
+    if (s->clienthello != NULL
+        && s->clienthello->pre_proc_exts[TLSEXT_IDX_early_data].present) {
+        SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_EXTENSION);
+        return 0;
+    }
+
+    return 1;
 }
 
 int tls_parse_ctos_post_handshake_auth(SSL_CONNECTION *s, PACKET *pkt,
@@ -2538,6 +2766,23 @@ EXT_RETURN tls_construct_stoc_psk(SSL_CONNECTION *s, WPACKET *pkt,
     return EXT_RETURN_SENT;
 }
 
+EXT_RETURN tls_construct_stoc_cert_with_extern_psk(SSL_CONNECTION *s,
+    WPACKET *pkt,
+    unsigned int context,
+    X509 *x, size_t chainidx)
+{
+    if (!SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
+        return EXT_RETURN_NOT_SENT;
+
+    if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_cert_with_extern_psk)
+        || !WPACKET_put_bytes_u16(pkt, 0)) {
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+        return EXT_RETURN_FAIL;
+    }
+
+    return EXT_RETURN_SENT;
+}
+
 EXT_RETURN tls_construct_stoc_client_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
@@ -2565,12 +2810,14 @@ EXT_RETURN tls_construct_stoc_client_cert_type(SSL_CONNECTION *sc, WPACKET *pkt,
     case OSSL_CERT_TYPE_CTOS_ERROR:
         /*
          * No client certificate type in common.  This is fatal only when a
-         * client certificate is required in a full handshake.  Otherwise no
+         * client certificate is required in a full handshake, or in one with
+         * "tls_cert_with_extern_psk" (RFC 9973).  Otherwise no
          * CertificateRequest is sent, and a later post-handshake request is
          * refused when a certificate is optional, or ends the connection
          * with a certificate_required alert when one is required.
          */
-        if (canask > 0 && !sc->hit) {
+        if (canask > 0
+            && (!sc->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(sc))) {
             SSLfatal(sc, SSL_AD_UNSUPPORTED_CERTIFICATE, SSL_R_WRONG_CERTIFICATE_TYPE);
             return EXT_RETURN_FAIL;
         }

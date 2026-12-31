@@ -475,12 +475,10 @@ static int get_compressed_certificate_alg(SSL_CONNECTION *sc)
 int ossl_send_server_certificate(SSL_CONNECTION *s)
 {
     /*
-     * TODO: certificate authentication with an external PSK (RFC 9973)
-     * makes "hit means no certificate" false here, in the state machine
-     * write transitions and in tls_construct_stoc_client_cert_type()
-     * (https://github.com/openssl/openssl/issues/33395)
+     * A PSK handshake carries no certificate, except with
+     * "tls_cert_with_extern_psk" (RFC 9973)
      */
-    if (s->hit)
+    if (s->hit && !SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
         return 0;
 
     /* Anonymous, SRP and non-RSA PSK ciphers carry no certificate */
@@ -806,7 +804,7 @@ static WRITE_TRAN ossl_statem_server13_write_transition(SSL_CONNECTION *s)
         return WRITE_TRAN_CONTINUE;
 
     case TLS_ST_SW_ENCRYPTED_EXTENSIONS:
-        if (s->hit)
+        if (s->hit && !SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
             st->hand_state = TLS_ST_SW_FINISHED;
         else if (send_certificate_request(s) > 0)
             st->hand_state = TLS_ST_SW_CERT_REQ;
@@ -1022,7 +1020,8 @@ static WRITE_TRAN ossl_statem_server13_write_transition(SSL_CONNECTION *s)
          * been configured for.
          */
         if ((SSL_IS_FIRST_HANDSHAKE(s) || s->ext.extra_tickets_expected <= 0)
-            && (s->hit || s->num_tickets <= s->sent_tickets)) {
+            && ((s->hit && !SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
+                || s->num_tickets <= s->sent_tickets)) {
             /* We've written enough tickets out. */
             st->hand_state = TLS_ST_OK;
         }
@@ -1563,7 +1562,8 @@ WORK_STATE ossl_statem_server_post_work(SSL_CONNECTION *s, WORK_STATE wst)
         break;
 
     case TLS_ST_SW_ENCRYPTED_EXTENSIONS:
-        if (!s->hit && send_certificate_request(s) <= 0) {
+        if ((!s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
+            && send_certificate_request(s) <= 0) {
             if (!SSL_CONNECTION_IS_VERSION13(s)
                 || (s->options & SSL_OP_NO_TX_CERTIFICATE_COMPRESSION) != 0)
                 s->ext.compress_certificate_from_peer[0] = TLSEXT_comp_cert_none;
@@ -2506,6 +2506,7 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     s->hit = 0;
+    s->ext.cert_with_extern_psk = 0;
     /*
      * Reset here, not in an extension init callback: those do not run for
      * TLS 1.3-only extensions before the version is negotiated.
@@ -2546,10 +2547,22 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
         }
     }
 
+    /* RFC 9973: the ciphersuite and PSK selection depend on this extension */
+    if (SSL_CONNECTION_IS_VERSION13(s)
+        && !tls_parse_extension(s, TLSEXT_IDX_cert_with_extern_psk,
+            SSL_EXT_CLIENT_HELLO, clienthello->pre_proc_exts, NULL, 0)) {
+        /* SSLfatal() already called */
+        goto err;
+    }
+
     /* For TLSv1.3 we must select the ciphersuite *before* session resumption */
     if (SSL_CONNECTION_IS_VERSION13(s)) {
-        const SSL_CIPHER *cipher = ssl3_choose_cipher(s, ciphers, SSL_get_ciphers(ssl));
+        /* RFC 9973 needs them for the PSK selection too */
+        sk_SSL_CIPHER_free(s->peer_ciphers);
+        s->peer_ciphers = ciphers;
+        ciphers = NULL;
 
+        const SSL_CIPHER *cipher = ssl3_choose_cipher(s, s->peer_ciphers, SSL_get_ciphers(ssl));
         if (cipher == NULL) {
             SSLfatal(s, SSL_AD_HANDSHAKE_FAILURE, SSL_R_NO_SHARED_CIPHER);
             goto err;
@@ -2558,11 +2571,25 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
             && (s->s3.tmp.new_cipher == NULL
                 || s->s3.tmp.new_cipher->id != cipher->id)) {
             /*
-             * A previous HRR picked a different ciphersuite to the one we
-             * just selected. Something must have changed.
+             * RFC 9973: the HRR may use a ciphersuite of the external PSK's
+             * hash, see tls_parse_ctos_psk(). Keep it if that hash still
+             * selects it.
              */
-            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_CIPHER);
-            goto err;
+            if (s->s3.tmp.new_cipher != NULL
+                && tls_cert_with_extern_psk_offered(s)
+                && tls_cert_with_extern_psk_cipher(s,
+                       ssl_md(SSL_CONNECTION_GET_CTX(s),
+                           s->s3.tmp.new_cipher->algorithm2))
+                    == s->s3.tmp.new_cipher) {
+                cipher = s->s3.tmp.new_cipher;
+            } else {
+                /*
+                 * A previous HRR picked a different ciphersuite to the one we
+                 * just selected. Something must have changed.
+                 */
+                SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_CIPHER);
+                goto err;
+            }
         }
         s->s3.tmp.new_cipher = cipher;
 
@@ -2636,11 +2663,17 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
         if (i == 1) {
             /* previous session */
             s->hit = 1;
+            if (SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s)
+                && !tls_cert_with_extern_psk_new_session(s)) {
+                /* SSLfatal() already called */
+                goto err;
+            }
         } else if (i == -1) {
             /* SSLfatal() already called */
             goto err;
         } else {
-            /* i == 0 */
+            /* i == 0, the selected PSK's session might have been rejected */
+            s->ext.cert_with_extern_psk = 0;
             if (!ssl_get_new_session(s, 1)) {
                 /* SSLfatal() already called */
                 goto err;
@@ -2728,7 +2761,8 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
         goto err;
     }
 
-    if (!s->hit && !s->ext.psk_deferred && !tls1_set_server_sigalgs(s)) {
+    if ((!s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
+        && !s->ext.psk_deferred && !tls1_set_server_sigalgs(s)) {
         /* SSLfatal() already called */
         goto err;
     }
@@ -2893,10 +2927,11 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
 #endif
 
     /*
-     * Given s->peer_ciphers and SSL_get_ciphers, we must pick a cipher
+     * Given s->peer_ciphers and SSL_get_ciphers, we must pick a cipher. For
+     * TLSv1.3 they were set before selecting it above.
      */
 
-    if (!s->hit || SSL_CONNECTION_IS_VERSION13(s)) {
+    if (!s->hit && !SSL_CONNECTION_IS_VERSION13(s)) {
         sk_SSL_CIPHER_free(s->peer_ciphers);
         s->peer_ciphers = ciphers;
         if (ciphers == NULL) {
@@ -3049,7 +3084,7 @@ int tls_handle_alpn(SSL_CONNECTION *s)
                 /* Not consistent so can't be used for early_data */
                 s->ext.early_data_ok = 0;
 
-                if (!s->hit) {
+                if (!s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s)) {
                     /*
                      * This is a new session and so alpn_selected should have
                      * been initialised to NULL. We should update it with the
@@ -3116,7 +3151,8 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
              * deferred PSK gets a HelloRetryRequest, which needs no
              * certificate, so the callback runs for the retried ClientHello.
              */
-            if (!s->hit && !s->ext.psk_deferred && s->cert->cert_cb != NULL) {
+            if ((!s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s))
+                && !s->ext.psk_deferred && s->cert->cert_cb != NULL) {
                 int rv = s->cert->cert_cb(ussl, s->cert->cert_cb_arg);
 
                 if (rv == 0) {
@@ -3166,7 +3202,7 @@ WORK_STATE tls_post_process_client_hello(SSL_CONNECTION *s, WORK_STATE wst)
                     SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                     goto err;
                 }
-            } else if (!s->hit) {
+            } else if (!s->hit || SSL_CONNECTION_CERT_WITH_EXTERN_PSK(s)) {
                 if (s->ext.psk_unknown_identity && !ssl_has_any_cert(s)) {
                     /*
                      * No certificate to fall back on: use decrypt_error to
@@ -3352,6 +3388,7 @@ CON_FUNC_RETURN tls_construct_server_hello(SSL_CONNECTION *s, WPACKET *pkt)
         SSL_SESSION_free(s->session);
         s->session = NULL;
         s->hit = 0;
+        s->ext.cert_with_extern_psk = 0;
         s->ext.psk_deferred = 0;
 
         /*
