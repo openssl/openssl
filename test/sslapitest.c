@@ -21546,12 +21546,418 @@ end:
     return testresult;
 }
 
+/* Create SSL objects as create_ssl_objects() does, no test macros */
+static int mfail_ssl_objects(SSL_CTX *sctx, SSL_CTX *cctx, SSL **serverssl,
+    SSL **clientssl)
+{
+    BIO *s_to_c_bio = NULL, *c_to_s_bio = NULL;
+
+    if ((*serverssl = SSL_new(sctx)) == NULL
+        || (*clientssl = SSL_new(cctx)) == NULL
+        || (s_to_c_bio = BIO_new(BIO_s_mem())) == NULL
+        || (c_to_s_bio = BIO_new(BIO_s_mem())) == NULL)
+        goto err;
+
+    BIO_set_mem_eof_return(s_to_c_bio, -1);
+    BIO_set_mem_eof_return(c_to_s_bio, -1);
+
+    /* Up ref these as we are passing them to two SSL objects */
+    if (!BIO_up_ref(s_to_c_bio))
+        goto err;
+    if (!BIO_up_ref(c_to_s_bio)) {
+        BIO_free(s_to_c_bio);
+        goto err;
+    }
+    SSL_set_bio(*serverssl, c_to_s_bio, s_to_c_bio);
+    SSL_set_bio(*clientssl, s_to_c_bio, c_to_s_bio);
+    return 1;
+
+err:
+    BIO_free(s_to_c_bio);
+    BIO_free(c_to_s_bio);
+    return 0;
+}
+
+#if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2)
+
+/* Number of handshake half-steps in the stepwise mfail handshake tests */
+#define MFAIL_HS_NUM_STEPS 5
+
+/* Run one handshake half-step (even: client, odd: server), no test macros */
+static int mfail_hs_step(SSL *serverssl, SSL *clientssl, int version, int step)
+{
+    int client_done = (version == TLS1_3_VERSION) ? 2 : 4;
+    int rc, err, i;
+
+    if (version == TLS1_3_VERSION && step == 4) {
+        unsigned char buf;
+        size_t readbytes;
+
+        /* Client processes the two NewSessionTicket messages */
+        for (i = 0; i < 2; i++) {
+            if (SSL_read_ex(clientssl, &buf, sizeof(buf), &readbytes) > 0
+                || SSL_get_error(clientssl, 0) != SSL_ERROR_WANT_READ)
+                return 0;
+        }
+        return 1;
+    }
+
+    if (step % 2 == 0) {
+        rc = SSL_connect(clientssl);
+        if (step >= client_done)
+            return rc == 1;
+        err = SSL_get_error(clientssl, rc);
+    } else {
+        rc = SSL_accept(serverssl);
+        if (step >= 3)
+            return rc == 1;
+        err = SSL_get_error(serverssl, rc);
+    }
+    return rc <= 0 && err == SSL_ERROR_WANT_READ;
+}
+
+static int mfail_keylog_lines, mfail_keylog_expected;
+
+static void mfail_keylog_cb(const SSL *ssl, const char *line)
+{
+    mfail_keylog_lines++;
+}
+
+/* Create the SSL objects for a |version| handshake and advance it |steps| */
+static int mfail_hs_setup(int version, int keylog, SSL_CTX **sctx,
+    SSL_CTX **cctx, SSL **serverssl, SSL **clientssl, int steps)
+{
+    int i;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), version, version, sctx, cctx, cert, privkey)))
+        return 0;
+
+    if (keylog) {
+        SSL_CTX_set_keylog_callback(*sctx, mfail_keylog_cb);
+        SSL_CTX_set_keylog_callback(*cctx, mfail_keylog_cb);
+    }
+
+    if (!TEST_true(create_ssl_objects(*sctx, *cctx, serverssl, clientssl,
+            NULL, NULL)))
+        return 0;
+
+    for (i = 0; i < steps; i++)
+        if (!TEST_true(mfail_hs_step(*serverssl, *clientssl, version, i)))
+            return 0;
+    return 1;
+}
+
+/* Trigger memory failures in a single handshake half-step */
+static int test_ssl_handshake_mfail_ex(int version, int step, int keylog)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = -1, i;
+
+    if (!mfail_hs_setup(version, keylog, &sctx, &cctx, &serverssl, &clientssl,
+            step))
+        goto end;
+
+    mfail_keylog_lines = 0;
+    MFAIL_start();
+    ret = mfail_hs_step(serverssl, clientssl, version, step);
+    MFAIL_end();
+
+    /* A step must not succeed without logging the lines of a clean run */
+    if (keylog && ret == 1) {
+        if (!mfail_was_triggered())
+            mfail_keylog_expected = mfail_keylog_lines;
+        if (mfail_keylog_lines == 0
+            || mfail_keylog_lines != mfail_keylog_expected)
+            ret = -1;
+    }
+
+    if (ret == 1 && !mfail_was_triggered()) {
+        for (i = step + 1; i < MFAIL_HS_NUM_STEPS; i++)
+            if (!mfail_hs_step(serverssl, clientssl, version, i)) {
+                ret = 0;
+                break;
+            }
+    }
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ret;
+}
+
+static int test_ssl_handshake_mfail(int version, int step)
+{
+    return test_ssl_handshake_mfail_ex(version, step, 0);
+}
+
+#ifndef OSSL_NO_USABLE_TLS1_3
+static int test_tls13_hs_client_hello_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_3_VERSION, 0);
+}
+
+static int test_tls13_hs_server_flight_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_3_VERSION, 1);
+}
+
+static int test_tls13_hs_client_flight_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_3_VERSION, 2);
+}
+
+static int test_tls13_hs_server_finish_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_3_VERSION, 3);
+}
+
+static int test_tls13_hs_client_ticket_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_3_VERSION, 4);
+}
+#endif
+
+#ifndef OPENSSL_NO_TLS1_2
+static int test_tls12_hs_client_hello_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_2_VERSION, 0);
+}
+
+static int test_tls12_hs_server_flight_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_2_VERSION, 1);
+}
+
+static int test_tls12_hs_client_flight_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_2_VERSION, 2);
+}
+
+static int test_tls12_hs_server_finish_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_2_VERSION, 3);
+}
+
+static int test_tls12_hs_client_finish_mfail(void)
+{
+    return test_ssl_handshake_mfail(TLS1_2_VERSION, 4);
+}
+#endif
+
+#ifndef OSSL_NO_USABLE_TLS1_3
+/* Covers the keylog output paths in the client TLSv1.3 key schedule */
+static int test_tls13_hs_client_keylog_mfail(void)
+{
+    return test_ssl_handshake_mfail_ex(TLS1_3_VERSION, 2, 1);
+}
+
+/* Covers the keylog output of the client traffic secret on the server */
+static int test_tls13_hs_server_keylog_mfail(void)
+{
+    return test_ssl_handshake_mfail_ex(TLS1_3_VERSION, 3, 1);
+}
+#endif
+
+#ifndef OPENSSL_NO_TLS1_2
+/* Covers the master secret keylog output in the client Finished construction */
+static int test_tls12_hs_client_keylog_mfail(void)
+{
+    return test_ssl_handshake_mfail_ex(TLS1_2_VERSION, 2, 1);
+}
+
+/* Covers the master secret keylog output in the server Finished construction */
+static int test_tls12_hs_server_keylog_mfail(void)
+{
+    return test_ssl_handshake_mfail_ex(TLS1_2_VERSION, 3, 1);
+}
+#endif
+
+#if !defined(OPENSSL_NO_PSK) && !defined(OPENSSL_NO_TLS1_2) \
+    && !defined(OSSL_NO_USABLE_TLS1_3)
+/* Trigger memory failures in the TLSv1.2 PSK client key exchange step */
+static int test_tls12_hs_psk_mfail(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = -1, i;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_2_VERSION, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "PSK-AES128-GCM-SHA256"))
+        || !TEST_true(SSL_CTX_set_cipher_list(sctx, "PSK-AES128-GCM-SHA256")))
+        goto end;
+
+    SSL_CTX_set_psk_client_callback(cctx, psk_client_cb);
+    SSL_CTX_set_psk_server_callback(sctx, psk_server_cb);
+    srvid = pskid;
+    psk_client_cb_cnt = 0;
+    psk_server_cb_cnt = 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    clientpsk = serverpsk = create_a_psk(clientssl, SHA384_DIGEST_LENGTH);
+    if (!TEST_ptr(clientpsk) || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+        goto end;
+
+    for (i = 0; i < 2; i++)
+        if (!TEST_true(mfail_hs_step(serverssl, clientssl, TLS1_2_VERSION, i)))
+            goto end;
+
+    MFAIL_start();
+    ret = mfail_hs_step(serverssl, clientssl, TLS1_2_VERSION, 2);
+    MFAIL_end();
+
+    if (ret == 1 && !mfail_was_triggered()) {
+        for (i = 3; i < MFAIL_HS_NUM_STEPS; i++)
+            if (!mfail_hs_step(serverssl, clientssl, TLS1_2_VERSION, i)) {
+                ret = 0;
+                break;
+            }
+    }
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
+    return ret;
+}
+#endif
+
+/* Trigger memory failures in a whole handshake in a new library context */
+static int test_ssl_new_libctx_mfail(void)
+{
+#ifndef OSSL_NO_USABLE_TLS1_3
+    int version = TLS1_3_VERSION;
+#else
+    int version = TLS1_2_VERSION;
+#endif
+    OSSL_LIB_CTX *ctx;
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = 0, i;
+
+    MFAIL_start();
+    if ((ctx = OSSL_LIB_CTX_new()) == NULL
+        || (sctx = SSL_CTX_new_ex(ctx, NULL, TLS_server_method())) == NULL
+        || (cctx = SSL_CTX_new_ex(ctx, NULL, TLS_client_method())) == NULL
+        || !SSL_CTX_set_min_proto_version(sctx, version)
+        || !SSL_CTX_set_max_proto_version(sctx, version)
+        || !SSL_CTX_set_min_proto_version(cctx, version)
+        || !SSL_CTX_set_max_proto_version(cctx, version)
+        || SSL_CTX_use_certificate_file(sctx, cert, SSL_FILETYPE_PEM) != 1
+        || SSL_CTX_use_PrivateKey_file(sctx, privkey, SSL_FILETYPE_PEM) != 1
+        || SSL_CTX_check_private_key(sctx) != 1
+        || !mfail_ssl_objects(sctx, cctx, &serverssl, &clientssl))
+        goto end;
+
+    for (i = 0; i < MFAIL_HS_NUM_STEPS; i++)
+        if (!mfail_hs_step(serverssl, clientssl, version, i))
+            goto end;
+    ret = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OSSL_LIB_CTX_free(ctx);
+    MFAIL_end();
+    return ret;
+}
+
+#endif /* !OSSL_NO_USABLE_TLS1_3 || !OPENSSL_NO_TLS1_2 */
+
+/* Trigger memory failures in SSL_CTX creation. */
+static int test_ssl_ctx_mfail(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    int ret;
+
+    MFAIL_start();
+    ret = (sctx = SSL_CTX_new_ex(libctx, NULL, TLS_server_method())) != NULL
+        && (cctx = SSL_CTX_new_ex(libctx, NULL, TLS_client_method())) != NULL;
+    MFAIL_end();
+
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ret;
+}
+
+/* Trigger memory failures in SSL_CTX cert and key loading. */
+static int test_ssl_ctx_cert_mfail(void)
+{
+    SSL_CTX *sctx = NULL;
+    int ret = -1;
+
+    if (!TEST_ptr(sctx = SSL_CTX_new_ex(libctx, NULL, TLS_server_method())))
+        goto end;
+
+    /* Warm up the decoder and fetch caches outside the mfail section */
+    if (!TEST_int_eq(SSL_CTX_use_certificate_file(sctx, cert,
+                         SSL_FILETYPE_PEM),
+            1)
+        || !TEST_int_eq(SSL_CTX_use_PrivateKey_file(sctx, privkey,
+                            SSL_FILETYPE_PEM),
+            1))
+        goto end;
+
+    MFAIL_start();
+    ret = SSL_CTX_use_certificate_file(sctx, cert, SSL_FILETYPE_PEM) == 1
+        && SSL_CTX_use_PrivateKey_file(sctx, privkey, SSL_FILETYPE_PEM) == 1
+        && SSL_CTX_check_private_key(sctx) == 1;
+    MFAIL_end();
+
+end:
+    SSL_CTX_free(sctx);
+    return ret;
+}
+
+/* Trigger memory failures in SSL object and BIO creation. */
+static int test_ssl_objects_mfail(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int ret = -1;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    MFAIL_start();
+    ret = mfail_ssl_objects(sctx, cctx, &serverssl, &clientssl);
+    MFAIL_end();
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
 
 int setup_tests(void)
 {
     char *modulename;
     char *configfile;
+#if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2)
+    int mfail_hs_checked;
+#endif
 
     libctx = OSSL_LIB_CTX_new();
     if (!TEST_ptr(libctx))
@@ -21998,6 +22404,63 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_http_verbs, 3);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_grease);
+#endif
+    /* NO_CHECK: capability discovery and decoder chain absorb failures */
+    ADD_MFAIL_NO_CHECK_TEST(test_ssl_ctx_mfail);
+    ADD_MFAIL_NO_CHECK_TEST(test_ssl_ctx_cert_mfail);
+    ADD_MFAIL_TEST(test_ssl_objects_mfail);
+#if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2)
+    /*
+     * NO_CHECK flight steps: sigalg/chain/verify fallbacks absorb failures.
+     * The steps generating or copying an EC peer key (fips or no-ecx) are
+     * NO_CHECK too as the EVP key info caching absorbs get_params failures
+     * that the X25519 key management does not do.
+     */
+#ifdef OPENSSL_NO_ECX
+    mfail_hs_checked = 0;
+#else
+    mfail_hs_checked = !is_fips;
+#endif
+#endif
+#ifndef OSSL_NO_USABLE_TLS1_3
+    if (mfail_hs_checked)
+        ADD_MFAIL_TEST(test_tls13_hs_client_hello_mfail);
+    else
+        ADD_MFAIL_NO_CHECK_TEST(test_tls13_hs_client_hello_mfail);
+    ADD_MFAIL_NO_CHECK_TEST(test_tls13_hs_server_flight_mfail);
+    ADD_MFAIL_NO_CHECK_TEST(test_tls13_hs_client_flight_mfail);
+    ADD_MFAIL_TEST(test_tls13_hs_server_finish_mfail);
+    ADD_MFAIL_TEST(test_tls13_hs_client_ticket_mfail);
+#endif
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_MFAIL_TEST(test_tls12_hs_client_hello_mfail);
+    ADD_MFAIL_NO_CHECK_TEST(test_tls12_hs_server_flight_mfail);
+    ADD_MFAIL_NO_CHECK_TEST(test_tls12_hs_client_flight_mfail);
+    if (mfail_hs_checked)
+        ADD_MFAIL_TEST(test_tls12_hs_server_finish_mfail);
+    else
+        ADD_MFAIL_NO_CHECK_TEST(test_tls12_hs_server_finish_mfail);
+    ADD_MFAIL_TEST(test_tls12_hs_client_finish_mfail);
+#endif
+#ifndef OSSL_NO_USABLE_TLS1_3
+    ADD_MFAIL_NO_CHECK_TEST(test_tls13_hs_client_keylog_mfail);
+    ADD_MFAIL_TEST(test_tls13_hs_server_keylog_mfail);
+#endif
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_MFAIL_NO_CHECK_TEST(test_tls12_hs_client_keylog_mfail);
+    if (mfail_hs_checked)
+        ADD_MFAIL_TEST(test_tls12_hs_server_keylog_mfail);
+    else
+        ADD_MFAIL_NO_CHECK_TEST(test_tls12_hs_server_keylog_mfail);
+#endif
+#if !defined(OPENSSL_NO_PSK) && !defined(OPENSSL_NO_TLS1_2) \
+    && !defined(OSSL_NO_USABLE_TLS1_3)
+    ADD_MFAIL_TEST(test_tls12_hs_psk_mfail);
+#endif
+#if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OPENSSL_NO_TLS1_2)
+    /* Sampled as it is slow, test_memfail runs it at every allocation */
+    if (!is_fips)
+        ADD_MFAIL_SAMPLED_NO_CHECK_TEST(test_ssl_new_libctx_mfail, 128);
 #endif
     return 1;
 

@@ -29,8 +29,6 @@ my $resultdir = result_dir();
 
 $ENV{OPENSSL_TEST_MFAIL_DISABLE} = "1";
 
-run(test(["handshake-memfail", "count", srctop_dir("test", "certs")], stderr => "$resultdir/hscountinfo.txt"));
-
 run(test(["load_key_certs_crls_memfail", "count", srctop_file("test", "certs", "servercert.pem")], stderr => "$resultdir/load_key_certs_crls_countinfo.txt"));
 
 sub get_count_info {
@@ -53,12 +51,9 @@ sub get_count_info {
     return ($skipcount, $malloccount);
 }
 
-my ($hsskipcount, $hsmalloccount) = get_count_info("$resultdir/hscountinfo.txt");
-
 my ($load_key_certs_crls_skipcount, $load_key_certs_crls_malloccount) = get_count_info("$resultdir/load_key_certs_crls_countinfo.txt");
 
-my $total_malloccount = $hsmalloccount
-    + $load_key_certs_crls_malloccount;
+my $total_malloccount = $load_key_certs_crls_malloccount;
 plan skip_all => "could not get malloc counts (one or more count runs failed or output format changed)"
     if $total_malloccount == 0;
 
@@ -66,7 +61,7 @@ plan skip_all => "could not get malloc counts (one or more count runs failed or 
 # Now we can plan our tests.  We plan to run malloccount iterations of this
 # test
 #
-plan tests => $total_malloccount;
+plan tests => $total_malloccount + 1;
 
 sub run_memfail_test {
     my $skipcount = $_[0];
@@ -88,6 +83,36 @@ sub run_memfail_test {
     }
 }
 
-run_memfail_test($hsskipcount, $hsmalloccount, ["handshake-memfail", "run", srctop_dir("test", "certs")]);
+#
+# The handshake in a new library context is only sampled when test_sslapi
+# runs it, so run it here with a failure injected at every allocation. A
+# count above the number of allocations makes the sampled test exhaustive.
+# This has to run before OPENSSL_MALLOC_FAILURES gets set below.
+#
+SKIP: {
+    skip "No usable TLSv1.3 or TLSv1.2 in this OpenSSL build", 1
+        if disabled("tls1_2")
+           && (disabled("tls1_3") || (disabled("ec") && disabled("dh")));
+
+    local $ENV{OPENSSL_TEST_MFAIL_DISABLE} = "0";
+    local $ENV{OPENSSL_TEST_MFAIL_COUNT} = "1000000";
+    (undef, my $tmpfilename) = tempfile();
+
+    ok(run(test(["sslapitest", "-test", "test_ssl_new_libctx_mfail",
+                 srctop_dir("test", "certs"),
+                 srctop_file("test", "recipes", "90-test_sslapi_data",
+                             "passwd.txt"), $tmpfilename, "default",
+                 srctop_file("test", "default.cnf"),
+                 srctop_file("test",
+                             "recipes",
+                             "90-test_sslapi_data",
+                             "dhparams.pem"),
+                 srctop_dir("test",
+                            "recipes",
+                            "90-test_sslapi_data")])),
+       "running the new library context handshake at every allocation");
+
+    unlink $tmpfilename;
+}
 
 run_memfail_test($load_key_certs_crls_skipcount, $load_key_certs_crls_malloccount, ["load_key_certs_crls_memfail", "run", srctop_file("test", "certs", "servercert.pem")]);
