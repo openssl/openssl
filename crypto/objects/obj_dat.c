@@ -573,6 +573,28 @@ int OBJ_ln2nid(const char *s)
     return nid;
 }
 
+int ossl_obj_sn2nid_static(const char *s)
+{
+    ASN1_OBJECT o;
+    const ASN1_OBJECT *oo = &o;
+    const unsigned int *op;
+
+    o.sn = s;
+    op = OBJ_bsearch_sn(&oo, sn_objs, NUM_SN);
+    return op == NULL ? NID_undef : nid_objs[*op].nid;
+}
+
+int ossl_obj_ln2nid_static(const char *s)
+{
+    ASN1_OBJECT o;
+    const ASN1_OBJECT *oo = &o;
+    const unsigned int *op;
+
+    o.ln = s;
+    op = OBJ_bsearch_ln(&oo, ln_objs, NUM_LN);
+    return op == NULL ? NID_undef : nid_objs[*op].nid;
+}
+
 int OBJ_sn2nid(const char *s)
 {
     ASN1_OBJECT o;
