@@ -20,6 +20,7 @@
 #include <openssl/sha.h>
 
 #include "internal/numbers.h"
+#include "internal/constant_time.h"
 
 #if defined(X25519_ASM) && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64))
 
@@ -102,7 +103,7 @@ static void fe64_copy(fe64 h, const fe64 f)
 static void fe64_cswap(fe64 f, fe64 g, unsigned int b)
 {
     int i;
-    uint64_t mask = 0 - (uint64_t)b;
+    uint64_t mask = value_barrier_64(0 - (uint64_t)b);
 
     for (i = 0; i < 4; i++) {
         uint64_t x = f[i] ^ g[i];
@@ -653,7 +654,7 @@ static void fe51_neg(fe51 h, const fe51 f)
 static void fe51_cmov(fe51 f, const fe51 g, unsigned int b)
 {
     int i;
-    uint64_t mask = 0 - (uint64_t)b;
+    uint64_t mask = value_barrier_64(0 - (uint64_t)b);
 
     for (i = 0; i < 5; i++) {
         uint64_t x = f[i] ^ g[i];
@@ -692,7 +693,7 @@ static void fe51_copy(fe51 h, const fe51 f)
 static void fe51_cswap(fe51 f, fe51 g, unsigned int b)
 {
     int i;
-    uint64_t mask = 0 - (uint64_t)b;
+    uint64_t mask = value_barrier_64(0 - (uint64_t)b);
 
     for (i = 0; i < 5; i++) {
         int64_t x = f[i] ^ g[i];
@@ -1746,11 +1747,11 @@ static void fe_neg(fe h, const fe f)
 static void fe_cmov(fe f, const fe g, unsigned b)
 {
     size_t i;
+    uint32_t mask = value_barrier_32(0 - (uint32_t)b);
 
-    b = 0 - b;
     for (i = 0; i < 10; i++) {
         int32_t x = f[i] ^ g[i];
-        x &= b;
+        x &= mask;
         f[i] ^= x;
     }
 }
@@ -6694,11 +6695,11 @@ static void ge_scalarmult_base(ge_p3 *h, const uint8_t *a)
 static void fe_cswap(fe f, fe g, unsigned int b)
 {
     size_t i;
+    uint32_t mask = value_barrier_32(0 - (uint32_t)b);
 
-    b = 0 - b;
     for (i = 0; i < 10; i++) {
         int32_t x = f[i] ^ g[i];
-        x &= b;
+        x &= mask;
         f[i] ^= x;
         g[i] ^= x;
     }
