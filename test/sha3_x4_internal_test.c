@@ -23,6 +23,7 @@
  */
 
 #include <string.h>
+#include "internal/cryptlib.h"
 #include "testutil.h"
 
 /*
@@ -60,6 +61,45 @@ static unsigned char msg[MSG_BUF_SIZE];
 #if defined(KECCAK1600_ASM)                                                               \
     && (defined(__x86_64) || defined(__x86_64__) || defined(_M_AMD64) || defined(_M_X64)) \
     && !defined(OPENSSL_NO_ASM)
+
+/**
+ * @brief Check every combination of AVX and the four required AVX-512 bits.
+ * @returns 1 on success, 0 on failure, or the test framework's skip code
+ * if the assembler generated an unavailable-backend stub.
+ */
+static int test_avx512vl_capable(void)
+{
+    static const unsigned int bits[] = { 16, 17, 30, 31 };
+    const unsigned int avx = 1u << 28;
+    const unsigned int avx512 = (1u << 16) | (1u << 17) | (1u << 30) | (1u << 31);
+    unsigned int saved1 = OPENSSL_ia32cap_P[1];
+    unsigned int saved2 = OPENSSL_ia32cap_P[2];
+    int results[32];
+    unsigned int i, j;
+
+    /* Call only the integer predicate while the feature bits are synthetic. */
+    for (i = 0; i < 32; i++) {
+        OPENSSL_ia32cap_P[1] = (saved1 & ~avx) | ((i & 1) != 0 ? avx : 0);
+        OPENSSL_ia32cap_P[2] = saved2 & ~avx512;
+        for (j = 0; j < 4; j++) {
+            if ((i & (1u << (j + 1))) != 0)
+                OPENSSL_ia32cap_P[2] |= 1u << bits[j];
+        }
+        results[i] = SHA3_avx512vl_capable();
+    }
+    OPENSSL_ia32cap_P[1] = saved1;
+    OPENSSL_ia32cap_P[2] = saved2;
+
+    for (i = 0; i < 31; i++) {
+        if (!TEST_int_eq(results[i], 0)) {
+            TEST_info("Capability combination %u", i);
+            return 0;
+        }
+    }
+    if (!results[31])
+        return TEST_skip("SHAKE x4 assembly is unavailable");
+    return TEST_uint_eq((unsigned int)results[31], avx512);
+}
 
 /*
  * Input lengths exercising: empty, tiny, sub-block, block boundary ±1,
@@ -405,8 +445,10 @@ int setup_tests(void)
     || defined(OPENSSL_NO_ASM)
     return TEST_skip("SHAKE x4 API not available in this build");
 #else
+    ADD_TEST(test_avx512vl_capable);
     if (!SHA3_avx512vl_capable()) {
-        return TEST_skip("AVX-512VL not available; skipping SHAKE x4 tests");
+        TEST_info("AVX-512VL unavailable; running only the capability regression");
+        return 1;
     }
 
     ADD_ALL_TESTS(test_shake128_x4_oneshot,
