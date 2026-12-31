@@ -66,6 +66,11 @@ static void *des_dupctx(void *ctx)
         return NULL;
     in->base.hw->copyctx(&ret->base, &in->base);
 
+    if (!ossl_cipher_generic_dupctx_tlsmac(&ret->base,
+            &in->base)) {
+        OPENSSL_clear_free(ret, sizeof(*ret));
+        return NULL;
+    }
     return ret;
 }
 
