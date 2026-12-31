@@ -3885,6 +3885,45 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_EC
+/*
+ * An EC keygen that succeeds must not have lost an allocation failure in the
+ * provider's get_params: the key info cached after keygen (bits, size) and the
+ * encoded public key length query treat such failures as best-effort.
+ */
+static int test_EC_keygen_mfail(void)
+{
+    EVP_PKEY *pkey = NULL;
+    unsigned char *pub = NULL;
+    size_t publen = 0;
+    int ok = 0;
+    int ret = 0;
+
+    MFAIL_start();
+    pkey = EVP_PKEY_Q_keygen(testctx, NULL, "EC", "P-384");
+    if (pkey != NULL
+        && (publen = EVP_PKEY_get1_encoded_public_key(pkey, &pub)) != 0)
+        ok = 1;
+    MFAIL_end();
+
+    if (!ok)
+        goto err;
+
+    /* A wrong result is a failure whether or not an allocation failed */
+    ret = -1;
+    if (TEST_int_eq(EVP_PKEY_get_bits(pkey), 384)
+        && TEST_int_eq(EVP_PKEY_get_security_bits(pkey), 192)
+        && TEST_int_gt(EVP_PKEY_get_size(pkey), 0)
+        && TEST_size_t_eq(publen, 97))
+        ret = 1;
+
+err:
+    OPENSSL_free(pub);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+#endif
+
 static int test_EVP_PKEY_check(int i)
 {
     int ret = 0;
@@ -9615,6 +9654,9 @@ int setup_tests(void)
 #endif
     ADD_ALL_TESTS(test_set_get_raw_keys, OSSL_NELEM(keys));
     ADD_MFAIL_ALL_TESTS(test_set_get_raw_keys_mfail, OSSL_NELEM(keys));
+#ifndef OPENSSL_NO_EC
+    ADD_MFAIL_TEST(test_EC_keygen_mfail);
+#endif
     ADD_ALL_TESTS(test_EVP_PKEY_check, OSSL_NELEM(keycheckdata));
 #ifndef OPENSSL_NO_CMAC
     ADD_TEST(test_CMAC_keygen);
