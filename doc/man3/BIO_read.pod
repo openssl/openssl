@@ -59,6 +59,8 @@ without the terminating NUL byte and without appending '\n'
 =head1 RETURN VALUES
 
 BIO_read_ex() returns 1 if data was successfully read, and 0 otherwise.
+A return value of 0 can indicate end-of-file, an error condition,
+or that the call should be retried later; see L</NOTES>.
 
 BIO_write_ex() returns 1 if no error was encountered writing data, 0 otherwise.
 Requesting to write 0 bytes is not considered an error.
@@ -66,12 +68,14 @@ Requesting to write 0 bytes is not considered an error.
 BIO_read() returns the number of bytes read on success.
 A return value of 0 indicates that end-of-file was reached, or that a read
 of zero bytes was requested.
-A negative return value indicates an error condition.
+A negative return value indicates an error condition,
+or that the call should be retried later.
 
 BIO_write() returns -2 if the "write" operation is not implemented by the BIO
-or -1 on other errors.
+or -1 on other errors, or if the call should be retried later.
 Otherwise it returns the number of bytes written.
 This may be 0 if the BIO I<b> is NULL or I<dlen <= 0>.
+Some BIO types, such as file BIOs, also return 0 if no data could be written.
 
 BIO_gets() returns -2 if the "gets" operation is not implemented by the BIO
 or -1 on other errors.
@@ -80,11 +84,21 @@ but depending on the implementation it may return only the length up to
 the first NUL character contained in the data read.
 In any case the trailing NUL that is added after the data read
 is not included in the length returned.
+A return value of 0 does not necessarily indicate end-of-file.
+Depending on the BIO type it is also returned on error,
+or if the call should be retried later.
 
-All other functions return either the amount of data successfully read or
-written (if the return value is positive) or that no data was successfully
-read or written if the result is 0 or -1. If the return value is -2 then
-the operation is not implemented in the specific BIO type.
+BIO_get_line() returns the number of bytes read,
+not including the trailing NUL that is added after the data read.
+A return value of 0 indicates that end-of-file was reached.
+A negative return value indicates an error condition,
+or that the call should be retried later.
+
+BIO_puts() returns -2 if the "puts" operation is not implemented by the BIO
+or -1 on other errors, or if the call should be retried later.
+Otherwise it returns the number of bytes written.
+This may be 0 if I<buf> is an empty string or,
+as with BIO_write(), if no data could be written.
 
 =head1 NOTES
 
@@ -92,6 +106,14 @@ A 0 or -1 return is not necessarily an indication of an error. In
 particular when the source/sink is nonblocking or of a certain type
 it may merely be an indication that no data is currently available and that
 the application should retry the operation later.
+This is the case if BIO_should_retry() is true. Otherwise a read has
+reached end-of-file if BIO_eof() returns 1, and in all other cases an
+error occurred.
+
+Some filter BIOs also report end-of-file if the data is incomplete or
+invalid, so an additional check is needed. See L<BIO_f_ssl(3)> for a
+connection that was closed without a close_notify alert and
+L<BIO_f_cipher(3)> for a final block that failed to decrypt.
 
 One technique sometimes used with blocking sockets is to use a system call
 (such as select(), poll() or equivalent) to determine when data is available
@@ -110,9 +132,29 @@ If the "gets" method is not supported by a BIO then BIO_get_line() can be used.
 It is also possible to make BIO_gets() usable even if the "gets" method is not
 supported by adding a buffering BIO L<BIO_f_buffer(3)> to the chain.
 
+=head1 EXAMPLES
+
+Read from a BIO until end-of-file:
+
+ char buf[1024];
+ size_t readbytes;
+
+ for (;;) {
+     if (BIO_read_ex(b, buf, sizeof(buf), &readbytes)) {
+         /* Process readbytes bytes of data */
+     } else if (BIO_should_retry(b)) {
+         /* Wait until the BIO is ready, see BIO_should_retry(3) */
+     } else if (BIO_eof(b) == 1) {
+         break;
+     } else {
+         /* Handle the error */
+         goto err;
+     }
+ }
+
 =head1 SEE ALSO
 
-L<BIO_should_retry(3)>
+L<BIO_should_retry(3)>, L<BIO_eof(3)>
 
 =head1 HISTORY
 
@@ -123,6 +165,9 @@ BIO_get_line() was added in OpenSSL 3.0.
 
 BIO_write_ex() returns 1 if the size of the data to write is 0 and the
 I<written> parameter of the function can be NULL since OpenSSL 3.0.
+
+BIO_read() returns a negative value if no data was read and the BIO is not
+at end-of-file since OpenSSL 4.0. Earlier versions could return 0 in this case.
 
 =head1 COPYRIGHT
 
