@@ -92,10 +92,10 @@ static void gcm_init_4bit(u128 Htable[16], const uint64_t H[2])
     int i;
 #endif
 
-    Htable[0].hi = 0;
-    Htable[0].lo = 0;
     V.hi = H[0];
     V.lo = H[1];
+    Htable[0].hi = 0;
+    Htable[0].lo = 0;
 
 #if defined(OPENSSL_SMALL_FOOTPRINT)
     for (Htable[8] = V, i = 4; i > 0; i >>= 1) {
