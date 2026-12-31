@@ -10,6 +10,7 @@
 #include <openssl/e_os2.h>
 #include <string.h>
 #include <assert.h>
+#include <openssl/crypto.h>
 
 #include "internal/nelem.h"
 
@@ -709,6 +710,8 @@ static void KeccakF1600(uint64_t A[5][5])
     A[3][2] = ~A[3][2];
     A[4][0] = ~A[4][0];
 #endif
+
+    OPENSSL_cleanse(T, sizeof(T));
 }
 
 static void KeccakP1600_12(uint64_t A[5][5])
@@ -738,6 +741,8 @@ static void KeccakP1600_12(uint64_t A[5][5])
     A[3][2] = ~A[3][2];
     A[4][0] = ~A[4][0];
 #endif
+
+    OPENSSL_cleanse(T, sizeof(T));
 }
 
 #else /* define KECCAK_INPLACE to compile this code path */
