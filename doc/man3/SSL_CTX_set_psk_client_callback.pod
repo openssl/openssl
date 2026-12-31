@@ -59,6 +59,8 @@ between the first and second time it is called.
 
 On successful completion the callback must store a pointer to an identifier for
 the PSK in B<*id>. The identifier length in bytes should be stored in B<*idlen>.
+The identifier must not be empty: a PSK whose identifier has zero length is
+rejected with B<SSL_R_BAD_PSK_IDENTITY>.
 The memory pointed to by B<*id> remains owned by the application and should
 be freed by it as required at any point after the handshake is complete.
 
