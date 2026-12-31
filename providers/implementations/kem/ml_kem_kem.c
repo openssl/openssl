@@ -236,6 +236,7 @@ static int ml_kem_encapsulate(void *vctx, unsigned char *ctext, size_t *clen,
         *slen = encap_slen;
     }
 
+    ctx->test_entropy_used = (ctx->entropy != NULL);
     if (ctx->entropy != NULL)
         ret = ossl_ml_kem_encap_seed(ctext, encap_clen, shsec, encap_slen,
             ctx->entropy, ML_KEM_RANDOM_BYTES, key);
@@ -249,6 +250,10 @@ end:
      * ikmE once for testing, and later performs multiple encapsulations
      * without again calling encapsulate_init(), these should not share the
      * original entropy.
+     *
+     * test_entropy_used has just been set above to reflect this specific
+     * call, so a later get_ctx_params() still reports the right indicator
+     * after ctx->entropy itself is wiped below.
      */
     if (ctx->entropy != NULL) {
         OPENSSL_cleanse(ctx->entropy, ML_KEM_RANDOM_BYTES);
