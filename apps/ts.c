@@ -26,6 +26,9 @@
 /* Name of config entry that defines the OID file. */
 #define ENV_OID_FILE "oid_file"
 
+/* Name of config entry that defines the signing digest. */
+#define ENV_SIGNER_DIGEST "signer_digest"
+
 /* Is |EXACTLY_ONE| of three pointers set? */
 #define EXACTLY_ONE(a, b, c) \
     ((a && !b && !c) || (b && !a && !c) || (c && !a && !b))
@@ -311,9 +314,7 @@ int ts_main(int argc, char **argv)
     if (!app_RAND_load())
         goto end;
 
-    if (digestname == NULL)
-        digestname = "sha256";
-    if (!opt_md(digestname, &md))
+    if (!opt_md(digestname != NULL ? digestname : "sha256", &md))
         goto opthelp;
     if (mode == OPT_REPLY && passin && !app_passwd(passin, NULL, &password, NULL)) {
         BIO_puts(bio_err, "Error getting password.\n");
@@ -342,8 +343,10 @@ int ts_main(int argc, char **argv)
             if (conf == NULL || token_in != 0 || queryfile == NULL)
                 goto opthelp;
         }
+        /* Without a digest option, signer_digest of the config is used */
         ret = !reply_command(conf, section, queryfile,
-            password, inkey, md, signer, chain, policy,
+            password, inkey, digestname != NULL ? md : NULL,
+            signer, chain, policy,
             in, token_in, out, token_out, text);
 
     } else if (mode == OPT_VERIFY) {
@@ -736,8 +739,12 @@ static TS_RESP *create_response(CONF *conf, const char *section,
     if (md) {
         if (!TS_RESP_CTX_set_signer_digest(resp_ctx, md))
             goto end;
-    } else if (!TS_CONF_set_signer_digest(conf, section, NULL, resp_ctx)) {
-        goto end;
+    } else {
+        const char *name = app_conf_try_string(conf, section, ENV_SIGNER_DIGEST);
+
+        if (!TS_CONF_set_signer_digest(conf, section,
+                name != NULL ? name : "sha256", resp_ctx))
+            goto end;
     }
 
     if (!TS_CONF_set_ess_cert_id_digest(conf, section, resp_ctx))

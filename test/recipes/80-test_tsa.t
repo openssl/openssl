@@ -85,7 +85,7 @@ sub verify_fail {
 
 # main functions
 
-plan tests => 27;
+plan tests => 28;
 
 note "setting up TSA test directory";
 indir "tsa" => sub
@@ -141,6 +141,23 @@ indir "tsa" => sub
 
      subtest 'verifying valid response' => sub {
          verify_ok($testtsa, "req1.tsq", "resp1.tsr", "tsa_cert1.pem")
+     };
+
+     subtest 'using the right signing digest' => sub {
+         plan tests => 9;
+
+         foreach (["tsa_config3", "sha512"], ["tsa_config4", "sha256"],
+                  ["tsa_config3", "sha384", "-sha384"]) {
+             my ($config, $digest, @options) = @$_;
+
+             ok(run(app([@REPLY, "-section", $config, "-queryfile", "req1.tsq",
+                         "-out", "$config.tsr", @options])));
+             ok(run(app([@VERIFY, "-queryfile", "req1.tsq", "-in", "$config.tsr",
+                         "-CAfile", "tsaca.pem"])));
+             my @asn1 = run(app(["openssl", "asn1parse", "-inform", "DER",
+                                 "-in", "$config.tsr"]), capture => 1);
+             ok(scalar(grep(/:$digest\b/, @asn1)), "$digest is used with $config");
+         }
      };
 
      skip "failed", 11
