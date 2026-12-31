@@ -93,7 +93,7 @@ int test_readstanza(STANZA *s)
         s->curr++;
         if (!TEST_ptr(p = strchr(buff, '\n'))) {
             TEST_info("Line %d too long", s->curr);
-            return 0;
+            goto err;
         }
         *p = '\0';
 
@@ -108,12 +108,12 @@ int test_readstanza(STANZA *s)
         /* Parse into key=value */
         if (!TEST_ptr(equals = strchr(buff, '='))) {
             TEST_info("Missing = at line %d\n", s->curr);
-            return 0;
+            goto err;
         }
         *equals++ = '\0';
         if (!TEST_ptr(key = strip_spaces(buff))) {
             TEST_info("Empty field at line %d\n", s->curr);
-            return 0;
+            goto err;
         }
         if ((value = strip_spaces(equals)) == NULL)
             value = "";
@@ -130,18 +130,25 @@ int test_readstanza(STANZA *s)
             || strcmp(key, "PublicKey") == 0
             || strcmp(key, "ParamKey") == 0) {
             if (!read_key(s))
-                return 0;
+                goto err;
         }
 
-        if (!TEST_int_lt(s->numpairs++, TESTMAXPAIRS)
-            || !TEST_ptr(pp->key = OPENSSL_strdup(key))
-            || !TEST_ptr(pp->value = OPENSSL_strdup(value)))
-            return 0;
+        if (!TEST_int_lt(s->numpairs, TESTMAXPAIRS))
+            goto err;
+        pp->key = OPENSSL_strdup(key);
+        pp->value = OPENSSL_strdup(value);
+        s->numpairs++;
+        if (!TEST_ptr(pp->key) || !TEST_ptr(pp->value))
+            goto err;
         pp++;
     }
 
     /* If we read anything, return ok. */
     return 1;
+
+err:
+    test_clearstanza(s);
+    return 0;
 }
 
 void test_clearstanza(STANZA *s)
