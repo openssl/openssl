@@ -699,6 +699,8 @@ CON_FUNC_RETURN tls_construct_key_update(SSL_CONNECTION *s, WPACKET *pkt)
         return CON_FUNC_ERROR;
     }
 
+    if (s->key_update == SSL_KEY_UPDATE_REQUESTED)
+        s->key_update_requested = 1;
     s->key_update = SSL_KEY_UPDATE_NONE;
     return CON_FUNC_SUCCESS;
 }
@@ -753,6 +755,8 @@ MSG_PROCESS_RETURN tls_process_key_update(SSL_CONNECTION *s, PACKET *pkt)
         /* SSLfatal() already called */
         return MSG_PROCESS_ERROR;
     }
+
+    s->key_update_requested = 0;
 
     return MSG_PROCESS_FINISHED_READING;
 }
