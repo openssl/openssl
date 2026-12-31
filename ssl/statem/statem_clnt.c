@@ -38,6 +38,8 @@ static MSG_PROCESS_RETURN tls_process_encrypted_extensions(SSL_CONNECTION *s,
 
 static ossl_inline int cert_req_allowed(SSL_CONNECTION *s);
 static int key_exchange_expected(SSL_CONNECTION *s);
+static WORK_STATE tls_post_process_server_done(SSL_CONNECTION *s,
+    WORK_STATE wst);
 
 static ossl_inline int received_server_cert(SSL_CONNECTION *sc)
 {
@@ -1340,6 +1342,9 @@ WORK_STATE ossl_statem_client_post_process_message(SSL_CONNECTION *s,
     case TLS_ST_CR_CERT_VRFY:
     case TLS_ST_CR_CERT_REQ:
         return tls_prepare_client_certificate(s, wst);
+
+    case TLS_ST_CR_SRVR_DONE:
+        return tls_post_process_server_done(s, wst);
     }
 }
 
@@ -3698,6 +3703,29 @@ int tls_process_initial_server_flight(SSL_CONNECTION *s)
     return 1;
 }
 
+/*
+ * In TLS 1.2 and below a stapled OCSP response arrives in a
+ * CertificateStatus message after the Certificate message, so when
+ * X509_V_FLAG_OCSP_RESP_CHECK is set the peer chain can only be fully
+ * verified once the server's initial flight is complete.  The first
+ * verification pass (in tls_post_process_server_certificate) therefore
+ * defers the OCSP check, and tls_post_process_server_done() verifies
+ * the chain again with the stapled response, if any.
+ */
+static int ocsp_check_deferred(SSL_CONNECTION *s)
+{
+#ifndef OPENSSL_NO_OCSP
+    return !SSL_CONNECTION_IS_VERSION13(s)
+        && s->session->peer_chain != NULL
+        && sk_X509_num(s->session->peer_chain) > 0
+        && (X509_VERIFY_PARAM_get_flags(s->param)
+               & X509_V_FLAG_OCSP_RESP_CHECK)
+        != 0;
+#else
+    return 0;
+#endif
+}
+
 MSG_PROCESS_RETURN tls_process_server_done(SSL_CONNECTION *s, PACKET *pkt)
 {
     if (PACKET_remaining(pkt) > 0) {
@@ -3714,12 +3742,63 @@ MSG_PROCESS_RETURN tls_process_server_done(SSL_CONNECTION *s, PACKET *pkt)
     }
 #endif
 
+    if (ocsp_check_deferred(s))
+        return MSG_PROCESS_CONTINUE_PROCESSING;
+
     if (!tls_process_initial_server_flight(s)) {
         /* SSLfatal() already called */
         return MSG_PROCESS_ERROR;
     }
 
     return MSG_PROCESS_FINISHED_READING;
+}
+
+static WORK_STATE tls_post_process_server_done(SSL_CONNECTION *s,
+    WORK_STATE wst)
+{
+    (void)wst;
+#ifndef OPENSSL_NO_OCSP
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+    int i;
+
+    if (s->rwstate == SSL_RETRY_VERIFY)
+        s->rwstate = SSL_NOTHING;
+
+    /*
+     * The server's initial flight is complete, so it is now known
+     * whether a response was stapled.  An empty stack records that
+     * none was, which fails the OCSP check just as in TLS 1.3.
+     */
+    if (s->ext.ocsp.resp_ex == NULL) {
+        s->ext.ocsp.resp_ex = sk_OCSP_RESPONSE_new_null();
+        if (s->ext.ocsp.resp_ex == NULL) {
+            SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_CRYPTO_LIB);
+            return WORK_ERROR;
+        }
+    }
+
+    ERR_HANDLE_set_mark(&hdl);
+
+    i = ssl_verify_cert_chain(s, s->session->peer_chain);
+    if (i <= 0 && s->verify_mode != SSL_VERIFY_NONE) {
+        ERR_HANDLE_clear_last_mark(&hdl);
+        SSLfatal(s, ssl_x509err2alert(s->verify_result),
+            SSL_R_CERTIFICATE_VERIFY_FAILED);
+        return WORK_ERROR;
+    }
+    ERR_HANDLE_pop_to_mark(&hdl); /* but we keep s->verify_result */
+    if (i > 0 && s->rwstate == SSL_RETRY_VERIFY)
+        return WORK_MORE_A;
+
+    s->session->verify_result = s->verify_result;
+#endif
+
+    if (!tls_process_initial_server_flight(s)) {
+        /* SSLfatal() already called */
+        return WORK_ERROR;
+    }
+
+    return WORK_FINISHED_STOP;
 }
 
 static int tls_construct_cke_psk_preamble(SSL_CONNECTION *s, WPACKET *pkt)
