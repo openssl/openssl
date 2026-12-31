@@ -120,10 +120,49 @@ static const uint32_t zetas_montgomery[256] = {
 };
 
 /*
- * @brief When multiplying 2 numbers mod q that are in montgomery form, the
- * product mod q needs to be multiplied by 2^-32 to be in montgomery form.
+ * @brief Reduces 0 <= x < 2*q, mod q, for use in the NTT butterflies.
+ *
+ * Same result as |reduce_once|, but written as an add-back of q rather than
+ * as a bitwise select.  In the scalar NTT loops some compilers (e.g. clang
+ * 14 to 23 on x86_64 at -O1, or with vectorisation disabled) turn the
+ * bitwise select into a branch, but keep this form branch-free.  Elsewhere
+ * |reduce_once| is preferred, because this form can stop the compiler from
+ * vectorising simple loops, such as the pointwise multiply below.
+ *
+ * See "Conditional reduction mod q" in doc/designs/ml-dsa.md.
+ *
+ * @returns the reduced value in the range 0..q-1
+ */
+static ossl_inline uint32_t reduce_once_ntt(uint32_t x)
+{
+    const uint32_t subtracted = x - ML_DSA_Q;
+    uint32_t mask = constish_time_true(subtracted >> 31);
+
+    return subtracted + (mask & ML_DSA_Q);
+}
+
+/*
+ * @brief Montgomery reduction without the final conditional subtraction.
  * See FIPS 204, Algorithm 49, MontgomeryReduce()
  * Note it is slightly different due to the input range being positive
+ *
+ * @param a is the result of a multiply of 2 numbers in montgomery form,
+ *          in the range 0...(2^32)*q
+ * @returns a value congruent to a * 2^-32 mod q, in the range 0..2q-1
+ */
+static ossl_inline uint32_t montgomery_lazy(uint64_t a)
+{
+    uint64_t t = (uint32_t)a * (uint32_t)ML_DSA_Q_NEG_INV; /* a * -qinv */
+    uint64_t b = a + t * ML_DSA_Q; /* a - t * q */
+
+    return (uint32_t)(b >> 32); /* /2^32  = 0..2q */
+}
+
+/*
+ * @brief When multiplying 2 numbers mod q that are in montgomery form, the
+ * product mod q needs to be multiplied by 2^-32 to be in montgomery form.
+ *
+ * Used in the NTT butterflies, so it ends with |reduce_once_ntt|.
  *
  * @param a is the result of a multiply of 2 numbers in montgomery form,
  *          in the range 0...(2^32)*q
@@ -132,24 +171,26 @@ static const uint32_t zetas_montgomery[256] = {
  */
 static uint32_t reduce_montgomery(uint64_t a)
 {
-    uint64_t t = (uint32_t)a * (uint32_t)ML_DSA_Q_NEG_INV; /* a * -qinv */
-    uint64_t b = a + t * ML_DSA_Q; /* a - t * q */
-    uint32_t c = b >> 32; /* /2^32  = 0..2q */
-
-    return reduce_once(c); /* 0..q */
+    return reduce_once_ntt(montgomery_lazy(a)); /* 0..q */
 }
 
 /*
  * Scalar (fallback) implementations of NTT operations.
  * These are used when AVX2 is not available.
  */
+
+/*
+ * The pointwise multiply ends with the bitwise |reduce_once| rather than
+ * |reduce_once_ntt|.  This loop has no branch with either form, and the
+ * bitwise form lets it be vectorised (e.g. with NEON on aarch64).
+ */
 static void poly_ntt_mult_scalar(const POLY *lhs, const POLY *rhs, POLY *out)
 {
     int i;
 
     for (i = 0; i < ML_DSA_NUM_POLY_COEFFICIENTS; i++)
-        out->coeff[i] = reduce_montgomery((uint64_t)lhs->coeff[i]
-            * (uint64_t)rhs->coeff[i]);
+        out->coeff[i] = reduce_once(montgomery_lazy((uint64_t)lhs->coeff[i]
+            * (uint64_t)rhs->coeff[i]));
 }
 
 void ossl_ml_dsa_poly_ntt_scalar(POLY *p)
@@ -170,7 +211,7 @@ void ossl_ml_dsa_poly_ntt_scalar(POLY *p)
                 uint32_t t_odd = reduce_montgomery((uint64_t)z_step_root
                     * (uint64_t)p->coeff[j + offset]);
 
-                p->coeff[j] = reduce_once(w_even + t_odd);
+                p->coeff[j] = reduce_once_ntt(w_even + t_odd);
                 p->coeff[j + offset] = mod_sub(w_even, t_odd);
             }
             k += 2 * offset;
@@ -201,7 +242,7 @@ static void poly_ntt_inverse_scalar(POLY *p)
                 uint32_t even = p->coeff[j];
                 uint32_t odd = p->coeff[j + offset];
 
-                p->coeff[j] = reduce_once(odd + even);
+                p->coeff[j] = reduce_once_ntt(odd + even);
                 p->coeff[j + offset] = reduce_montgomery((uint64_t)step_root
                     * (uint64_t)(ML_DSA_Q + even - odd));
             }
