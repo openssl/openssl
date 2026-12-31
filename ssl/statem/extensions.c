@@ -35,21 +35,12 @@
  * won't affect the outer CH size, due to padding, but might for some
  * larger extensions.
  *
- * Note there is a co-dependency with test/recipes/75-test_quicapi.t:
- * If you change an |ech_handling| value, that may well affect the order
- * of extensions in a ClientHello, which is reflected in the test data
- * in test/recipes/75-test_quicapi_data/\*.txt files. To fix, you need
- * to look in test-runs/test_quicapi for the "new" files and then edit
- * (replacing actual octets with "?" in relevant places), and copy the
- * result back over to test/recipes/75-test_quicapi_data/. The reason
- * this happens is the ECH COMPRESS'd extensions need to be contiguous
- * in the ClientHello, so changes to/from COMPRESS affect extension
- * order, in inner and outer CH. There doesn't seem to be an easy,
- * generic, way to reconcile these compile-time changes with having
- * fixed value test files. Likely the best option is to decide on the
- * disposition of ECH COMPRESS or not and consider that an at least
- * medium-term thing. (But still allow other builds to vary at
- * compile time if they need something different.)
+ * Changing an |ech_handling| value to or from COMPRESS changes the order
+ * of extensions in the inner ClientHello of an ECH attempt, as the
+ * ECH-compressed extensions need to be contiguous there. It does not change
+ * the order in any other message, the outer ClientHello included, which
+ * all use ext_defs order (see tls_construct_extensions()), so it does not
+ * affect the fixed ClientHello traces in test/recipes/75-test_quicapi_data/.
  */
 #ifndef OPENSSL_NO_ECH
 static int init_ech(SSL_CONNECTION *s, unsigned int context);
@@ -1162,7 +1153,7 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
     const EXTENSION_DEFINITION *thisexd;
     int for_comp = (context & SSL_EXT_TLS1_3_CERTIFICATE_COMPRESSION) != 0;
 #ifndef OPENSSL_NO_ECH
-    int pass;
+    int pass, npasses = 1;
 #endif
 
     if (!WPACKET_start_sub_packet_u16(pkt)
@@ -1212,14 +1203,23 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
 
 #ifndef OPENSSL_NO_ECH
     /*
-     * Two passes if doing real ECH - we first construct the
-     * to-be-ECH-compressed extensions, and then go around again
-     * constructing those that aren't to be ECH-compressed. We
-     * need to ensure this ordering so that all the ECH-compressed
-     * extensions are contiguous in the encoding. The actual
-     * compression happens later in ech_encode_inner().
+     * Two passes when constructing the inner ClientHello of a real ECH
+     * attempt: we first construct the to-be-ECH-compressed extensions, and
+     * then go around again constructing those that aren't to be
+     * ECH-compressed. That makes the ECH-compressed extensions contiguous
+     * in the inner encoding, where ech_encode_inner() later replaces them
+     * with a single ech_outer_extensions extension.
+     *
+     * Everything else, the outer ClientHello included, is constructed in
+     * ext_defs order, as in builds without ECH. The outer ClientHello only
+     * needs the ECH-compressed extensions in the same relative order as in
+     * the inner one, which ext_defs order gives, and keeping that order
+     * keeps server_name ahead of large extensions such as key_share.
      */
-    for (pass = 0; pass <= 1; pass++)
+    if (!s->server && (context & SSL_EXT_CLIENT_HELLO) != 0
+        && s->ext.ech.es != NULL && s->ext.ech.ch_depth == 1)
+        npasses = 2;
+    for (pass = 0; pass < npasses; pass++)
 #endif
 
         for (i = 0, thisexd = ext_defs; i < OSSL_NELEM(ext_defs);
@@ -1230,8 +1230,8 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
             EXT_RETURN ret;
 
 #ifndef OPENSSL_NO_ECH
-            /* do compressed in pass 0, non-compressed in pass 1 */
-            if (ossl_ech_2bcompressed((int)i) == pass)
+            /* if two passes, do compressed in pass 0, the rest in pass 1 */
+            if (npasses == 2 && ossl_ech_2bcompressed((int)i) == pass)
                 continue;
             /* stash index - needed for COMPRESS ECH handling */
             s->ext.ech.ext_ind = (int)i;
