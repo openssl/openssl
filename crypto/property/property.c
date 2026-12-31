@@ -780,8 +780,9 @@ int ossl_method_store_fetch(OSSL_METHOD_STORE *store,
      * If a property query string is provided, convert it to an
      * OSSL_PROPERTY_LIST structure
      */
-    if (prop_query != NULL)
-        p2 = pq = ossl_parse_query(store->ctx, prop_query, 0);
+    if (prop_query != NULL
+        && (p2 = pq = ossl_parse_query(store->ctx, prop_query, 0)) == NULL)
+        goto fin;
 
     /*
      * If the library context has default properties specified

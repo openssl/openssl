@@ -938,7 +938,10 @@ static int test_decoder_null_args(void)
         || !TEST_false(OSSL_DECODER_from_data(dctx, NULL, &pdata_len))
         || !TEST_false(OSSL_DECODER_from_data(dctx, &pdata, &pdata_len))
         || !TEST_false(OSSL_DECODER_from_data(dctx, &pbuf, NULL))
-        || !TEST_false(OSSL_DECODER_export(NULL, NULL, 0, NULL, NULL)))
+        || !TEST_false(OSSL_DECODER_export(NULL, NULL, 0, NULL, NULL))
+        || !TEST_ptr_null(OSSL_DECODER_fetch(testctx, KEY_NAME, "provider=?x"))
+        || !TEST_ptr_null(OSSL_DECODER_CTX_new_for_pkey(NULL, NULL, NULL, NULL,
+            0, testctx, "provider=?x")))
         goto end;
 
     if (!TEST_true(OSSL_DECODER_CTX_get_construct(NULL) == NULL)

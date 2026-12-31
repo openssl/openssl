@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Algorithm fetches and decoder lookups now fail if the property query string
+   given is malformed, for example `fips=yes provider=fips` (missing comma).
+   Previously the whole query was silently ignored, so that an implementation
+   not matching the intended restrictions could be used.
+
+   *Michael Baentsch*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
