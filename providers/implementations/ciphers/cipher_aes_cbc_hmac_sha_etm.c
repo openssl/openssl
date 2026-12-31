@@ -28,9 +28,40 @@ static OSSL_FUNC_cipher_decrypt_init_fn aes_dinit;
 static OSSL_FUNC_cipher_gettable_ctx_params_fn aes_gettable_ctx_params;
 static OSSL_FUNC_cipher_settable_ctx_params_fn aes_settable_ctx_params;
 #define aes_gettable_params ossl_cipher_generic_gettable_params
-#define aes_update ossl_cipher_generic_stream_update
-#define aes_final ossl_cipher_generic_stream_final
 #define aes_cipher ossl_cipher_generic_cipher
+
+static int aes_update(void *vctx, unsigned char *out, size_t *outl,
+    size_t outsize, const unsigned char *in, size_t inl)
+{
+    PROV_CIPHER_CTX *ctx = (PROV_CIPHER_CTX *)vctx;
+
+    if (!ossl_cipher_generic_stream_update(vctx, out, outl, outsize, in, inl))
+        return 0;
+    if (inl > 0)
+        ctx->updated = 1;
+    return 1;
+}
+
+/*
+ * The tag of a message is computed (or verified) by the update call, so a
+ * message that had no data must be processed here.
+ */
+static int aes_final(void *vctx, unsigned char *out, size_t *outl,
+    size_t outsize)
+{
+    PROV_CIPHER_CTX *ctx = (PROV_CIPHER_CTX *)vctx;
+
+    if (!ossl_cipher_generic_stream_final(vctx, out, outl, outsize))
+        return 0;
+    if (!ctx->updated) {
+        if (!ctx->hw->cipher(ctx, NULL, NULL, 0)) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
+            return 0;
+        }
+        ctx->updated = 1;
+    }
+    return 1;
+}
 
 static int aes_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {

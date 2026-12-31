@@ -1,5 +1,5 @@
 /*
- * Copyright 2023-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2023-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -106,6 +106,21 @@ static void ciph_digest_arg_init(CIPH_DIGEST *arg, PROV_CIPHER_CTX *vctx)
     arg->digest.hmac.o_key_pad = (uint8_t *)&(sctx->tail);
 }
 
+/*
+ * The assembly cannot process an empty message, so compute HMAC(K, "") here.
+ */
+static void sha512_empty_hmac(PROV_CIPHER_CTX *vctx, unsigned char *tag)
+{
+    PROV_AES_HMAC_SHA512_ETM_CTX *sctx = (PROV_AES_HMAC_SHA512_ETM_CTX *)vctx;
+    SHA512_CTX c = sctx->head;
+
+    SHA512_Final(tag, &c);
+    c = sctx->tail;
+    SHA512_Update(&c, tag, SHA512_DIGEST_LENGTH);
+    SHA512_Final(tag, &c);
+    OPENSSL_cleanse(&c, sizeof(c));
+}
+
 static int hwaes_cbc_hmac_sha512_etm(PROV_CIPHER_CTX *vctx,
     unsigned char *out,
     const unsigned char *in, size_t len)
@@ -121,14 +136,20 @@ static int hwaes_cbc_hmac_sha512_etm(PROV_CIPHER_CTX *vctx,
     }
 
     if (ctx->base.enc) {
-        HWAES_ENC_CBC_SHA512_ETM(in, out, len, out, ctx->tag, len, &arg);
+        if (len == 0)
+            sha512_empty_hmac(vctx, ctx->tag);
+        else
+            HWAES_ENC_CBC_SHA512_ETM(in, out, len, out, ctx->tag, len, &arg);
         return 1;
     } else {
         if (ctx->taglen == 0) {
             ERR_raise(ERR_LIB_PROV, PROV_R_TAG_NOT_SET);
             return 0;
         }
-        HWAES_DEC_CBC_SHA512_ETM(in, out, len, out, ctx->tag, len, &arg);
+        if (len == 0)
+            sha512_empty_hmac(vctx, ctx->tag);
+        else
+            HWAES_DEC_CBC_SHA512_ETM(in, out, len, out, ctx->tag, len, &arg);
         if (CRYPTO_memcmp(ctx->exp_tag, ctx->tag, ctx->taglen)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG);
             return 0;
