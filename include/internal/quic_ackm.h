@@ -234,6 +234,11 @@ int ossl_ackm_is_ack_desired(OSSL_ACKM *ackm, int pkt_space);
  */
 int ossl_ackm_is_rx_pn_processable(OSSL_ACKM *ackm, QUIC_PN pn, int pkt_space);
 
+/* Values of OSSL_ACKM_PROBE_INFO.pto_spaces. */
+#define OSSL_ACKM_PTO_ONE_SPACE 0 /* only the space whose timer expired */
+#define OSSL_ACKM_PTO_BOTH_ON_INITIAL 1 /* both, on an Initial PTO */
+#define OSSL_ACKM_PTO_BOTH_ON_HANDSHAKE 2 /* both, on a Handshake PTO */
+
 typedef struct ossl_ackm_probe_info_st {
     /*
      * The following two probe request types are used only for anti-deadlock
@@ -255,6 +260,9 @@ typedef struct ossl_ackm_probe_info_st {
      * generated.
      */
     uint32_t pto[QUIC_PN_SPACE_NUM];
+
+    /* The spaces the last Initial or Handshake PTO asks to probe. */
+    unsigned int pto_spaces : 2;
 } OSSL_ACKM_PROBE_INFO;
 
 /*
@@ -274,6 +282,26 @@ typedef struct ossl_ackm_probe_info_st {
 OSSL_ACKM_PROBE_INFO *ossl_ackm_get0_probe_request(OSSL_ACKM *ackm);
 
 int ossl_ackm_get_largest_unacked(OSSL_ACKM *ackm, int pkt_space, QUIC_PN *pn);
+
+/**
+ * @brief Gets the oldest unacknowledged packet in a PN space.
+ *
+ * The packet remains valid until the ACKM is next updated.
+ *
+ * @param ackm      the ACK manager
+ * @param pkt_space the PN space
+ * @returns the packet, or NULL if there is none
+ */
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_oldest_unacked(OSSL_ACKM *ackm,
+    int pkt_space);
+
+/**
+ * @brief Gets the next unacknowledged packet in the same PN space.
+ *
+ * @param pkt a packet from ossl_ackm_get0_oldest_unacked() or this function
+ * @returns the packet, or NULL if there is none
+ */
+const OSSL_ACKM_TX_PKT *ossl_ackm_get0_next_unacked(const OSSL_ACKM_TX_PKT *pkt);
 
 /*
  * Forces the ACKM to consider a packet with the given PN in the given PN space
