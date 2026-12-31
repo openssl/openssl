@@ -126,9 +126,11 @@ static void *slh_dsa_dupctx(void *vctx)
     ret->hash_ctx = NULL;
     if (src->propq != NULL && (ret->propq = OPENSSL_strdup(src->propq)) == NULL)
         goto err;
-    ret->hash_ctx = ossl_slh_dsa_hash_ctx_dup(src->hash_ctx);
-    if (ret->hash_ctx == NULL)
-        goto err;
+    if (src->hash_ctx != NULL) {
+        ret->hash_ctx = ossl_slh_dsa_hash_ctx_dup(src->hash_ctx);
+        if (ret->hash_ctx == NULL)
+            goto err;
+    }
 
     return ret;
 err:

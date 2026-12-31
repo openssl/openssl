@@ -56,7 +56,11 @@ err:
  */
 SLH_DSA_HASH_CTX *ossl_slh_dsa_hash_ctx_dup(const SLH_DSA_HASH_CTX *src)
 {
-    SLH_DSA_HASH_CTX *ret = OPENSSL_zalloc(sizeof(*ret));
+    SLH_DSA_HASH_CTX *ret;
+
+    if (src == NULL)
+        return NULL;
+    ret = OPENSSL_zalloc(sizeof(*ret));
 
     if (ret == NULL)
         return NULL;
