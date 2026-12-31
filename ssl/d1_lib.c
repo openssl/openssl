@@ -428,6 +428,13 @@ void dtls1_free(SSL *ssl)
             &s->d1->peer_addr);
 #endif
 
+    /*
+     * The record layer may still hold a datagram taken from rx, and can only
+     * return it while rx is attached. SSL_free() has already done this, but
+     * SSL_set_ssl_method() and SSL_copy_session_id() reach here directly.
+     */
+    RECORD_LAYER_release_records(&s->rlayer);
+
     if (s->d1 != NULL)
         dtls1_clear_queues(s);
 

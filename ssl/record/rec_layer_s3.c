@@ -29,15 +29,27 @@ void RECORD_LAYER_init(RECORD_LAYER *rl, SSL_CONNECTION *s)
     rl->s = s;
 }
 
-int RECORD_LAYER_clear(RECORD_LAYER *rl)
+/*
+ * Release any buffered records we no longer need. Once the last record of a
+ * datagram is released, the record layer also returns the datagram itself, so
+ * this must run while whatever supplied that datagram is still attached. The
+ * record layers themselves are left alone.
+ */
+int RECORD_LAYER_release_records(RECORD_LAYER *rl)
 {
     int ret = 1;
 
-    /* Clear any buffered records we no longer need */
     while (rl->curr_rec < rl->num_recs)
         ret &= ssl_release_record(rl->s,
             &(rl->tlsrecs[rl->curr_rec++]),
             0);
+
+    return ret;
+}
+
+int RECORD_LAYER_clear(RECORD_LAYER *rl)
+{
+    int ret = RECORD_LAYER_release_records(rl);
 
     rl->wnum = 0;
     memset(rl->handshake_fragment, 0, sizeof(rl->handshake_fragment));
