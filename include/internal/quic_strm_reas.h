@@ -18,13 +18,14 @@
 #include "internal/ossl_rbtree.h"
 
 /*
- * Maximum number of disjoint ranges buffered per stream. Flow control
- * bounds only the highest offset a peer may send, so without this
- * limit tiny fragments separated by gaps could make the receiver keep
- * one range per fragment. A legitimate sender retransmits lost data
- * and stays well below this limit.
+ * Maximum number of gaps in received stream data per connection. Data
+ * which neither overlap nor touch an existing range of the stream need a
+ * new range. The first range of each stream is always accepted, every
+ * other range counts as a gap. Flow control does not limit the number of
+ * ranges, so without this limit a peer could make us keep one range for
+ * each tiny fragment.
  */
-#define QUIC_SFRAME_SET_MAX_RANGES 1024
+#define QUIC_SFRAME_SET_MAX_GAP_RANGES 1024
 
 typedef struct sframe_set_t {
     OSSL_RBT_HEAD(srange, sframe_set_t)
@@ -121,6 +122,12 @@ int ossl_sframe_set_move_offset(SFRAME_SET *fs, uint64_t offset);
  */
 int ossl_sframe_set_avail(SFRAME_SET *fs, uint64_t *avail, int *fin);
 
+/**
+ * ossl_sframe_set_flatten_ranges() collapse list of chunks at ranges
+ * into single chunk.
+ * @param fs pointer to SFRAME_SET
+ */
+void ossl_sframe_set_flatten_ranges(SFRAME_SET *fs);
 #endif
 
 #endif

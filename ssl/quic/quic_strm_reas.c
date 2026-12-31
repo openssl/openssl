@@ -31,6 +31,27 @@
 #define PKT_BUFFER_OVERHEAD_TRESHOLD (65535)
 
 /*
+ * The number of chunks the QUIC stack is willing to keep in ranges. Let there
+ * be 10 chunks per range in average. A connection may hold
+ * QUIC_SFRAME_SET_MAX_GAP_RANGES gaps plus the first range of every stream which
+ * holds data, so the limit grows with the number of such streams. The
+ * number of streams is not bounded by our own MAX_STREAMS, because the peer
+ * may let the application open any number of local bidirectional streams.
+ */
+#define STREAM_CHUNKS_PER_RANGE 10
+#define STREAM_CHUNK_LIMIT(_rsqp_) \
+    (STREAM_CHUNKS_PER_RANGE       \
+        * ((uint64_t)QUIC_SFRAME_SET_MAX_GAP_RANGES + (_rsqp_)->rsqp_streams))
+/*
+ * When STREAM_CHUNK_LIMIT is reached, the QUIC stack collapses chunks in
+ * stream ranges into single chunk. The ranges with 5 chunks or less are
+ * skipped. The STREAM_FLATTEN_THRESHOLD must stay well below
+ * STREAM_CHUNKS_PER_RANGE, otherwise QUIC stack won't be able to enforce
+ * STREAM_CHUNK_LIMIT.
+ */
+#define STREAM_FLATTEN_THRESHOLD 5
+
+/*
  * storage type indicates where stream data bytes
  * are stored.
  */
@@ -62,7 +83,8 @@ struct stream_chunk_t {
 struct quic_rstream_qparm_st {
     size_t rsqp_pkt_overhead_treshold;
     size_t rsqp_pkt_overhead_sz;
-    size_t rsqp_range_limit;
+    size_t rsqp_gap_ranges_limit;
+    size_t rsqp_streams; /* streams which hold at least one range */
     QUIC_CHANNEL *rsqp_ch;
 };
 
@@ -113,6 +135,47 @@ static void rsqp_add_overhead(QUIC_RSTREAM_QPARM *rsqp, size_t sc_overhead)
 static void rsqp_sub_overhead(QUIC_RSTREAM_QPARM *rsqp, size_t sc_overhead)
 {
     rsqp->rsqp_pkt_overhead_sz -= sc_overhead;
+}
+
+static void srange_added(SFRAME_SET *fs)
+{
+    /*
+     * Bump the RX stream count the connection owns when
+     * creating the range for the first chunk.
+     */
+    if (fs->stream_ranges == 0)
+        fs->rsqp->rsqp_streams++;
+
+    fs->stream_ranges++;
+    ossl_quic_channel_srange_added(fs->rsqp->rsqp_ch);
+}
+
+static void srange_removed(SFRAME_SET *fs)
+{
+    assert(fs->stream_ranges > 0);
+    fs->stream_ranges--;
+    ossl_quic_channel_srange_removed(fs->rsqp->rsqp_ch);
+
+    /*
+     * drop stream counter when removing the last range for a stream.
+     */
+    if (fs->stream_ranges == 0) {
+        assert(fs->rsqp->rsqp_streams > 0);
+        fs->rsqp->rsqp_streams--;
+    }
+}
+
+static void schunk_added(SFRAME_SET *fs)
+{
+    fs->stream_chunks++;
+    ossl_quic_channel_schunk_added(fs->rsqp->rsqp_ch);
+}
+
+static void schunk_removed(SFRAME_SET *fs)
+{
+    assert(fs->stream_chunks > 0);
+    fs->stream_chunks--;
+    ossl_quic_channel_schunk_removed(fs->rsqp->rsqp_ch);
 }
 
 /*
@@ -225,9 +288,16 @@ static int keep_schunk_data_on_packet(SFRAME_SET *fs, OSSL_QRX_PKT *pkt,
     return 1;
 }
 
+#define STREAM_GAP_RANGE_LIMIT_EXCEEDED(_rsqp_)   \
+    (ossl_quic_channel_sranges((_rsqp_)->rsqp_ch) \
+            - (_rsqp_)->rsqp_streams + 1          \
+        > (_rsqp_)->rsqp_gap_ranges_limit)
 static int is_range_limit_exceeded(SFRAME_SET *fs)
 {
-    if (fs->stream_ranges >= fs->rsqp->rsqp_range_limit) {
+    /*
+     * always allow to create the first range for the stream
+     */
+    if (fs->stream_ranges > 0 && STREAM_GAP_RANGE_LIMIT_EXCEEDED(fs->rsqp)) {
         ossl_quic_channel_raise_protocol_error(fs->rsqp->rsqp_ch,
             OSSL_QUIC_ERR_FLOW_CONTROL_ERROR,
             OSSL_QUIC_FRAME_TYPE_STREAM,
@@ -353,7 +423,7 @@ static void destroy_srange(SFRAME_SET *fs, struct stream_range_t *sr)
 
     while ((sc = ossl_list_sc_head(&sr->sr_chunks)) != NULL) {
         ossl_list_sc_remove(&sr->sr_chunks, sc);
-        fs->stream_chunks--;
+        schunk_removed(fs);
         destroy_schunk(fs, sc);
     }
 
@@ -371,7 +441,7 @@ static struct stream_range_t *create_range(SFRAME_SET *fs,
     if (sr != NULL) {
         ossl_list_sc_insert_head(&sr->sr_chunks, sc);
         sr->sr_range = sc->sc_range;
-        fs->stream_chunks++;
+        schunk_added(fs);
     }
 
     return sr;
@@ -686,7 +756,7 @@ static void prepend_chunk(SFRAME_SET *fs, struct stream_range_t *sr,
 
     ossl_list_sc_insert_head(&sr->sr_chunks, sc);
     sr->sr_range.start = sc->sc_range.start;
-    fs->stream_chunks++;
+    schunk_added(fs);
 }
 
 /*
@@ -713,7 +783,7 @@ static void append_chunk(SFRAME_SET *fs, struct stream_range_t *sr,
 
     ossl_list_sc_insert_tail(&sr->sr_chunks, sc);
     sr->sr_range.end = sc->sc_range.end;
-    fs->stream_chunks++;
+    schunk_added(fs);
 }
 
 static void replace_chunks_in_range(SFRAME_SET *fs, struct stream_range_t *sr,
@@ -723,12 +793,12 @@ static void replace_chunks_in_range(SFRAME_SET *fs, struct stream_range_t *sr,
 
     while ((destroy_sc = ossl_list_sc_head(&sr->sr_chunks)) != NULL) {
         ossl_list_sc_remove(&sr->sr_chunks, destroy_sc);
-        fs->stream_chunks--;
+        schunk_removed(fs);
         destroy_schunk(fs, destroy_sc);
     }
 
     ossl_list_sc_insert_head(&sr->sr_chunks, sc);
-    fs->stream_chunks++;
+    schunk_added(fs);
     DEBUG_PRINT(stderr, "%s range: %p [ %llu, %llu ] -> [ %llu, %llu ]\n",
         OPENSSL_FUNC, (void *)sr, sr->sr_range.start, sr->sr_range.end,
         sc->sc_range.start, sc->sc_range.end);
@@ -764,7 +834,7 @@ static int chop_range(SFRAME_SET *fs, struct stream_range_t *sr,
     while ((sc = ossl_list_sc_tail(&sr->sr_chunks)) != NULL) {
         if (sc->sc_range.start >= new_end) {
             ossl_list_sc_remove(&sr->sr_chunks, sc);
-            fs->stream_chunks--;
+            schunk_removed(fs);
             destroy_schunk(fs, sc);
         } else {
             break;
@@ -868,6 +938,107 @@ static struct stream_range_t *append_range(SFRAME_SET *fs,
     destroy_srange(fs, right_sr);
 
     return left_sr;
+}
+
+/*
+ * replaces all chunks attached to range by single chunk with
+ * data placed to single continuous buffer.
+ */
+static int flatten_range(SFRAME_SET *fs, struct stream_range_t *sr)
+{
+    struct stream_chunk_t *sc, *save_sc, *new_sc, *append_sc;
+    unsigned char *buf, *buf_w;
+    size_t buf_sz;
+    int ok = 0;
+    UINT_RANGE range;
+
+    assert(ossl_list_sc_num(&sr->sr_chunks) > 0);
+
+    if (ossl_list_sc_num(&sr->sr_chunks) == 1)
+        return 1;
+
+    append_sc = NULL;
+    if (sr == OSSL_RBT_MIN(srange, &fs->ranges)) {
+        /*
+         * the first range may contain chunks that
+         * are locked. Locked chunks must be excluded
+         * from flattening, because their buffers must
+         * not be reallocated.
+         */
+        sc = ossl_list_sc_head(&sr->sr_chunks);
+        if (fs->range_locked) {
+            while (sc->sc_range.start < fs->locked_range.end) {
+                append_sc = sc;
+                sc = ossl_list_sc_next(sc);
+            }
+        }
+        buf_sz = UINT64_TO_SIZE_T(sr->sr_range.end - sc->sc_range.start);
+        range.start = sc->sc_range.start;
+        range.end = sr->sr_range.end;
+    } else {
+        buf_sz = UINT64_TO_SIZE_T(SRANGE_SIZE(sr));
+        sc = ossl_list_sc_head(&sr->sr_chunks);
+        range = sr->sr_range;
+    }
+    buf = OPENSSL_malloc(buf_sz);
+    if (buf == NULL)
+        goto err;
+    buf_w = buf;
+
+    new_sc = OPENSSL_zalloc(sizeof(*sc));
+    if (new_sc == NULL)
+        goto err;
+
+    new_sc->sc_range = range;
+    new_sc->sc_st = ST_TYPE_HEAP;
+    new_sc->sc_buf = buf;
+    new_sc->sc_data_w = new_sc->sc_buf;
+    buf = NULL;
+
+    OSSL_LIST_FOREACH_DELSAFE_FROM (sc, save_sc, /* name  */ sc, /* start */ sc) {
+        memcpy(buf_w, sc->sc_data, UINT64_TO_SIZE_T(SCHUNK_SIZE(sc)));
+        buf_w += SCHUNK_SIZE(sc);
+        ossl_list_sc_remove(&sr->sr_chunks, sc);
+        destroy_schunk(fs, sc);
+        schunk_removed(fs);
+    }
+
+    if (append_sc == NULL)
+        ossl_list_sc_insert_head(&sr->sr_chunks, new_sc);
+    else
+        ossl_list_sc_insert_after(&sr->sr_chunks, append_sc, new_sc);
+    schunk_added(fs);
+
+    /* invalidate iterator */
+    sr->sr_it_sc = NULL;
+
+    ok = 1;
+err:
+    OPENSSL_free(buf);
+
+    return ok;
+}
+
+void ossl_sframe_set_flatten_ranges(SFRAME_SET *fs)
+{
+    struct stream_range_t *sr;
+
+    OSSL_RBT_FOREACH (sr, srange, &fs->ranges) {
+        if (ossl_list_sc_num(&sr->sr_chunks) > STREAM_FLATTEN_THRESHOLD) {
+            DEBUG_PRINT(stderr, "%s chunk STREAM_FLATTEN_THRESHOLD (%d) "
+                                "exceeded (%zu) for range %p\n",
+                OPENSSL_FUNC, STREAM_FLATTEN_THRESHOLD,
+                ossl_list_sc_num(&sr->sr_chunks), (void *)sr);
+            /*
+             * error is non-fatal. Memory allocation for continuous
+             * chunk has failed.
+             */
+            if (flatten_range(fs, sr) == 0)
+                DEBUG_PRINT(stderr,
+                    "%s flatten_range() failed due to malloc\n",
+                    OPENSSL_FUNC);
+        }
+    }
 }
 
 /*
@@ -999,7 +1170,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
             (void *)sr);
         sc = NULL;
         OSSL_RBT_INSERT(srange, &fs->ranges, sr);
-        fs->stream_ranges++;
+        srange_added(fs);
     } else {
         /*
          * retransmission, the whole chunk is found in existing range already
@@ -1086,7 +1257,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
          * are merged again.
          */
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
-        fs->stream_ranges--;
+        srange_removed(fs);
         /*
          * _INSERT() returns range where sr needs to be joined
          */
@@ -1098,7 +1269,7 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
                 OPENSSL_FUNC, (void *)sr, sr->sr_range.start, sr->sr_range.end,
                 (void *)adjacent_sr, adjacent_sr->sr_range.start,
                 adjacent_sr->sr_range.end);
-            fs->stream_ranges--;
+            srange_removed(fs);
 
             if (sr->sr_range.start <= adjacent_sr->sr_range.start
                 && sr->sr_range.end >= adjacent_sr->sr_range.end) {
@@ -1136,7 +1307,21 @@ int ossl_sframe_set_insert(SFRAME_SET *fs, UINT_RANGE *r, OSSL_QRX_PKT *pkt,
             sr = joined_sr;
             adjacent_sr = OSSL_RBT_INSERT(srange, &fs->ranges, sr);
         }
-        fs->stream_ranges++;
+        srange_added(fs);
+
+        if (ossl_quic_channel_schunks(fs->rsqp->rsqp_ch)
+            > STREAM_CHUNK_LIMIT(fs->rsqp)) {
+            DEBUG_PRINT(stderr,
+                "%s chunk limit %llu exceeded (%llu), going to flatten ranges "
+                "with more chunks than %d\n",
+                OPENSSL_FUNC, STREAM_CHUNK_LIMIT(fs->rsqp),
+                ossl_quic_channel_schunks(fs->rsqp->rsqp_ch),
+                STREAM_FLATTEN_THRESHOLD);
+            ossl_quic_channel_flatten_sranges(fs->rsqp->rsqp_ch);
+            DEBUG_PRINT(stderr,
+                "%s total number of chunks after flatten: %llu\n",
+                OPENSSL_FUNC, ossl_quic_channel_schunks(fs->rsqp->rsqp_ch));
+        }
     }
 
 done:
@@ -1287,7 +1472,7 @@ void ossl_sframe_set_destroy_ranges(SFRAME_SET *fs)
 
     OSSL_RBT_FOREACH_SAFE (sr, srange, &fs->ranges, save_sr) {
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
-        fs->stream_ranges--;
+        srange_removed(fs);
         destroy_srange(fs, sr);
     }
 }
@@ -1322,7 +1507,7 @@ int ossl_sframe_set_move_offset(SFRAME_SET *fs, uint64_t new_offset)
     OSSL_LIST_FOREACH_DELSAFE (sc, save_sc, sc, &sr->sr_chunks) {
         if (new_offset >= sc->sc_range.end) {
             ossl_list_sc_remove(&sr->sr_chunks, sc);
-            fs->stream_chunks--;
+            schunk_removed(fs);
             if (sr->sr_it_sc == sc)
                 sr->sr_it_sc = NULL; /* invalidate iterator chunk */
             destroy_schunk(fs, sc);
@@ -1342,7 +1527,7 @@ int ossl_sframe_set_move_offset(SFRAME_SET *fs, uint64_t new_offset)
          */
         OSSL_RBT_REMOVE(srange, &fs->ranges, sr);
         destroy_srange(fs, sr);
-        fs->stream_ranges--;
+        srange_removed(fs);
         DEBUG_PRINT(stderr, "[ NULL ]\n");
     } else {
         unused_sz = UINT64_TO_SIZE_T(new_offset - sc->sc_range.start);
@@ -1387,7 +1572,8 @@ QUIC_RSTREAM_QPARM *ossl_quic_rstream_qparm_new(QUIC_CHANNEL *ch)
         rsqp->rsqp_pkt_overhead_treshold = PKT_BUFFER_OVERHEAD_TRESHOLD;
         rsqp->rsqp_pkt_overhead_sz = 0;
         rsqp->rsqp_ch = ch;
-        rsqp->rsqp_range_limit = QUIC_SFRAME_SET_MAX_RANGES;
+        rsqp->rsqp_gap_ranges_limit = QUIC_SFRAME_SET_MAX_GAP_RANGES;
+        rsqp->rsqp_streams = 0;
     }
 
     return rsqp;
@@ -1397,6 +1583,7 @@ void ossl_quic_rstream_qparm_destroy(QUIC_RSTREAM_QPARM *rsqp)
 {
     if (rsqp != NULL) {
         assert(rsqp->rsqp_pkt_overhead_sz == 0);
+        assert(rsqp->rsqp_streams == 0);
         OPENSSL_free(rsqp);
     }
 }

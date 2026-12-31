@@ -423,6 +423,8 @@ static void ch_cleanup(QUIC_CHANNEL *ch)
         ch->on_port_list = 0;
     }
 
+    assert(ch->conn_sranges == 0);
+    assert(ch->conn_schunks == 0);
 #ifndef OPENSSL_NO_QLOG
     if (ch->qlog != NULL)
         ossl_qlog_flush(ch->qlog); /* best effort */
@@ -4394,4 +4396,48 @@ uint64_t ossl_quic_channel_get_on_new_conn_id_handled(const QUIC_CHANNEL *ch)
 const QUIC_CONN_ID *ossl_quic_channel_get_init_dcid(const QUIC_CHANNEL *ch)
 {
     return &ch->init_dcid;
+}
+
+void ossl_quic_channel_srange_added(QUIC_CHANNEL *ch)
+{
+    ch->conn_sranges++;
+}
+
+void ossl_quic_channel_srange_removed(QUIC_CHANNEL *ch)
+{
+    assert(ch->conn_sranges > 0);
+    ch->conn_sranges--;
+}
+
+uint64_t ossl_quic_channel_sranges(const QUIC_CHANNEL *ch)
+{
+    return ch->conn_sranges;
+}
+
+void ossl_quic_channel_schunk_added(QUIC_CHANNEL *ch)
+{
+    ch->conn_schunks++;
+}
+
+void ossl_quic_channel_schunk_removed(QUIC_CHANNEL *ch)
+{
+    assert(ch->conn_schunks > 0);
+    ch->conn_schunks--;
+}
+
+uint64_t ossl_quic_channel_schunks(const QUIC_CHANNEL *ch)
+{
+    return ch->conn_schunks;
+}
+
+void ossl_quic_channel_flatten_sranges(QUIC_CHANNEL *ch)
+{
+    uint32_t pn_space;
+
+    /*
+     * walk rstream map and flatten ranges.
+     */
+    ossl_quic_stream_map_visit(&ch->qsm, ossl_quic_stream_flatten_rstream, NULL);
+    for (pn_space = QUIC_PN_SPACE_INITIAL; pn_space < QUIC_PN_SPACE_NUM; ++pn_space)
+        ossl_quic_rstream_flatten(ch->crypto_recv[pn_space]);
 }

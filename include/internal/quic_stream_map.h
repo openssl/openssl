@@ -929,6 +929,14 @@ void ossl_quic_stream_iter_init(QUIC_STREAM_ITER *it, QUIC_STREAM_MAP *qsm,
  */
 void ossl_quic_stream_iter_next(QUIC_STREAM_ITER *it);
 
+/**
+ * ossl_quic_stream_flatten_rstream() collapses list of continuous chunks in
+ * stream reassembly buffer into single chunks. This is a callback for
+ * ossl_quic_stream_map_visit().
+ * @param qs pointer to stream
+ * @param unused is unused
+ */
+void ossl_quic_stream_flatten_rstream(QUIC_STREAM *qs, void *unused);
 #endif
 
 #endif

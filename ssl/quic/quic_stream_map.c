@@ -929,3 +929,8 @@ void ossl_quic_stream_iter_next(QUIC_STREAM_ITER *it)
     if (it->stream == it->first_stream)
         it->stream = NULL;
 }
+
+void ossl_quic_stream_flatten_rstream(QUIC_STREAM *qs, void *unused)
+{
+    ossl_quic_rstream_flatten(qs->rstream);
+}
