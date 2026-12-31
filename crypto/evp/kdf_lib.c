@@ -259,7 +259,7 @@ EVP_SKEY *EVP_KDF_derive_SKEY(EVP_KDF_CTX *ctx, EVP_SKEYMGMT *mgmt,
         OSSL_PARAM import_params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
 
         if (ctx->meth->derive == NULL) {
-            ERR_raise(ERR_R_EVP_LIB, ERR_R_UNSUPPORTED);
+            ERR_raise(ERR_LIB_EVP, ERR_R_UNSUPPORTED);
             return NULL;
         }
 

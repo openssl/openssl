@@ -46,7 +46,7 @@ static int generic_import_metadata(PROV_SKEY *skey,
         if (skey->alias == NULL)
             return 0;
         if (strlen(skey->alias) != p->alias->data_size) {
-            ERR_raise(ERR_R_PROV_LIB, PROV_R_INVALID_DATA);
+            ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DATA);
             return 0;
         }
     }
