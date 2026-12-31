@@ -10,11 +10,14 @@
 #include <stdio.h>
 #include <time.h>
 #include "internal/cryptlib.h"
+#include "internal/safe_math.h"
 #include "crypto/rand.h"
 #include "bn_local.h"
 #include <openssl/rand.h>
 #include <openssl/sha.h>
 #include <openssl/evp.h>
+
+OSSL_SAFE_MATH_SIGNED(int, int)
 
 typedef enum bnrand_flag_e {
     NORMAL,
@@ -26,7 +29,7 @@ static int bnrand(BNRAND_FLAG flag, BIGNUM *rnd, int bits, int top, int bottom,
     unsigned int strength, BN_CTX *ctx)
 {
     unsigned char *buf = NULL;
-    int b, ret = 0, bit, bytes, mask;
+    int b, ret = 0, bit, bytes, mask, err = 0;
     OSSL_LIB_CTX *libctx = ossl_bn_get_libctx(ctx);
 
     if (bits == 0) {
@@ -38,9 +41,13 @@ static int bnrand(BNRAND_FLAG flag, BIGNUM *rnd, int bits, int top, int bottom,
     if (bits < 0 || (bits == 1 && top > 0))
         goto toosmall;
 
-    bytes = (bits + 7) / 8;
+    bytes = safe_add_int(bits, 7, &err) / 8;
     bit = (bits - 1) % 8;
     mask = 0xff << (bit + 1);
+    if (ossl_unlikely(err)) {
+        ERR_raise(ERR_LIB_BN, BN_R_BIGNUM_TOO_LONG);
+        return 0;
+    }
 
     buf = OPENSSL_malloc(bytes);
     if (buf == NULL)
