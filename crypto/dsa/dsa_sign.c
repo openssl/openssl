@@ -1,5 +1,5 @@
 /*
- * Copyright 1995-2024 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 1995-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -163,7 +163,7 @@ int ossl_dsa_sign_int(int type, const unsigned char *dgst, int dlen,
     }
 
     /* legacy case uses the method table */
-    if (dsa->libctx == NULL || dsa->meth != DSA_get_default_method())
+    if (dsa->meth != DSA_OpenSSL())
         s = DSA_do_sign(dgst, dlen, dsa);
     else
         s = ossl_dsa_do_sign_int(dgst, dlen, dsa,

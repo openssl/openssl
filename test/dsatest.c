@@ -25,6 +25,8 @@
 #include <openssl/dsa.h>
 #include <openssl/evp.h>
 #include <openssl/core_names.h>
+#include <openssl/params.h>
+#include <openssl/provider.h>
 
 #include "testutil.h"
 #include "internal/nelem.h"
@@ -486,11 +488,78 @@ err:
     return ret;
 }
 
+static int dsa_sign_nonce_type(EVP_PKEY *key, unsigned char *sig, size_t *siglen)
+{
+    static const unsigned char dgst[32] = { 1, 2, 3 };
+    unsigned int nonce_type = 1;
+    unsigned int reported = 0;
+    OSSL_PARAM params[3], get[2];
+    EVP_PKEY_CTX *ctx = NULL;
+    int ret = 0;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST,
+        "SHA256", 0);
+    params[1] = OSSL_PARAM_construct_uint(OSSL_SIGNATURE_PARAM_NONCE_TYPE,
+        &nonce_type);
+    params[2] = OSSL_PARAM_construct_end();
+    get[0] = OSSL_PARAM_construct_uint(OSSL_SIGNATURE_PARAM_NONCE_TYPE,
+        &reported);
+    get[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL))
+        || !TEST_int_gt(EVP_PKEY_sign_init_ex(ctx, params), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_get_params(ctx, get), 0)
+        || !TEST_uint_eq(reported, 1)
+        || !TEST_int_gt(EVP_PKEY_sign(ctx, sig, siglen, dgst, sizeof(dgst)), 0))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_CTX_free(ctx);
+    return ret;
+}
+
+static OSSL_PROVIDER *defprov;
+
+static int test_dsa_deterministic_sign(void)
+{
+    EVP_PKEY_CTX *pctx = NULL, *kctx = NULL;
+    EVP_PKEY *dparams = NULL, *key = NULL;
+    unsigned char s1[128], s2[128];
+    size_t l1 = sizeof(s1), l2 = sizeof(s2);
+    int ret = 0;
+
+    if (!TEST_ptr(pctx = EVP_PKEY_CTX_new_from_name(NULL, "DSA", NULL))
+        || !TEST_int_gt(EVP_PKEY_paramgen_init(pctx), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_dsa_paramgen_bits(pctx, 2048), 0)
+        || !TEST_int_gt(EVP_PKEY_paramgen(pctx, &dparams), 0)
+        || !TEST_ptr(kctx = EVP_PKEY_CTX_new_from_pkey(NULL, dparams, NULL))
+        || !TEST_int_gt(EVP_PKEY_keygen_init(kctx), 0)
+        || !TEST_int_gt(EVP_PKEY_keygen(kctx, &key), 0)
+        || !TEST_true(dsa_sign_nonce_type(key, s1, &l1))
+        || !TEST_size_t_gt(l1, 0)
+        || !TEST_true(dsa_sign_nonce_type(key, s2, &l2))
+        || !TEST_mem_eq(s1, l1, s2, l2))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(dparams);
+    EVP_PKEY_CTX_free(kctx);
+    EVP_PKEY_CTX_free(pctx);
+    return ret;
+}
+
 #endif /* OPENSSL_NO_DSA */
 
 int setup_tests(void)
 {
 #ifndef OPENSSL_NO_DSA
+    /* Load before any test can trigger the implicit fallback load. */
+    if (!TEST_ptr(defprov = OSSL_PROVIDER_load(NULL, "default")))
+        return 0;
+    ADD_TEST(test_dsa_deterministic_sign);
     ADD_TEST(dsa_test);
     ADD_TEST(dsa_keygen_test);
     ADD_TEST(test_dsa_sig_infinite_loop);
@@ -498,4 +567,11 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_dsa_default_paramgen_validate, 2);
 #endif
     return 1;
+}
+
+void cleanup_tests(void)
+{
+#ifndef OPENSSL_NO_DSA
+    OSSL_PROVIDER_unload(defprov);
+#endif
 }
