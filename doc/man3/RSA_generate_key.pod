@@ -47,6 +47,8 @@ The modulus size will be of length I<bits>, the number of primes to form the
 modulus will be I<primes>, and the public exponent will be I<e>. Key sizes
 with I<num> E<lt> 1024 should be considered insecure. The exponent is an odd
 number, typically 3, 17 or 65537.
+Key generation fails if I<bits> is greater than B<OPENSSL_RSA_MAX_MODULUS_BITS>
+(16384 by default), as such keys cannot be used for public key operations.
 
 In order to maintain adequate security level, the maximum number of permitted
 I<primes> depends on modulus bit length:

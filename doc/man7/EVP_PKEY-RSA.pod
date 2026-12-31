@@ -134,7 +134,8 @@ When generating RSA keys, the following key generation parameters may be used.
 =item "bits" (B<OSSL_PKEY_PARAM_RSA_BITS>) <unsigned integer>
 
 The value should be the cryptographic length for the B<RSA> cryptosystem, in
-bits.
+bits. Values greater than B<OPENSSL_RSA_MAX_MODULUS_BITS> (16384 by default) are
+rejected.
 
 =item "primes" (B<OSSL_PKEY_PARAM_RSA_PRIMES>) <unsigned integer>
 

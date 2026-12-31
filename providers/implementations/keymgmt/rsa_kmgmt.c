@@ -616,6 +616,11 @@ static int rsa_gen_set_params(void *genctx, const OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_KEY_SIZE_TOO_SMALL);
             return 0;
         }
+        /* Larger keys are refused by the public key operations */
+        if (gctx->nbits > OPENSSL_RSA_MAX_MODULUS_BITS) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_MODULUS_TOO_LARGE);
+            return 0;
+        }
     }
     if (p.primes != NULL && !OSSL_PARAM_get_size_t(p.primes, &gctx->primes))
         return 0;
