@@ -1875,6 +1875,8 @@ static int alpn_select_cb(SSL *ssl, const unsigned char **out,
  *       provided and available
  * 2   : bad ECHConfig, ECH required, no outer alpn set (so we get
  *       inner) and retry-configs provided and available
+ * 3   : no ECHConfig, so ECH not attempted, outer alpn set for the
+ *       SSL_CTX but not used
  */
 static int ech_alpn_in_out_test(int idx)
 {
@@ -1912,12 +1914,15 @@ static int ech_alpn_in_out_test(int idx)
         || !TEST_true(SSL_CTX_set1_echstore(sctx, es))
         || !TEST_false(SSL_CTX_set_alpn_protos(cctx, alpn_inner,
             (unsigned int)alpn_inner_len))
+        || (idx == 3
+            && !TEST_true(SSL_CTX_ech_set1_outer_alpn_protos(cctx, alpn_outer,
+                alpn_outer_len)))
         || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
             &clientssl, NULL, NULL))
         || !TEST_true(SSL_set_tlsext_host_name(clientssl, supplied_inner)))
         goto end;
     /* for test 0 and 1, setup outer alpn, but not for test 2 */
-    if (idx != 2 && !TEST_true(SSL_ech_set1_outer_alpn_protos(clientssl, alpn_outer, alpn_outer_len)))
+    if (idx < 2 && !TEST_true(SSL_ech_set1_outer_alpn_protos(clientssl, alpn_outer, alpn_outer_len)))
         goto end;
     /* setup alpn callback for server */
     SSL_CTX_set_alpn_select_cb(sctx, alpn_select_cb, NULL);
@@ -1941,6 +1946,10 @@ static int ech_alpn_in_out_test(int idx)
                 SSL_R_ECH_REQUIRED))
             goto end;
     }
+    if (idx == 3
+        && !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
     /* get ECH results */
     serverstatus = SSL_ech_get1_status(serverssl, &sinner, &souter);
     SSL_set_verify_result(clientssl, X509_V_OK); /* override cert check */
@@ -1971,6 +1980,11 @@ static int ech_alpn_in_out_test(int idx)
             goto end;
         if (!TEST_true(SSL_ech_get1_retry_config(clientssl, &retryconfig,
                 &retryconfiglen)))
+            goto end;
+        break;
+    case 3:
+        if (!TEST_int_eq(clientstatus, SSL_ECH_STATUS_NOT_CONFIGURED)
+            || !TEST_mem_eq(sel_alpn, sel_alpn_len, inneralpn, strlen(inneralpn)))
             goto end;
         break;
     default:
@@ -3172,7 +3186,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
     ADD_ALL_TESTS(ech_in_out_test, 14);
-    ADD_ALL_TESTS(ech_alpn_in_out_test, 3);
+    ADD_ALL_TESTS(ech_alpn_in_out_test, 4);
     ADD_ALL_TESTS(ech_grease_test, 4);
 #ifndef OPENSSL_NO_TLS1_2
     ADD_TEST(ech_reneg_ch_test);
