@@ -9399,6 +9399,145 @@ end:
  * read back out of a shared cache, so the sid_ctx check that guards
  * against cross-context cache reuse does not apply to it.
  */
+#if !defined(OSSL_NO_USABLE_TLS1_3)
+static int test_tls13_psk_trailing_bytes(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    const SSL_CIPHER *cipher = NULL;
+    static const unsigned char key[32] = {
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10,
+        0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+        0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f, 0x20
+    };
+    PACKET pkt = { 0 }, sub = { 0 }, exts = { 0 };
+    unsigned char ch[4096], alert[64];
+    size_t chlen = 0, ext_len_off = 0, last_ext_len_off = 0;
+    unsigned int last_ext_type = 0, reclen, hslen, extlen, elen = 0;
+    int alertlen, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ciphersuites(cctx,
+                "TLS_AES_128_GCM_SHA256")))
+        goto end;
+
+    SSL_CTX_set_psk_use_session_callback(cctx, use_session_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, find_session_cb);
+    srvid = pskid;
+    use_session_cb_cnt = 0;
+    find_session_cb_cnt = 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    cipher = SSL_CIPHER_find(clientssl, TLS13_AES_128_GCM_SHA256_BYTES);
+    clientpsk = SSL_SESSION_new();
+    if (!TEST_ptr(clientpsk)
+        || !TEST_ptr(cipher)
+        || !TEST_true(SSL_SESSION_set1_master_key(clientpsk, key, sizeof(key)))
+        || !TEST_true(SSL_SESSION_set_cipher(clientpsk, cipher))
+        || !TEST_true(SSL_SESSION_set_protocol_version(clientpsk,
+                TLS1_3_VERSION))
+        || !TEST_true(SSL_SESSION_up_ref(clientpsk)))
+        goto end;
+    serverpsk = clientpsk;
+
+    /* Capture a real TLS 1.3 ClientHello with a valid external PSK binder */
+    if (!TEST_int_le(SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_true(BIO_read_ex(SSL_get_rbio(serverssl), ch,
+                sizeof(ch) - 1, &chlen)))
+        goto end;
+
+    /* Parse the ClientHello using PACKET to locate the extensions and PSK */
+    if (!TEST_true(PACKET_buf_init(&pkt, ch, chlen))
+        || !TEST_true(PACKET_forward(&pkt, 5 + 4 + 2 + 32))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &sub))
+        || !TEST_true(PACKET_get_length_prefixed_2(&pkt, &sub))
+        || !TEST_true(PACKET_get_length_prefixed_1(&pkt, &sub)))
+        goto end;
+    ext_len_off = PACKET_data(&pkt) - ch;
+    if (!TEST_true(PACKET_as_length_prefixed_2(&pkt, &exts)))
+        goto end;
+    extlen = (unsigned int)PACKET_remaining(&exts);
+    while (PACKET_remaining(&exts) > 0) {
+        if (!TEST_true(PACKET_get_net_2(&exts, &last_ext_type)))
+            goto end;
+        last_ext_len_off = PACKET_data(&exts) - ch;
+        if (!TEST_true(PACKET_get_length_prefixed_2(&exts, &sub)))
+            goto end;
+        elen = (unsigned int)PACKET_remaining(&sub);
+    }
+    if (!TEST_uint_eq(last_ext_type, TLSEXT_TYPE_psk))
+        goto end;
+
+    /* Control: unmodified ClientHello is accepted */
+    if (!TEST_int_eq(BIO_write(SSL_get_rbio(serverssl), ch, (int)chlen),
+            (int)chlen)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, -1), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(find_session_cb_cnt, 1))
+        goto end;
+
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    /*
+     * Append 1 trailing byte after the binders vector. Bumping the length
+     * fields invalidates the PSK binder, so this specifically checks that
+     * tls_parse_ctos_psk() rejects trailing data with SSL_R_BAD_EXTENSION /
+     * decode_error before binder verification runs.
+     */
+    ch[chlen++] = 0xA5;
+    reclen = (((unsigned int)ch[3] << 8) | ch[4]) + 1;
+    ch[3] = (unsigned char)(reclen >> 8);
+    ch[4] = (unsigned char)(reclen & 0xff);
+    hslen = (((unsigned int)ch[6] << 16) | ((unsigned int)ch[7] << 8)
+                | ch[8]) + 1;
+    ch[6] = (unsigned char)(hslen >> 16);
+    ch[7] = (unsigned char)(hslen >> 8);
+    ch[8] = (unsigned char)(hslen & 0xff);
+    extlen += 1;
+    ch[ext_len_off] = (unsigned char)(extlen >> 8);
+    ch[ext_len_off + 1] = (unsigned char)(extlen & 0xff);
+    elen += 1;
+    ch[last_ext_len_off] = (unsigned char)(elen >> 8);
+    ch[last_ext_len_off + 1] = (unsigned char)(elen & 0xff);
+
+    find_session_cb_cnt = 0;
+    ERR_clear_error();
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_int_eq(BIO_write(SSL_get_rbio(serverssl), ch, (int)chlen),
+            (int)chlen)
+        || !TEST_int_le(SSL_accept(serverssl), 0)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()), SSL_R_BAD_EXTENSION))
+        goto end;
+    alertlen = BIO_read(SSL_get_wbio(serverssl), alert, sizeof(alert));
+    if (!TEST_int_eq(alertlen, 7)
+        || !TEST_uchar_eq(alert[0], SSL3_RT_ALERT)
+        || !TEST_uchar_eq(alert[5], SSL3_AL_FATAL)
+        || !TEST_uchar_eq(alert[6], SSL_AD_DECODE_ERROR))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
+
 static int test_tls13_psk_verify_peer_no_sid_ctx(void)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
@@ -21813,6 +21952,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_tls13_psk_client_sid_ctx, 2);
 #endif /* OPENSSL_NO_PSK */
     ADD_TEST(test_tls13_psk_verify_peer_no_sid_ctx);
+    ADD_TEST(test_tls13_psk_trailing_bytes);
     ADD_ALL_TESTS(test_tls_psk_cb_server_random, 4);
 #ifndef OPENSSL_NO_DTLS
     ADD_ALL_TESTS(test_dtls_psk_cb_server_random, 4);
