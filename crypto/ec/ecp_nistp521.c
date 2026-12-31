@@ -283,30 +283,6 @@ static void felem_scalar128(largefelem out, limb scalar)
 }
 
 /*-
- * felem_neg sets |out| to |-in|
- * On entry:
- *   in[i] < 2^59 + 2^14
- * On exit:
- *   out[i] < 2^62
- */
-static void felem_neg(felem out, const felem in)
-{
-    /* In order to prevent underflow, we subtract from 0 mod p. */
-    static const limb two62m3 = (((limb)1) << 62) - (((limb)1) << 5);
-    static const limb two62m2 = (((limb)1) << 62) - (((limb)1) << 4);
-
-    out[0] = two62m3 - in[0];
-    out[1] = two62m2 - in[1];
-    out[2] = two62m2 - in[2];
-    out[3] = two62m2 - in[3];
-    out[4] = two62m2 - in[4];
-    out[5] = two62m2 - in[5];
-    out[6] = two62m2 - in[6];
-    out[7] = two62m2 - in[7];
-    out[8] = two62m2 - in[8];
-}
-
-/*-
  * felem_diff64 subtracts |in| from |out|
  * On entry:
  *   in[i] < 2^59 + 2^14
@@ -589,6 +565,21 @@ static void felem_reduce(felem out, const largefelem in)
      * out[1] < 2^59 + 2^6 + 2^13 + 2^2
      *        < 2^59 + 2^14
      */
+}
+
+/**
+ * @brief Negate a field element.
+ * The output is reduced, so it has the bounds of felem_reduce().
+ * @param out receives |-in|, with out[i] < 2^59 + 2^14
+ * @param in the element to negate, with in[i] < 2^62 + 2^17
+ */
+static void felem_neg(felem out, const felem in)
+{
+    largefelem tmp;
+
+    memset(tmp, 0, sizeof(tmp));
+    felem_diff_128_64(tmp, in);
+    felem_reduce(out, tmp);
 }
 
 #if defined(ECP_NISTP521_ASM)

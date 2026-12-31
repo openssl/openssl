@@ -1383,6 +1383,21 @@ static int nistp_single_test(int idx)
         || !TEST_int_eq(0, EC_POINT_cmp(NISTP, Q, G, ctx)))
         goto err;
 
+    /*
+     * The same with the sum at infinity in the middle of the multiplication:
+     * 2^10 * G + (2^10 - 17) * (-G) = 17 * G = 2^4 * G + G
+     */
+    if (!TEST_true(BN_set_word(m, 1024))
+        || !TEST_true(BN_set_word(n, 1024 - 17))
+        || !TEST_true(EC_POINT_mul(NISTP, Q, m, P, n, ctx))
+        || !TEST_true(EC_POINT_dbl(NISTP, Q_CHECK, G, ctx))
+        || !TEST_true(EC_POINT_dbl(NISTP, Q_CHECK, Q_CHECK, ctx))
+        || !TEST_true(EC_POINT_dbl(NISTP, Q_CHECK, Q_CHECK, ctx))
+        || !TEST_true(EC_POINT_dbl(NISTP, Q_CHECK, Q_CHECK, ctx))
+        || !TEST_true(EC_POINT_add(NISTP, Q_CHECK, Q_CHECK, G, ctx))
+        || !TEST_int_eq(0, EC_POINT_cmp(NISTP, Q, Q_CHECK, ctx)))
+        goto err;
+
     r = 1;
 err:
     EC_GROUP_free(NISTP);
