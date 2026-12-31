@@ -1,5 +1,5 @@
 /*
- * Copyright 2017-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2017-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -143,8 +143,8 @@ static TEST_CUSTOM_DATA test_custom_data[] = {
  * A structure to collect all test information in.  There MUST be one instance
  * of this for each test
  */
-typedef int i2d_fn(void *a, unsigned char **pp);
-typedef void *d2i_fn(void **a, unsigned char **pp, long length);
+typedef int i2d_fn(const void *a, unsigned char **pp);
+typedef void *d2i_fn(const unsigned char **pp, long length);
 typedef void ifree_fn(void *a);
 typedef struct {
     ASN1_ITEM_EXP *asn1_type;
@@ -201,6 +201,21 @@ ASN1_SEQUENCE(ASN1_LONG_DATA) = {
 IMPLEMENT_STATIC_ASN1_ENCODE_FUNCTIONS(ASN1_LONG_DATA)
 IMPLEMENT_STATIC_ASN1_ALLOC_FUNCTIONS(ASN1_LONG_DATA)
 
+static int i2d_asn1_long_data(const void *a, unsigned char **pp)
+{
+    return i2d_ASN1_LONG_DATA(a, pp);
+}
+
+static void *d2i_asn1_long_data(const unsigned char **pp, long length)
+{
+    return d2i_ASN1_LONG_DATA(NULL, pp, length);
+}
+
+static void free_asn1_long_data(void *a)
+{
+    ASN1_LONG_DATA_free(a);
+}
+
 static ASN1_LONG_DATA long_expected_32bit[] = {
     /* The following should fail on the second because it's the default */
     { 0xff, 0, 1 },
@@ -235,8 +250,8 @@ static TEST_PACKAGE long_test_package_32bit = {
     sizeof(long_expected_32bit), sizeof(long_expected_32bit[0]),
     long_encdec_data_32bit,
     sizeof(long_encdec_data_32bit), sizeof(long_encdec_data_32bit[0]),
-    (i2d_fn *)i2d_ASN1_LONG_DATA, (d2i_fn *)d2i_ASN1_LONG_DATA,
-    (ifree_fn *)ASN1_LONG_DATA_free
+    i2d_asn1_long_data, d2i_asn1_long_data,
+    free_asn1_long_data
 };
 
 static ASN1_LONG_DATA long_expected_64bit[] = {
@@ -273,8 +288,8 @@ static TEST_PACKAGE long_test_package_64bit = {
     sizeof(long_expected_64bit), sizeof(long_expected_64bit[0]),
     long_encdec_data_64bit,
     sizeof(long_encdec_data_64bit), sizeof(long_encdec_data_64bit[0]),
-    (i2d_fn *)i2d_ASN1_LONG_DATA, (d2i_fn *)d2i_ASN1_LONG_DATA,
-    (ifree_fn *)ASN1_LONG_DATA_free
+    i2d_asn1_long_data, d2i_asn1_long_data,
+    free_asn1_long_data
 };
 #endif
 
@@ -294,6 +309,21 @@ ASN1_SEQUENCE(ASN1_INT32_DATA) = {
 
 IMPLEMENT_STATIC_ASN1_ENCODE_FUNCTIONS(ASN1_INT32_DATA)
 IMPLEMENT_STATIC_ASN1_ALLOC_FUNCTIONS(ASN1_INT32_DATA)
+
+static int i2d_asn1_int32_data(const void *a, unsigned char **pp)
+{
+    return i2d_ASN1_INT32_DATA(a, pp);
+}
+
+static void *d2i_asn1_int32_data(const unsigned char **pp, long length)
+{
+    return d2i_ASN1_INT32_DATA(NULL, pp, length);
+}
+
+static void free_asn1_int32_data(void *a)
+{
+    ASN1_INT32_DATA_free(a);
+}
 
 static ASN1_INT32_DATA int32_expected[] = {
     CUSTOM_EXPECTED_SUCCESS(0, 0), /* t_zero */
@@ -322,8 +352,8 @@ static TEST_PACKAGE int32_test_package = {
     ASN1_ITEM_ref(ASN1_INT32_DATA), "INT32", 0,
     int32_expected, sizeof(int32_expected), sizeof(int32_expected[0]),
     int32_encdec_data, sizeof(int32_encdec_data), sizeof(int32_encdec_data[0]),
-    (i2d_fn *)i2d_ASN1_INT32_DATA, (d2i_fn *)d2i_ASN1_INT32_DATA,
-    (ifree_fn *)ASN1_INT32_DATA_free
+    i2d_asn1_int32_data, d2i_asn1_int32_data,
+    free_asn1_int32_data
 };
 
 /***** UINT32 ****************************************************************/
@@ -342,6 +372,21 @@ ASN1_SEQUENCE(ASN1_UINT32_DATA) = {
 
 IMPLEMENT_STATIC_ASN1_ENCODE_FUNCTIONS(ASN1_UINT32_DATA)
 IMPLEMENT_STATIC_ASN1_ALLOC_FUNCTIONS(ASN1_UINT32_DATA)
+
+static int i2d_asn1_uint32_data(const void *a, unsigned char **pp)
+{
+    return i2d_ASN1_UINT32_DATA(a, pp);
+}
+
+static void *d2i_asn1_uint32_data(const unsigned char **pp, long length)
+{
+    return d2i_ASN1_UINT32_DATA(NULL, pp, length);
+}
+
+static void free_asn1_uint32_data(void *a)
+{
+    ASN1_UINT32_DATA_free(a);
+}
 
 static ASN1_UINT32_DATA uint32_expected[] = {
     CUSTOM_EXPECTED_SUCCESS(0, 0), /* t_zero */
@@ -370,8 +415,8 @@ static TEST_PACKAGE uint32_test_package = {
     ASN1_ITEM_ref(ASN1_UINT32_DATA), "UINT32", 0,
     uint32_expected, sizeof(uint32_expected), sizeof(uint32_expected[0]),
     uint32_encdec_data, sizeof(uint32_encdec_data), sizeof(uint32_encdec_data[0]),
-    (i2d_fn *)i2d_ASN1_UINT32_DATA, (d2i_fn *)d2i_ASN1_UINT32_DATA,
-    (ifree_fn *)ASN1_UINT32_DATA_free
+    i2d_asn1_uint32_data, d2i_asn1_uint32_data,
+    free_asn1_uint32_data
 };
 
 /***** INT64 *****************************************************************/
@@ -390,6 +435,21 @@ ASN1_SEQUENCE(ASN1_INT64_DATA) = {
 
 IMPLEMENT_STATIC_ASN1_ENCODE_FUNCTIONS(ASN1_INT64_DATA)
 IMPLEMENT_STATIC_ASN1_ALLOC_FUNCTIONS(ASN1_INT64_DATA)
+
+static int i2d_asn1_int64_data(const void *a, unsigned char **pp)
+{
+    return i2d_ASN1_INT64_DATA(a, pp);
+}
+
+static void *d2i_asn1_int64_data(const unsigned char **pp, long length)
+{
+    return d2i_ASN1_INT64_DATA(NULL, pp, length);
+}
+
+static void free_asn1_int64_data(void *a)
+{
+    ASN1_INT64_DATA_free(a);
+}
 
 static ASN1_INT64_DATA int64_expected[] = {
     CUSTOM_EXPECTED_SUCCESS(0, 0), /* t_zero */
@@ -419,8 +479,8 @@ static TEST_PACKAGE int64_test_package = {
     ASN1_ITEM_ref(ASN1_INT64_DATA), "INT64", 0,
     int64_expected, sizeof(int64_expected), sizeof(int64_expected[0]),
     int64_encdec_data, sizeof(int64_encdec_data), sizeof(int64_encdec_data[0]),
-    (i2d_fn *)i2d_ASN1_INT64_DATA, (d2i_fn *)d2i_ASN1_INT64_DATA,
-    (ifree_fn *)ASN1_INT64_DATA_free
+    i2d_asn1_int64_data, d2i_asn1_int64_data,
+    free_asn1_int64_data
 };
 
 /***** UINT64 ****************************************************************/
@@ -439,6 +499,21 @@ ASN1_SEQUENCE(ASN1_UINT64_DATA) = {
 
 IMPLEMENT_STATIC_ASN1_ENCODE_FUNCTIONS(ASN1_UINT64_DATA)
 IMPLEMENT_STATIC_ASN1_ALLOC_FUNCTIONS(ASN1_UINT64_DATA)
+
+static int i2d_asn1_uint64_data(const void *a, unsigned char **pp)
+{
+    return i2d_ASN1_UINT64_DATA(a, pp);
+}
+
+static void *d2i_asn1_uint64_data(const unsigned char **pp, long length)
+{
+    return d2i_ASN1_UINT64_DATA(NULL, pp, length);
+}
+
+static void free_asn1_uint64_data(void *a)
+{
+    ASN1_UINT64_DATA_free(a);
+}
 
 static ASN1_UINT64_DATA uint64_expected[] = {
     CUSTOM_EXPECTED_SUCCESS(0, 0), /* t_zero */
@@ -468,8 +543,8 @@ static TEST_PACKAGE uint64_test_package = {
     ASN1_ITEM_ref(ASN1_UINT64_DATA), "UINT64", 0,
     uint64_expected, sizeof(uint64_expected), sizeof(uint64_expected[0]),
     uint64_encdec_data, sizeof(uint64_encdec_data), sizeof(uint64_encdec_data[0]),
-    (i2d_fn *)i2d_ASN1_UINT64_DATA, (d2i_fn *)d2i_ASN1_UINT64_DATA,
-    (ifree_fn *)ASN1_UINT64_DATA_free
+    i2d_asn1_uint64_data, d2i_asn1_uint64_data,
+    free_asn1_uint64_data
 };
 
 /***** General testing functions *********************************************/
@@ -487,7 +562,7 @@ typedef struct {
  *      0       decoded structure wasn't what was expected (failure)
  *      1       decoded structure was what was expected (success)
  */
-static int do_decode(unsigned char *bytes, long nbytes,
+static int do_decode(const unsigned char *bytes, long nbytes,
     const EXPECTED *expected, size_t expected_size,
     const TEST_PACKAGE *package)
 {
@@ -496,7 +571,7 @@ static int do_decode(unsigned char *bytes, long nbytes,
     int ret = 0;
 
     start = bytes;
-    enctst = package->d2i(NULL, &bytes, nbytes);
+    enctst = package->d2i(&bytes, nbytes);
     if (enctst == NULL) {
         if (expected->success == 0) {
             ret = 1;
