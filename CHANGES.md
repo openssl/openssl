@@ -33,6 +33,16 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * In TLS 1.3, a certificate whose Key Usage extension is present but does
+   not assert `digitalSignature` is no longer selected for signing the
+   handshake, as required by RFC 9846 section 4.5.1.2.  A client configured
+   with only such a certificate now sends no certificate, and a server
+   configured with only such a certificate fails the handshake with
+   `SSL_R_NO_SUITABLE_SIGNATURE_ALGORITHM`.  Certificates without a Key Usage
+   extension and earlier protocol versions are unaffected.
+
+   *Narendra Varma Sagi*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

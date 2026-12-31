@@ -4705,6 +4705,17 @@ static int check_cert_usable(SSL_CONNECTION *s, const SIGALG_LOOKUP *sig,
         return 0;
 
     /*
+     * In TLS 1.3 the certificate key always signs the handshake.  RFC 9846
+     * section 4.5.1.2 requires the digitalSignature bit to be set if the
+     * Key Usage extension is present.  X509_get_key_usage() returns all bits
+     * set if the extension is absent.  Earlier protocol versions are left
+     * alone here: an RSA key transport certificate does not sign.
+     */
+    if (SSL_CONNECTION_IS_TLS13(s)
+        && (X509_get_key_usage(x) & X509v3_KU_DIGITAL_SIGNATURE) == 0)
+        return 0;
+
+    /*
      * The TLS 1.3 signature_algorithms_cert extension places restrictions
      * on the sigalg with which the certificate was signed (by its issuer).
      */
