@@ -1774,6 +1774,12 @@ static int do_body(X509 **xret, EVP_PKEY *pkey, X509 *x509,
                     i))
             >= 0) {
             tmpne = X509_NAME_delete_entry(dn_subject, i--);
+            if (tmpne == NULL) {
+                BIO_puts(bio_err,
+                    "Failed to remove an email address from the subject\n");
+                X509_NAME_free(dn_subject);
+                goto end;
+            }
             X509_NAME_ENTRY_free(tmpne);
         }
 

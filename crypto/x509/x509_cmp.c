@@ -473,7 +473,10 @@ int X509_NAME_cmp(const X509_NAME *a, const X509_NAME *b)
     if (a == NULL)
         return -1;
 
-    /* Ensure canonical encoding is present and up to date */
+    /*
+     * Check the canonical encoding is current. A modified name fails in
+     * i2d_X509_NAME().
+     */
     if (a->canon_enc == NULL || a->modified) {
         ret = i2d_X509_NAME((X509_NAME *)a, NULL);
         if (ret < 0)
@@ -507,7 +510,10 @@ unsigned long X509_NAME_hash_ex(const X509_NAME *x, OSSL_LIB_CTX *libctx,
     EVP_MD *sha1 = EVP_MD_fetch(libctx, "SHA1", propq);
     int i2d_ret;
 
-    /* Make sure X509_NAME structure contains valid cached encoding */
+    /*
+     * Check the canonical encoding is current. A modified name fails in
+     * i2d_X509_NAME().
+     */
     i2d_ret = i2d_X509_NAME(x, NULL);
     if (ok != NULL)
         *ok = 0;
@@ -536,7 +542,10 @@ unsigned long X509_NAME_hash_old(const X509_NAME *x)
     if (md5 == NULL || md_ctx == NULL)
         goto end;
 
-    /* Make sure X509_NAME structure contains valid cached encoding */
+    /*
+     * Check the canonical encoding is current. A modified name fails in
+     * i2d_X509_NAME().
+     */
     if (i2d_X509_NAME(x, NULL) < 0)
         goto end;
 
