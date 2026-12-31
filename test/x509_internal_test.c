@@ -394,7 +394,8 @@ static int test_a_time(X509_STORE_CTX *ctx, X509 *x509,
     return 0;
 }
 
-static int do_x509_time_tests(CERT_TEST_DATA *tests, size_t ntests)
+static int do_x509_time_tests(CERT_TEST_DATA *tests, size_t ntests,
+    unsigned long flags)
 {
     int ret = 0;
     int failures = 0;
@@ -423,6 +424,8 @@ static int do_x509_time_tests(CERT_TEST_DATA *tests, size_t ntests)
         goto err;
     }
     X509_STORE_CTX_set0_param(ctx, vpm);
+    if (!TEST_true(X509_VERIFY_PARAM_set_flags(vpm, flags)))
+        goto err;
     if (!TEST_ptr(nb = ASN1_TIME_new())) {
         TEST_info("Malloc failed");
         goto err;
@@ -556,7 +559,81 @@ err:
 
 static int tests_X509_check_time(void)
 {
-    return do_x509_time_tests(cert_test_data, sizeof(cert_test_data) / sizeof(CERT_TEST_DATA));
+    return do_x509_time_tests(cert_test_data, sizeof(cert_test_data) / sizeof(CERT_TEST_DATA), 0);
+}
+
+/*
+ * X509_V_FLAG_NO_CHECK_TIME suppresses only the check against the current
+ * time. A verification time set explicitly must be checked all the same.
+ */
+static int tests_X509_check_time_no_check_time(void)
+{
+    int ret = 0, error = -1;
+    X509 *x509 = NULL;
+    X509_CRL *crl = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    X509_VERIFY_PARAM *vpm = NULL;
+    ASN1_TIME *nb = NULL, *na = NULL;
+
+    if (!do_x509_time_tests(cert_test_data, OSSL_NELEM(cert_test_data),
+            X509_V_FLAG_NO_CHECK_TIME))
+        return 0;
+
+    /* A certificate and a CRL that expired in 1970 */
+    if (!TEST_ptr(x509 = X509_new())
+        || !TEST_ptr(crl = X509_CRL_new())
+        || !TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, NULL, NULL, NULL))
+        || !TEST_ptr(vpm = X509_STORE_CTX_get0_param(ctx))
+        || !TEST_true(ossl_posix_to_asn1_time(0, &nb))
+        || !TEST_true(ossl_posix_to_asn1_time(1, &na))
+        || !TEST_true(X509_set1_notBefore(x509, nb))
+        || !TEST_true(X509_set1_notAfter(x509, na))
+        || !TEST_true(X509_CRL_set1_lastUpdate(crl, nb))
+        || !TEST_true(X509_CRL_set1_nextUpdate(crl, na)))
+        goto err;
+
+    /* Neither flag: checked against the current time */
+    if (!TEST_false(ossl_x509_check_cert_time(ctx, x509, -1))
+        || !TEST_false(ossl_x509_check_crl_time(ctx, crl, 0))
+        || !TEST_false(X509_check_certificate_times(vpm, x509, &error))
+        || !TEST_int_eq(error, X509_V_ERR_CERT_HAS_EXPIRED))
+        goto err;
+
+    /* X509_V_FLAG_NO_CHECK_TIME alone: not checked */
+    error = -1;
+    if (!TEST_true(X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_NO_CHECK_TIME))
+        || !TEST_true(ossl_x509_check_cert_time(ctx, x509, -1))
+        || !TEST_true(ossl_x509_check_crl_time(ctx, crl, 0))
+        || !TEST_true(X509_check_certificate_times(vpm, x509, &error))
+        || !TEST_int_eq(error, 0))
+        goto err;
+
+    /* Both flags: checked against the time that was set */
+    X509_VERIFY_PARAM_set_time(vpm, 1);
+    error = -1;
+    if (!TEST_true(ossl_x509_check_cert_time(ctx, x509, -1))
+        || !TEST_true(ossl_x509_check_crl_time(ctx, crl, 0))
+        || !TEST_true(X509_check_certificate_times(vpm, x509, &error))
+        || !TEST_int_eq(error, 0))
+        goto err;
+
+    X509_VERIFY_PARAM_set_time(vpm, 2);
+    if (!TEST_false(ossl_x509_check_cert_time(ctx, x509, -1))
+        || !TEST_false(ossl_x509_check_crl_time(ctx, crl, 0))
+        || !TEST_false(X509_check_certificate_times(vpm, x509, &error))
+        || !TEST_int_eq(error, X509_V_ERR_CERT_HAS_EXPIRED))
+        goto err;
+
+    ret = 1;
+
+err:
+    X509_STORE_CTX_free(ctx);
+    X509_free(x509);
+    X509_CRL_free(crl);
+    ASN1_STRING_free(nb);
+    ASN1_STRING_free(na);
+    return ret;
 }
 
 static const char *kRSAModulusNeg[] = {
@@ -1237,6 +1314,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ipaddr_to_asc, OSSL_NELEM(ipaddr_to_asc_tests));
     ADD_TEST(tests_X509_PURPOSE);
     ADD_TEST(tests_X509_check_time);
+    ADD_TEST(tests_X509_check_time_no_check_time);
     ADD_TEST(tests_X509_check_crypto);
     ADD_TEST(tests_x509_check_dpn);
     ADD_TEST(tests_x509_check_akid);

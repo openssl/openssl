@@ -1539,16 +1539,24 @@ done:
 /*
  * returns 1 and sets verification time if time should be checked.
  * returns 0 if time should not be checked.
+ *
+ * X509_V_FLAG_NO_CHECK_TIME suppresses only the check against the current
+ * time. A verification time set explicitly (X509_V_FLAG_USE_CHECK_TIME) is
+ * always checked.
  */
 static int get_verification_time(const X509_VERIFY_PARAM *vpm,
     int64_t *verification_time)
 {
-    if (vpm != NULL && (vpm->flags & X509_V_FLAG_USE_CHECK_TIME) != 0)
+    if (vpm != NULL && (vpm->flags & X509_V_FLAG_USE_CHECK_TIME) != 0) {
         *verification_time = vpm->check_time;
-    else
-        *verification_time = (int64_t)time(NULL);
+        return 1;
+    }
 
-    return vpm == NULL || (vpm->flags & X509_V_FLAG_NO_CHECK_TIME) == 0;
+    if (vpm != NULL && (vpm->flags & X509_V_FLAG_NO_CHECK_TIME) != 0)
+        return 0;
+
+    *verification_time = (int64_t)time(NULL);
+    return 1;
 }
 
 /* Check CRL times against values in X509_STORE_CTX */
