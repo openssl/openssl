@@ -303,6 +303,12 @@ static int test_x509_make_unsigned(void)
         || !TEST_int_eq(X509_get_ext_by_NID(decoded, NID_issuer_alt_name, -1), -1))
         goto end;
 
+    /* The TBS encoding must have been cached, also when the cert was already unsigned */
+    if (!TEST_int_eq(X509_cmp(x, decoded), 0)
+        || !TEST_true(X509_set_unsigned(x))
+        || !TEST_int_eq(X509_cmp(x, decoded), 0))
+        goto end;
+
     if (!TEST_ptr(X509_NAME_get_entry(X509_get_subject_name(decoded), 0))
         || !TEST_ptr(empty_issuer = X509_NAME_new())
         || !TEST_int_eq(X509_set_issuer_name(decoded, empty_issuer), 1)

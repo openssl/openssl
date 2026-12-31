@@ -26,6 +26,7 @@
 #include <openssl/x509v3.h>
 #include "internal/asn1.h"
 #include "crypto/asn1.h"
+#include "crypto/asn1/asn1_local.h" /* for ossl_asn1_enc_save() */
 #include "crypto/pkcs7.h"
 #include "crypto/x509.h"
 #include "crypto/x509_acert.h"
@@ -232,7 +233,9 @@ int X509_set_unsigned(X509 *x)
     const X509_NAME *issuer;
     X509_NAME *placeholder = NULL;
     X509_ALGOR *unsigned_alg = NULL;
-    int ret = 0;
+    ASN1_VALUE *tbs;
+    unsigned char *tbs_der = NULL;
+    int tbs_len, ret = 0;
 
     if (x == NULL) {
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
@@ -258,12 +261,19 @@ int X509_set_unsigned(X509 *x)
     ASN1_BIT_STRING_free(x->cert_info.issuerUID);
     x->cert_info.issuerUID = NULL;
 
-    if ((unsigned_alg = ossl_X509_ALGOR_from_nid(NID_id_alg_unsigned, V_ASN1_UNDEF, NULL)) != NULL
-        && X509_set1_signature_algo(x, unsigned_alg)
-        && X509_set1_signature_value(x, NULL, 0))
-        ret = 1;
+    if ((unsigned_alg = ossl_X509_ALGOR_from_nid(NID_id_alg_unsigned, V_ASN1_UNDEF, NULL)) == NULL
+        || !X509_set1_signature_algo(x, unsigned_alg)
+        || !X509_set1_signature_value(x, NULL, 0))
+        goto end;
+
+    /* Cache the new TBS encoding, as done on signing, which also clears the modified flag */
+    if ((tbs_len = i2d_X509_CINF(&x->cert_info, &tbs_der)) <= 0)
+        goto end;
+    tbs = (ASN1_VALUE *)&x->cert_info;
+    ret = ossl_asn1_enc_save(&tbs, tbs_der, tbs_len, ASN1_ITEM_rptr(X509_CINF));
 
 end:
+    OPENSSL_free(tbs_der);
     X509_ALGOR_free(unsigned_alg);
     X509_NAME_free(placeholder);
     return ret;

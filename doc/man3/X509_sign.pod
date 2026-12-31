@@ -65,7 +65,8 @@ of the signed portion of a certificate, certificate request and CRL is cached
 internally. If the signed portion of the structure is modified the encoding
 is not always updated meaning a stale version is sometimes used. This is not
 normally a problem because modifying the signed portion will invalidate the
-signature and signing will always update the encoding.
+signature and signing will always update the encoding,
+as does X509_set_unsigned().
 
 When signing X509 certificates and certificate requests, any B<empty>
 subjectKeyIdentifier (empty string) or authorityKeyIdentifier (empty sequence)
