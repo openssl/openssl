@@ -211,6 +211,18 @@ OSSL_trace_set_channel(), OSSL_trace_set_prefix(),
 OSSL_trace_set_suffix(), and OSSL_trace_set_callback() return 1 on
 success, or 0 on failure.
 
+=head1 NOTES
+
+=head2 Configure Tracing
+
+By default, the OpenSSL library is built with tracing disabled. To
+use the tracing functionality documented here, it is therefore
+necessary to configure and build OpenSSL with the 'enable-trace' option.
+
+When the library is built with tracing disabled, the macro
+B<OPENSSL_NO_TRACE> is defined in F<< <openssl/opensslconf.h> >> and all
+functions described here are inoperational, i.e. will do nothing.
+
 =head1 EXAMPLES
 
 In all examples below, the trace producing code is assumed to be
@@ -294,18 +306,6 @@ The output is almost the same as for the simple example above.
  foo: 42
  0000 - 00 01 02 03 04 05 06 07-08 09 0a 0b 0c 0d 0e 0f   ................
  END TRACE[TLS]:7f9eb0193b80
-
-=head1 NOTES
-
-=head2 Configure Tracing
-
-By default, the OpenSSL library is built with tracing disabled. To
-use the tracing functionality documented here, it is therefore
-necessary to configure and build OpenSSL with the 'enable-trace' option.
-
-When the library is built with tracing disabled, the macro
-B<OPENSSL_NO_TRACE> is defined in F<< <openssl/opensslconf.h> >> and all
-functions described here are inoperational, i.e. will do nothing.
 
 =head1 SEE ALSO
 

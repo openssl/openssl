@@ -1,4 +1,4 @@
-# Copyright 2016-2021 The OpenSSL Project Authors. All Rights Reserved.
+# Copyright 2016-2026 The OpenSSL Project Authors. All Rights Reserved.
 #
 # Licensed under the Apache License 2.0 (the "License").  You may not use
 # this file except in compliance with the License.  You can obtain a copy
@@ -15,7 +15,7 @@ use vars qw($VERSION @ISA @EXPORT @EXPORT_OK %EXPORT_TAGS);
 $VERSION = "0.1";
 @ISA = qw(Exporter);
 @EXPORT = qw(extract_pod_info);
-@EXPORT_OK = qw();
+@EXPORT_OK = qw(man3_section_order_errors);
 
 =head1 NAME
 
@@ -62,6 +62,12 @@ If set to 1, extra debug text will be printed on STDERR
 
 =back
 
+=item B<man3_section_order_errors CONTENTS>
+
+Check the relative order of top-level headings in a man3 page. NOTES and
+RETURN VALUES may appear in either order, followed by EXAMPLES, SEE ALSO
+and HISTORY. Skip sections that are absent.
+
 =back
 
 =head1 RETURN VALUES
@@ -87,6 +93,9 @@ All the names extracted from the NAME section.
 The whole contents of the .pod file.
 
 =back
+
+=item B<man3_section_order_errors> returns a list of diagnostics, empty
+if the headings are in order.
 
 =back
 
@@ -188,6 +197,32 @@ sub extract_pod_info {
              names => [ @names, @invisible_names ],
              contents => $contents,
              filename => $filename );
+}
+
+sub man3_section_order_errors {
+    my ($contents) = @_;
+    my %order = (
+        'NOTES'         => 1,
+        'RETURN VALUES' => 1,
+        'EXAMPLES'      => 2,
+        'SEE ALSO'      => 3,
+        'HISTORY'       => 4,
+    );
+    my @errors;
+    my $previous;
+
+    while ($contents =~ /^=head1\h++(.*\S)\h*\r?$/mg) {
+        my $section = $1;
+
+        $section =~ s/\h+/ /g;
+        next unless exists $order{$section};
+        if (defined $previous && $order{$section} < $order{$previous}) {
+            push @errors, "$section should appear before $previous section";
+        } else {
+            $previous = $section;
+        }
+    }
+    return @errors;
 }
 
 1;

@@ -55,17 +55,17 @@ in a memory leak.
 Calling BIO_free_all() on a single BIO has the same effect as calling BIO_free()
 on it other than the discarded return value.
 
-=head1 HISTORY
-
-BIO_set() was removed in OpenSSL 1.1.0 as BIO type is now opaque.
-
-BIO_new_ex() was added in OpenSSL 3.0.
-
 =head1 EXAMPLES
 
 Create a memory BIO:
 
  BIO *mem = BIO_new(BIO_s_mem());
+
+=head1 HISTORY
+
+BIO_set() was removed in OpenSSL 1.1.0 as BIO type is now opaque.
+
+BIO_new_ex() was added in OpenSSL 3.0.
 
 =head1 COPYRIGHT
 

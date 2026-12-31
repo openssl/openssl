@@ -35,10 +35,6 @@ handling on a subsequent call to SSL_accept_connection().  A nonzero return
 value is treated as success, allowing the new connection to be enqueued to the
 accept queue.
 
-=head1 SEE ALSO
-
-L<SSL_set_ex_data(3)>, L<SSL_new_listener(3)>
-
 =head1 NOTES
 
 Callbacks for QUIC and DTLS listener connections have some limitations to them
@@ -57,6 +53,10 @@ callbacks until such time as they are returned through a call to
 SSL_accept_connection.
 
 =back
+
+=head1 SEE ALSO
+
+L<SSL_set_ex_data(3)>, L<SSL_new_listener(3)>
 
 =head1 HISTORY
 
