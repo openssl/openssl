@@ -1784,6 +1784,12 @@ const OSSL_PARAM *EVP_KEM_settable_ctx_params(const EVP_KEM *kem);
 
 int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
 int EVP_PKEY_sign_init_ex(EVP_PKEY_CTX *ctx, const OSSL_PARAM params[]);
+/**
+ * Initialise prehashed ECDSA with verification before signature release.
+ * @see EVP_PKEY_sign_init_verified_ex(3)
+ */
+int EVP_PKEY_sign_init_verified_ex(EVP_PKEY_CTX *ctx,
+    const OSSL_PARAM params[]);
 int EVP_PKEY_sign_init_ex2(EVP_PKEY_CTX *ctx,
     EVP_SIGNATURE *algo, const OSSL_PARAM params[]);
 int EVP_PKEY_sign(EVP_PKEY_CTX *ctx,

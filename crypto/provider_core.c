@@ -1766,6 +1766,20 @@ const OSSL_DISPATCH *ossl_provider_get0_dispatch(const OSSL_PROVIDER *prov)
     return NULL;
 }
 
+#ifndef FIPS_MODULE
+int ossl_provider_is_builtin_default(const OSSL_PROVIDER *prov)
+{
+    const OSSL_PROVIDER_INFO *info;
+
+    if (prov == NULL || strcmp(prov->name, "default") != 0)
+        return 0;
+    for (info = ossl_predefined_providers; info->name != NULL; ++info)
+        if (strcmp(info->name, "default") == 0)
+            return prov->init_function == info->init;
+    return 0;
+}
+#endif
+
 OSSL_LIB_CTX *ossl_provider_libctx(const OSSL_PROVIDER *prov)
 {
     return prov != NULL ? prov->libctx : NULL;
