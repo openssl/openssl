@@ -221,7 +221,12 @@ extern unsigned int OPENSSL_armv8_rsa_neonized;
 
 #endif /* defined __ASSEMBLER__ */
 
+/* The unroll8 AES-GCM kernels have no big-endian support */
+#if defined(__AARCH64EB__)
+#define IS_CPU_SUPPORT_UNROLL8_EOR3() 0
+#else
 #define IS_CPU_SUPPORT_UNROLL8_EOR3() \
     (OPENSSL_armcap_P & ARMV8_UNROLL8_EOR3)
+#endif /* defined(__AARCH64EB__) */
 
 #endif
