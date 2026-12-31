@@ -1476,6 +1476,101 @@ err:
     return ret;
 }
 
+static const char *const ec_refused_pub_curves[] = {
+    "P-256",
+    "P-384",
+#ifndef OPENSSL_NO_EC2M
+    "B-283",
+#endif
+};
+
+/* A refused encoded public key must leave the EC key unchanged */
+static int test_EC_set1_refused_public_key(int idx)
+{
+    const char *curve = ec_refused_pub_curves[idx];
+    EVP_PKEY *me = NULL, *peer = NULL, *params_only = NULL;
+    EVP_PKEY_CTX *dctx = NULL;
+    unsigned char *good = NULL, *good2 = NULL, *bad = NULL, *after = NULL;
+    unsigned char secret1[128], secret2[128];
+    size_t len = 0, len2 = 0, s1len = sizeof(secret1), s2len = sizeof(secret2);
+    int ret = 0;
+
+    if (!TEST_ptr(me = EVP_PKEY_Q_keygen(testctx, testpropq, "EC", curve))
+        || !TEST_ptr(peer = EVP_PKEY_Q_keygen(testctx, testpropq, "EC", curve))
+        || !TEST_size_t_gt(len = EVP_PKEY_get1_encoded_public_key(peer, &good), 0)
+        || !TEST_size_t_gt(len2 = EVP_PKEY_get1_encoded_public_key(me, &good2), 0)
+        || !TEST_ptr(bad = OPENSSL_memdup(good, len)))
+        goto err;
+    /* Flipping a bit in y produces an off-curve point */
+    bad[len - 1] ^= 1;
+
+    /* Derive a baseline shared secret before attempting to overwrite peer */
+    if (!TEST_ptr(dctx = EVP_PKEY_CTX_new_from_pkey(testctx, me, testpropq))
+        || !TEST_int_gt(EVP_PKEY_derive_init(dctx), 0)
+        || !TEST_int_gt(EVP_PKEY_derive_set_peer(dctx, peer), 0)
+        || !TEST_int_gt(EVP_PKEY_derive(dctx, secret1, &s1len), 0))
+        goto err;
+
+    /* A key with a public key must keep it on off-curve uncompressed input */
+    if (!TEST_int_le(EVP_PKEY_set1_encoded_public_key(peer, bad, len), 0)
+        || !TEST_size_t_eq(EVP_PKEY_get1_encoded_public_key(peer, &after), len)
+        || !TEST_mem_eq(after, len, good, len)
+        || !TEST_int_gt(EVP_PKEY_derive(dctx, secret2, &s2len), 0)
+        || !TEST_mem_eq(secret2, s2len, secret1, s1len))
+        goto err;
+    OPENSSL_free(after);
+    after = NULL;
+
+    /* Also check off-curve hybrid encoding on prime curves */
+    if (curve[0] == 'P') {
+        bad[0] = POINT_CONVERSION_HYBRID | (bad[len - 1] & 1);
+        s2len = sizeof(secret2);
+        if (!TEST_int_le(EVP_PKEY_set1_encoded_public_key(peer, bad, len), 0)
+            || !TEST_size_t_eq(EVP_PKEY_get1_encoded_public_key(peer, &after),
+                len)
+            || !TEST_mem_eq(after, len, good, len)
+            || !TEST_int_gt(EVP_PKEY_derive(dctx, secret2, &s2len), 0)
+            || !TEST_mem_eq(secret2, s2len, secret1, s1len))
+            goto err;
+        OPENSSL_free(after);
+        after = NULL;
+        bad[0] = POINT_CONVERSION_UNCOMPRESSED;
+    }
+
+    /* A parameters-only key must not gain a public key on any failure */
+    if (!TEST_ptr(params_only = EVP_PKEY_new())
+        || !TEST_int_gt(EVP_PKEY_copy_parameters(params_only, peer), 0)
+        || !TEST_int_le(EVP_PKEY_set1_encoded_public_key(params_only, bad, 0), 0)
+        || !TEST_size_t_eq(EVP_PKEY_get1_encoded_public_key(params_only, &after),
+            0)
+        || !TEST_int_le(EVP_PKEY_set1_encoded_public_key(params_only, bad, len),
+            0)
+        || !TEST_size_t_eq(EVP_PKEY_get1_encoded_public_key(params_only, &after),
+            0))
+        goto err;
+
+    /* Both keys must still accept a different valid public key afterwards */
+    if (!TEST_int_gt(EVP_PKEY_set1_encoded_public_key(peer, good2, len2), 0)
+        || !TEST_int_gt(EVP_PKEY_set1_encoded_public_key(params_only, good2,
+                            len2),
+            0)
+        || !TEST_int_eq(EVP_PKEY_eq(peer, me), 1)
+        || !TEST_int_eq(EVP_PKEY_eq(params_only, me), 1))
+        goto err;
+
+    ret = 1;
+err:
+    OPENSSL_free(good);
+    OPENSSL_free(good2);
+    OPENSSL_free(bad);
+    OPENSSL_free(after);
+    EVP_PKEY_CTX_free(dctx);
+    EVP_PKEY_free(me);
+    EVP_PKEY_free(peer);
+    EVP_PKEY_free(params_only);
+    return ret;
+}
+
 /* Also test that we can read the EC PUB affine coordinates */
 static int test_evp_get_ec_pub(void)
 {
@@ -9659,6 +9754,8 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_EC_priv_pub);
+    ADD_ALL_TESTS(test_EC_set1_refused_public_key,
+        OSSL_NELEM(ec_refused_pub_curves));
     ADD_TEST(test_evp_get_ec_pub);
 #ifndef OPENSSL_NO_DEPRECATED_3_0
     ADD_TEST(test_EC_priv_only_legacy);
