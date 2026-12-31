@@ -30,7 +30,7 @@ sub verify {
     run(app([@args]));
 }
 
-plan tests => 219;
+plan tests => 222;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -627,6 +627,16 @@ ok(verify("ee-expired2", "", ["root-cert"], ["ca-cert"], "-attime",
           "2073566277"), "Certificate valid at time 2073566277");
 ok(!verify("ee-expired2", "", ["root-cert"], ["ca-cert"], "-attime",
            "2073566278"), "Certificate invalid at time 2073566278");
+# -no_check_time suppresses only the check against the current time
+ok(verify("ee-expired2", "", ["root-cert"], ["ca-cert"], "-attime",
+          "2073566277", "-no_check_time"),
+   "Certificate valid at time 2073566277 also with -no_check_time");
+ok(!verify("ee-expired2", "", ["root-cert"], ["ca-cert"], "-attime",
+           "2073566278", "-no_check_time"),
+   "Certificate invalid at time 2073566278 also with -no_check_time");
+ok(!verify("ee-expired2", "", ["root-cert"], ["ca-cert"], "-no_check_time",
+           "-attime", "1758206276"),
+   "Certificate invalid at time 1758206276 also with -no_check_time");
 
 # CVE-2026-28388
 my $cve_28388_stderr = "cve-2026-28388.err";
