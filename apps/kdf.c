@@ -275,7 +275,7 @@ err:
     EVP_KDF_free(kdf);
     EVP_KDF_CTX_free(ctx);
     BIO_free(out);
-    OPENSSL_free(hexout);
+    clear_free(hexout);
     OPENSSL_free(cipher);
     OPENSSL_free(digest);
     OPENSSL_free(mac);
