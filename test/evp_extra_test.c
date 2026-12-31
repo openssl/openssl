@@ -8378,6 +8378,63 @@ err:
     return ret;
 }
 
+static int test_cshake_binary_customization(void)
+{
+    /* NIST ACVTS Demo cSHAKE-128, vsId 4028682, tgId 2, tcId 143. */
+    static const unsigned char msg[] = {
+        0x49, 0x82, 0xe6, 0xbe, 0x46, 0xee, 0x09, 0x04, 0x53, 0xd5, 0xa4, 0xe4,
+        0xed, 0xbe, 0x3e, 0xfa, 0x14,
+    };
+    unsigned char custom[] = {
+        0xc6, 0x9e, 0xb6, 0xb9, 0x3d, 0x7b, 0x08, 0x09, 0xb2, 0xbf, 0x2c, 0xb2,
+        0x9b, 0xc0, 0xfb, 0x89, 0x22, 0xc0, 0xb6, 0xa5, 0xac, 0x14, 0x20, 0x50,
+        0x1d, 0x9c, 0xaf, 0xce, 0x91, 0xed, 0x75, 0x8c, 0xb9, 0x3c, 0xb0, 0xeb,
+        0x6d, 0xa9, 0x53, 0x80, 0x15, 0x10, 0x62, 0x14, 0xc9, 0x7a, 0xe6, 0xd5,
+        0x07, 0x12, 0x38, 0x3f, 0x9d, 0xe9, 0x27, 0x76, 0x8a, 0x24, 0x62, 0x91,
+        0xfc, 0x1d, 0x19, 0x14, 0xd4, 0xf6, 0x2c, 0x81, 0x96, 0x03, 0x9b, 0x5b,
+        0x00, 0x54, 0x8f, 0xd4, 0x8b, 0xaa, 0x74, 0x7f, 0x2d, 0xab, 0xec, 0xaa,
+        0x01,
+    };
+    /* The first 32 bytes of the expected XOF output. */
+    static const unsigned char expected[] = {
+        0x30, 0x2a, 0x02, 0xae, 0x25, 0x8a, 0x9e, 0x75, 0x32, 0xbb, 0xde, 0xb1,
+        0xd1, 0xa2, 0x1c, 0x0a, 0xed, 0x1e, 0x6c, 0xda, 0x7f, 0x2f, 0x29, 0x46,
+        0xd7, 0xb5, 0x85, 0x88, 0xc9, 0x47, 0x1a, 0x5c,
+    };
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_DIGEST_PARAM_CUSTOMIZATION, custom, sizeof(custom)),
+        OSSL_PARAM_END
+    };
+    unsigned char out[sizeof(expected)];
+    EVP_MD *md = NULL;
+    EVP_MD_CTX *ctx = NULL;
+    const OSSL_PARAM *p;
+    int ret = 0;
+
+    if (!TEST_ptr(md = EVP_MD_fetch(testctx, "CSHAKE-128", testpropq))
+        || !TEST_ptr(ctx = EVP_MD_CTX_new())
+        || !TEST_ptr(p = EVP_MD_settable_ctx_params(md)))
+        goto end;
+
+    for (; p->key != NULL; p++) {
+        if (strcmp(p->key, OSSL_DIGEST_PARAM_CUSTOMIZATION) == 0
+            && p->data_type == OSSL_PARAM_OCTET_STRING)
+            break;
+    }
+    if (!TEST_ptr(p->key)
+        || !TEST_true(EVP_DigestInit_ex2(ctx, md, params))
+        || !TEST_true(EVP_DigestUpdate(ctx, msg, sizeof(msg)))
+        || !TEST_true(EVP_DigestFinalXOF(ctx, out, sizeof(out)))
+        || !TEST_mem_eq(out, sizeof(out), expected, sizeof(expected)))
+        goto end;
+
+    ret = 1;
+end:
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(md);
+    return ret;
+}
+
 static int test_invalid_ctx_for_digest(void)
 {
     int ret;
@@ -9726,6 +9783,7 @@ int setup_tests(void)
     ADD_TEST(test_aes_gcm_siv_reinit_aad_params_only_keeps);
     ADD_TEST(test_aes_gcm_siv_zero_length_aad);
 
+    ADD_TEST(test_cshake_binary_customization);
     ADD_TEST(test_invalid_ctx_for_digest);
 
     ADD_TEST(test_evp_cipher_negative_length);

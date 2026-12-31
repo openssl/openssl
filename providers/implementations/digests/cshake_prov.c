@@ -132,18 +132,13 @@ static int cshake_set_func_encode_string(const char *in,
     return 0; /* Name not found */
 }
 
-static int cshake_set_encode_string(const char *in,
+static int cshake_set_encode_string(const unsigned char *in, size_t inlen,
     uint8_t *out, size_t outmax, size_t *outlen)
 {
-    size_t inlen;
-
     if (*outlen != 0)
         OPENSSL_cleanse(out, outmax);
     *outlen = 0;
-    if (in == NULL)
-        return 1;
 
-    inlen = strlen(in);
     /*
      * Don't encode an empty string here - this is done manually later only when
      * one of the strings is not empty. If both are empty then we don't want it
@@ -153,8 +148,7 @@ static int cshake_set_encode_string(const char *in,
         return 1;
     if (inlen > CSHAKE_MAX_STRING)
         return 0;
-    return ossl_sp800_185_encode_string(out, outmax, outlen,
-        (const unsigned char *)in, inlen);
+    return ossl_sp800_185_encode_string(out, outmax, outlen, in, inlen);
 }
 
 /*
@@ -271,7 +265,7 @@ static int cshake_init(void *vctx, const OSSL_PARAM params[])
     ctx->inited = 0;
     ctx->xoflen = (ctx->bitlen == 128) ? 32 : 64; /* Set default values here */
     if (!cshake_set_func_encode_string(NULL, &ctx->func, &ctx->funclen)
-        || !cshake_set_encode_string(NULL, ctx->custom, sizeof(ctx->custom),
+        || !cshake_set_encode_string(NULL, 0, ctx->custom, sizeof(ctx->custom),
             &ctx->customlen))
         return 0;
     return cshake_set_ctx_params(vctx, params);
@@ -321,9 +315,23 @@ static int cshake_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         }
     }
     if (p.custom != NULL) {
-        if (p.custom->data_type != OSSL_PARAM_UTF8_STRING)
+        const unsigned char *data = p.custom->data;
+        size_t len;
+
+        switch (p.custom->data_type) {
+        case OSSL_PARAM_UTF8_STRING:
+            len = data == NULL ? 0 : strlen((const char *)data);
+            break;
+        case OSSL_PARAM_OCTET_STRING:
+            len = p.custom->data_size;
+            if (data == NULL && len != 0)
+                return 0;
+            break;
+        default:
             return 0;
-        if (!cshake_set_encode_string(p.custom->data, ctx->custom, sizeof(ctx->custom), &ctx->customlen))
+        }
+        if (!cshake_set_encode_string(data, len, ctx->custom, sizeof(ctx->custom),
+                &ctx->customlen))
             return 0;
     }
     if (p.propq != NULL) {
