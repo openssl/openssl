@@ -557,7 +557,8 @@ When creating a certificate, do this unsigned according to RFC 9925.
 Unless B<-set_issuer> is given and interferes as described there,
 the issuer is set to the subject if it is not the NULL-DN,
 otherwise the C<id-rdna-unsigned> placeholder is set.
-Any authority key identifier and issuer alternative name extensions are removed.
+Any authority key identifier and issuer alternative name extensions are removed,
+as well as any issuerUniqueID field.
 
 When used with B<-req>, no B<-key> input is needed. When used with B<-new>,
 a subject public key must still be provided with B<-key> or B<-force_pubkey>.

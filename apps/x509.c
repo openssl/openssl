@@ -256,14 +256,6 @@ static void warn_copying(ASN1_OBJECT *excluded, const char *names)
             sn);
 }
 
-static void x509_remove_exts_by_nid(X509 *x, int nid)
-{
-    int loc;
-
-    while ((loc = X509_get_ext_by_NID(x, nid, -1)) >= 0)
-        X509_EXTENSION_free(X509_delete_ext(x, loc));
-}
-
 static X509_REQ *x509_to_req(X509 *cert, int ext_copy, const char *names)
 {
     const STACK_OF(X509_EXTENSION) *cert_exts = X509_get0_extensions(cert);
@@ -1090,8 +1082,6 @@ cert_loop:
         }
         noout = 1;
     } else if (unsigned_cert) {
-        x509_remove_exts_by_nid(x, NID_authority_key_identifier);
-        x509_remove_exts_by_nid(x, NID_issuer_alt_name);
         if (!X509_set_version(x, X509_VERSION_3) /* make sure v3 is used regardless of extensions */
             || !X509_set_unsigned(x))
             goto err;
