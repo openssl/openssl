@@ -52,6 +52,11 @@ is not always updated meaning a stale version is sometimes used. This is not
 normally a problem because modifying the signed portion will invalidate the
 signature and signing will always update the encoding.
 
+Signing a certificate also discards all information cached internally from its
+previous contents, such as extension flags and values. Therefore, any pointers
+obtained before by functions like L<X509_get0_subject_key_id(3)> and
+L<X509_get0_authority_key_id(3)> become invalid.
+
 When signing X509 certificates and certificate requests, any B<empty>
 subjectKeyIdentifier (empty string) or authorityKeyIdentifier (empty sequence)
 extensions are flagged as an error and the signature operation fails.

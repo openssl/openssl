@@ -19,6 +19,7 @@
 #include <openssl/provider.h>
 #include <openssl/rand.h>
 #include <openssl/err.h>
+#include <openssl/conf.h>
 #include "testutil.h"
 #include "internal/cryptlib.h"
 #include "internal/nelem.h"
@@ -33,6 +34,7 @@
  ***/
 
 #include "../crypto/x509/ext_dat.h"
+#include "../crypto/x509/pcy_local.h"
 #include "../crypto/x509/standard_exts.h"
 
 static int test_standard_exts(void)
@@ -1608,6 +1610,104 @@ err:
     return ret;
 }
 
+static int add_ext(X509 *cert, int nid, const char *value)
+{
+    X509V3_CTX ctx;
+    CONF *conf; /* empty, but needed for certificate policies */
+    X509_EXTENSION *ext;
+    int ret;
+
+    X509V3_set_ctx(&ctx, cert, cert, NULL, NULL, 0);
+    if (!TEST_ptr(conf = NCONF_new(NULL)))
+        return 0;
+    X509V3_set_nconf(&ctx, conf);
+    ret = TEST_ptr(ext = X509V3_EXT_nconf_nid(conf, &ctx, nid, value))
+        && TEST_true(X509_add_ext(cert, ext, -1));
+    X509_EXTENSION_free(ext);
+    NCONF_free(conf);
+    return ret;
+}
+
+static int sign_cert(X509 *cert, EVP_PKEY *pkey, int use_ctx)
+{
+    EVP_MD_CTX *mctx;
+    int ret;
+
+    if (!use_ctx)
+        return TEST_int_gt(X509_sign(cert, pkey, EVP_sha256()), 0);
+
+    ret = TEST_ptr(mctx = EVP_MD_CTX_new())
+        && TEST_true(EVP_DigestSignInit(mctx, NULL, EVP_sha256(), NULL, pkey))
+        && TEST_int_gt(X509_sign_ctx(cert, mctx), 0);
+    EVP_MD_CTX_free(mctx);
+    return ret;
+}
+
+/*
+ * Signing a certificate again discards all info cached before from its previous contents.
+ * Use X509_sign() for idx == 0 and X509_sign_ctx() for idx == 1.
+ */
+static int test_sign_resets_cache(int idx)
+{
+    EVP_PKEY *pkey = NULL;
+    X509_NAME *name = NULL;
+    X509 *cert = NULL, *copy = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(pkey = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048))
+        || !TEST_ptr(name = X509_NAME_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+            (const unsigned char *)"cache test", -1, -1, 0)))
+        goto err;
+
+    if (!TEST_ptr(cert = X509_new())
+        || !TEST_true(X509_set_subject_name(cert, name))
+        || !TEST_true(X509_set_issuer_name(cert, name))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(cert), 0))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(cert), 3600))
+        || !TEST_true(X509_set_pubkey(cert, pkey))
+        || !add_ext(cert, NID_basic_constraints, "critical,CA:TRUE,pathlen:3")
+        || !add_ext(cert, NID_key_usage, "critical,keyCertSign")
+        || !add_ext(cert, NID_subject_key_identifier, "hash")
+        || !add_ext(cert, NID_certificate_policies, "1.2.3.4")
+        || !sign_cert(cert, pkey, idx))
+        goto err;
+
+    /* Fill the caches */
+    if (!TEST_int_eq(X509_check_ca(cert), 1)
+        || !TEST_long_eq(X509_get_pathlen(cert), 3)
+        || !TEST_uint_eq(X509_get_key_usage(cert), KU_KEY_CERT_SIGN)
+        || !TEST_ptr(X509_get0_subject_key_id(cert))
+        || !TEST_ptr(ossl_policy_cache_set(cert)))
+        goto err;
+
+    /* Turn the CA certificate into an end-entity certificate without further extensions */
+    while (X509_get_ext_count(cert) > 0)
+        X509_EXTENSION_free(X509_delete_ext(cert, 0));
+    if (!add_ext(cert, NID_basic_constraints, "critical,CA:FALSE")
+        || !sign_cert(cert, pkey, idx)
+        || !TEST_ptr_null(cert->policy_cache)
+        || !TEST_int_eq(X509_check_ca(cert), 0)
+        || !TEST_long_eq(X509_get_pathlen(cert), -1)
+        || !TEST_uint_eq(X509_get_key_usage(cert), UINT32_MAX)
+        || !TEST_ptr_null(X509_get0_subject_key_id(cert)))
+        goto err;
+
+    /* The fingerprint must have been updated as well */
+    if (!TEST_ptr(copy = X509_dup(cert))
+        || !TEST_int_eq(X509_cmp(cert, copy), 0)
+        || !TEST_uint_eq(X509_get_extension_flags(cert), X509_get_extension_flags(copy)))
+        goto err;
+
+    ret = 1;
+err:
+    X509_free(copy);
+    X509_free(cert);
+    X509_NAME_free(name);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 /* A modified, unsigned certificate or CRL is equal only to itself */
 static int test_cmp_modified(void)
 {
@@ -1677,6 +1777,7 @@ err:
 int setup_tests(void)
 {
     ADD_TEST(test_sign_caches_encoding);
+    ADD_ALL_TESTS(test_sign_resets_cache, 2);
     ADD_TEST(test_cmp_modified);
     ADD_TEST(test_standard_exts);
     ADD_ALL_TESTS(test_a2i_ipaddress, OSSL_NELEM(a2i_ipaddress_tests));

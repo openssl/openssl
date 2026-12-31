@@ -351,6 +351,18 @@ int ossl_x509_print_ex_brief(BIO *bio, const X509 *cert, unsigned long neg_cflag
 int ossl_x509v3_cache_extensions(const X509 *x);
 
 /**
+ * @brief Discard all info cached from the contents of a certificate.
+ *
+ * This covers the fingerprint, the extension flags and values, and the policy
+ * cache. They will be computed again on next use. To be called when the
+ * certificate gets signed, because its contents may have changed before.
+ * The caller must have exclusive access to the certificate.
+ *
+ * @param x the certificate, must not be NULL
+ */
+void ossl_x509_reset_cache(X509 *x);
+
+/**
  * @brief Compute the internal-use fingerprint of a DER-encodable object.
  *
  * The fingerprint is cached in X509 / X509_CRL fingerprint and used only for
