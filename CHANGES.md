@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The `genpkey`, `pkey`, `req`, `x509`, `dgst` and `ts` commands now exit
+   with a failure status when their output cannot be written, as `enc` and
+   `rand` already do: for example on a full file system, where they exited 0
+   and left an empty file, or when the reader of a pipe has exited.
+
+   *Yuxiang Ji*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
