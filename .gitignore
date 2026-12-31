@@ -134,6 +134,7 @@ providers/implementations/kdfs/x942kdf.inc
 providers/implementations/kdfs/x963kdf.inc
 providers/implementations/kem/ec_kem.inc
 providers/implementations/kem/ecx_kem.inc
+providers/implementations/kem/ml_kem_composite_kem.inc
 providers/implementations/kem/ml_kem_kem.inc
 providers/implementations/kem/mlx_kem.inc
 providers/implementations/kem/rsa_kem.inc
@@ -146,6 +147,7 @@ providers/implementations/keymgmt/keymgmtcommon.inc
 providers/implementations/keymgmt/lms_kmgmt.inc
 providers/implementations/keymgmt/mac_legacy_kmgmt.inc
 providers/implementations/keymgmt/ml_dsa_kmgmt.inc
+providers/implementations/keymgmt/ml_kem_composite_kmgmt.inc
 providers/implementations/keymgmt/ml_kem_kmgmt.inc
 providers/implementations/keymgmt/mlx_kmgmt.inc
 providers/implementations/keymgmt/slh_dsa_kmgmt.inc

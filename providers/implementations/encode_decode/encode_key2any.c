@@ -42,6 +42,7 @@
 #include "prov/ml_dsa_codecs.h"
 #include "prov/ml_kem_codecs.h"
 #include "prov/lms_codecs.h"
+#include "prov/ml_kem_composite_codecs.h"
 #include "providers/implementations/encode_decode/encode_key2any.inc"
 
 #include <crypto/asn1.h>
@@ -1784,3 +1785,133 @@ MAKE_ENCODER(ml_dsa_87, ml_dsa, SubjectPublicKeyInfo, pem);
 MAKE_ENCODER(lms, lms, SubjectPublicKeyInfo, der);
 MAKE_ENCODER(lms, lms, SubjectPublicKeyInfo, pem);
 #endif
+
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+static int ml_kem_composite_spki_pub_to_der(const void *vkey, unsigned char **pder,
+    ossl_unused void *ctx)
+{
+    return ossl_ml_kem_composite_i2d_pubkey(vkey, pder);
+}
+
+static int ml_kem_composite_pki_priv_to_der(const void *vkey, unsigned char **pder,
+    ossl_unused void *ctx)
+{
+    return ossl_ml_kem_composite_i2d_prvkey(vkey, pder);
+}
+
+#define ml_kem_composite_epki_priv_to_der ml_kem_composite_pki_priv_to_der
+#define prepare_ml_kem_composite_params NULL
+#define ml_kem_composite_check_key_type NULL
+
+#define mlkem768_rsa2048_sha3_256_evp_type NID_ML_KEM_768_RSA2048_SHA3_256
+#define mlkem768_rsa2048_sha3_256_pem_type LN_ML_KEM_768_RSA2048_SHA3_256
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa2048_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem768_rsa3072_sha3_256_evp_type NID_ML_KEM_768_RSA3072_SHA3_256
+#define mlkem768_rsa3072_sha3_256_pem_type LN_ML_KEM_768_RSA3072_SHA3_256
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa3072_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem768_rsa4096_sha3_256_evp_type NID_ML_KEM_768_RSA4096_SHA3_256
+#define mlkem768_rsa4096_sha3_256_pem_type LN_ML_KEM_768_RSA4096_SHA3_256
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_rsa4096_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#if !defined(OPENSSL_NO_ECX)
+#define mlkem768_x25519_sha3_256_evp_type NID_ML_KEM_768_X25519_SHA3_256
+#define mlkem768_x25519_sha3_256_pem_type LN_ML_KEM_768_X25519_SHA3_256
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_x25519_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+#endif /* !defined(OPENSSL_NO_ECX) */
+
+#define mlkem768_ecdh_p256_sha3_256_evp_type NID_ML_KEM_768_ECDH_P256_SHA3_256
+#define mlkem768_ecdh_p256_sha3_256_pem_type LN_ML_KEM_768_ECDH_P256_SHA3_256
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p256_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem768_ecdh_p384_sha3_256_evp_type NID_ML_KEM_768_ECDH_P384_SHA3_256
+#define mlkem768_ecdh_p384_sha3_256_pem_type LN_ML_KEM_768_ECDH_P384_SHA3_256
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_p384_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_evp_type NID_ML_KEM_768_ECDH_brainpoolP256r1_SHA3_256
+#define mlkem768_ecdh_brainpoolp256r1_sha3_256_pem_type LN_ML_KEM_768_ECDH_brainpoolP256r1_SHA3_256
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem768_ecdh_brainpoolp256r1_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem1024_rsa3072_sha3_256_evp_type NID_ML_KEM_1024_RSA3072_SHA3_256
+#define mlkem1024_rsa3072_sha3_256_pem_type LN_ML_KEM_1024_RSA3072_SHA3_256
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem1024_rsa3072_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem1024_ecdh_p384_sha3_256_evp_type NID_ML_KEM_1024_ECDH_P384_SHA3_256
+#define mlkem1024_ecdh_p384_sha3_256_pem_type LN_ML_KEM_1024_ECDH_P384_SHA3_256
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p384_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_evp_type NID_ML_KEM_1024_ECDH_brainpoolP384r1_SHA3_256
+#define mlkem1024_ecdh_brainpoolp384r1_sha3_256_pem_type LN_ML_KEM_1024_ECDH_brainpoolP384r1_SHA3_256
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_brainpoolp384r1_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+
+#if !defined(OPENSSL_NO_ECX)
+#define mlkem1024_x448_sha3_256_evp_type NID_ML_KEM_1024_X448_SHA3_256
+#define mlkem1024_x448_sha3_256_pem_type LN_ML_KEM_1024_X448_SHA3_256
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem1024_x448_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+#endif /* !defined(OPENSSL_NO_ECX) */
+
+#define mlkem1024_ecdh_p521_sha3_256_evp_type NID_ML_KEM_1024_ECDH_P521_SHA3_256
+#define mlkem1024_ecdh_p521_sha3_256_pem_type LN_ML_KEM_1024_ECDH_P521_SHA3_256
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, EncryptedPrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, PrivateKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, PrivateKeyInfo, pem);
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, der);
+MAKE_ENCODER(mlkem1024_ecdh_p521_sha3_256, ml_kem_composite, SubjectPublicKeyInfo, pem);
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */

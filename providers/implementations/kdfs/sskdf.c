@@ -30,6 +30,10 @@
  *   H(x) is the auxiliary function that can be either a hash, HMAC or KMAC.
  *   H_outputBits is the length of the output of the auxiliary function H(x).
  *
+ * FIPS 140-3 IG D.P defines a variation without iteration or counter:
+ *
+ * DKM = LeftmostBits(H(Z || FixedInfo), L), where L <= H_outputBits.
+ *
  * Currently there is not a comprehensive list of test vectors for this
  * algorithm, especially for H(x) = HMAC and H(x) = KMAC.
  * Test vectors for H(x) = Hash are indirectly used by CAVS KAS tests.
@@ -69,6 +73,7 @@ typedef struct {
     size_t salt_len;
     size_t out_len; /* optional KMAC parameter */
     int is_kmac;
+    int no_counter; /* Use the variation of FIPS 140-3 IG D.P */
     OSSL_FIPS_IND_DECLARE
 } KDF_SSKDF;
 
@@ -79,6 +84,7 @@ struct sskdf_all_set_ctx_params_st {
     OSSL_PARAM *mac;
     OSSL_PARAM *salt;
     OSSL_PARAM *size;
+    OSSL_PARAM *use_ctr;
 #ifdef FIPS_MODULE
     OSSL_PARAM *ind_k;
     OSSL_PARAM *ind_d;
@@ -129,11 +135,13 @@ static OSSL_FUNC_kdf_get_ctx_params_fn x963kdf_get_ctx_params;
  * i.e.
  *   result[i] = Hash(counter || z || info) for One Step OR
  *   result[i] = Hash(z || counter || info) for X9.63.
+ * If no_counter is set there is a single iteration without a counter:
+ *   result = Hash(z || info).
  */
 static int SSKDF_hash_kdm(const EVP_MD *kdf_md,
     const unsigned char *z, size_t z_len,
     const unsigned char *info, size_t info_len,
-    unsigned int append_ctr,
+    unsigned int append_ctr, unsigned int no_counter,
     unsigned char *derived_key, size_t derived_key_len)
 {
     int ret = 0, hlen;
@@ -152,6 +160,10 @@ static int SSKDF_hash_kdm(const EVP_MD *kdf_md,
     if (hlen <= 0)
         return 0;
     out_len = (size_t)hlen;
+    if (no_counter && derived_key_len > out_len) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_OUTPUT_LENGTH);
+        return 0;
+    }
 
     ctx = EVP_MD_CTX_create();
     ctx_init = EVP_MD_CTX_create();
@@ -168,9 +180,9 @@ static int SSKDF_hash_kdm(const EVP_MD *kdf_md,
         c[3] = (unsigned char)(counter & 0xff);
 
         if (!(EVP_MD_CTX_copy_ex(ctx, ctx_init)
-                && (append_ctr || EVP_DigestUpdate(ctx, c, sizeof(c)))
+                && (no_counter || append_ctr || EVP_DigestUpdate(ctx, c, sizeof(c)))
                 && EVP_DigestUpdate(ctx, z, z_len)
-                && (!append_ctr || EVP_DigestUpdate(ctx, c, sizeof(c)))
+                && (no_counter || !append_ctr || EVP_DigestUpdate(ctx, c, sizeof(c)))
                 && EVP_DigestUpdate(ctx, info, info_len)))
             goto end;
         if (len >= out_len) {
@@ -248,6 +260,7 @@ static int kmac_init(EVP_MAC_CTX *ctx, const unsigned char *custom,
  * Section 4. One-Step Key Derivation using MAC: i.e either
  *     H(x) = HMAC-hash(salt, x) OR
  *     H(x) = KMAC#(salt, x, outbits, CustomString='KDF')
+ * If no_counter is set there is a single iteration without a counter.
  */
 static int SSKDF_mac_kdm(EVP_MAC_CTX *ctx_init,
     const unsigned char *kmac_custom,
@@ -255,6 +268,7 @@ static int SSKDF_mac_kdm(EVP_MAC_CTX *ctx_init,
     const unsigned char *salt, size_t salt_len,
     const unsigned char *z, size_t z_len,
     const unsigned char *info, size_t info_len,
+    unsigned int no_counter,
     unsigned char *derived_key, size_t derived_key_len)
 {
     int ret = 0;
@@ -282,6 +296,10 @@ static int SSKDF_mac_kdm(EVP_MAC_CTX *ctx_init,
     out_len = EVP_MAC_CTX_get_mac_size(ctx_init); /* output size */
     if (out_len <= 0 || (mac == mac_buf && out_len > sizeof(mac_buf)))
         goto end;
+    if (no_counter && derived_key_len > out_len) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_OUTPUT_LENGTH);
+        goto end;
+    }
     len = derived_key_len;
 
     for (counter = 1;; counter++) {
@@ -292,7 +310,7 @@ static int SSKDF_mac_kdm(EVP_MAC_CTX *ctx_init,
 
         ctx = EVP_MAC_CTX_dup(ctx_init);
         if (!(ctx != NULL
-                && EVP_MAC_update(ctx, c, sizeof(c))
+                && (no_counter || EVP_MAC_update(ctx, c, sizeof(c)))
                 && EVP_MAC_update(ctx, z, z_len)
                 && EVP_MAC_update(ctx, info, info_len)))
             goto end;
@@ -410,6 +428,7 @@ static void *sskdf_dup(void *vctx)
             goto err;
         dest->out_len = src->out_len;
         dest->is_kmac = src->is_kmac;
+        dest->no_counter = src->no_counter;
         OSSL_FIPS_IND_COPY(dest, src)
     }
     return dest;
@@ -510,7 +529,7 @@ static int sskdf_derive(void *vctx, unsigned char *key, size_t keylen,
             custom, custom_len, ctx->out_len,
             ctx->salt, ctx->salt_len,
             ctx->secret, ctx->secret_len,
-            ctx->info, ctx->info_len, key, keylen);
+            ctx->info, ctx->info_len, ctx->no_counter, key, keylen);
         return ret;
     } else {
         /* H(x) = hash */
@@ -519,7 +538,7 @@ static int sskdf_derive(void *vctx, unsigned char *key, size_t keylen,
             return 0;
         }
         return SSKDF_hash_kdm(md, ctx->secret, ctx->secret_len,
-            ctx->info, ctx->info_len, 0, key, keylen);
+            ctx->info, ctx->info_len, 0, ctx->no_counter, key, keylen);
     }
 }
 #endif
@@ -593,7 +612,7 @@ static int x963kdf_derive(void *vctx, unsigned char *key, size_t keylen,
     }
 
     return SSKDF_hash_kdm(md, ctx->secret, ctx->secret_len,
-        ctx->info, ctx->info_len, 1, key, keylen);
+        ctx->info, ctx->info_len, 1, 0, key, keylen);
 }
 #endif /* OPENSSL_NO_X963KDF */
 
@@ -666,6 +685,13 @@ static int sskdf_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         return 0;
     if (!sskdf_common_set_ctx_params(ctx, &p, params, libctx))
         return 0;
+    if (p.use_ctr != NULL) {
+        int use_ctr;
+
+        if (!OSSL_PARAM_get_int(p.use_ctr, &use_ctr))
+            return 0;
+        ctx->no_counter = !use_ctr;
+    }
 
 #ifdef FIPS_MODULE
     if (p.secret != NULL)

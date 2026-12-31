@@ -99,7 +99,8 @@ algorithms, or the portion of the C<IDs> field before the C<@> symbol for
 provided algorithms.
 
 Valid built-in algorithm names for private key generation are RSA, RSA-PSS, EC,
-X25519, X448, ED25519, ED448, ML-DSA and ML-KEM.
+X25519, X448, ED25519, ED448, ML-DSA, ML-KEM and the composite ML-KEM
+algorithms listed in L<EVP_PKEY-ML-KEM-COMPOSITE(7)>.
 
 Valid built-in algorithm names for parameter generation (see the B<-genparam>
 option) are DH, DSA and EC.
@@ -259,6 +260,29 @@ option may compromise the secret key, it is best avoided, tests-aside.
 See L<EVP_PKEY-ML-KEM(7)> for more detail.
 
 =back
+
+=head2 Composite ML-KEM Key Generation Options
+
+=over 4
+
+=item B<properties>:I<query>
+
+This specifies the property query used when fetching the algorithms needed to
+generate and use the key.
+
+=item B<hexpriv>:I<key>
+
+This specifies the private key in hexadecimal form, to generate the key
+deterministically instead of from random values. I<key> is the 64-byte
+ML-KEM seed followed by the encoded classical private key, as described under
+"Wire Format" in L<EVP_PKEY-ML-KEM-COMPOSITE(7)>.
+If other users can see the command-line arguments of the running process, this
+option may compromise the secret key. It is meant for tests and is best avoided
+otherwise.
+
+=back
+
+See L<EVP_PKEY-ML-KEM-COMPOSITE(7)> for more detail.
 
 =head2 DH Key Generation Options
 

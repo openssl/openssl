@@ -546,6 +546,16 @@ compromise the generated shared secret.
 
 See L<EVP_KEM-ML-KEM(7)> for additional detail.
 
+=head1 COMPOSITE ML-KEM ALGORITHMS
+
+The composite ML-KEM algorithms support encapsulation and decapsulation only.
+They have no additional options. For example:
+
+  $ openssl pkeyutl -encap -inkey pub.pem -pubin -out ct -secret secret
+  $ openssl pkeyutl -decap -inkey priv.pem -in ct -secret secret
+
+See L<EVP_KEM-ML-KEM-COMPOSITE(7)> for additional detail.
+
 =head1 ED25519 AND ED448 ALGORITHMS
 
 These algorithms only support signing and verifying. OpenSSL only implements the

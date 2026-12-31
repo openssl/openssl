@@ -177,6 +177,19 @@ OpenSSL 4.2
 
    *Dmitry Misharov*
 
+ * Added the `use-counter` parameter to SSKDF. Setting it to 0 selects the
+   one-step key derivation without a counter defined in FIPS 140-3 IG D.P.
+
+   *Jacob Maynard*
+
+ * Added 12 composite post-quantum KEM algorithms combining ML-KEM with
+   RSA-OAEP, ECDH, X25519 or X448 as defined in
+   [draft-ietf-lamps-pq-composite-kem](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/).
+   These algorithms are available in the default and FIPS providers, except
+   for the brainpool variants, which are in the default provider only.
+
+   *Jacob Maynard*
+
  * Added optimized ML-DSA NTT for armv8.
 
    *Shane Lontis*

@@ -91,6 +91,25 @@ ENCODER_TEXT("SLH-DSA-SHAKE-192f", slh_dsa_shake_192f, yes),
 ENCODER_TEXT("SLH-DSA-SHAKE-256s", slh_dsa_shake_256s, yes),
 ENCODER_TEXT("SLH-DSA-SHAKE-256f", slh_dsa_shake_256f, yes),
 #endif
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+ENCODER_TEXT("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes),
+#if !defined(OPENSSL_NO_ECX)
+ENCODER_TEXT("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes),
+#endif /* !defined(OPENSSL_NO_ECX) */
+ENCODER_TEXT("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes),
+ENCODER_TEXT("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes),
+#if !defined(OPENSSL_NO_ECX)
+ENCODER_TEXT("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes),
+#endif /* !defined(OPENSSL_NO_ECX) */
+ENCODER_TEXT("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes),
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
+
 #ifndef OPENSSL_NO_LMS
 ENCODER_TEXT("LMS", lms, yes),
 #endif
@@ -425,6 +444,96 @@ ENCODER_w_structure("DHX", dhx, yes, pem, X9_42),
 ENCODER_w_structure("EC", ec, yes, der, X9_62),
 ENCODER_w_structure("EC", ec, yes, pem, X9_62),
 #endif
+
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA2048-SHA3-256", mlkem768_rsa2048_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA3072-SHA3-256", mlkem768_rsa3072_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-RSA4096-SHA3-256", mlkem768_rsa4096_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+#if !defined(OPENSSL_NO_ECX)
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-X25519-SHA3-256", mlkem768_x25519_sha3_256, yes, pem, SubjectPublicKeyInfo),
+#endif /* !defined(OPENSSL_NO_ECX) */
+
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P256-SHA3-256", mlkem768_ecdh_p256_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-P384-SHA3-256", mlkem768_ecdh_p384_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-768-ECDH-brainpoolP256r1-SHA3-256", mlkem768_ecdh_brainpoolp256r1_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-RSA3072-SHA3-256", mlkem1024_rsa3072_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P384-SHA3-256", mlkem1024_ecdh_p384_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-brainpoolP384r1-SHA3-256", mlkem1024_ecdh_brainpoolp384r1_sha3_256, yes, pem, SubjectPublicKeyInfo),
+
+#if !defined(OPENSSL_NO_ECX)
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-X448-SHA3-256", mlkem1024_x448_sha3_256, yes, pem, SubjectPublicKeyInfo),
+#endif /* !defined(OPENSSL_NO_ECX) */
+
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, der, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, pem, EncryptedPrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, der, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, pem, PrivateKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, der, SubjectPublicKeyInfo),
+ENCODER_w_structure("ML-KEM-1024-ECDH-P521-SHA3-256", mlkem1024_ecdh_p521_sha3_256, yes, pem, SubjectPublicKeyInfo),
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
 
 #ifndef OPENSSL_NO_LMS
 ENCODER_w_structure("LMS", lms, yes, der, SubjectPublicKeyInfo),

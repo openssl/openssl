@@ -1263,3 +1263,108 @@ Ctrl.hexsalt = hexsalt:00000000
 Ctrl.hexsecret = hexsecret:EAD54AE33FFAFFE7875610390ADBA9DFB291EE8C1920CB13452FDF851E0A6DBBB862FD8811F8CB29CDEC13591D8C047065FCD2
 Ctrl.hexinfo = hexinfo:A2641090E75D5BDC0B23CCD49BB02DC63B41D3F38E0947D491DFDDC734A8582DF5C961EFE586378317AB7E5821DE3146EA26C823EE4FA48C22D7142E5BDEF50DE8BD9940E6E5AC58A6441DFCD9D5C8F6199D05BEBE1394C706F2354AC902EB5C4533EB00000400
 Output = 41782b11ba2e19c98d1dea6f859e30defcf5380cbc586fd7b8f9ffe8ddedf9da
+
+Title = SSKDF without a counter (FIPS 140-3 IG D.P)
+
+# The whole output of the auxiliary function
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA3-256
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 195fff61ad7380990492b81cf9cbac2cc17c82713a6fd566554041d9e5e72cfc
+
+# The leftmost bytes
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA3-256
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 195fff61ad7380990492b81cf9cbac2cc17c8271
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA256
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 50da06f1c4e8cb98450ec5890fbc77eb7cb59a12c750794c2a7af66bfb5238d0
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA512
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 311c2f05e651fb509ad2a9685e709aa88f2b70f960647461946a66176350187c7c3c6925226d4e10e0ae7fadb8c60c6c450da7dd7dbb8ba6bafc6ca21b8d6d4b
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.mac = mac:HMAC
+Ctrl.digest = digest:SHA256
+Ctrl.hexsalt = hexsalt:63479ad69a090b258277ec8fba6f9941
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 944760aee04bee933f34ac1db4e6854e8d296f9f14692b13f0e988e391d1707c
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.mac = mac:KMAC-128
+Ctrl.hexsalt = hexsalt:63479ad69a090b258277ec8fba6f9941
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = f95cbedc65706a521a31b7449bc2688a7957db7c245bee07857879c6c8365cac
+
+# The output cannot be longer than that of the auxiliary function
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA3-256
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 000000000000000000000000000000000000000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
+Reason = invalid output length
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.mac = mac:HMAC
+Ctrl.digest = digest:SHA256
+Ctrl.hexsalt = hexsalt:63479ad69a090b258277ec8fba6f9941
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 000000000000000000000000000000000000000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
+Reason = invalid output length
+
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.mac = mac:KMAC-128
+Ctrl.hexsalt = hexsalt:63479ad69a090b258277ec8fba6f9941
+Ctrl.maclen = maclen:32
+Ctrl.use-counter = use-counter:0
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = 00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000
+Result = KDF_DERIVE_ERROR
+Reason = invalid output length
+
+# The counter is used by default and if the parameter is 1
+FIPSversion = >=4.2.0
+KDF = SSKDF
+Ctrl.digest = digest:SHA3-256
+Ctrl.use-counter = use-counter:1
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = cdf84446b23d20d0d9e2bbd8680c38ac0aa43d076290c8eca214a0e96056fdbbf68e499562c3ac5f
+
+KDF = SSKDF
+Ctrl.digest = digest:SHA3-256
+Ctrl.hexsecret = hexsecret:bd7a241ab858ab29c584f728bd4cf8b7ec8799632f5c5a486f6501f087ca9fbcf13dabf03f0fdfb774897273ab4420d488aca45ea96e98872eec89f72b65b7fb
+Ctrl.hexinfo = hexinfo:8ed079e9f0ad75241e19344c8d83a6f273a4c29104ef4f3c9a1357e2fa244b7492e1ddfa7980c3b0
+Output = cdf84446b23d20d0d9e2bbd8680c38ac0aa43d076290c8eca214a0e96056fdbbf68e499562c3ac5f

@@ -593,6 +593,24 @@ static const OSSL_ALGORITHM deflt_asym_kem[] = {
     { PROV_NAMES_curveSM2MLKEM768, "provider=default", ossl_mlx_kem_asym_kem_functions },
 #endif
 #endif
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+    { PROV_NAMES_MLKEM768_RSA2048_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM768_RSA3072_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM768_RSA4096_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+#if !defined(OPENSSL_NO_ECX)
+    { PROV_NAMES_MLKEM768_X25519_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+#endif /* !defined(OPENSSL_NO_ECX) */
+    { PROV_NAMES_MLKEM768_ECDH_P256_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM768_ECDH_P384_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM768_ECDH_BRAINPOOLP256R1_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM1024_RSA3072_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM1024_ECDH_P384_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+    { PROV_NAMES_MLKEM1024_ECDH_BRAINPOOLP384R1_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+#if !defined(OPENSSL_NO_ECX)
+    { PROV_NAMES_MLKEM1024_X448_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+#endif /* !defined(OPENSSL_NO_ECX) */
+    { PROV_NAMES_MLKEM1024_ECDH_P521_SHA3_256, "provider=default", ossl_ml_kem_composite_asym_kem_functions },
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
     { NULL, NULL, NULL }
 };
 
@@ -693,6 +711,36 @@ static const OSSL_ALGORITHM deflt_keymgmt[] = {
         PROV_DESCS_curveSM2MLKEM768 },
 #endif
 #endif
+#if !defined(OPENSSL_NO_ML_KEM_COMPOSITE)
+    { PROV_NAMES_MLKEM768_RSA2048_SHA3_256, "provider=default", ossl_mlkem768_rsa2048_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_RSA2048_SHA3_256 },
+    { PROV_NAMES_MLKEM768_RSA3072_SHA3_256, "provider=default", ossl_mlkem768_rsa3072_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_RSA3072_SHA3_256 },
+    { PROV_NAMES_MLKEM768_RSA4096_SHA3_256, "provider=default", ossl_mlkem768_rsa4096_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_RSA4096_SHA3_256 },
+#if !defined(OPENSSL_NO_ECX)
+    { PROV_NAMES_MLKEM768_X25519_SHA3_256, "provider=default", ossl_mlkem768_x25519_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_X25519_SHA3_256 },
+#endif /* !defined(OPENSSL_NO_ECX) */
+    { PROV_NAMES_MLKEM768_ECDH_P256_SHA3_256, "provider=default", ossl_mlkem768_ecdh_p256_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_ECDH_P256_SHA3_256 },
+    { PROV_NAMES_MLKEM768_ECDH_P384_SHA3_256, "provider=default", ossl_mlkem768_ecdh_p384_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_ECDH_P384_SHA3_256 },
+    { PROV_NAMES_MLKEM768_ECDH_BRAINPOOLP256R1_SHA3_256, "provider=default", ossl_mlkem768_ecdh_brainpoolp256r1_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM768_ECDH_BRAINPOOLP256R1_SHA3_256 },
+    { PROV_NAMES_MLKEM1024_RSA3072_SHA3_256, "provider=default", ossl_mlkem1024_rsa3072_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM1024_RSA3072_SHA3_256 },
+    { PROV_NAMES_MLKEM1024_ECDH_P384_SHA3_256, "provider=default", ossl_mlkem1024_ecdh_p384_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM1024_ECDH_P384_SHA3_256 },
+    { PROV_NAMES_MLKEM1024_ECDH_BRAINPOOLP384R1_SHA3_256, "provider=default", ossl_mlkem1024_ecdh_brainpoolp384r1_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM1024_ECDH_BRAINPOOLP384R1_SHA3_256 },
+#if !defined(OPENSSL_NO_ECX)
+    { PROV_NAMES_MLKEM1024_X448_SHA3_256, "provider=default", ossl_mlkem1024_x448_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM1024_X448_SHA3_256 },
+#endif /* !defined(OPENSSL_NO_ECX) */
+    { PROV_NAMES_MLKEM1024_ECDH_P521_SHA3_256, "provider=default", ossl_mlkem1024_ecdh_p521_sha3_256_keymgmt_functions,
+        PROV_DESCS_MLKEM1024_ECDH_P521_SHA3_256 },
+#endif /* !defined(OPENSSL_NO_ML_KEM_COMPOSITE) */
 #ifndef OPENSSL_NO_SLH_DSA
     { PROV_NAMES_SLH_DSA_SHA2_128S, "provider=default", ossl_slh_dsa_sha2_128s_keymgmt_functions,
         PROV_DESCS_SLH_DSA_SHA2_128S },
