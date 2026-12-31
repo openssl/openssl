@@ -982,8 +982,10 @@ OSSL_CMP_MSG *ossl_cmp_pollRep_new(OSSL_CMP_CTX *ctx, int crid,
         goto err;
     if ((prep = OSSL_CMP_POLLREP_new()) == NULL)
         goto err;
-    if (!sk_OSSL_CMP_POLLREP_push(msg->body->value.pollRep, prep))
+    if (!sk_OSSL_CMP_POLLREP_push(msg->body->value.pollRep, prep)) {
+        OSSL_CMP_POLLREP_free(prep);
         goto err;
+    }
     if (!ASN1_INTEGER_set(prep->certReqId, crid))
         goto err;
     if (!ASN1_INTEGER_set_int64(prep->checkAfter, poll_after))
