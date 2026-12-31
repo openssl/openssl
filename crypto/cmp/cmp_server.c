@@ -17,6 +17,7 @@
 struct ossl_cmp_srv_ctx_st {
     OSSL_CMP_CTX *ctx; /* CMP client context reused for transactionID etc. */
     void *custom_ctx; /* application-specific server context */
+    X509 *first_client_cert; /* 1st request signer cert in transaction */
     int certReqId; /* of ir/cr/kur, OSSL_CMP_CERTREQID_NONE for p10cr */
     int polling; /* current transaction is in polling mode */
 
@@ -41,6 +42,7 @@ void OSSL_CMP_SRV_CTX_free(OSSL_CMP_SRV_CTX *srv_ctx)
     if (srv_ctx == NULL)
         return;
 
+    X509_free(srv_ctx->first_client_cert);
     OSSL_CMP_CTX_free(srv_ctx->ctx);
     OPENSSL_free(srv_ctx);
 }
@@ -291,9 +293,12 @@ static OSSL_CMP_MSG *process_cert_request(OSSL_CMP_SRV_CTX *srv_ctx,
     }
 
     msg = ossl_cmp_certrep_new(srv_ctx->ctx, bodytype, certReqId, si,
-        certOut, keyOut, NULL /* enc */, chainOut, caPubs,
+        certOut, keyOut, srv_ctx->first_client_cert, chainOut, caPubs,
         srv_ctx->sendUnprotectedErrors);
-    /* When supporting OSSL_CRMF_POPO_KEYENC, "enc" will need to be set */
+    /*
+     * first_client_cert is used only for encrypting a centrally generated key.
+     * Supporting OSSL_CRMF_POPO_KEYENC will need returning the cert encrypted.
+     */
     if (msg == NULL)
         ERR_raise(ERR_LIB_CMP, CMP_R_ERROR_CREATING_CERTREP);
 
@@ -606,6 +611,28 @@ static int assuming_new_transaction(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *req)
     }
 }
 
+static int centralkeygen_requested(const OSSL_CMP_MSG *req)
+{
+    OSSL_CRMF_MSGS *reqs;
+    int i, ret;
+
+    switch (OSSL_CMP_MSG_get_bodytype(req)) {
+    case OSSL_CMP_PKIBODY_P10CR:
+        return OSSL_CRMF_MSG_centralkeygen_requested(NULL, req->body->value.p10cr);
+    case OSSL_CMP_PKIBODY_IR:
+    case OSSL_CMP_PKIBODY_CR:
+    case OSSL_CMP_PKIBODY_KUR:
+        reqs = req->body->value.ir;
+        for (i = 0; reqs != NULL && i < sk_OSSL_CRMF_MSG_num(reqs); i++) {
+            ret = OSSL_CRMF_MSG_centralkeygen_requested(sk_OSSL_CRMF_MSG_value(reqs, i), NULL);
+            if (ret != 0)
+                return ret;
+        }
+        break;
+    }
+    return 0;
+}
+
 /* Prepare for next transaction */
 static int transaction_reinit(OSSL_CMP_SRV_CTX *srv_ctx)
 {
@@ -621,6 +648,8 @@ static int transaction_reinit(OSSL_CMP_SRV_CTX *srv_ctx)
         ret = 0;
     if (!OSSL_CMP_CTX_set1_senderNonce(srv_ctx->ctx, NULL))
         ret = 0;
+    X509_free(srv_ctx->first_client_cert);
+    srv_ctx->first_client_cert = NULL;
     return ret;
 }
 
@@ -634,6 +663,9 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     ASN1_OCTET_STRING *backup_secret;
     OSSL_CMP_PKIHEADER *hdr;
     int req_type, rsp_type;
+    int new_transaction;
+    int central_keygen = 0;
+    int accept_unprotected;
     int req_verified = 0;
     OSSL_CMP_MSG *rsp = NULL;
 
@@ -660,7 +692,8 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
     if (!OSSL_CMP_CTX_set1_recipient(ctx, hdr->sender->d.directoryName))
         goto err;
 
-    if (assuming_new_transaction(ctx, req)) {
+    new_transaction = assuming_new_transaction(ctx, req);
+    if (new_transaction) {
         /*
          * Start of a new transaction, resetting transactionID and senderNonce.
          * Must in this case reset transactionID beforehand such that the clean()
@@ -686,13 +719,30 @@ OSSL_CMP_MSG *OSSL_CMP_SRV_process_request(OSSL_CMP_SRV_CTX *srv_ctx,
         }
     }
 
+    if (new_transaction && (central_keygen = centralkeygen_requested(req)) < 0)
+        goto err;
+    accept_unprotected = srv_ctx->acceptUnprotected
+        && !(new_transaction && central_keygen == 1);
     req_verified = ossl_cmp_msg_check_update(ctx, req, unprotected_exception,
-        srv_ctx->acceptUnprotected);
+        accept_unprotected);
     if (ctx->secretValue != NULL && ctx->pkey != NULL
         && ossl_cmp_hdr_get_protection_nid(hdr) != NID_id_PasswordBasedMAC)
         ctx->secretValue = NULL; /* use MSG_SIG_ALG when protecting rsp */
     if (!req_verified)
         goto err;
+
+    if (new_transaction && hdr->protectionAlg != NULL
+        && OBJ_obj2nid(hdr->protectionAlg->algorithm) != NID_id_PasswordBasedMAC
+        && ctx->validatedPeerCert != NULL) {
+        if (!X509_up_ref(ctx->validatedPeerCert))
+            goto err;
+        srv_ctx->first_client_cert = ctx->validatedPeerCert;
+    }
+    if (new_transaction && central_keygen == 1 && srv_ctx->first_client_cert == NULL) {
+        /* note that using a shared secret is not supported by enc_privkey() in cmp_msg.c */
+        ERR_raise(ERR_LIB_CMP, CMP_R_MISSING_ENCRYPTION_CERT);
+        goto err;
+    }
 
     if (req_type == OSSL_CMP_PKIBODY_POLLREQ) {
         if (srv_ctx->process_pollReq == NULL)

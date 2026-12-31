@@ -365,6 +365,90 @@ static int test_validate_msg_signature_sender_cert_extracert(void)
     return result;
 }
 
+/*
+ * Validate a message carrying a senderKID, signed with a cert issued by a trusted CA
+ * and contained in extraCerts, such that cert_acceptable() and check_kid() are used.
+ * A sender cert without SKID is accepted, while a sender cert with SKID must match senderKID.
+ */
+static int test_validate_msg_signature_kid(int with_skid, int kid_matches)
+{
+    static const unsigned char ref[] = "any";
+    static const unsigned char kid1[] = "key id 1", kid2[] = "key id 2";
+    ASN1_OCTET_STRING *skid = NULL, *other_skid = NULL;
+    X509_VERIFY_PARAM *vpm;
+    EVP_PKEY *ca_key = NULL, *ee_key = NULL;
+    X509 *ca_cert = NULL, *ee_cert = NULL;
+    OSSL_CMP_CTX *sender_ctx = NULL;
+    OSSL_CMP_MSG *msg = NULL;
+
+    SETUP_TEST_FIXTURE(CMP_VFY_TEST_FIXTURE, set_up);
+    fixture->expected = !with_skid || kid_matches;
+    vpm = X509_STORE_get0_param(OSSL_CMP_CTX_get0_trusted(fixture->cmp_ctx));
+    X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_NO_CHECK_TIME);
+    if (!TEST_ptr(skid = ASN1_OCTET_STRING_new())
+        || !TEST_true(ASN1_OCTET_STRING_set(skid, kid1, sizeof(kid1) - 1))
+        || !TEST_ptr(other_skid = ASN1_OCTET_STRING_new())
+        || !TEST_true(ASN1_OCTET_STRING_set(other_skid, kid2, sizeof(kid2) - 1))
+        || !TEST_ptr(ca_key = EVP_PKEY_Q_keygen(libctx, NULL, "EC", "P-384"))
+        || !TEST_ptr(ee_key = EVP_PKEY_Q_keygen(libctx, NULL, "EC", "P-384"))
+        || !TEST_ptr(ca_cert = make_test_cert(libctx, ca_key, "CA", NULL, ca_key, NULL, NID_undef))
+        || !TEST_ptr(ee_cert = make_test_cert(libctx, ee_key, "EE", ca_cert, ca_key,
+                         with_skid ? skid : NULL, NID_undef))
+        || !TEST_ptr(sender_ctx = OSSL_CMP_CTX_new(libctx, NULL))
+        || !TEST_true(OSSL_CMP_CTX_set1_cert(sender_ctx, ee_cert))
+        || !TEST_true(OSSL_CMP_CTX_set1_pkey(sender_ctx, ee_key))
+        /* used as senderKID if the cert does not have an SKID */
+        || !TEST_true(OSSL_CMP_CTX_set1_referenceValue(sender_ctx, ref, sizeof(ref) - 1))
+        || !TEST_ptr(msg = ossl_cmp_genm_new(sender_ctx))
+        || !TEST_ptr(msg->header->senderKID))
+        goto err;
+    if (with_skid && !kid_matches) { /* re-protect with senderKID differing from SKID */
+        ASN1_BIT_STRING_free(msg->protection);
+        if (!TEST_true(ossl_cmp_hdr_set1_senderKID(msg->header, other_skid))
+            || !TEST_ptr(msg->protection = ossl_cmp_calc_protection(sender_ctx, msg)))
+            goto err;
+    }
+    if (!TEST_int_eq(sk_X509_num(msg->extraCerts), 1)
+        || !add_trusted(fixture->cmp_ctx, ca_cert))
+        goto err;
+    fixture->msg = msg;
+    msg = NULL;
+    fixture->cert = sk_X509_value(fixture->msg->extraCerts, 0); /* EE cert */
+    goto end;
+
+err:
+    tear_down(fixture);
+    fixture = NULL;
+end:
+    OSSL_CMP_MSG_free(msg);
+    OSSL_CMP_CTX_free(sender_ctx);
+    X509_free(ee_cert);
+    X509_free(ca_cert);
+    EVP_PKEY_free(ee_key);
+    EVP_PKEY_free(ca_key);
+    ASN1_OCTET_STRING_free(other_skid);
+    ASN1_OCTET_STRING_free(skid);
+    EXECUTE_TEST(execute_validate_msg_test, tear_down);
+    return result;
+}
+
+static int test_validate_msg_signature_kid_without_skid(void)
+{
+    return test_validate_msg_signature_kid(0, 0);
+}
+
+static int test_validate_msg_signature_kid_matching_skid(void)
+{
+    return test_validate_msg_signature_kid(1, 1);
+}
+
+#ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+static int test_validate_msg_signature_kid_mismatching_skid(void)
+{
+    return test_validate_msg_signature_kid(1, 0);
+}
+#endif
+
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
 static int test_validate_msg_signature_sender_cert_absent(void)
 {
@@ -779,7 +863,10 @@ int setup_tests(void)
     ADD_TEST(test_validate_msg_signature_sender_cert_untrusted);
     ADD_TEST(test_validate_msg_signature_sender_cert_trusted);
     ADD_TEST(test_validate_msg_signature_sender_cert_extracert);
+    ADD_TEST(test_validate_msg_signature_kid_without_skid);
+    ADD_TEST(test_validate_msg_signature_kid_matching_skid);
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+    ADD_TEST(test_validate_msg_signature_kid_mismatching_skid);
     ADD_TEST(test_validate_msg_signature_sender_cert_absent);
     ADD_TEST(test_validate_msg_unprotected_request);
 #endif

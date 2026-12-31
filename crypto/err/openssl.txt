@@ -247,6 +247,7 @@ CMP_R_INVALID_OPTION:174:invalid option
 CMP_R_INVALID_ROOTCAKEYUPDATE:195:invalid rootcakeyupdate
 CMP_R_MISSING_CENTRAL_GEN_KEY:204:missing central gen key
 CMP_R_MISSING_CERTID:165:missing certid
+CMP_R_MISSING_ENCRYPTION_CERT:206:missing encryption cert
 CMP_R_MISSING_KEY_INPUT_FOR_CREATING_PROTECTION:130:\
 	missing key input for creating protection
 CMP_R_MISSING_KEY_USAGE_DIGITALSIGNATURE:142:missing key usage digitalsignature
