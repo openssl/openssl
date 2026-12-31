@@ -3161,13 +3161,13 @@ int SSL_shutdown(SSL *s)
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
     int ret;
 
-    if (ssl_reset_error_state(sc) == 0)
-        return -1;
-
 #ifndef OPENSSL_NO_QUIC
     if (IS_QUIC(s))
         return ossl_quic_conn_shutdown(s, 0, NULL, 0);
 #endif
+
+    if (ssl_reset_error_state(sc) == 0)
+        return -1;
 
     if (sc == NULL)
         return -1;
