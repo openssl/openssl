@@ -14,6 +14,7 @@ $ML_DSA_GOAL=../../libdefault.a ../../libfips.a
 $ML_KEM_GOAL=../../libdefault.a ../../libfips.a
 $TLS_ML_KEM_HYBRID_GOAL=../../libdefault.a ../../libfips.a
 $SLH_DSA_GOAL=../../libdefault.a ../../libfips.a
+$RFC10073_COMPOSITE_GOAL=../../libdefault.a
 
 IF[{- !$disabled{dh} -}]
   SOURCE[$DH_GOAL]=dh_kmgmt.c
@@ -68,4 +69,9 @@ ENDIF
 
 IF[{- !$disabled{'slh-dsa'} -}]
   SOURCE[$SLH_DSA_GOAL]=slh_dsa_kmgmt.c
+ENDIF
+
+IF[{- !$disabled{'rfc10073-composite'} -}]
+  SOURCE[$RFC10073_COMPOSITE_GOAL]=rfc10073_composite_kmgmt.c
+  DEPEND[rfc10073_composite_kmgmt.o]=../../common/include/prov/rfc10073_composite.h
 ENDIF

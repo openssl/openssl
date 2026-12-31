@@ -1230,7 +1230,7 @@ The `lms` algorithm support is currently limited to verification only as per
         des|dh|dsa|
         ec|ec2m|ecdh|ecdsa|hmac-drbg-kdf|idea|ikev2kdf|kbkdf|krb5kdf|kt|
         md4|mdc2|
-        ml-dsa|ml-kem|
+        ml-dsa|ml-kem|rfc10073-composite|
         ocb|poly1305|pvkkdf|rc2|rc4|rmd160|scrypt|
         seed|siphash|siv|slh-dsa|sm2|sm3|sm4|snmpkdf|srtpkdf|sshkdf|sskdf|
         turboshake|x942kdf|x963kdf|whirlpool}
@@ -1242,8 +1242,11 @@ implementation. Disabling `kt` does not disable TurboSHAKE.
 
 The `ripemd` algorithm is deprecated and if used is synonymous with `rmd160`.
 
-Compiler-specific options
--------------------------
+The `rfc10073-composite` algorithms (composite post-quantum/classical signature
+schemes combining `ml-dsa` with `rsa` or `ec`) are all-or-nothing: the whole
+set is automatically disabled when either `ml-dsa` or `ec` is disabled.
+
+### Compiler-specific options
 
     -Dxxx, -Ixxx, -Wp, -lxxx, -Lxxx, -Wl, -rpath, -R, -framework, -static
 
