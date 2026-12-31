@@ -1767,7 +1767,9 @@ end:
 }
 
 /*
- * Empty PHA must also retain results supplied through an external PSK session.
+ * PHA must be refused after an external PSK handshake (RFC 9846, 4.4.2), but
+ * not once the ticket from that connection has been used to resume. Empty PHA
+ * must then also retain results supplied through the external PSK session.
  * Cover TLS/DTLS with X.509/RPK responses, then supply a fresh credential.
  */
 static int test_pha_psk(int idx)
@@ -1781,7 +1783,7 @@ static int test_pha_psk(int idx)
     PHA_VERIFY_DATA verify_data = { 0 };
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *serverssl = NULL, *clientssl = NULL;
-    SSL_SESSION *old_session = NULL;
+    SSL_SESSION *old_session = NULL, *ticket = NULL;
     int use_rpk = idx & 1;
     int testdtls = idx >= 2;
     int version = testdtls ? DTLS1_3_VERSION : TLS1_3_VERSION;
@@ -1828,6 +1830,29 @@ static int test_pha_psk(int idx)
     serverpsk->verify_result = results[idx];
     SSL_set_post_handshake_auth(clientssl, 1);
     if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_int_eq(find_session_cb_cnt, 1)
+        || !TEST_long_eq(SSL_get_verify_result(serverssl), results[idx])
+        || !TEST_ptr(ticket = SSL_get1_session(clientssl)))
+        goto end;
+    SSL_set_verify(serverssl, SSL_VERIFY_PEER, NULL);
+    if (!TEST_false(SSL_verify_client_post_handshake(serverssl))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()), SSL_R_INVALID_CONFIG)
+        || !TEST_true(SSL_is_init_finished(serverssl)))
+        goto end;
+
+    /* Resume with the ticket: that PSK is not an external one. */
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+    SSL_CTX_set_psk_use_session_callback(cctx, NULL);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl, NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, ticket)))
+        goto end;
+    SSL_set_post_handshake_auth(clientssl, 1);
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(serverssl))
         || !TEST_ptr(old_session = SSL_get1_session(serverssl))
         || !TEST_long_eq(SSL_get_verify_result(serverssl), results[idx]))
         goto end;
@@ -1867,6 +1892,7 @@ static int test_pha_psk(int idx)
     testresult = 1;
 end:
     SSL_SESSION_free(old_session);
+    SSL_SESSION_free(ticket);
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_CTX_free(sctx);

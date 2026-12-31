@@ -536,7 +536,13 @@ int send_certificate_request(SSL_CONNECTION *s)
          * With normal PSK Certificates and Certificate Requests
          * are omitted
          */
-        && !(s->s3.tmp.new_cipher->algorithm_auth & SSL_aPSK)) {
+        && !(s->s3.tmp.new_cipher->algorithm_auth & SSL_aPSK)
+        /*
+         * TLSv1.3 ciphersuites do not show that a PSK is in use. With an
+         * external PSK the client must not be asked for a certificate, not
+         * even after the handshake (RFC 9846, Section 4.4.2).
+         */
+        && !s->hit_external_psk) {
         /*
          * Return -1 when actually receiving a client cert is optional, and not
          * possible due to a client_certificate_type mismatch.
@@ -2506,6 +2512,7 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
     }
 
     s->hit = 0;
+    s->hit_external_psk = 0;
     /*
      * Reset here, not in an extension init callback: those do not run for
      * TLS 1.3-only extensions before the version is negotiated.
@@ -2636,6 +2643,7 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
         if (i == 1) {
             /* previous session */
             s->hit = 1;
+            s->hit_external_psk = s->session->psk_external;
         } else if (i == -1) {
             /* SSLfatal() already called */
             goto err;

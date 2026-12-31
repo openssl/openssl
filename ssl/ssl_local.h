@@ -1624,6 +1624,11 @@ struct ssl_connection_st {
         const void *buf, size_t len, SSL *ssl, void *arg);
     void *msg_callback_arg;
     int hit; /* reusing a previous session */
+    /*
+     * Server: the reused session is an external PSK. Unlike psk_external in the
+     * session, this is still set after a ticket or PHA replaced the session.
+     */
+    int hit_external_psk;
     X509_VERIFY_PARAM *param;
     /* Per connection DANE state */
     SSL_DANE dane;
