@@ -19,9 +19,10 @@ Header:
           000f - 01 02 04 04 80 0c 00 00-05 04 80 08 00 00 06   ...............
           001e - 04 80 08 00 00 07 04 80-08 00 00 08 02 40 64   .............@d
           002d - 09 02 40 64                                    ..@d
-        extension_type=supported_groups(10), length=24
+        extension_type=supported_groups(10), length=26
           X25519MLKEM768 (4588)
           SecP256r1MLKEM768 (4587)
+          SecP384r1MLKEM1024 (4589)
           curveSM2MLKEM768 (4590)
           ecdh_x25519 (29)
           secp256r1 (P-256) (23)

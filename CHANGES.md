@@ -349,6 +349,18 @@ OpenSSL 4.2
 
    *Shivam Kumar*
 
+ * Updated the default TLS group list: adding `SecP384r1MLKEM1024` to the PQ
+   tuple, and merging the ECDHE tuples to avoid HelloRetryRequest downgrades
+   from higher-strength curves P-384 & P-521 to P-256 & X25519:
+
+   `?*X25519MLKEM768:?SecP256r1MLKEM768:?SecP384r1MLKEM1024:?curveSM2MLKEM768 / ?*X25519:?secp256r1:?X448:?secp384r1:?secp521r1 / ?curveSM2 / ?ffdhe2048:?ffdhe3072`
+
+   Servers using the default list will now accept a client's keyshare for
+   any of these classical ECDHE groups without a HelloRetryRequest, rather
+   than requesting X25519 or P-256.
+
+   *Tim Perry*
+
 OpenSSL 4.1
 -----------
 
