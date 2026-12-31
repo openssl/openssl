@@ -157,8 +157,7 @@ __owur int SCT_is_complete(const SCT *sct);
 /*
  * Does this SCT have the signature-related fields populated?
  * Returns 1 if so, 0 otherwise.
- * This checks that the signature and hash algorithms are set to supported
- * values and that the signature field is set.
+ * This checks that the signature field is set.
  */
 __owur int SCT_signature_is_complete(const SCT *sct);
 
