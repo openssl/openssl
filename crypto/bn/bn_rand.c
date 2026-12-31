@@ -1,5 +1,5 @@
 /*
- * Copyright 1995-2024 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 1995-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -27,6 +27,7 @@ static int bnrand(BNRAND_FLAG flag, BIGNUM *rnd, int bits, int top, int bottom,
 {
     unsigned char *buf = NULL;
     int b, ret = 0, bit, bytes, mask;
+    int secure;
     OSSL_LIB_CTX *libctx = ossl_bn_get_libctx(ctx);
 
     if (bits == 0) {
@@ -42,7 +43,8 @@ static int bnrand(BNRAND_FLAG flag, BIGNUM *rnd, int bits, int top, int bottom,
     bit = (bits - 1) % 8;
     mask = 0xff << (bit + 1);
 
-    buf = OPENSSL_malloc(bytes);
+    secure = BN_get_flags(rnd, BN_FLG_SECURE);
+    buf = secure ? OPENSSL_secure_malloc(bytes) : OPENSSL_malloc(bytes);
     if (buf == NULL)
         goto err;
 
@@ -90,7 +92,10 @@ static int bnrand(BNRAND_FLAG flag, BIGNUM *rnd, int bits, int top, int bottom,
         goto err;
     ret = 1;
 err:
-    OPENSSL_clear_free(buf, bytes);
+    if (secure)
+        OPENSSL_secure_clear_free(buf, bytes);
+    else
+        OPENSSL_clear_free(buf, bytes);
     bn_check_top(rnd);
     return ret;
 
@@ -307,6 +312,7 @@ int ossl_bn_gen_dsa_nonce_fixed_top(BIGNUM *out, const BIGNUM *range,
     const unsigned num_k_bytes = BN_num_bytes(range) + 1;
     unsigned char private_bytes[96];
     unsigned char *k_bytes = NULL;
+    int secure = 0;
     const int max_n = 64; /* Pr(failure to generate) < 2^max_n */
     int n;
     int ret = 0;
@@ -316,7 +322,9 @@ int ossl_bn_gen_dsa_nonce_fixed_top(BIGNUM *out, const BIGNUM *range,
     if (mdctx == NULL)
         goto end;
 
-    k_bytes = OPENSSL_malloc(num_k_bytes);
+    secure = BN_get_flags(out, BN_FLG_SECURE);
+    k_bytes = secure ? OPENSSL_secure_malloc(num_k_bytes)
+                     : OPENSSL_malloc(num_k_bytes);
     if (k_bytes == NULL)
         goto end;
     /* Ensure top byte is set to avoid non-constant time in bin2bn */
@@ -387,7 +395,10 @@ int ossl_bn_gen_dsa_nonce_fixed_top(BIGNUM *out, const BIGNUM *range,
 end:
     EVP_MD_CTX_free(mdctx);
     EVP_MD_free(md);
-    OPENSSL_clear_free(k_bytes, num_k_bytes);
+    if (secure)
+        OPENSSL_secure_clear_free(k_bytes, num_k_bytes);
+    else
+        OPENSSL_clear_free(k_bytes, num_k_bytes);
     OPENSSL_cleanse(digest, sizeof(digest));
     OPENSSL_cleanse(random_bytes, sizeof(random_bytes));
     OPENSSL_cleanse(private_bytes, sizeof(private_bytes));
