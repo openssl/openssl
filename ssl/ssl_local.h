@@ -2018,6 +2018,8 @@ struct ssl_connection_st {
     int renegotiate;
     /* If sending a KeyUpdate is pending */
     int key_update;
+    /* Set after sending a requested KeyUpdate until a peer KeyUpdate arrives */
+    int key_update_requested;
     /* Post-handshake authentication state */
     SSL_PHA_STATE post_handshake_auth;
     int pha_enabled;

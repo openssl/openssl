@@ -11362,6 +11362,20 @@ static int test_key_update(int idx)
                     if (!TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), -1))
                         goto end;
                 }
+            } else if (j == 1) {
+                /*
+                 * RFC 9846 section 4.7.3 forbids sending another
+                 * SSL_KEY_UPDATE_REQUESTED before receiving a KeyUpdate from
+                 * the peer. Let the server process the request and send its
+                 * reciprocal KeyUpdate, then let the client receive it.
+                 */
+                if (!TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)), -1)
+                    || !TEST_int_eq(SSL_write(serverssl, mess,
+                                        (int)strlen(mess)),
+                        (int)strlen(mess))
+                    || !TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)),
+                        (int)strlen(mess)))
+                    goto end;
             }
         }
 
@@ -11385,6 +11399,92 @@ end:
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
 
+    return testresult;
+}
+
+/*
+ * RFC 9846 section 4.7.3: until receiving a subsequent KeyUpdate from the
+ * peer, the sender MUST NOT send another KeyUpdate with request_update set to
+ * update_requested.
+ * Test 0: Client sends requested KeyUpdate
+ * Test 1: Server sends requested KeyUpdate
+ */
+static int test_key_update_requested_pending(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL *sender, *receiver;
+    int testresult = 0;
+    static const char *mess = "A test message";
+    const int messlen = (int)strlen(mess);
+    char buf[80];
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (idx == 0) {
+        sender = clientssl;
+        receiver = serverssl;
+    } else {
+        sender = serverssl;
+        receiver = clientssl;
+    }
+
+    /* First requested KeyUpdate succeeds and is flushed by SSL_write() */
+    if (!TEST_true(SSL_key_update(sender, SSL_KEY_UPDATE_REQUESTED))
+        || !TEST_int_eq(SSL_write(sender, mess, messlen), messlen))
+        goto end;
+
+    /*
+     * Before any KeyUpdate is received from the peer, a second
+     * SSL_KEY_UPDATE_REQUESTED must fail with SSL_R_REQUEST_PENDING.
+     */
+    ERR_clear_error();
+    if (!TEST_false(SSL_key_update(sender, SSL_KEY_UPDATE_REQUESTED))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            SSL_R_REQUEST_PENDING))
+        goto end;
+
+    /*
+     * A KeyUpdate with update_not_requested is still permitted while waiting,
+     * and must not clear the pending requested-update state.
+     */
+    if (!TEST_true(SSL_key_update(sender, SSL_KEY_UPDATE_NOT_REQUESTED))
+        || !TEST_int_eq(SSL_write(sender, mess, messlen), messlen))
+        goto end;
+
+    ERR_clear_error();
+    if (!TEST_false(SSL_key_update(sender, SSL_KEY_UPDATE_REQUESTED))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_get_error()),
+            SSL_R_REQUEST_PENDING))
+        goto end;
+
+    /* Peer reads both messages and writes back, sending its KeyUpdate reply */
+    if (!TEST_int_eq(SSL_read(receiver, buf, sizeof(buf)), messlen)
+        || !TEST_int_eq(SSL_read(receiver, buf, sizeof(buf)), messlen)
+        || !TEST_int_eq(SSL_write(receiver, mess, messlen), messlen))
+        goto end;
+
+    /* Sender reads peer's KeyUpdate + app data; requested update is allowed again */
+    if (!TEST_int_eq(SSL_read(sender, buf, sizeof(buf)), messlen)
+        || !TEST_true(SSL_key_update(sender, SSL_KEY_UPDATE_REQUESTED))
+        || !TEST_int_eq(SSL_write(sender, mess, messlen), messlen)
+        || !TEST_int_eq(SSL_read(receiver, buf, sizeof(buf)), messlen))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
     return testresult;
 }
 
@@ -21858,6 +21958,7 @@ int setup_tests(void)
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_key_update_local_in_read, 2);
+    ADD_ALL_TESTS(test_key_update_requested_pending, 2);
 #endif
     ADD_ALL_TESTS(test_ssl_clear, 8);
     ADD_ALL_TESTS(test_max_fragment_len_ext, OSSL_NELEM(max_fragment_len_test));

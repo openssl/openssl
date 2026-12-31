@@ -646,6 +646,7 @@ int ossl_ssl_connection_reset(SSL *s)
     sc->first_packet = 0;
 
     sc->key_update = SSL_KEY_UPDATE_NONE;
+    sc->key_update_requested = 0;
     memset(sc->ext.compress_certificate_from_peer, 0,
         sizeof(sc->ext.compress_certificate_from_peer));
     sc->ext.compress_certificate_sent = 0;
@@ -991,6 +992,7 @@ SSL *ossl_ssl_connection_new_int(SSL_CTX *ctx, SSL *user_ssl,
     s->default_passwd_callback_userdata = ctx->default_passwd_callback_userdata;
 
     s->key_update = SSL_KEY_UPDATE_NONE;
+    s->key_update_requested = 0;
 
     if (!IS_QUIC_CTX(ctx)) {
         s->allow_early_data_cb = ctx->allow_early_data_cb;
@@ -3414,6 +3416,18 @@ int SSL_key_update(SSL *s, int updatetype)
      * guarantee that has completed.
      */
     if (SSL_CONNECTION_IS_DTLS13(sc) && sc->d1->key_update_write_pending) {
+        ERR_raise(ERR_LIB_SSL, SSL_R_REQUEST_PENDING);
+        return 0;
+    }
+
+    /*
+     * RFC 9846 section 4.7.3: until receiving a subsequent KeyUpdate from
+     * the peer, the sender MUST NOT send another KeyUpdate with
+     * request_update set to update_requested.
+     */
+    if (!SSL_CONNECTION_IS_DTLS13(sc)
+        && updatetype == SSL_KEY_UPDATE_REQUESTED
+        && sc->key_update_requested) {
         ERR_raise(ERR_LIB_SSL, SSL_R_REQUEST_PENDING);
         return 0;
     }
