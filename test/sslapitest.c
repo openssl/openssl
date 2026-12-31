@@ -940,6 +940,86 @@ static void cert_request_msg_cb(int write_p, int version, int content_type,
 }
 
 /*
+ * RFC 9846 Appendix E.5 forbids sending any TLS record with a version less
+ * than 0x0300 (SSL3_VERSION). Verify that when a ClientHello carries a
+ * legacy_version below 0x0300 (tst 0: 0x0200, tst 1: 0x0000) inside a valid
+ * TLS record, the server's protocol_version alert record uses version 0x0300.
+ */
+static int test_alert_record_version_floor(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    BIO *c_to_s = NULL, *s_to_c = NULL;
+    unsigned char ch[4096];
+    unsigned char alert_rec[64];
+    static const unsigned char expected_alert[] = {
+        SSL3_RT_ALERT, SSL3_VERSION_MAJOR, SSL3_VERSION_MINOR,
+        0, 2, SSL3_AL_FATAL, SSL_AD_PROTOCOL_VERSION
+    };
+    int chlen, alen, ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), 0, 0, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    c_to_s = BIO_new(BIO_s_mem());
+    s_to_c = BIO_new(BIO_s_mem());
+    if (!TEST_ptr(c_to_s) || !TEST_ptr(s_to_c)) {
+        BIO_free(c_to_s);
+        BIO_free(s_to_c);
+        goto end;
+    }
+
+    clientssl = SSL_new(cctx);
+    serverssl = SSL_new(sctx);
+    if (!TEST_ptr(clientssl) || !TEST_ptr(serverssl)) {
+        BIO_free(c_to_s);
+        BIO_free(s_to_c);
+        goto end;
+    }
+
+    SSL_set_bio(clientssl, s_to_c, c_to_s);
+    if (!TEST_true(BIO_up_ref(c_to_s)) || !TEST_true(BIO_up_ref(s_to_c)))
+        goto end;
+    SSL_set_bio(serverssl, c_to_s, s_to_c);
+
+    /* Generate a ClientHello record from clientssl */
+    ret = SSL_connect(clientssl);
+    if (!TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    chlen = BIO_read(c_to_s, ch, (int)sizeof(ch));
+    /* Need 5-byte record header + 4-byte handshake header + 2-byte version */
+    if (!TEST_int_ge(chlen, 11)
+        || !TEST_int_eq(ch[0], SSL3_RT_HANDSHAKE)
+        || !TEST_int_eq(ch[5], SSL3_MT_CLIENT_HELLO))
+        goto end;
+
+    /* Rewrite ClientHello.legacy_version to a value below 0x0300 */
+    ch[9] = tst == 0 ? 0x02 : 0x00;
+    ch[10] = 0x00;
+
+    if (!TEST_int_eq(BIO_write(c_to_s, ch, chlen), chlen))
+        goto end;
+
+    if (!TEST_int_le(SSL_accept(serverssl), 0))
+        goto end;
+
+    alen = BIO_read(s_to_c, alert_rec, (int)sizeof(alert_rec));
+    if (!TEST_mem_eq(alert_rec, alen, expected_alert, sizeof(expected_alert)))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
  * TLS 1.2 server that requests a client cert: after CertificateRequest,
  * inject a Certificate whose certificate_list is one valid entry plus
  * trailing garbage (tst 0: stray byte; tst 1: truncated entry header).
@@ -21873,6 +21953,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ssl_pending, 2);
     ADD_ALL_TESTS(test_ssl_get_shared_ciphers, OSSL_NELEM(shared_ciphers_data));
     ADD_ALL_TESTS(test_ticket_callbacks, 24);
+    ADD_ALL_TESTS(test_alert_record_version_floor, 2);
     ADD_ALL_TESTS(test_tls_clienthello_cb_server_random, 2);
 #ifndef OPENSSL_NO_DTLS
     ADD_ALL_TESTS(test_dtls_clienthello_cb_server_random, 2);

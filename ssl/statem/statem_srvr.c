@@ -2458,8 +2458,17 @@ static int early_post_process_client_hello(SSL_CONNECTION *s)
 #endif
     if (protverr) {
         if (SSL_IS_FIRST_HANDSHAKE(s)) {
-            /* like ssl3_get_record, send alert using remote version number */
-            s->version = s->client_version = clienthello->legacy_version;
+            /*
+             * like ssl3_get_record, send alert using remote version number,
+             * except RFC 9846 Appendix E.5 forbids sending any TLS record
+             * with a version less than 0x0300 (SSL3_VERSION).
+             */
+            s->client_version = clienthello->legacy_version;
+            if (!SSL_CONNECTION_IS_DTLS(s)
+                && clienthello->legacy_version < SSL3_VERSION)
+                s->version = SSL3_VERSION;
+            else
+                s->version = clienthello->legacy_version;
         }
         SSLfatal(s, SSL_AD_PROTOCOL_VERSION, protverr);
         goto err;
