@@ -35,6 +35,7 @@
 #include "internal/quic_txp.h"
 #include "internal/quic_cc.h"
 #include "internal/bio_addr.h"
+#include "internal/thread_arch.h"
 
 static OSSL_LIB_CTX *libctx = NULL;
 static char *propq = NULL;
@@ -6425,6 +6426,166 @@ end:
     return testresult;
 }
 
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+struct quic_shutdown_race_args {
+    SSL *listener;
+    CRYPTO_MUTEX *mutex;
+    int stop;
+};
+
+static CRYPTO_THREAD_RETVAL quic_shutdown_listener_worker(void *arg)
+{
+    struct quic_shutdown_race_args *a = arg;
+
+    for (;;) {
+        int stop;
+
+        ossl_crypto_mutex_lock(a->mutex);
+        stop = a->stop;
+        ossl_crypto_mutex_unlock(a->mutex);
+        if (stop)
+            break;
+
+        if (!SSL_handle_events(a->listener))
+            ERR_clear_error();
+    }
+
+    OPENSSL_thread_stop();
+    return 1;
+}
+
+/*
+ * Test that SSL_shutdown() on a QUIC connection SSL object dispatches to QUIC
+ * before touching the internal TLS handshake layer's error_state:
+ *   1. Calling SSL_shutdown() on an accepted server connection while another
+ *      thread services the shared multi-threaded QUIC listener must not race
+ *      on qc->tls->statem.error_state.
+ *   2. After a handshake failure (MSG_FLOW_ERROR on qc->tls), SSL_shutdown()
+ *      must behave identically to SSL_shutdown_ex() and not abort early.
+ */
+static int test_quic_shutdown_error_state(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *listener = NULL;
+    SSL *badclient = NULL;
+    struct quic_shutdown_race_args args = { 0 };
+    CRYPTO_THREAD *worker = NULL;
+    CRYPTO_THREAD_RETVAL rv = 0;
+    int i, testresult = 0;
+
+    if (!TEST_true(create_quic_ctx_pair(libctx, &cctx, &sctx, cert, privkey)))
+        return 0;
+
+    /*
+     * Part 1: Concurrent listener event handling + SSL_shutdown() on an
+     * accepted connection in the same multi-threaded QUIC domain must not race
+     * on qc->tls->statem.error_state.
+     */
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_NONE, NULL);
+    if (!TEST_true(SSL_CTX_set_domain_flags(sctx, SSL_DOMAIN_FLAG_MULTI_THREAD))
+        || !TEST_true(create_quic_conn_objects(cctx, sctx, &clientssl,
+            &listener))
+        || !TEST_true(SSL_listen(listener)))
+        goto end;
+
+    for (i = 0; i < 100; i++) {
+        int rc = SSL_connect(clientssl);
+
+        SSL_handle_events(listener);
+        if (serverssl == NULL)
+            serverssl = SSL_accept_connection(listener,
+                SSL_ACCEPT_CONNECTION_NO_BLOCK);
+        if (serverssl != NULL)
+            SSL_handle_events(serverssl);
+        if (rc == 1 && serverssl != NULL && SSL_is_init_finished(serverssl))
+            break;
+    }
+    if (!TEST_ptr(serverssl)
+        || !TEST_true(SSL_is_init_finished(clientssl))
+        || !TEST_true(SSL_is_init_finished(serverssl))
+        || !TEST_true(SSL_set_blocking_mode(serverssl, 0))
+        || !TEST_ptr(args.mutex = ossl_crypto_mutex_new()))
+        goto end;
+
+    /*
+     * Queue unacknowledged stream data on serverssl so SSL_shutdown(serverssl)
+     * remains in Phase 1 (stream flushing, non-terminated) while the listener
+     * thread ticks the shared multi-threaded QUIC domain.
+     */
+    {
+        size_t written = 0;
+
+        if (!TEST_true(SSL_write_ex(serverssl, "ping", 4, &written)))
+            goto end;
+    }
+
+    args.listener = listener;
+    if (!TEST_ptr(worker = ossl_crypto_thread_native_start(
+                      quic_shutdown_listener_worker, &args, 1)))
+        goto end;
+
+    for (i = 0; i < 3000; i++) {
+        if (!TEST_int_ge(SSL_shutdown(serverssl), 0))
+            goto end;
+    }
+
+    ossl_crypto_mutex_lock(args.mutex);
+    args.stop = 1;
+    ossl_crypto_mutex_unlock(args.mutex);
+    if (!TEST_true(ossl_crypto_thread_native_join(worker, &rv)))
+        goto end;
+    ossl_crypto_thread_native_clean(worker);
+    worker = NULL;
+
+    SSL_free(serverssl);
+    serverssl = NULL;
+    SSL_free(clientssl);
+    clientssl = NULL;
+    SSL_free(listener);
+    listener = NULL;
+    ERR_clear_error();
+
+    /*
+     * Part 2: Force qc->tls into MSG_FLOW_ERROR via a certificate verification
+     * failure during handshake, then verify SSL_shutdown() behaves identically
+     * to SSL_shutdown_ex() and does not abort with -1 via
+     * ssl_reset_error_state(sc).
+     */
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+    if (!TEST_true(create_quic_conn_objects(cctx, sctx, &badclient, &listener))
+        || !TEST_true(SSL_listen(listener)))
+        goto end;
+
+    for (i = 0; i < 20; i++) {
+        int rc = SSL_connect(badclient);
+
+        SSL_handle_events(listener);
+        if (rc <= 0 && SSL_get_error(badclient, rc) == SSL_ERROR_SSL)
+            break;
+    }
+    if (!TEST_int_ge(SSL_shutdown(badclient), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    if (worker != NULL) {
+        ossl_crypto_mutex_lock(args.mutex);
+        args.stop = 1;
+        ossl_crypto_mutex_unlock(args.mutex);
+        (void)ossl_crypto_thread_native_join(worker, &rv);
+        ossl_crypto_thread_native_clean(worker);
+    }
+    ossl_crypto_mutex_free(&args.mutex);
+    SSL_free(badclient);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_free(listener);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+#endif
+
 int setup_tests(void)
 {
     char *modulename;
@@ -6558,6 +6719,9 @@ int setup_tests(void)
     ADD_TEST(test_pending_limit);
     ADD_TEST(test_reject_pending_conn);
     ADD_TEST(test_quic_set0_bio_leak);
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    ADD_TEST(test_quic_shutdown_error_state);
+#endif
 
     return 1;
 err:
