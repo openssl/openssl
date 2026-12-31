@@ -1947,6 +1947,10 @@ static int get_rsa_payload_factor(enum state state,
         size_t pnum = RSA_get_multi_prime_extra_count(r);
         const BIGNUM *factors[10];
 
+        if (pnum > OSSL_NELEM(factors)) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_MULTI_PRIME_KEY);
+            return 0;
+        }
         if (factornum - 2 < pnum
             && RSA_get0_multi_prime_factors(r, factors))
             bn = factors[factornum - 2];
@@ -1975,6 +1979,10 @@ static int get_rsa_payload_exponent(enum state state,
         size_t pnum = RSA_get_multi_prime_extra_count(r);
         const BIGNUM *exps[10], *coeffs[10];
 
+        if (pnum > OSSL_NELEM(exps)) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_MULTI_PRIME_KEY);
+            return 0;
+        }
         if (exponentnum - 2 < pnum
             && RSA_get0_multi_prime_crt_params(r, exps, coeffs))
             bn = exps[exponentnum - 2];
@@ -2000,6 +2008,10 @@ static int get_rsa_payload_coefficient(enum state state,
         size_t pnum = RSA_get_multi_prime_extra_count(r);
         const BIGNUM *exps[10], *coeffs[10];
 
+        if (pnum > OSSL_NELEM(exps)) {
+            ERR_raise(ERR_LIB_RSA, RSA_R_INVALID_MULTI_PRIME_KEY);
+            return 0;
+        }
         if (coefficientnum - 1 < pnum
             && RSA_get0_multi_prime_crt_params(r, exps, coeffs))
             bn = coeffs[coefficientnum - 1];

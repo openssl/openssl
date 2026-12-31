@@ -23,6 +23,8 @@
 #include <openssl/err.h>
 #include <openssl/rand.h>
 #include <openssl/bn.h>
+#include <openssl/core_names.h>
+#include <openssl/evp.h>
 
 #include "testutil.h"
 
@@ -30,6 +32,8 @@
 #include "crypto/rsa.h"
 
 #define NUM_EXTRA_PRIMES 1
+/* The most that EVP_PKEY_get_params() supports for a legacy key */
+#define MAX_LEGACY_EXTRA_PRIMES 10
 
 DEFINE_STACK_OF(BIGNUM)
 
@@ -281,6 +285,69 @@ err:
     return ret;
 }
 
+/*
+ * Read multi-prime parameters of a legacy EVP_PKEY.  With one extra prime too
+ * many this must fail cleanly.
+ */
+static int test_rsa_mp_legacy_get_params(int too_many)
+{
+    static const char *names[] = {
+        OSSL_PKEY_PARAM_RSA_FACTOR10,
+        OSSL_PKEY_PARAM_RSA_EXPONENT10,
+        OSSL_PKEY_PARAM_RSA_COEFFICIENT9
+    };
+    BIGNUM *nums[3][MAX_LEGACY_EXTRA_PRIMES + 1] = { { NULL } };
+    BIGNUM *bn = NULL;
+    EVP_PKEY *pkey = NULL;
+    RSA *key = NULL;
+    int pnum = MAX_LEGACY_EXTRA_PRIMES + too_many;
+    int i, j, ret = 0;
+
+    if (!TEST_ptr(key = RSA_new())
+        || !TEST_int_eq(key2048_key(key), 256)
+        || !TEST_int_eq(key2048p3_v1(key), 256))
+        goto err;
+
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < pnum; j++)
+            if (!TEST_ptr(nums[i][j] = BN_new())
+                || !TEST_true(BN_set_word(nums[i][j], 100 * (i + 1) + j)))
+                goto err;
+    if (!TEST_true(RSA_set0_multi_prime_params(key, nums[0], nums[1], nums[2],
+            pnum)))
+        goto err;
+    memset(nums, 0, sizeof(nums));
+
+    if (!TEST_ptr(pkey = EVP_PKEY_new())
+        || !TEST_true(EVP_PKEY_assign_RSA(pkey, key)))
+        goto err;
+    key = NULL;
+
+    for (i = 0; i < 3; i++) {
+        if (too_many) {
+            ERR_clear_error();
+            if (!TEST_false(EVP_PKEY_get_bn_param(pkey, names[i], &bn))
+                || !TEST_ptr_null(bn)
+                || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                    RSA_R_INVALID_MULTI_PRIME_KEY))
+                goto err;
+        } else if (!TEST_true(EVP_PKEY_get_bn_param(pkey, names[i], &bn))
+            || !TEST_BN_eq_word(bn, 100 * (i + 1) + 7)) {
+            goto err;
+        }
+    }
+
+    ret = 1;
+err:
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < pnum; j++)
+            BN_free(nums[i][j]);
+    BN_free(bn);
+    EVP_PKEY_free(pkey);
+    RSA_free(key);
+    return ret;
+}
+
 static int test_rsa_mp_gen_bad_input(void)
 {
     int ret = 0;
@@ -343,6 +410,7 @@ err:
 
 int setup_tests(void)
 {
+    ADD_ALL_TESTS(test_rsa_mp_legacy_get_params, 2);
     ADD_TEST(test_rsa_mp_gen_bad_input);
     ADD_ALL_TESTS(test_rsa_mp, 2);
     ADD_MFAIL_SAMPLED_TEST(test_rsa_mp_gen_mfail, 64);
