@@ -300,7 +300,10 @@ ___
 if ($SZ==4) {
 $code.=<<___ if ($shaext);
     test \$`1<<29`,%r11d            # check for SHA
-    jnz  _shaext_shortcut
+    jz   .Lno_shaext
+    bt   \$41,%r9                   # the SHA-NI path also uses SSSE3
+    jc   _shaext_shortcut
+.Lno_shaext:
 ___
 $code.=<<___ if ($avx>1);
     and \$`1<<8|1<<5|1<<3`,%r11d    # check for BMI2+AVX2+BMI1
