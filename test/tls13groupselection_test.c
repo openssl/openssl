@@ -200,6 +200,7 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
         "DEFAULT:-X25519"
         ":-?X25519MLKEM768"
         ":-?SecP256r1MLKEM768"
+        ":-?SecP384r1MLKEM1024"
         ":-?curveSM2MLKEM768",
         CLIENT_PREFERENCE,
         "secp384r1", HRR },
@@ -207,6 +208,7 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
         "DEFAULT:-X25519"
         ":-?X25519MLKEM768"
         ":-?SecP256r1MLKEM768"
+        ":-?SecP384r1MLKEM1024"
         ":-?curveSM2MLKEM768",
         SERVER_PREFERENCE,
         "secp384r1", HRR },
@@ -398,6 +400,31 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
         "x25519:secp256r1",
         CLIENT_PREFERENCE,
         "secp256r1", SH },
+
+    /* DEFAULT accepts any classical ECDHE key share without HRR */
+    { "*secp384r1:X25519:secp256r1", /* test 56 */
+        NULL,
+        CLIENT_PREFERENCE,
+        "secp384r1", SH },
+    { "*secp384r1:X25519:secp256r1", /* test 57 */
+        NULL,
+        SERVER_PREFERENCE,
+        "secp384r1", SH },
+    { "*X25519:secp256r1:secp384r1", /* test 58 */
+        NULL,
+        CLIENT_PREFERENCE,
+        "x25519", SH },
+#ifndef OPENSSL_NO_ML_KEM
+    /* DEFAULT accepts a SecP384r1MLKEM1024 key share without HRR */
+    { "*SecP384r1MLKEM1024:X25519MLKEM768:X25519", /* test 59 */
+        NULL,
+        CLIENT_PREFERENCE,
+        "SecP384r1MLKEM1024", SH },
+    { "*SecP384r1MLKEM1024:X25519MLKEM768:X25519", /* test 60 */
+        NULL,
+        SERVER_PREFERENCE,
+        "SecP384r1MLKEM1024", SH },
+#endif
 };
 
 static void server_response_check_cb(int write_p, int version,
