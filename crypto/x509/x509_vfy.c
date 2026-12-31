@@ -37,6 +37,13 @@
  */
 #define MAX_DP_NAMES 16
 
+/*
+ * The maximum number of names in the CRL distribution points of a certificate
+ * that is checked against CRLs. Each of them can be compared with every name
+ * in every candidate CRL, before any signature is checked.
+ */
+#define MAX_CRLDP_NAMES 64
+
 /* CRL score values */
 #define CRL_SCORE_NOCRITICAL 0x100 /* No unhandled critical extensions */
 #define CRL_SCORE_SCOPE 0x080 /* certificate is within CRL scope */
@@ -1466,6 +1473,27 @@ err:
     return NULL;
 }
 
+/* Does |x| have more than MAX_CRLDP_NAMES names in its distribution points? */
+static int has_too_many_crldp_names(const X509 *x)
+{
+    int i, n, count = 0;
+
+    for (i = 0; i < sk_DIST_POINT_num(x->crldp); i++) {
+        const DIST_POINT *dp = sk_DIST_POINT_value(x->crldp, i);
+
+        /* A distribution point without a fullName counts as one name */
+        n = 1;
+        if (dp->distpoint != NULL && dp->distpoint->type == 0)
+            n = sk_GENERAL_NAME_num(dp->distpoint->name.fullname);
+        count += n > 0 ? n : 1;
+        n = sk_GENERAL_NAME_num(dp->CRLissuer);
+        count += n > 0 ? n : 0;
+        if (count > MAX_CRLDP_NAMES)
+            return 1;
+    }
+    return 0;
+}
+
 /* Sadly, returns 0 also on internal error. */
 static int check_cert_crl(X509_STORE_CTX *ctx)
 {
@@ -1486,6 +1514,8 @@ static int check_cert_crl(X509_STORE_CTX *ctx)
         return 1;
     if ((x->ex_flags & EXFLAG_PROXY) != 0)
         return 1;
+    if (has_too_many_crldp_names(x))
+        return verify_cb_crl(ctx, X509_V_ERR_UNSPECIFIED);
 
     while (ctx->current_reasons != CRLDP_ALL_REASONS) {
         unsigned int last_reasons = ctx->current_reasons;

@@ -181,6 +181,101 @@ err:
     return ret;
 }
 
+/* No CRL is supplied, so a check that is not refused fails to find one */
+static const struct {
+    int dps;
+    int full_names; /* in each distribution point */
+    int crlissuer_names; /* in each distribution point */
+    int expected_err;
+} crldp_names_tests[] = {
+    { 1, 64, 0, X509_V_ERR_UNABLE_TO_GET_CRL },
+    { 1, 65, 0, X509_V_ERR_UNSPECIFIED },
+    { 64, 1, 0, X509_V_ERR_UNABLE_TO_GET_CRL },
+    { 65, 1, 0, X509_V_ERR_UNSPECIFIED },
+    { 1, 1, 63, X509_V_ERR_UNABLE_TO_GET_CRL },
+    { 1, 1, 64, X509_V_ERR_UNSPECIFIED },
+};
+
+/* Make |n| empty dNSNames */
+static GENERAL_NAMES *make_dns_names(int n)
+{
+    GENERAL_NAMES *names = sk_GENERAL_NAME_new_null();
+    GENERAL_NAME *name = NULL;
+    ASN1_IA5STRING *dns = NULL;
+
+    if (!TEST_ptr(names))
+        return NULL;
+    while (n-- > 0) {
+        if (!TEST_ptr(name = GENERAL_NAME_new())
+            || !TEST_ptr(dns = ASN1_IA5STRING_new()))
+            goto err;
+        GENERAL_NAME_set0_value(name, GEN_DNS, dns);
+        dns = NULL;
+        if (!TEST_true(sk_GENERAL_NAME_push(names, name)))
+            goto err;
+        name = NULL;
+    }
+    return names;
+err:
+    ASN1_IA5STRING_free(dns);
+    GENERAL_NAME_free(name);
+    GENERAL_NAMES_free(names);
+    return NULL;
+}
+
+/* Test the limit on the names in the CRL distribution points */
+static int test_crldp_names(int idx)
+{
+    X509 *cert = NULL;
+    STACK_OF(X509) *trusted = NULL;
+    CRL_DIST_POINTS *crldp = NULL;
+    DIST_POINT *dp = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    int i, ret = 0;
+
+    if (!TEST_ptr(cert = load_cert_from_file(ee_cert))
+        || !TEST_ptr(crldp = CRL_DIST_POINTS_new()))
+        goto err;
+    for (i = 0; i < crldp_names_tests[idx].dps; i++) {
+        if (!TEST_ptr(dp = DIST_POINT_new())
+            || !TEST_ptr(dp->distpoint = DIST_POINT_NAME_new()))
+            goto err;
+        dp->distpoint->type = 0;
+        dp->distpoint->name.fullname = make_dns_names(crldp_names_tests[idx].full_names);
+        if (dp->distpoint->name.fullname == NULL)
+            goto err;
+        if (crldp_names_tests[idx].crlissuer_names > 0
+            && (dp->CRLissuer = make_dns_names(crldp_names_tests[idx].crlissuer_names)) == NULL)
+            goto err;
+        if (!TEST_true(sk_DIST_POINT_push(crldp, dp)))
+            goto err;
+        dp = NULL;
+    }
+
+    /* The certificate is itself trusted, so its signature is not checked */
+    if (!TEST_int_eq(X509_add1_ext_i2d(cert, NID_crl_distribution_points, crldp,
+                         0, X509V3_ADD_DEFAULT),
+            1)
+        || !TEST_ptr(trusted = sk_X509_new_null())
+        || !TEST_true(X509_add_cert(trusted, cert, X509_ADD_FLAG_UP_REF))
+        || !TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, NULL, cert, NULL)))
+        goto err;
+    X509_STORE_CTX_set0_trusted_stack(ctx, trusted);
+    X509_STORE_CTX_set_flags(ctx, X509_V_FLAG_PARTIAL_CHAIN | X509_V_FLAG_CRL_CHECK);
+
+    ret = TEST_int_eq(X509_verify_cert(ctx), 0)
+        && TEST_int_eq(X509_STORE_CTX_get_error(ctx),
+            crldp_names_tests[idx].expected_err);
+err:
+    X509_STORE_CTX_free(ctx);
+    OSSL_STACK_OF_X509_free(trusted);
+    DIST_POINT_free(dp);
+    CRL_DIST_POINTS_free(crldp);
+    X509_free(cert);
+    return ret;
+}
+
 static int test_self_signed(const char *filename, int use_trusted, int expected)
 {
     X509 *cert = load_cert_from_file(filename); /* may result in NULL */
@@ -1103,6 +1198,7 @@ int setup_tests(void)
     ADD_TEST(test_store_ctx);
     ADD_TEST(test_distinguishing_id);
     ADD_TEST(test_req_distinguishing_id);
+    ADD_ALL_TESTS(test_crldp_names, OSSL_NELEM(crldp_names_tests));
     ADD_TEST(test_self_signed_good);
     ADD_TEST(test_self_signed_bad);
     ADD_TEST(test_self_signed_error);
