@@ -704,6 +704,21 @@ start:
          * record_epoch check in statem_dtls.c).
          */
         if (!SSL_CONNECTION_IS_DTLS13(sc) && msg_type == SSL3_MT_FINISHED) {
+#ifndef OPENSSL_NO_SCTP
+            /*
+             * RFC6083: DTLS procedures for retransmissions MUST NOT be used
+             * over SCTP, which delivers the handshake reliably, so a peer
+             * never repeats its Finished. Do not retransmit: the init_buf a
+             * retransmission needs has been freed at the end of the
+             * handshake. Fail the connection instead.
+             */
+            if (SSL_get_wbio(s) != NULL && BIO_dgram_is_sctp(SSL_get_wbio(s))) {
+                SSLfatal(sc, SSL_AD_UNEXPECTED_MESSAGE,
+                    SSL_R_UNEXPECTED_MESSAGE);
+                return -1;
+            }
+#endif
+
             if (dtls1_check_timeout_num(sc) < 0) {
                 /* SSLfatal) already called */
                 return -1;
