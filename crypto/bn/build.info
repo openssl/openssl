@@ -70,7 +70,7 @@ IF[{- !$disabled{asm} -}]
   $BNASM_armv4_ec2m=armv4-gf2m.S
   $BNDEF_armv4_ec2m=OPENSSL_BN_ASM_GF2m
 
-  $BNASM_aarch64=bn_asm.c armv8-mont.S
+  $BNASM_aarch64=bn_asm.c bn_armv8.c armv8-mont.S
   $BNDEF_aarch64=OPENSSL_BN_ASM_MONT
 
   $BNASM_riscv64=bn_asm.c riscv64-mont.S

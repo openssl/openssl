@@ -56,7 +56,7 @@ open OUT,"| \"$^X\" $xlate $flavour \"$output\""
 
 ($lo0,$hi0,$aj,$m0,$alo,$ahi,
  $lo1,$hi1,$nj,$m1,$nlo,$nhi,
- $ovf, $i,$j,$tp,$tj) = map("x$_",6..17,19..24);
+ $ovf, $i,$j,$tp,$tj,$base) = map("x$_",6..17,19..24);
 
 # int bn_mul_mont(
 $rp="x0";	# BN_ULONG *rp,
@@ -99,18 +99,47 @@ bn_mul_mont:
 	b.eq	__bn_mul4x_mont
 
 .Lmul_mont:
+#ifndef	__KERNEL__
+	// Two through seven words fit in the fixed 64-byte local slot.
+	// The frame is allocated below before the first access.
+	sub	w6,w5,#2
+	cmp	w6,#6
+	sub	x6,sp,#64
+	b.lo	.Lmul_mont_fixed
+	// Only the C helper allocates variable-sized scratch space.
+	AARCH64_VALIDATE_LINK_REGISTER
+.extern	ossl_bn_mul_mont_scalar
+	b	ossl_bn_mul_mont_scalar
+.size	bn_mul_mont,.-bn_mul_mont
+
+.globl	ossl_bn_mul_mont_scalar_asm
+.type	ossl_bn_mul_mont_scalar_asm,%function
+.align	5
+ossl_bn_mul_mont_scalar_asm:
+	AARCH64_SIGN_LINK_REGISTER
+.Lmul_mont_fixed:
+	uxtw	$num,w5			// C passes num as a 32-bit int
+	stp	x29,x30,[sp,#-128]!
+#else
 	stp	x29,x30,[sp,#-64]!
+#endif
 	add	x29,sp,#0
 	stp	x19,x20,[sp,#16]
 	stp	x21,x22,[sp,#32]
 	stp	x23,x24,[sp,#48]
 
 	ldr	$m0,[$bp],#8		// bp[0]
-	sub	$tp,sp,$num,lsl#3
+#ifdef	__KERNEL__
+	sub	$base,sp,$num,lsl#3
+	and	$base,$base,#-16	// ABI says so
+	mov	sp,$base
+#else
+	mov	$base,x6		// seventh argument, saved before x6 is reused
+#endif
+	mov	$tp,$base
 	ldp	$hi0,$aj,[$ap],#16	// ap[0..1]
 	lsl	$num,$num,#3
 	ldr	$n0,[$n0]		// *n0
-	and	$tp,$tp,#-16		// ABI says so
 	ldp	$hi1,$nj,[$np],#16	// np[0..1]
 
 	mul	$lo0,$hi0,$m0		// ap[0]*bp[0]
@@ -120,7 +149,6 @@ bn_mul_mont:
 	umulh	$ahi,$aj,$m0
 
 	mul	$m1,$lo0,$n0		// "tp[0]"*n0
-	mov	sp,$tp			// alloca
 
 	// (*)	mul	$lo1,$hi1,$m1	// np[0]*m1
 	umulh	$hi1,$hi1,$m1
@@ -178,8 +206,8 @@ bn_mul_mont:
 .Louter:
 	ldr	$m0,[$bp],#8		// bp[i]
 	ldp	$hi0,$aj,[$ap],#16
-	ldr	$tj,[sp]		// tp[0]
-	add	$tp,sp,#8
+	ldr	$tj,[$base]		// tp[0]
+	add	$tp,$base,#8
 
 	mul	$lo0,$hi0,$m0		// ap[0]*bp[i]
 	sub	$j,$num,#16		// j=num-2
@@ -250,8 +278,8 @@ bn_mul_mont:
 	// if it is, subtract the modulus. But comparison implies
 	// subtraction. So we subtract modulus, see if it borrowed,
 	// and conditionally copy original value.
-	ldr	$tj,[sp]		// tp[0]
-	add	$tp,sp,#8
+	ldr	$tj,[$base]		// tp[0]
+	add	$tp,$base,#8
 	ldr	$nj,[$np],#8		// np[0]
 	subs	$j,$num,#8		// j=num-1 and clear borrow
 	mov	$ap,$rp
@@ -267,8 +295,8 @@ bn_mul_mont:
 	sbcs	$ovf,$ovf,xzr		// did it borrow?
 	str	$aj,[$ap],#8		// rp[num-1]
 
-	ldr	$tj,[sp]		// tp[0]
-	add	$tp,sp,#8
+	ldr	$tj,[$base]		// tp[0]
+	add	$tp,$base,#8
 	ldr	$aj,[$rp],#8		// rp[0]
 	sub	$num,$num,#8		// num--
 	nop
@@ -290,10 +318,18 @@ bn_mul_mont:
 	ldp	x21,x22,[x29,#32]
 	mov	x0,#1
 	ldp	x23,x24,[x29,#48]
+#ifdef	__KERNEL__
 	ldr	x29,[sp],#64
+#else
+	ldr	x29,[sp],#128
+#endif
 	AARCH64_VALIDATE_LINK_REGISTER
 	ret
+#ifdef	__KERNEL__
 .size	bn_mul_mont,.-bn_mul_mont
+#else
+.size	ossl_bn_mul_mont_scalar_asm,.-ossl_bn_mul_mont_scalar_asm
+#endif
 ___
 {
 my ($A0,$A1,$N0,$N1)=map("v$_",(0..3));
