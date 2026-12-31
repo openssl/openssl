@@ -1217,25 +1217,25 @@ err:
 }
 
 /*
- * Definition of DEFAULT[_XYZ] pseudo group names.
+ * Definition of DEFAULT[_XYZ] pseudo group names; must start with a (D or d)
  * A pseudo group name is actually a full list of groups, including prefixes
  * and or tuple delimiters. It can be hierarchically defined (for potential future use).
  * IMPORTANT REMARK: For ease of use, in the built-in lists of groups, unknown groups or
  * groups not backed by a provider will always silently be ignored, even without '?' prefix
  */
 typedef struct {
-    const char *list_name; /* The name of this pseudo group */
+    const char *name; /* The name of this pseudo group */
+    size_t name_len; /* The length of the name field */
     const char *group_string; /* The group string of this pseudo group */
 } default_group_string_st; /* (can include '?', '*'. '-', '/' as needed) */
 
-/* Built-in pseudo group-names must start with a (D or d) */
-static const char *DEFAULT_GROUPNAME_FIRST_CHARACTER = "D";
-
 /* The list of all built-in pseudo-group-name structures */
 static const default_group_string_st default_group_strings[] = {
-    { DEFAULT_GROUP_NAME, TLS_DEFAULT_GROUP_LIST },
+    { DEFAULT_GROUP_NAME, sizeof DEFAULT_GROUP_NAME - 1,
+        TLS_DEFAULT_GROUP_LIST },
 #ifndef OPENSSL_NO_DEPRECATED_4_2
-    { SUITE_B_GROUP_NAME, SUITE_B_GROUP_LIST }
+    { SUITE_B_GROUP_NAME, sizeof SUITE_B_GROUP_NAME - 1,
+        SUITE_B_GROUP_LIST }
 #endif
 };
 
@@ -1273,31 +1273,24 @@ static const name2id_st name2id_arr[] = {
  * character to indicate that an unknown group should be ignored, and the
  * character to indicate that a group should be deleted from a list
  */
-#ifndef TUPLE_DELIMITER_CHARACTER
+
 /* The prefix characters to indicate group tuple boundaries */
 #define TUPLE_DELIMITER_CHARACTER '/'
-#endif
-#ifndef GROUP_DELIMITER_CHARACTER
 /* The prefix characters to indicate group tuple boundaries */
 #define GROUP_DELIMITER_CHARACTER ':'
-#endif
-#ifndef IGNORE_UNKNOWN_GROUP_CHARACTER
 /* The prefix character to ignore unknown groups */
 #define IGNORE_UNKNOWN_GROUP_CHARACTER '?'
-#endif
-#ifndef KEY_SHARE_INDICATOR_CHARACTER
 /* The prefix character to trigger a key share addition */
 #define KEY_SHARE_INDICATOR_CHARACTER '*'
-#endif
-#ifndef REMOVE_GROUP_INDICATOR_CHARACTER
 /* The prefix character to trigger a key share removal */
 #define REMOVE_GROUP_INDICATOR_CHARACTER '-'
-#endif
+
 static const char prefixes[] = { TUPLE_DELIMITER_CHARACTER,
     GROUP_DELIMITER_CHARACTER,
     IGNORE_UNKNOWN_GROUP_CHARACTER,
     KEY_SHARE_INDICATOR_CHARACTER,
     REMOVE_GROUP_INDICATOR_CHARACTER,
+    'D', 'd',
     '\0' };
 
 /*
@@ -1358,7 +1351,6 @@ static int gid_cb(const char *elem, int len, void *arg)
     uint16_t gid = 0;
     int found_group = 0;
     char etmp[GROUP_NAME_BUFFER_LENGTH];
-    int retval = 1; /* We assume success */
     const char *current_prefix;
     int ignore_unknown = 0;
     int add_keyshare = 0;
@@ -1373,18 +1365,16 @@ static int gid_cb(const char *elem, int len, void *arg)
     }
 
     /* Check the possible prefixes (remark: Leading and trailing spaces already cleared) */
-    while (continue_while_loop && len > 0
-        && ((current_prefix = strchr(prefixes, elem[0])) != NULL
-            || OPENSSL_strncasecmp(current_prefix = (char *)DEFAULT_GROUPNAME_FIRST_CHARACTER, elem, 1) == 0)) {
+    while (continue_while_loop
+        && len > 0
+        && (current_prefix = strchr(prefixes, elem[0])) != NULL) {
 
         switch (*current_prefix) {
         case TUPLE_DELIMITER_CHARACTER:
             /* tuple delimiter not allowed here -> syntax error */
             return -1;
-            break;
         case GROUP_DELIMITER_CHARACTER:
             return -1; /* Not a valid prefix for a single group name-> syntax error */
-            break;
         case KEY_SHARE_INDICATOR_CHARACTER:
             if (add_keyshare)
                 return -1; /* Only single key share prefix allowed -> syntax error */
@@ -1406,14 +1396,15 @@ static int gid_cb(const char *elem, int len, void *arg)
             ++elem;
             --len;
             break;
-        default:
+        case 'D':
+        case 'd':
             /*
              * Check whether a DEFAULT[_XYZ] 'pseudo group' (= a built-in
              * list of groups) should be added
              */
             for (i = 0; i < OSSL_NELEM(default_group_strings); i++) {
-                if ((size_t)len == (strlen(default_group_strings[i].list_name))
-                    && OPENSSL_strncasecmp(default_group_strings[i].list_name, elem, len) == 0) {
+                const default_group_string_st *dsp = &default_group_strings[i];
+                if (OPENSSL_strncasecmp(dsp->name, elem, dsp->name_len) == 0) {
                     int saved_first;
                     char prefix[2] = "";
 
@@ -1434,12 +1425,12 @@ static int gid_cb(const char *elem, int len, void *arg)
                      */
                     /* Remark: we tolerate a duplicated keyshare indicator here */
                     if (add_keyshare
-                        && default_group_strings[i].group_string[0]
+                        && dsp->group_string[0]
                             != KEY_SHARE_INDICATOR_CHARACTER)
                         prefix[0] = KEY_SHARE_INDICATOR_CHARACTER;
                     if (ossl_asprintf(&restored_default_group_string,
                             "%s%s", prefix,
-                            default_group_strings[i].group_string)
+                            dsp->group_string)
                         < 0)
                         return 0;
                     /*
@@ -1449,13 +1440,12 @@ static int gid_cb(const char *elem, int len, void *arg)
                      */
                     saved_first = garg->first;
                     garg->inner = garg->first = 1;
-                    retval = CONF_parse_list(restored_default_group_string,
+                    int retval = CONF_parse_list(restored_default_group_string,
                         TUPLE_DELIMITER_CHARACTER, 1, tuple_cb, garg);
                     garg->inner = 0;
                     garg->first = saved_first;
                     /* We don't need the \0-terminated string anymore */
                     OPENSSL_free(restored_default_group_string);
-
                     return retval;
                 }
             }
@@ -1527,8 +1517,7 @@ static int gid_cb(const char *elem, int len, void *arg)
             if (add_keyshare && !remove_group && garg->want_keyshare == 0)
                 garg->want_keyshare = 1;
             /* Unknown group - ignore if ignore_unknown; trigger error otherwise */
-            retval = ignore_unknown;
-            goto done;
+            return ignore_unknown;
         }
     }
 
@@ -1548,8 +1537,7 @@ static int gid_cb(const char *elem, int len, void *arg)
         /* If unknown, next known tuple element gets a keyshare */
         if (add_keyshare && !remove_group && garg->want_keyshare == 0)
             garg->want_keyshare = 1;
-        retval = ignore_unknown;
-        goto done;
+        return ignore_unknown;
     }
     /* Remove group (and keyshare) from anywhere in the list if present, ignore if not present */
     if (remove_group) {
@@ -1579,7 +1567,7 @@ static int gid_cb(const char *elem, int len, void *arg)
 
         /* Nothing to remove? */
         if (i >= garg->gidcnt)
-            goto done;
+            return 1;
 
         garg->gidcnt--;
         garg->tuplcnt_arr[j]--;
@@ -1660,7 +1648,7 @@ static int gid_cb(const char *elem, int len, void *arg)
         for (i = 0; i < garg->gidcnt; i++)
             if (garg->gid_arr[i] == gid) {
                 /* Duplicate group anywhere in the list of groups - ignore */
-                goto done;
+                return 1;
             }
 
         /* Add the current group to the 'flat' list of groups */
@@ -1675,8 +1663,7 @@ static int gid_cb(const char *elem, int len, void *arg)
         }
     }
 
-done:
-    return retval;
+    return 1;
 }
 
 /*
