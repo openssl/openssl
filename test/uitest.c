@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2025 The OpenSSL Project Authors. All Rights Reserved.
+ * Copyright 2002-2026 The OpenSSL Project Authors. All Rights Reserved.
  *
  * Licensed under the Apache License 2.0 (the "License").  You may not use
  * this file except in compliance with the License.  You can obtain a copy
@@ -15,6 +15,17 @@
 #include "testutil.h"
 
 #include <openssl/ui.h>
+
+#if defined(__APPLE__) && !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_NO_UI_CONSOLE)
+#include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#define TEST_SOCKET_STDIN
+#include <errno.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#endif
 
 /* Old style PEM password callback */
 static int test_pem_password_cb(char *buf, int size, int rwflag, void *userdata)
@@ -85,9 +96,63 @@ static int test_new_ui(void)
     return ok;
 }
 
+#ifdef TEST_SOCKET_STDIN
+/*
+ * Test password handling without a controlling terminal when stdin
+ * is a socket.
+ */
+static int test_socket_stdin(void)
+{
+    int fds[2];
+    int status;
+    pid_t pid, waited;
+
+    if (!TEST_int_eq(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0))
+        return 0;
+
+    pid = fork();
+    if (pid == 0) {
+        close(fds[1]);
+
+        if (setsid() == -1
+            || dup2(fds[0], STDIN_FILENO) == -1) {
+            perror("socket stdin setup");
+            _exit(1);
+        }
+
+        if (fds[0] != STDIN_FILENO)
+            close(fds[0]);
+
+        if (!test_new_ui()) {
+            ERR_print_errors_fp(stderr);
+            _exit(1);
+        }
+
+        _exit(0);
+    }
+
+    close(fds[0]);
+    close(fds[1]);
+
+    if (!TEST_int_ge(pid, 0))
+        return 0;
+
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+
+    return TEST_int_eq(waited, pid)
+        && TEST_true(WIFEXITED(status))
+        && TEST_int_eq(WEXITSTATUS(status), 0);
+}
+#endif
+
 int setup_tests(void)
 {
     ADD_TEST(test_old);
     ADD_TEST(test_new_ui);
+#ifdef TEST_SOCKET_STDIN
+    ADD_TEST(test_socket_stdin);
+#endif
     return 1;
 }
