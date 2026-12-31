@@ -51,9 +51,12 @@ shared secret is written to I<genkey> and its size is written to
 I<*genkeylen> (which must be non-NULL).
 The encapsulated ciphertext is written to I<wrappedkey> and
 its size is written to I<*wrappedkeylen> (must also be non-NULL),
-The value pointed to by I<wrappedlen> initially hold the size of the
-I<unwrapped> buffer so that its size can be validated by the call, ensuring it
-is large enough to hold the result written to I<wrapped>.
+The value pointed to by I<wrappedkeylen> must initially hold the size of the
+I<wrappedkey> buffer so that its size can be validated by the call, ensuring it
+is large enough to hold the result written to I<wrappedkey>.
+The value pointed to by I<genkeylen> must initially hold the size of the
+I<genkey> buffer so that its size can be validated by the call, ensuring it
+is large enough to hold the result written to I<genkey>.
 
 Absent detailed prior knowledge of the internals of the specific KEM
 algorithm, callers SHOULD NOT assume that the returned shared secret and
@@ -134,7 +137,7 @@ Support for B<ML-KEM> was added in OpenSSL 3.5.
 
 =head1 COPYRIGHT
 
-Copyright 2020-2025 The OpenSSL Project Authors. All Rights Reserved.
+Copyright 2020-2026 The OpenSSL Project Authors. All Rights Reserved.
 
 Licensed under the Apache License 2.0 (the "License").  You may not use
 this file except in compliance with the License.  You can obtain a copy
