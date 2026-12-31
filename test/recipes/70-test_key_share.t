@@ -87,7 +87,7 @@ $proxy->filter(\&modify_key_shares_filter);
 if (disabled("ec")) {
     $proxy->serverflags("-groups ffdhe3072");
 } else {
-    $proxy->serverflags("-groups P-384");
+    $proxy->serverflags("-groups P-521");
 }
 $proxy->start() or plan skip_all => "Unable to start up Proxy for tests";
 plan tests => 26;
@@ -205,6 +205,9 @@ if (disabled("ec")) {
     $proxy->clientflags("-groups ffdhe3072:ffdhe2048");
 } else {
     $proxy->clientflags("-groups P-256:P-384");
+    # Keep both groups in one server tuple, so that the server does not prefer
+    # P-384 (ahead of P-256 in the default list) and ask for it with an HRR
+    $proxy->serverflags("-groups P-256:P-384");
 }
 $proxy->start();
 if (disabled("ec")) {

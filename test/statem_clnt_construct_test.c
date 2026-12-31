@@ -562,12 +562,29 @@ err:
 }
 #endif
 
+#if !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_ECX)
+/*
+ * Offer only X25519-based key shares. The default group list also has an EC
+ * (P-384) key share, and EC keygen makes a best-effort param-cache allocation
+ * whose failure does not propagate, which the strict mfail check would flag.
+ */
+static int prep_x25519_groups(SSL_CONNECTION *s)
+{
+    return TEST_true(SSL_set1_groups_list(SSL_CONNECTION_GET_SSL(s),
+        "?*X25519MLKEM768:*X25519"));
+}
+#endif
+
 #ifndef OSSL_NO_USABLE_TLS1_3
 static int mfail_construct_ch_tls13(void)
 {
     CH_CONFIG cfg = { 0, TLS1_3_VERSION, TLS1_3_VERSION, 0 };
 
+#ifndef OPENSSL_NO_ECX
+    return mfail_construct_ch_common(&cfg, prep_x25519_groups);
+#else
     return mfail_construct_ch_common(&cfg, NULL);
+#endif
 }
 #endif
 
@@ -674,11 +691,17 @@ static int test_construct_ch_ech_tls12(void)
 }
 #endif /* OPENSSL_NO_TLS1_2 */
 
+/* ECH implies ECX: see OSSL_NO_USABLE_ECH */
+static int prep_ech_x25519_groups(SSL_CONNECTION *s)
+{
+    return prep_x25519_groups(s) && prep_ech(s);
+}
+
 static int mfail_construct_ch_ech(void)
 {
     CH_CONFIG cfg = { 0, TLS1_3_VERSION, TLS1_3_VERSION, 0 };
 
-    return mfail_construct_ch_common(&cfg, prep_ech);
+    return mfail_construct_ch_common(&cfg, prep_ech_x25519_groups);
 }
 #endif /* OSSL_NO_USABLE_ECH */
 

@@ -1390,7 +1390,7 @@ static int test_ech_roundtrip_helper(int idx, int combo)
             &clientssl, NULL, NULL)))
         goto end;
     if ((combo == OSSL_ECH_TEST_HRR || combo == OSSL_ECH_TEST_CUSTOM_HRR)
-        && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+        && !TEST_true(SSL_set1_groups_list(serverssl, "P-521")))
         goto end;
     if (combo != OSSL_ECH_TEST_NO_INNER
         && !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example")))
@@ -2168,7 +2168,7 @@ static int ech_grease_test(int idx)
     if (!TEST_true(SSL_set1_ech_config_list(clientssl, retryconfig,
             retryconfiglen)))
         goto end;
-    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
+    if (!TEST_true(SSL_set1_groups_list(serverssl, "P-521")))
         goto end;
     if (!TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example")))
         goto end;
@@ -2541,7 +2541,7 @@ static int test_ech_keylog_random(int idx)
         || !TEST_true(SSL_set_tlsext_host_name(cssl, "server.example")))
         goto end;
     /* force a HRR for the 2nd iteration */
-    if (idx == 1 && !TEST_true(SSL_set1_groups_list(sssl, "P-384")))
+    if (idx == 1 && !TEST_true(SSL_set1_groups_list(sssl, "P-521")))
         goto end;
     if (!TEST_true(create_ssl_connection(sssl, cssl,
             SSL_ERROR_NONE)))
@@ -2825,7 +2825,7 @@ static int ech_hrr_reject_test(int idx)
             (unsigned char *)ec_kp1, ec_kp1len))
         || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
         /* force a HRR */
-        || !TEST_true(SSL_set1_groups_list(serverssl, "P-384"))
+        || !TEST_true(SSL_set1_groups_list(serverssl, "P-521"))
         || !TEST_false(create_ssl_connection(serverssl, clientssl,
             SSL_R_ECH_REQUIRED)))
         goto end;
@@ -2909,7 +2909,7 @@ static int test_ech_cb_server_random(int idx)
         || !TEST_true(SSL_set_tlsext_host_name(cssl, "server.example")))
         goto end;
     /* force a HRR for the 2nd iteration */
-    if (idx == 1 && !TEST_true(SSL_set1_groups_list(sssl, "P-384")))
+    if (idx == 1 && !TEST_true(SSL_set1_groups_list(sssl, "P-521")))
         goto end;
     sni_cb_random_cnt = 0;
     if (!TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))

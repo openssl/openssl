@@ -23,11 +23,11 @@ Header:
           X25519MLKEM768 (4588)
           SecP256r1MLKEM768 (4587)
           curveSM2MLKEM768 (4590)
+          secp384r1 (P-384) (24)
+          ecdh_x448 (30)
+          secp521r1 (P-521) (25)
           ecdh_x25519 (29)
           secp256r1 (P-256) (23)
-          ecdh_x448 (30)
-          secp384r1 (P-384) (24)
-          secp521r1 (P-521) (25)
           curveSM2 (41)
           ffdhe2048 (256)
           ffdhe3072 (257)
@@ -72,9 +72,11 @@ Header:
           TLS 1.3 (772)
         extension_type=psk_key_exchange_modes(45), length=2
           psk_dhe_ke (1)
-        extension_type=key_share(51), length=1258
+        extension_type=key_share(51), length=1359
             NamedGroup: X25519MLKEM768 (4588)
             key_exchange:  (len=1216): ?
+            NamedGroup: secp384r1 (P-384) (24)
+            key_exchange:  (len=97): ?
             NamedGroup: ecdh_x25519 (29)
             key_exchange:  (len=32): ?
         extension_type=application_layer_protocol_negotiation(16), length=11

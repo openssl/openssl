@@ -323,7 +323,7 @@ static int test_tls13ccs(int tst)
             goto err;
 #endif
 #else
-        if (!TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384")))
+        if (!TEST_true(SSL_CTX_set1_groups_list(sctx, "P-521")))
             goto err;
 #endif
     }

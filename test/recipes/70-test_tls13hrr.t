@@ -108,9 +108,9 @@ sub run_tests
             $proxy->clientflags("-groups ffdhe2048:ffdhe3072");
         }
     } else {
-        $proxy->serverflags("-curves P-384");
+        $proxy->serverflags("-curves P-521");
         if ($run_test_as_dtls == 1) {
-            $proxy->clientflags("-groups P-256:P-384");
+            $proxy->clientflags("-groups P-256:P-521");
         }
     }
     $proxy->ciphersuitess("TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384");
@@ -128,9 +128,9 @@ sub run_tests
             $proxy->clientflags("-groups ffdhe2048:ffdhe3072");
         }
     } else {
-        $proxy->serverflags("-curves P-384");
+        $proxy->serverflags("-curves P-521");
         if ($run_test_as_dtls == 1) {
-            $proxy->clientflags("-groups P-256:P-384");
+            $proxy->clientflags("-groups P-256:P-521");
         }
     }
     $testtype = DUPLICATE_HRR;
@@ -172,7 +172,7 @@ sub run_tests
     if (disabled("ec")) {
         $proxy->serverflags("-curves ffdhe3072");
     } else {
-        $proxy->serverflags("-curves P-384");
+        $proxy->serverflags("-curves P-521");
     }
     $testtype = NO_SUPPORTED_VERSIONS;
     $proxy->start();

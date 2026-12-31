@@ -38,6 +38,8 @@ OpenSSL 4.2
     single KDF operation, as TLS requires. New API `EVP_KDF_derive_SKEYs()`,
     `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` have been added.
 
+  * For TLS key exchange P-384 is now preferred over P-256.
+
 OpenSSL 4.1
 -----------
 

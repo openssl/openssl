@@ -161,7 +161,7 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
 #ifndef OPENSSL_NO_ML_KEM
         "X25519MLKEM768", SH
 #else
-        "x25519", SH
+        "secp384r1", SH
 #endif
     },
     { NULL, /* test 13 */
@@ -170,7 +170,7 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
 #ifndef OPENSSL_NO_ML_KEM
         "X25519MLKEM768", SH
 #else
-        "x25519", SH
+        "secp384r1", SH
 #endif
     },
 
@@ -202,14 +202,14 @@ static const struct tls13groupselection_test_st tls13groupselection_tests[] = {
         ":-?SecP256r1MLKEM768"
         ":-?curveSM2MLKEM768",
         CLIENT_PREFERENCE,
-        "secp384r1", HRR },
+        "secp384r1", SH },
     { "*X25519:DEFAULT:-prime256v1:-X448", /* test 19 */
         "DEFAULT:-X25519"
         ":-?X25519MLKEM768"
         ":-?SecP256r1MLKEM768"
         ":-?curveSM2MLKEM768",
         SERVER_PREFERENCE,
-        "secp384r1", HRR },
+        "secp384r1", SH },
     /*
      * (J) Deduplication check
      */
