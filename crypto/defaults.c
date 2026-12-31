@@ -56,7 +56,7 @@ static char *get_windows_regdirs(char *dst, DWORD dstsizebytes, LPCWSTR valuenam
 #ifdef REGISTRY_KEY
     DWORD keysizebytes;
     DWORD ktype;
-    HKEY hkey;
+    HKEY hkey = NULL;
     LSTATUS ret;
     DWORD index = 0;
     LPCWSTR tempstr = NULL;
@@ -102,7 +102,8 @@ static char *get_windows_regdirs(char *dst, DWORD dstsizebytes, LPCWSTR valuenam
     retval = dst;
 out:
     OPENSSL_free(tempstr);
-    RegCloseKey(hkey);
+    if (hkey != NULL)
+        RegCloseKey(hkey);
 #endif /* REGISTRY_KEY */
     return retval;
 }
