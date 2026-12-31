@@ -21546,6 +21546,164 @@ end:
     return testresult;
 }
 
+#if !defined(OSSL_NO_USABLE_TLS1_3)
+static int tls13_stage_secrets_are_zero(const SSL_CONNECTION *sc,
+    int early_only)
+{
+    unsigned char zeros[EVP_MAX_MD_SIZE] = { 0 };
+
+    if (!TEST_mem_eq(sc->early_secret, sizeof(sc->early_secret),
+            zeros, sizeof(zeros))
+        || !TEST_false(sc->ext.early_secret_derived))
+        return 0;
+    if (early_only)
+        return 1;
+
+    return TEST_mem_eq(sc->handshake_secret, sizeof(sc->handshake_secret),
+               zeros, sizeof(zeros))
+        && TEST_mem_eq(sc->master_secret, sizeof(sc->master_secret),
+            zeros, sizeof(zeros))
+        && TEST_mem_eq(sc->client_finished_secret,
+            sizeof(sc->client_finished_secret), zeros, sizeof(zeros))
+        && TEST_mem_eq(sc->server_finished_secret,
+            sizeof(sc->server_finished_secret), zeros, sizeof(zeros));
+}
+
+/*
+ * Verify RFC 8446 Section 7.1 stage-secret erasure on live connections:
+ * idx 0: TLS 1.3 full 1-RTT handshake + KeyUpdate + exporter
+ * idx 1: TLS 1.3 PSK resumption with 0-RTT early data + exporter
+ * idx 2: TLS 1.3 HelloRetryRequest handshake + exporter
+ * idx 3: client offers a TLS 1.3 ticket, server selects TLS 1.2
+ * idx 4: DTLS 1.3 full handshake + exporter
+ * idx 5: DTLS 1.3 PSK resumption with 0-RTT early data + exporter
+ */
+static int test_tls13_stage_secret_erasure(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    unsigned char cbuf[32], sbuf[32], msg[] = "hello tls13";
+    unsigned char buf[64];
+    size_t written = 0, readbytes = 0;
+    int testdtls = idx >= 4;
+    int early = idx == 1 || idx == 5;
+    int testresult = 0;
+
+#ifdef OSSL_NO_USABLE_DTLS1_3
+    if (testdtls)
+        return TEST_skip("DTLS 1.3 is disabled");
+#endif
+
+    if (early || idx == 3) {
+        if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl,
+                &serverssl, &sess, 0, 0, testdtls)))
+            goto end;
+    } else {
+        if (!TEST_true(create_ssl_ctx_pair(libctx,
+                testdtls ? DTLS_server_method() : TLS_server_method(),
+                testdtls ? DTLS_client_method() : TLS_client_method(),
+                testdtls ? DTLS1_3_VERSION : TLS1_3_VERSION,
+                testdtls ? DTLS1_3_VERSION : TLS1_3_VERSION,
+                &sctx, &cctx, cert, privkey)))
+            goto end;
+
+        if (idx == 2
+            && (!TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384"))
+                || !TEST_true(SSL_CTX_set1_groups_list(cctx, "P-256:P-384"))))
+            goto end;
+
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                NULL, NULL)))
+            goto end;
+    }
+
+    if (early) {
+        if (!TEST_true(SSL_write_early_data(clientssl, msg, sizeof(msg),
+                &written))
+            || !TEST_size_t_eq(written, sizeof(msg))
+            || !TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
+                                &readbytes),
+                SSL_READ_EARLY_DATA_SUCCESS)
+            || !TEST_size_t_eq(readbytes, sizeof(msg))
+            || !TEST_mem_eq(buf, readbytes, msg, sizeof(msg)))
+            goto end;
+    }
+
+    /* Resume with the TLS 1.3 ticket, but only offer TLS 1.2 on the server */
+    if (idx == 3
+        && !TEST_true(SSL_set_max_proto_version(serverssl, TLS1_2_VERSION)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL_ONLY(clientssl))
+        || !TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl)))
+        goto end;
+
+    if (early
+        && !TEST_int_eq(SSL_get_early_data_status(serverssl),
+            SSL_EARLY_DATA_ACCEPTED))
+        goto end;
+
+    if (idx == 2
+        && (!TEST_int_ne(clientsc->hello_retry_request, SSL_HRR_NONE)
+            || !TEST_int_eq(serversc->hello_retry_request, SSL_HRR_COMPLETE)))
+        goto end;
+
+    if (idx == 3) {
+        /*
+         * The master_secret of a TLS 1.2 connection is live, so only the
+         * early secret that was never consumed must have been erased.
+         */
+        if (!TEST_int_eq(SSL_version(clientssl), TLS1_2_VERSION)
+            || !TEST_int_eq(SSL_version(serverssl), TLS1_2_VERSION)
+            || !TEST_true(tls13_stage_secrets_are_zero(clientsc, 1))
+            || !TEST_true(tls13_stage_secrets_are_zero(serversc, 1)))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
+
+    /* Consumed stage secrets must already be erased on both sides */
+    if (!TEST_true(tls13_stage_secrets_are_zero(clientsc, 0))
+        || !TEST_true(tls13_stage_secrets_are_zero(serversc, 0)))
+        goto end;
+
+    /* Post-handshake exporter and KeyUpdate must continue to work */
+    if (!TEST_int_eq(SSL_export_keying_material(clientssl, cbuf, sizeof(cbuf),
+                         "EXPORTER-test", 13, NULL, 0, 0),
+            1)
+        || !TEST_int_eq(SSL_export_keying_material(serverssl, sbuf,
+                            sizeof(sbuf), "EXPORTER-test", 13, NULL, 0, 0),
+            1)
+        || !TEST_mem_eq(cbuf, sizeof(cbuf), sbuf, sizeof(sbuf)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_true(SSL_key_update(clientssl, SSL_KEY_UPDATE_REQUESTED))
+            || !TEST_int_gt(SSL_write(clientssl, msg, sizeof(msg)), 0)
+            || !TEST_int_eq(SSL_read(serverssl, buf, sizeof(buf)),
+                (int)sizeof(msg))
+            || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg))
+            || !TEST_int_gt(SSL_write(serverssl, msg, sizeof(msg)), 0)
+            || !TEST_int_eq(SSL_read(clientssl, buf, sizeof(buf)),
+                (int)sizeof(msg))
+            || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg)))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
 
 int setup_tests(void)
@@ -21998,6 +22156,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_http_verbs, 3);
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_TEST(test_grease);
+    ADD_ALL_TESTS(test_tls13_stage_secret_erasure, 6);
 #endif
     return 1;
 

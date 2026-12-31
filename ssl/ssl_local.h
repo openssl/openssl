@@ -1332,6 +1332,21 @@ struct ssl_st {
     CRYPTO_EX_DATA ex_data;
 };
 
+/*
+ * Bits of SSL_CONNECTION::tls13_stage_used, set once a secret has been derived
+ * from a TLS 1.3 stage secret (RFC 8446 Section 7.1).
+ */
+#define TLS13_HS_CLIENT_TRAFFIC_DERIVED 0x01
+#define TLS13_HS_SERVER_TRAFFIC_DERIVED 0x02
+#define TLS13_HS_MASTER_SECRET_DERIVED 0x04
+#define TLS13_HS_ALL_DERIVED (TLS13_HS_CLIENT_TRAFFIC_DERIVED \
+    | TLS13_HS_SERVER_TRAFFIC_DERIVED                         \
+    | TLS13_HS_MASTER_SECRET_DERIVED)
+#define TLS13_APP_CLIENT_TRAFFIC_DERIVED 0x08
+#define TLS13_APP_SERVER_TRAFFIC_DERIVED 0x10
+#define TLS13_APP_ALL_DERIVED (TLS13_APP_CLIENT_TRAFFIC_DERIVED \
+    | TLS13_APP_SERVER_TRAFFIC_DERIVED)
+
 struct ssl_connection_st {
     /* type identifier and common data */
     struct ssl_st ssl;
@@ -1653,6 +1668,11 @@ struct ssl_connection_st {
     unsigned char server_app_traffic_secret[EVP_MAX_MD_SIZE];
     unsigned char exporter_master_secret[EVP_MAX_MD_SIZE];
     unsigned char early_exporter_master_secret[EVP_MAX_MD_SIZE];
+    /*
+     * Tracks which dependent secrets have been derived from TLS 1.3 stage
+     * secrets so consumed stage secrets can be erased promptly (RFC 8446 7.1).
+     */
+    unsigned char tls13_stage_used;
 
     /* session info */
     /* client cert? */
@@ -3444,6 +3464,7 @@ int tls13_generate_secret(SSL_CONNECTION *s, const EVP_MD *md,
 __owur int tls13_generate_handshake_secret(SSL_CONNECTION *s,
     const unsigned char *insecret,
     size_t insecretlen);
+void tls13_master_secret_derived(SSL_CONNECTION *s);
 __owur int tls13_generate_master_secret(SSL_CONNECTION *s, unsigned char *out,
     unsigned char *prev, size_t prevlen,
     size_t *secret_size);

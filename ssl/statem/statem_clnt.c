@@ -2144,6 +2144,15 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
 
         OSSL_USDT_data(s,
             { "tls::protocol_version", OSSL_USDT_WORD(s->version) });
+
+        /*
+         * The server did not select TLS 1.3, so the early secret offered with
+         * a TLS 1.3 ticket or PSK will never be consumed. Erase it now.
+         */
+        if (!SSL_CONNECTION_IS_VERSION13(s)) {
+            OPENSSL_cleanse(s->early_secret, sizeof(s->early_secret));
+            s->ext.early_secret_derived = 0;
+        }
     }
 
     if (SSL_CONNECTION_IS_VERSION13(s) || hrr) {

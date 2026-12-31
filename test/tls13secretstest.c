@@ -326,6 +326,7 @@ static int test_handshake_secrets(void)
     size_t hashsize;
     unsigned char out_master_secret[EVP_MAX_MD_SIZE];
     size_t master_secret_length;
+    unsigned char zeros[EVP_MAX_MD_SIZE] = { 0 };
 
     ctx = SSL_CTX_new(TLS_method());
     if (!TEST_ptr(ctx))
@@ -356,6 +357,11 @@ static int test_handshake_secrets(void)
         TEST_info("Handshake secret generation failed");
         goto err;
     }
+
+    /* RFC 8446 Section 7.1: early_secret must be erased once consumed */
+    if (!TEST_mem_eq(s->early_secret, sizeof(s->early_secret),
+            zeros, sizeof(zeros)))
+        goto err;
 
     if (!TEST_mem_eq(s->handshake_secret, sizeof(handshake_secret),
             handshake_secret, sizeof(handshake_secret)))

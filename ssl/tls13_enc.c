@@ -281,10 +281,23 @@ int tls13_generate_handshake_secret(SSL_CONNECTION *s,
     const unsigned char *insecret,
     size_t insecretlen)
 {
+    int ret;
+
     /* Calls SSLfatal() if required */
-    return tls13_generate_secret(s, ssl_handshake_md(s), s->early_secret,
+    ret = tls13_generate_secret(s, ssl_handshake_md(s), s->early_secret,
         insecret, insecretlen,
         (unsigned char *)&s->handshake_secret);
+    if (ret) {
+        /*
+         * RFC 8446 Section 7.1: erase early_secret once handshake_secret has
+         * been derived (early traffic/exporter secrets are derived prior to
+         * ServerHello).
+         */
+        OPENSSL_cleanse(s->early_secret, sizeof(s->early_secret));
+        s->ext.early_secret_derived = 0;
+        s->tls13_stage_used = 0;
+    }
+    return ret;
 }
 
 /*
@@ -307,6 +320,32 @@ int tls13_generate_master_secret(SSL_CONNECTION *s, unsigned char *out,
     *secret_size = (size_t)md_size;
     /* Calls SSLfatal() if required */
     return tls13_generate_secret(s, md, prev, NULL, 0, out);
+}
+
+/*
+ * RFC 8446 Section 7.1: record that the secret identified by |bit| has been
+ * derived and erase each stage secret whose dependent secrets are all done.
+ */
+static void tls13_stage_secret_derived(SSL_CONNECTION *s, unsigned char bit)
+{
+    s->tls13_stage_used |= bit;
+
+    if ((s->tls13_stage_used & TLS13_HS_ALL_DERIVED) == TLS13_HS_ALL_DERIVED)
+        OPENSSL_cleanse(s->handshake_secret, sizeof(s->handshake_secret));
+    if ((s->tls13_stage_used & TLS13_APP_ALL_DERIVED)
+        == TLS13_APP_ALL_DERIVED) {
+        OPENSSL_cleanse(s->master_secret, sizeof(s->master_secret));
+        OPENSSL_cleanse(s->client_finished_secret,
+            sizeof(s->client_finished_secret));
+        OPENSSL_cleanse(s->server_finished_secret,
+            sizeof(s->server_finished_secret));
+    }
+}
+
+/* Called once master_secret has been derived from handshake_secret. */
+void tls13_master_secret_derived(SSL_CONNECTION *s)
+{
+    tls13_stage_secret_derived(s, TLS13_HS_MASTER_SECRET_DERIVED);
 }
 
 /*
@@ -898,6 +937,19 @@ int tls13_change_cipher_state(SSL_CONNECTION *s, int which)
         /* SSLfatal already called */
         goto err;
     }
+
+    /*
+     * RFC 8446 Section 7.1: once all values derived from a stage secret have
+     * been computed, erase that consumed stage secret from connection state.
+     */
+    if (label == client_handshake_traffic)
+        tls13_stage_secret_derived(s, TLS13_HS_CLIENT_TRAFFIC_DERIVED);
+    else if (label == server_handshake_traffic)
+        tls13_stage_secret_derived(s, TLS13_HS_SERVER_TRAFFIC_DERIVED);
+    else if (label == client_application_traffic)
+        tls13_stage_secret_derived(s, TLS13_APP_CLIENT_TRAFFIC_DERIVED);
+    else if (label == server_application_traffic)
+        tls13_stage_secret_derived(s, TLS13_APP_SERVER_TRAFFIC_DERIVED);
 
     ret = 1;
 err:
