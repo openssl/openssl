@@ -16,18 +16,17 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <openssl/crypto.h>
+#include "internal/tsan_assist.h"
 
 /*
  * the following pointers may be changed as long as 'allow_customize' is set
  */
-static int allow_customize = 1;
+static TSAN_QUALIFIER int allow_customize = 1;
 static CRYPTO_malloc_fn malloc_impl = CRYPTO_malloc;
 static CRYPTO_realloc_fn realloc_impl = CRYPTO_realloc;
 static CRYPTO_free_fn free_impl = CRYPTO_free;
 
 #if !defined(OPENSSL_NO_CRYPTO_MDEBUG) && !defined(FIPS_MODULE)
-#include "internal/tsan_assist.h"
-
 #ifdef TSAN_REQUIRES_LOCKING
 #define INCREMENT(x) /* empty */
 #define LOAD(x) 0
@@ -63,7 +62,7 @@ int CRYPTO_set_mem_functions(CRYPTO_malloc_fn malloc_fn,
     CRYPTO_realloc_fn realloc_fn,
     CRYPTO_free_fn free_fn)
 {
-    if (!allow_customize)
+    if (!tsan_load(&allow_customize))
         return 0;
     if (malloc_fn != NULL)
         malloc_impl = malloc_fn;
@@ -219,15 +218,17 @@ void *CRYPTO_malloc(size_t num, const char *file, int line)
     if (ossl_unlikely(num == 0))
         return NULL;
 
-    if (allow_customize) {
+    /*
+     * Disallow customization after the first allocation. With plain accesses
+     * some compilers turn this into an unconditional store, causing cache line
+     * contention on every allocation.
+     */
+    if (ossl_unlikely(tsan_load(&allow_customize))) {
+#ifdef TSAN_REQUIRES_LOCKING
         TSAN_BENIGN(&allow_customize,
             "allow_customize is intentionally racy");
-        /*
-         * Disallow customization after the first allocation. We only set this
-         * if necessary to avoid a store to the same cache line on every
-         * allocation.
-         */
-        allow_customize = 0;
+#endif
+        tsan_store(&allow_customize, 0);
     }
 
     ptr = malloc(num);
