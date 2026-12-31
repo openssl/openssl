@@ -1132,7 +1132,7 @@ IF[{- !$disabled{tests} -}]
     INCLUDE[ssl_cred_test]=.. ../include ../apps/include
     DEPEND[ssl_cred_test]=../libcrypto.a ../libssl.a libtestutil.a
 
-    SOURCE[ssl_trust_anchors_test]=ssl_trust_anchors_test.c
+    SOURCE[ssl_trust_anchors_test]=ssl_trust_anchors_test.c helpers/ssltestlib.c
     INCLUDE[ssl_trust_anchors_test]=.. ../include ../apps/include
     DEPEND[ssl_trust_anchors_test]=../libcrypto.a ../libssl.a libtestutil.a
 
