@@ -9,6 +9,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <limits.h>
 #include "internal/safe_math.h"
 #include "poll_builder.h"
 
@@ -149,6 +150,16 @@ static int rio_poll_builder_is_empty(const RIO_POLL_BUILDER *rpb)
 #endif
 }
 
+/*
+ * The time left until |deadline| in milliseconds, rounded up. Rounded down, it
+ * would end a wait before the deadline, and a caller that waits until then would
+ * poll without sleeping for what is left of the last millisecond.
+ */
+static uint64_t rio_poll_ms_left(OSSL_TIME deadline)
+{
+    return ossl_time2ms_ceil(ossl_time_subtract(deadline, ossl_time_now()));
+}
+
 int ossl_rio_poll_builder_poll(RIO_POLL_BUILDER *rpb, OSSL_TIME deadline)
 {
     int rc;
@@ -167,7 +178,7 @@ int ossl_rio_poll_builder_poll(RIO_POLL_BUILDER *rpb, OSSL_TIME deadline)
         if (ossl_time_is_infinite(deadline))
             return 0;
 
-        OSSL_sleep(ossl_time2ms(ossl_time_subtract(deadline, ossl_time_now())));
+        OSSL_sleep(rio_poll_ms_left(deadline));
         return 1;
     }
 
@@ -194,13 +205,14 @@ int ossl_rio_poll_builder_poll(RIO_POLL_BUILDER *rpb, OSSL_TIME deadline)
     } while (rc == -1 && get_last_socket_error_is_eintr());
 #elif RIO_POLL_METHOD == RIO_POLL_METHOD_POLL
     do {
-        int timeout_ms;
+        int timeout_ms = -1;
 
-        if (ossl_time_is_infinite(deadline))
-            timeout_ms = -1;
-        else
-            timeout_ms = ossl_time2ms(ossl_time_subtract(deadline,
-                ossl_time_now()));
+        if (!ossl_time_is_infinite(deadline)) {
+            uint64_t left = rio_poll_ms_left(deadline);
+
+            /* The caller waits again if this ends before the deadline */
+            timeout_ms = left < INT_MAX ? (int)left : INT_MAX;
+        }
 
         rc = poll(rpb->pfd_heap != NULL ? rpb->pfd_heap : rpb->pfds,
             rpb->pfd_num, timeout_ms);
