@@ -726,6 +726,42 @@ err:
     return ret;
 }
 
+/*
+ * Signing and verifying an empty message through the message update
+ * interface without any update call must work, as it does one-shot.
+ */
+static int ml_dsa_empty_message_upd_test(void)
+{
+    int ret = 0;
+    EVP_PKEY *key = NULL;
+    EVP_SIGNATURE *sig_alg = NULL;
+    EVP_PKEY_CTX *sctx = NULL, *vctx = NULL;
+    uint8_t *sig = NULL;
+    size_t sig_len = 0;
+
+    if (!TEST_ptr(key = do_gen_key("ML-DSA-44", NULL, 0))
+        || !TEST_ptr(sig_alg = EVP_SIGNATURE_fetch(lib_ctx, "ML-DSA-44", NULL))
+        || !TEST_ptr(sctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_sign_message_init(sctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, NULL, &sig_len), 1)
+        || !TEST_size_t_gt(sig_len, 0)
+        || !TEST_ptr(sig = OPENSSL_malloc(sig_len))
+        || !TEST_int_eq(EVP_PKEY_sign_message_final(sctx, sig, &sig_len), 1)
+        || !TEST_ptr(vctx = EVP_PKEY_CTX_new_from_pkey(lib_ctx, key, NULL))
+        || !TEST_int_eq(EVP_PKEY_verify_message_init(vctx, sig_alg, NULL), 1)
+        || !TEST_int_eq(EVP_PKEY_CTX_set_signature(vctx, sig, sig_len), 1)
+        || !TEST_int_eq(EVP_PKEY_verify_message_final(vctx), 1))
+        goto err;
+    ret = 1;
+err:
+    OPENSSL_free(sig);
+    EVP_PKEY_CTX_free(vctx);
+    EVP_PKEY_CTX_free(sctx);
+    EVP_SIGNATURE_free(sig_alg);
+    EVP_PKEY_free(key);
+    return ret;
+}
+
 static int ml_dsa_priv_pub_bad_t0_test(void)
 {
     int ret = 0;
@@ -909,6 +945,7 @@ int setup_tests(void)
     ADD_TEST(from_data_invalid_public_test);
     ADD_TEST(from_data_bad_input_test);
     ADD_TEST(ml_dsa_digest_sign_verify_test);
+    ADD_TEST(ml_dsa_empty_message_upd_test);
     ADD_TEST(ml_dsa_priv_pub_bad_t0_test);
     ADD_TEST(ml_dsa_newdata_bad_propq_test);
     /*
