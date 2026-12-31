@@ -99,6 +99,11 @@ The functions EC_GROUP_set_curve_name() and EC_GROUP_get_curve_name(), set and g
 (see L<EC_GROUP_new(3)>). If a curve does not have a NID associated with it, then EC_GROUP_get_curve_name
 will return NID_undef.
 
+The NID is not checked against the domain parameters of B<group> and it is
+not cleared if they are later modified, for example by EC_GROUP_set_generator().
+Use EC_GROUP_check_named_curve() to determine whether the domain parameters
+match a built-in curve.
+
 The asn1_flag value is used to determine whether the curve encoding uses
 explicit parameters or a named curve using an ASN1 OID: many applications only
 support the latter form. If asn1_flag is B<OPENSSL_EC_NAMED_CURVE> then the

@@ -1342,10 +1342,6 @@ DEF_SCRIPT(check_pc_flood, "check path challenge flood")
  * 2) That the object returned from SSL_accept_connection matches the one passed
  *    to various callbacks
  *
- * It would be better as its own test, but currently the tserver used in the
- * other quic_tests doesn't actually accept connections (it pre-creates them
- * and fixes them up in place), so testing there is not feasible at the moment
- *
  * For details on this issue see:
  * https://github.com/openssl/project/issues/918
  */
@@ -1527,6 +1523,27 @@ DEF_SCRIPT(check_thread_assisted_transfer,
     OP_EXPECT_FIN(C);
 
     OP_TICK_ENABLE(C);
+}
+
+DEF_SCRIPT(check_thread_assisted_udp,
+    "thread-assisted client transfers stream data over UDP")
+{
+    OP_NEW_SSL_L_LISTEN(L);
+    OP_NEW_SSL_C_TA(C);
+    OP_SET_PEER_ADDR_FROM(C, L);
+    OP_CONNECT_WAIT(C);
+    OP_ACCEPT_CONN_WAIT(L, Sa, 0);
+
+    OP_TICK_DISABLE(C);
+    OP_WRITE_B(C, "raspberry");
+    OP_CONCLUDE(C);
+    OP_READ_EXPECT_B(Sa, "raspberry");
+    OP_EXPECT_FIN(Sa);
+
+    OP_WRITE_B(Sa, "elderberry");
+    OP_CONCLUDE(Sa);
+    OP_READ_EXPECT_B(C, "elderberry");
+    OP_EXPECT_FIN(C);
 }
 
 DEF_FUNC(check_stream_reset_5)
@@ -5133,7 +5150,7 @@ static int script_80_send_stateless_reset(RADIX_FAULT *fault, QUIC_PKT_HDR *hdr,
 
     fault->word1 = 0;
 
-    fprintf(stderr, "Sending stateless reset\n");
+    TEST_info("Sending stateless reset");
 
     RAND_bytes(databuf, 64);
     databuf[0] = 0x40;
@@ -5163,7 +5180,7 @@ static int script_80_gen_new_conn_id(RADIX_FAULT *fault, QUIC_PKT_HDR *hdr,
 
     fault->word0 = 0;
 
-    fprintf(stderr, "sending new conn id\n");
+    TEST_info("sending new conn id");
     if (!TEST_true(WPACKET_init_static_len(&wpkt, frame_buf,
             sizeof(frame_buf), 0)))
         return 0;
@@ -6369,6 +6386,7 @@ static SCRIPT_INFO *const scripts[] = {
     USE(check_ctx_cbks),
     USE(check_thread_assisted_idle),
     USE(check_thread_assisted_transfer),
+    USE(check_thread_assisted_udp),
     USE(check_thread_assisted_close_local),
     USE(check_thread_assisted_close_remote),
     USE(check_thread_assisted_stream_reset),

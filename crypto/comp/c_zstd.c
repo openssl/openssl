@@ -351,13 +351,14 @@ static CRYPTO_ONCE zstd_once = CRYPTO_ONCE_STATIC_INIT;
 DEFINE_RUN_ONCE_STATIC(ossl_comp_zstd_init)
 {
 #ifdef ZSTD_SHARED
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 #if defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_WIN32)
 #define LIBZSTD "LIBZSTD"
 #else
 #define LIBZSTD "zstd"
 #endif
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     zstd_dso = DSO_load(NULL, LIBZSTD, NULL, 0);
     if (zstd_dso != NULL) {
         p_createCStream = (createCStream_ft)DSO_bind_func(zstd_dso, "ZSTD_createCStream");
@@ -384,12 +385,12 @@ DEFINE_RUN_ONCE_STATIC(ossl_comp_zstd_init)
         || p_freeDStream == NULL || p_decompressStream == NULL || p_decompress == NULL
         || p_isError == NULL || p_getErrorName == NULL || p_DStreamInSize == NULL
         || p_CStreamInSize == NULL) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         ossl_comp_zstd_cleanup();
         return 0;
     }
     /* Do not leave errors behind on success. */
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 #endif
     return 1;
 }
@@ -605,8 +606,8 @@ static int bio_zstd_read(BIO *b, char *out, int outl)
         do {
             zret = ZSTD_decompressStream(ctx->decompress.state, &outBuf, &ctx->decompress.inbuf);
             if (ZSTD_isError(zret)) {
-                ERR_raise(ERR_LIB_COMP, COMP_R_ZSTD_DECOMPRESS_ERROR);
-                ERR_add_error_data(1, ZSTD_getErrorName(zret));
+                ERR_raise_data(ERR_LIB_COMP, COMP_R_ZSTD_DECOMPRESS_ERROR,
+                    "%s", ZSTD_getErrorName(zret));
                 return -1;
             }
             /* No more output space */
@@ -684,8 +685,8 @@ static int bio_zstd_write(BIO *b, const char *in, int inl)
         /* Compress some more */
         zret = ZSTD_compressStream2(ctx->compress.state, &ctx->compress.outbuf, &inBuf, ZSTD_e_end);
         if (ZSTD_isError(zret)) {
-            ERR_raise(ERR_LIB_COMP, COMP_R_ZSTD_COMPRESS_ERROR);
-            ERR_add_error_data(1, ZSTD_getErrorName(zret));
+            ERR_raise_data(ERR_LIB_COMP, COMP_R_ZSTD_COMPRESS_ERROR,
+                "%s", ZSTD_getErrorName(zret));
             return 0;
         } else if (zret == 0) {
             done = 1;
@@ -730,8 +731,8 @@ static int bio_zstd_flush(BIO *b)
         /* Compress some more */
         zret = ZSTD_flushStream(ctx->compress.state, &ctx->compress.outbuf);
         if (ZSTD_isError(zret)) {
-            ERR_raise(ERR_LIB_COMP, COMP_R_ZSTD_COMPRESS_ERROR);
-            ERR_add_error_data(1, ZSTD_getErrorName(zret));
+            ERR_raise_data(ERR_LIB_COMP, COMP_R_ZSTD_COMPRESS_ERROR,
+                "%s", ZSTD_getErrorName(zret));
             return 0;
         }
         if (zret == 0)

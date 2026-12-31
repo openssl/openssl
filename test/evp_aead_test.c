@@ -7,9 +7,12 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/proverr.h>
+#include <openssl/prov_ssl.h>
 #include <openssl/rand.h>
+#include <openssl/ssl3.h>
 #include <openssl/core_names.h>
 #include "testutil.h"
 #include "internal/nelem.h"
@@ -571,6 +574,213 @@ err:
     EVP_CIPHER_CTX_free(ctx_oneshot);
     EVP_CIPHER_CTX_free(ctx_dec);
     return testresult;
+}
+
+/*-
+ * EVP_Cipher(ctx, out, in, 0), an empty payload call, made between two AAD
+ * updates must not change what is authenticated.
+ *
+ * Reference: Init, AAD in two fragments, payload, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * between the AAD fragments. The first fragment is a single byte, so
+ * the empty call is on a state w partial AAD block pending.
+ *
+ * Encrypt must give the reference ciphertext and tag, and decrypt must
+ * accept the reference tag.
+ */
+static int test_evp_aead_empty_payload_streaming(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data in two fragments";
+    static const uint8_t msg[] = "payload after the AAD";
+    uint8_t ct_ref[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t ct[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[sizeof(msg) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, AAD in two fragments, Update, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, ct_ref, &len, msg,
+            sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct_ref + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call between fragments */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, ct, &len, msg, sizeof(msg)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct + len, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(ct, sizeof(msg), ct_ref, sizeof(msg))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference ciphertext and tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, 1))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct_ref, 0), 0)
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad + 1,
+            sizeof(aad) - 1))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, pt, &len, ct_ref, sizeof(msg)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt + len, &finlen))
+        || !TEST_mem_eq(pt, sizeof(msg), msg, sizeof(msg))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
+/*-
+ * Two-pass modes take the whole payload in a single call, so for them
+ * EVP_Cipher(ctx, out, in, 0) is the message, and it is the empty message.
+ *
+ * Reference: Init, (CCM len), AAD, Final.
+ * Under test, on encrypt and on decrypt: the same calls with the empty call
+ * after the AAD, then one more AAD update.
+ *
+ * Encrypt must give the reference tag, and decrypt must accept it. Both must
+ * refuse the AAD after the call: on decrypt, it would not be authenticated.
+ */
+static int test_evp_aead_empty_payload_twopass(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL; /* reference: no empty call */
+    EVP_CIPHER_CTX *ctx_enc = NULL; /* encrypt with the empty call */
+    EVP_CIPHER_CTX *ctx_dec = NULL; /* decrypt with the empty call */
+
+    OSSL_PARAM tagparams[2];
+
+    int taglen = info->taglen;
+    uint8_t key[EVP_MAX_KEY_LENGTH] = { 0 };
+    uint8_t iv[EVP_MAX_IV_LENGTH] = { 0 };
+    uint8_t tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    uint8_t tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+
+    static const uint8_t aad[] = "associated data";
+    static const uint8_t msg[] = "";
+    uint8_t ct[EVP_MAX_BLOCK_LENGTH] = { 0 };
+    uint8_t pt[EVP_MAX_BLOCK_LENGTH] = { 0 };
+
+    int i = 0, len = 0, finlen = 0, testresult = 0;
+
+    for (i = 0; i < info->keylen; i++)
+        key[i] = (uint8_t)(0xA0 + i);
+    for (i = 0; i < info->ivlen; i++)
+        iv[i] = (uint8_t)(0xB0 + i);
+
+    /* reference: Init, (CCM len), AAD, Final, get tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    tagparams[1] = OSSL_PARAM_construct_end();
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, tagparams))) {
+        TEST_info("%s: reference encrypt", info->name);
+        goto err;
+    }
+
+    /* encrypt: identical to the ref, but w empty call, then late AAD */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    if (!TEST_ptr(ctx_enc = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_enc, info->ciph, key, iv, NULL))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_enc, ct, msg, 0), 0)
+        || !TEST_false(EVP_EncryptUpdate(ctx_enc, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_enc, ct, &finlen))
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_enc, tagparams))
+        || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+        TEST_info("%s: encrypt with the empty call", info->name);
+        goto err;
+    }
+
+    /* decrypt: the same calls, against the reference tag */
+    tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_DecryptInit_ex2(ctx_dec, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_CIPHER_CTX_set_params(ctx_dec, tagparams))
+        || (info->mode == EVP_CIPH_CCM_MODE
+            && !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, NULL, 0)))
+        || !TEST_true(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_int_eq(EVP_Cipher(ctx_dec, pt, ct, 0), 0)
+        || !TEST_false(EVP_DecryptUpdate(ctx_dec, NULL, &len, aad, sizeof(aad)))
+        || !TEST_true(EVP_DecryptFinal_ex(ctx_dec, pt, &finlen))) {
+        TEST_info("%s: decrypt with the empty call", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx_enc);
+    EVP_CIPHER_CTX_free(ctx_dec);
+    return testresult;
+}
+
+/* CCM, SIV and GCM-SIV are two-pass, the other modes stream the payload */
+static int test_evp_aead_empty_payload(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+
+    if (info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_SIV_MODE
+        || info->mode == EVP_CIPH_GCM_SIV_MODE)
+        return test_evp_aead_empty_payload_twopass(idx);
+    return test_evp_aead_empty_payload_streaming(idx);
 }
 
 /*
@@ -2027,6 +2237,248 @@ err:
     return ret;
 }
 
+/*
+ * Re-initializing with a new key and no IV after an operation has started
+ * must keep using the IV that was set before, as a fresh context with that
+ * key and IV does.
+ */
+
+/* Encrypt one complete message in[0..inlen) into out. */
+static int aead_reinit_msg(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const unsigned char *in, int inlen, unsigned char *out, int *outlen)
+{
+    int len;
+
+    if (info->mode == EVP_CIPH_CCM_MODE
+        && !TEST_true(EVP_EncryptUpdate(ctx, NULL, &len, NULL, inlen)))
+        return 0;
+    return TEST_true(EVP_EncryptUpdate(ctx, out, outlen, in, inlen));
+}
+
+/* Finish the operation in ctx and compare the result with a reference. */
+static int aead_reinit_check(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    unsigned char *ct, int len, const unsigned char *ct_ref, int ct_ref_len,
+    const unsigned char *tag_ref)
+{
+    unsigned char tag[EVPTEST_TAG_LEN_MAX];
+    int fin;
+
+    return TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &fin))
+        && TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                           info->taglen, tag),
+            0)
+        && TEST_mem_eq(ct, len + fin, ct_ref, ct_ref_len)
+        && TEST_mem_eq(tag, info->taglen, tag_ref, info->taglen);
+}
+
+/* Encrypt in[0..inlen) in a fresh context initialised with key and iv. */
+static int aead_reinit_ref(const AEAD_DATA *info, const unsigned char *key,
+    const unsigned char *iv, const unsigned char *in, int inlen,
+    unsigned char *out, int *outlen, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int len, fin, ok = 0;
+
+    if (TEST_ptr(ctx)
+        && TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+        && aead_reinit_msg(ctx, info, in, inlen, out, &len)
+        && TEST_true(EVP_EncryptFinal_ex(ctx, out + len, &fin))
+        && TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                           info->taglen, tag),
+            0)) {
+        *outlen = len + fin;
+        ok = 1;
+    }
+    EVP_CIPHER_CTX_free(ctx);
+    return ok;
+}
+
+static int test_evp_aead_key_only_reinit(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char key[EVP_MAX_KEY_LENGTH], key2[EVP_MAX_KEY_LENGTH];
+    unsigned char iv[EVP_MAX_IV_LENGTH];
+    unsigned char pt[64], ct[96], ct_ref[96], tag_ref[EVPTEST_TAG_LEN_MAX];
+    int len, len2, ref_len, i, testresult = 0;
+
+    for (i = 0; i < (int)sizeof(key); i++) {
+        key[i] = (unsigned char)(0xA0 + i);
+        key2[i] = (unsigned char)(0xF0 + i);
+    }
+    for (i = 0; i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+    memset(pt, 0xA7, sizeof(pt));
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto err;
+
+    /*
+     * A new key without an IV after the operation has started: the IV set
+     * earlier still applies, as with a fresh context using key2 and the IV.
+     * CCM instead forgets the IV once a message is encrypted, so the next
+     * message must be refused until a new IV is given.
+     */
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+        || !aead_reinit_msg(ctx, info, pt, 32, ct, &len)
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key2, NULL, NULL)))
+        goto err;
+    if (info->mode == EVP_CIPH_CCM_MODE) {
+        if (!TEST_false(EVP_EncryptUpdate(ctx, NULL, &len, NULL, 32)))
+            goto err;
+        ERR_clear_error();
+    } else if (!aead_reinit_ref(info, key2, iv, pt, 32, ct_ref, &ref_len,
+                   tag_ref)
+        || !aead_reinit_msg(ctx, info, pt, 32, ct, &len)
+        || !aead_reinit_check(ctx, info, ct, len, ct_ref, ref_len, tag_ref)) {
+        goto err;
+    }
+
+    /*
+     * Split initialisation: the IV first, then the key in a later call with
+     * no cipher, matches a single call with the key and the IV.
+     */
+    if (!aead_reinit_ref(info, key, iv, pt, 32, ct_ref, &ref_len, tag_ref)
+        || !TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, NULL, iv, NULL))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key, NULL, NULL))
+        || !aead_reinit_msg(ctx, info, pt, 32, ct, &len)
+        || !aead_reinit_check(ctx, info, ct, len, ct_ref, ref_len, tag_ref))
+        goto err;
+
+    /*
+     * A re-init with no cipher, key or IV during an operation changes
+     * nothing: the message continues and matches one uninterrupted
+     * encryption (restarting from the IV under the same key would reuse it).
+     * Not for CCM, SIV and GCM-SIV, which take the whole message in one
+     * update.
+     */
+    if (info->mode != EVP_CIPH_CCM_MODE
+        && info->mode != EVP_CIPH_SIV_MODE
+        && info->mode != EVP_CIPH_GCM_SIV_MODE
+        && (!aead_reinit_ref(info, key, iv, pt, 64, ct_ref, &ref_len,
+                tag_ref)
+            || !TEST_true(EVP_CIPHER_CTX_reset(ctx))
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx, ct, &len, pt, 32))
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, NULL, NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx, ct + len, &len2, pt + 32, 32))
+            || !aead_reinit_check(ctx, info, ct, len + len2, ct_ref, ref_len,
+                tag_ref)))
+        goto err;
+
+    testresult = 1;
+err:
+    if (!testresult)
+        TEST_info("%s", info->name);
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * GCM key-only re-init with the IV generator (SET_IV_FIXED).  An IV handed
+ * out by IV_GEN is not applied again: the next message needs the next
+ * generated IV.  An IV set by SET_IV_INV or given explicitly is applied
+ * again under the new key, as with a fresh context using that IV.
+ */
+static int test_evp_gcm_ivgen_key_only_reinit(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx = NULL;
+    unsigned char key[EVP_MAX_KEY_LENGTH], key2[EVP_MAX_KEY_LENGTH];
+    unsigned char fixed[4] = { 0x01, 0x02, 0x03, 0x04 };
+    unsigned char iv[12], iv1[12], iv2[12];
+    unsigned char pt[32], out[64], ct[64], ct_ref[64];
+    unsigned char tag_ref[EVPTEST_TAG_LEN_MAX];
+    int len, fin, ref_len, i, testresult = 0;
+
+    if (info->mode != EVP_CIPH_GCM_MODE)
+        return TEST_skip("%s is not GCM", info->name);
+
+    for (i = 0; i < (int)sizeof(key); i++) {
+        key[i] = (unsigned char)(0xA0 + i);
+        key2[i] = (unsigned char)(0xF0 + i);
+    }
+    memcpy(iv, fixed, sizeof(fixed));
+    for (i = (int)sizeof(fixed); i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+    memset(pt, 0xA7, sizeof(pt));
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto err;
+
+    /* IV_GEN, then a new key: the next message needs the next IV. */
+    if (!TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            (int)sizeof(fixed), fixed),
+            0)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                            (int)sizeof(iv1), iv1),
+            0)
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key2, NULL, NULL))
+        || !TEST_false(EVP_EncryptUpdate(ctx, ct, &len, pt, sizeof(pt))))
+        goto err;
+    ERR_clear_error();
+    /* The invocation field is the last 8 bytes; expect it to step by one. */
+    memcpy(iv, iv1, sizeof(iv));
+    for (i = (int)sizeof(iv) - 1; i >= (int)sizeof(iv) - 8; i--)
+        if (++iv[i] != 0)
+            break;
+    if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_IV_GEN,
+                         (int)sizeof(iv2), iv2),
+            0)
+        || !TEST_mem_eq(iv2, sizeof(iv2), iv, sizeof(iv))
+        || !aead_reinit_ref(info, key2, iv2, pt, sizeof(pt), ct_ref, &ref_len,
+            tag_ref)
+        || !aead_reinit_msg(ctx, info, pt, sizeof(pt), ct, &len)
+        || !aead_reinit_check(ctx, info, ct, len, ct_ref, ref_len, tag_ref))
+        goto err;
+
+    /* SET_IV_INV on decrypt, then a new key: the same IV is applied. */
+    memcpy(iv, fixed, sizeof(fixed));
+    for (i = (int)sizeof(fixed); i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xB0 + i);
+    if (!aead_reinit_ref(info, key2, iv, pt, sizeof(pt), ct_ref, &ref_len,
+            tag_ref)
+        || !TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, key, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            (int)sizeof(fixed), fixed),
+            0)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_INV,
+                            (int)(sizeof(iv) - sizeof(fixed)),
+                            iv + sizeof(fixed)),
+            0)
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, NULL, key2, NULL, NULL))
+        || !TEST_true(EVP_DecryptUpdate(ctx, out, &len, ct_ref, ref_len))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                            info->taglen, tag_ref),
+            0)
+        || !TEST_true(EVP_DecryptFinal_ex(ctx, out + len, &fin))
+        || !TEST_mem_eq(out, len + fin, pt, sizeof(pt)))
+        goto err;
+
+    /* An explicit IV after SET_IV_FIXED is applied again too. */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, NULL, NULL))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IV_FIXED,
+                            (int)sizeof(fixed), fixed),
+            0)
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, NULL, iv, NULL))
+        || !aead_reinit_msg(ctx, info, pt, sizeof(pt), ct, &len)
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, NULL, key2, NULL, NULL))
+        || !aead_reinit_msg(ctx, info, pt, sizeof(pt), ct, &len)
+        || !aead_reinit_check(ctx, info, ct, len, ct_ref, ref_len, tag_ref))
+        goto err;
+
+    testresult = 1;
+err:
+    if (!testresult)
+        TEST_info("%s", info->name);
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
 static int test_aes_gcm_ivlen_change_cve_2023_5363(void)
 {
     /* AES-GCM test data obtained from NIST public test vectors */
@@ -2250,6 +2702,759 @@ err:
     return testresult;
 }
 
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+/*
+ * TLS composite ciphers that accept the multiblock parameters. They are
+ * not in aead_list: they only take TLS-formatted AAD through ctx params.
+ * The -ETM variants have no multiblock support and are left out.
+ */
+static const char *const multiblock_ciphers[] = {
+    "AES-128-CBC-HMAC-SHA1",
+    "AES-256-CBC-HMAC-SHA1",
+    "AES-128-CBC-HMAC-SHA256",
+    "AES-256-CBC-HMAC-SHA256",
+};
+
+/* the cipher must refuse |params| when it is set on an encrypt context */
+static int multiblock_params_rejected(int idx, const OSSL_PARAM *params)
+{
+    static const unsigned char key[32] = { 0 };
+    static const unsigned char iv[16] = { 0 };
+    const char *name = multiblock_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int ret = 0;
+
+    cipher = EVP_CIPHER_fetch(NULL, name, "provider=default");
+    if (cipher == NULL) {
+        /* only provided when the CPU has the stitched implementation */
+        ERR_clear_error();
+        return TEST_skip("%s is not available", name);
+    }
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
+        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params))) {
+        TEST_info("%s: multiblock params were accepted", name);
+        goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/* the multiblock AAD is one byte shorter than a TLS AAD, so it must be rejected */
+static int test_aes_cbc_hmac_sha_short_multiblock_aad(int idx)
+{
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    return multiblock_params_rejected(idx, params);
+}
+
+/*
+ * The record length in the multiblock AAD is one byte over the TLS
+ * plaintext limit, so the provider must reject it.
+ */
+static int test_aes_cbc_hmac_sha_large_multiblock_aad(int idx)
+{
+    static const unsigned int oversized_len = SSL3_RT_MAX_PLAIN_LENGTH + 1;
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    unsigned int interleave = 4;
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
+            sizeof(aad)),
+        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
+            &interleave),
+        OSSL_PARAM_END
+    };
+
+    aad[9] = (unsigned char)(TLS1_2_VERSION >> 8);
+    aad[10] = (unsigned char)TLS1_2_VERSION;
+    aad[11] = (unsigned char)(oversized_len >> 8);
+    aad[12] = (unsigned char)oversized_len;
+
+    return multiblock_params_rejected(idx, params);
+}
+#endif
+
+/* Stitched TLS ciphers, AEAD flagged but using the generic stream update */
+static const char *const stitched_ciphers[] = {
+    "AES-128-CBC-HMAC-SHA1",
+    "AES-256-CBC-HMAC-SHA1",
+    "AES-128-CBC-HMAC-SHA256",
+    "AES-256-CBC-HMAC-SHA256",
+    "AES-128-CBC-HMAC-SHA1-ETM",
+    "AES-192-CBC-HMAC-SHA1-ETM",
+    "AES-256-CBC-HMAC-SHA1-ETM",
+    "AES-128-CBC-HMAC-SHA256-ETM",
+    "AES-192-CBC-HMAC-SHA256-ETM",
+    "AES-256-CBC-HMAC-SHA256-ETM",
+    "AES-128-CBC-HMAC-SHA512-ETM",
+    "AES-192-CBC-HMAC-SHA512-ETM",
+    "AES-256-CBC-HMAC-SHA512-ETM",
+    "RC4-HMAC-MD5",
+};
+
+/* The stitched ciphers take no AAD, an update with a NULL output buffer must fail */
+static int test_stitched_null_output(int idx)
+{
+    static const unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    static const unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    static const unsigned char in[32] = { 0 };
+    const char *name = stitched_ciphers[idx];
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    int enc, outl, ret = 0;
+
+    cipher = EVP_CIPHER_fetch(NULL, name, NULL);
+    if (cipher == NULL) {
+        /* only provided when the CPU has the stitched implementation */
+        ERR_clear_error();
+        return TEST_skip("%s is not available", name);
+    }
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new()))
+        goto end;
+    for (enc = 0; enc <= 1; enc++) {
+        if (!TEST_true(EVP_CipherInit_ex2(ctx, cipher, key, iv, enc, NULL))
+            || !TEST_false(EVP_CipherUpdate(ctx, NULL, &outl, in, sizeof(in))))
+            goto end;
+    }
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    return ret;
+}
+
+/*
+ * The key, the nonce, the AAD and the plaintext of NIST SP 800-38C, Appendix
+ * C, Example 2, with the key and the nonce extended for the ciphers and the
+ * nonce lengths that need more bytes. The ciphertext and the tag of that
+ * example are the ones of AES-128-CCM with a nonce of 8 and a tag of 6 bytes.
+ */
+static const unsigned char aead_pak_key[EVP_MAX_KEY_LENGTH] = {
+    0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
+    0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
+    0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
+    0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
+    0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67,
+    0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
+    0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
+    0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f
+};
+static const unsigned char aead_pak_iv[EVP_MAX_IV_LENGTH] = {
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f
+};
+static const unsigned char aead_pak_aad[16] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f
+};
+static const unsigned char aead_pak_pt[16] = {
+    0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27,
+    0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f
+};
+static const unsigned char aead_pak_aes_ccm_ct[16] = {
+    0xd2, 0xa1, 0xf0, 0xe0, 0x51, 0xea, 0x5f, 0x62,
+    0x08, 0x1a, 0x77, 0x92, 0x07, 0x3d, 0x59, 0x3d
+};
+static const unsigned char aead_pak_aes_ccm_tag[6] = {
+    0x1f, 0xc6, 0x4f, 0xbf, 0xac, 0xcd
+};
+
+/* A nonce and a tag length to set */
+typedef struct {
+    int ivlen;
+    int taglen;
+} AEAD_PAK_LENS;
+
+/* The ciphers that take a tag length before the tag is retrieved or set */
+static int aead_pak_has_taglen(const AEAD_DATA *info)
+{
+    return info->mode == EVP_CIPH_CCM_MODE
+        || info->mode == EVP_CIPH_OCB_MODE
+        || EVP_CIPHER_is_a(info->ciph, "ChaCha20-Poly1305");
+}
+
+/*
+ * Two sets of lengths other than the default ones. A length that a cipher
+ * does not let the caller choose is the default one in both sets.
+ */
+static void aead_pak_lens(const AEAD_DATA *info, AEAD_PAK_LENS lens[2])
+{
+    lens[0].ivlen = lens[1].ivlen = info->ivlen;
+    lens[0].taglen = lens[1].taglen = info->taglen;
+
+    switch (info->mode) {
+    case EVP_CIPH_GCM_MODE:
+        /* The tag length is the length of the tag retrieved or set */
+        lens[0].ivlen = 16;
+        lens[0].taglen = 12;
+        lens[1].ivlen = 8;
+        lens[1].taglen = 8;
+        break;
+    case EVP_CIPH_CCM_MODE:
+        lens[0].ivlen = 8;
+        lens[0].taglen = 6;
+        lens[1].ivlen = 13;
+        lens[1].taglen = 16;
+        break;
+    case EVP_CIPH_OCB_MODE:
+        lens[0].ivlen = 15;
+        lens[0].taglen = 8;
+        lens[1].ivlen = 7;
+        lens[1].taglen = 12;
+        break;
+    default:
+        if (aead_pak_has_taglen(info)) {
+            lens[0].taglen = 8;
+            lens[1].taglen = 12;
+        }
+        break;
+    }
+}
+
+/* Set the nonce length and, for the ciphers that have one, the tag length */
+static int aead_pak_set_lens(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const AEAD_PAK_LENS *lens)
+{
+    if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                         lens->ivlen, NULL),
+            0))
+        return 0;
+    if (aead_pak_has_taglen(info)
+        && !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                            lens->taglen, NULL),
+            0))
+        return 0;
+    return 1;
+}
+
+/* Set the nonce, no cipher is given one if it does not use any */
+static int aead_pak_set_iv(EVP_CIPHER_CTX *ctx, const AEAD_DATA *info,
+    const unsigned char *iv)
+{
+    return TEST_true(EVP_CipherInit_ex2(ctx, NULL, NULL,
+        info->ivlen > 0 ? iv : NULL, -1, NULL));
+}
+
+/*
+ * Pass one message through a context that has its key and nonce set. Only
+ * CCM has the message length passed separately, and it can only be given the
+ * AAD if that is done.
+ */
+static int aead_pak_message(EVP_CIPHER_CTX *ctx, int pass_len, int pass_aad,
+    const unsigned char *in, unsigned char *out)
+{
+    int len = sizeof(aead_pak_pt), outl = 0, tmpl = 0;
+
+    if (pass_len && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, NULL, len)))
+        return 0;
+    if (pass_aad
+        && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad))))
+        return 0;
+    return TEST_true(EVP_CipherUpdate(ctx, out, &outl, in, len))
+        && TEST_true(EVP_CipherFinal_ex(ctx, out + outl, &tmpl))
+        && TEST_int_eq(outl + tmpl, len);
+}
+
+/* Encrypt with the nonce and the tag lengths set before the key */
+static int aead_pak_reference(const AEAD_DATA *info, const AEAD_PAK_LENS *lens,
+    int pass_aad, unsigned char *ct, unsigned char *tag)
+{
+    EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
+    int ret;
+
+    ret = TEST_ptr(ctx)
+        && TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, NULL, NULL, NULL))
+        && aead_pak_set_lens(ctx, info, lens)
+        && TEST_true(EVP_EncryptInit_ex2(ctx, NULL, aead_pak_key,
+            info->ivlen > 0 ? aead_pak_iv : NULL, NULL))
+        && aead_pak_message(ctx, info->mode == EVP_CIPH_CCM_MODE, pass_aad,
+            aead_pak_pt, ct)
+        && TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                           lens->taglen, tag),
+            0);
+    EVP_CIPHER_CTX_free(ctx);
+    return ret;
+}
+
+/*
+ * AAD split across several Update() calls must give the same ciphertext and
+ * tag as the same AAD in one call. CCM takes the message length and the AAD
+ * in one call each, so it must reject a split, or a second message length,
+ * instead.
+ */
+static int test_evp_aead_chunked_aad(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    EVP_CIPHER_CTX *ctx_ref = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    static const unsigned char pt[] = "AEAD chunked AAD regression payload";
+    unsigned char aad[37];
+    unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
+    unsigned char iv[EVP_MAX_IV_LENGTH] = { 0 };
+    unsigned char ct_ref[sizeof(pt) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char ct[sizeof(pt) + EVP_MAX_BLOCK_LENGTH] = { 0 };
+    unsigned char tag_ref[EVPTEST_TAG_LEN_MAX] = { 0 };
+    unsigned char tag[EVPTEST_TAG_LEN_MAX] = { 0 };
+    OSSL_PARAM params_ref[2];
+    OSSL_PARAM params[2];
+    const int ptlen = (int)sizeof(pt) - 1;
+    const int aadlen = (int)sizeof(aad);
+    int i, off, sz, stride, outlen = 0, len_ref = 0, len = 0, taglen;
+    int testresult = 0;
+
+    /* AES-SIV takes each AAD call as a separate input, by design */
+    if (info->mode == EVP_CIPH_SIV_MODE)
+        return TEST_skip("Cipher %s skipped, Cipher is SIV mode",
+            info->name);
+    for (i = 0; i < info->keylen && i < (int)sizeof(key); i++)
+        key[i] = (unsigned char)(0xC0 + i);
+    for (i = 0; i < info->ivlen && i < (int)sizeof(iv); i++)
+        iv[i] = (unsigned char)(0xD0 + i);
+    for (i = 0; i < aadlen; i++)
+        aad[i] = (unsigned char)(0x30 + i);
+
+    if (info->mode == EVP_CIPH_CCM_MODE) {
+        /* a second AAD call must be rejected, not replace the first */
+        ERR_clear_error();
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outlen, NULL, ptlen))
+            || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outlen, aad, 1))
+            || !TEST_false(EVP_EncryptUpdate(ctx, NULL, &outlen, aad + 1,
+                aadlen - 1))
+            || !TEST_err_r(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER)) {
+            TEST_info("split AAD not rejected: idx=%d cipher=%s",
+                idx, info->name);
+            goto err;
+        }
+
+        /* a second message length between AAD calls must be rejected too */
+        EVP_CIPHER_CTX_free(ctx);
+        ERR_clear_error();
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL))
+            || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outlen, NULL, ptlen))
+            || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outlen, aad, 1))
+            || !TEST_false(EVP_EncryptUpdate(ctx, NULL, &outlen, NULL, ptlen))
+            || !TEST_err_r(ERR_LIB_PROV, PROV_R_UPDATE_CALL_OUT_OF_ORDER)) {
+            TEST_info("second message length not rejected: idx=%d cipher=%s",
+                idx, info->name);
+            goto err;
+        }
+        testresult = 1;
+        goto err;
+    }
+
+    /* Reference: all AAD in one call. */
+    if (!TEST_ptr(ctx_ref = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx_ref, info->ciph, key, iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, NULL, &outlen, aad, aadlen))
+        || !TEST_true(EVP_EncryptUpdate(ctx_ref, ct_ref, &len_ref, pt, ptlen))
+        || !TEST_true(EVP_EncryptFinal_ex(ctx_ref, ct_ref + len_ref, &outlen))) {
+        TEST_info("reference encrypt failed: idx=%d cipher=%s", idx, info->name);
+        goto err;
+    }
+    len_ref += outlen;
+
+    taglen = EVP_CIPHER_CTX_get_tag_length(ctx_ref);
+    if (taglen <= 0)
+        taglen = info->taglen;
+    params_ref[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag_ref, taglen);
+    params_ref[1] = OSSL_PARAM_construct_end();
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
+        tag, taglen);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_int_le(taglen, EVPTEST_TAG_LEN_MAX)
+        || !TEST_true(EVP_CIPHER_CTX_get_params(ctx_ref, params_ref))) {
+        TEST_info("reference tag failed: idx=%d cipher=%s", idx, info->name);
+        goto err;
+    }
+
+    /* The same AAD split into chunks of every size. */
+    for (stride = 1; stride < aadlen; stride++) {
+        EVP_CIPHER_CTX_free(ctx);
+        len = 0;
+        if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+            || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, key, iv, NULL)))
+            goto err;
+        for (off = 0; off < aadlen; off += sz) {
+            sz = aadlen - off < stride ? aadlen - off : stride;
+            if (!TEST_true(EVP_EncryptUpdate(ctx, NULL, &outlen, aad + off,
+                    sz))) {
+                TEST_info("split AAD rejected: idx=%d cipher=%s stride=%d",
+                    idx, info->name, stride);
+                goto err;
+            }
+        }
+        if (!TEST_true(EVP_EncryptUpdate(ctx, ct, &len, pt, ptlen))
+            || !TEST_true(EVP_EncryptFinal_ex(ctx, ct + len, &outlen))
+            || !TEST_true(EVP_CIPHER_CTX_get_params(ctx, params))
+            || !TEST_mem_eq(ct, len + outlen, ct_ref, len_ref)
+            || !TEST_mem_eq(tag, taglen, tag_ref, taglen)) {
+            TEST_info("split AAD differs: idx=%d cipher=%s stride=%d",
+                idx, info->name, stride);
+        }
+    }
+
+    testresult = 1;
+err:
+    ERR_clear_error();
+    EVP_CIPHER_CTX_free(ctx_ref);
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * The nonce and the tag lengths can be set after the key. They have to be
+ * used for the messages that follow, without setting the key again, and the
+ * result has to be the one of a context that had them set before the key.
+ * A cipher with a fixed length is given that length. GCM has no tag length
+ * to set, it is the length of the tag that is retrieved or set.
+ */
+static int test_evp_aead_params_after_key(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    int pass_len = info->mode == EVP_CIPH_CCM_MODE;
+    AEAD_PAK_LENS lens[2];
+    unsigned char ref_ct[2][sizeof(aead_pak_pt)];
+    unsigned char ref_tag[2][EVPTEST_TAG_LEN_MAX];
+    unsigned char out[sizeof(aead_pak_pt)], tag[EVPTEST_TAG_LEN_MAX];
+    unsigned char iv[sizeof(aead_pak_iv)];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int i, testresult = 0;
+
+    aead_pak_lens(info, lens);
+    if (!TEST_int_le(info->keylen, (int)sizeof(aead_pak_key))
+        || !aead_pak_reference(info, &lens[0], 1, ref_ct[0], ref_tag[0])
+        || !aead_pak_reference(info, &lens[1], 1, ref_ct[1], ref_tag[1])) {
+        TEST_info("%s: lengths set before the key", info->name);
+        goto err;
+    }
+    if (EVP_CIPHER_is_a(info->ciph, "AES-128-CCM")
+        && (!TEST_mem_eq(ref_ct[0], sizeof(ref_ct[0]),
+                aead_pak_aes_ccm_ct, sizeof(aead_pak_aes_ccm_ct))
+            || !TEST_mem_eq(ref_tag[0], lens[0].taglen,
+                aead_pak_aes_ccm_tag, sizeof(aead_pak_aes_ccm_tag)))) {
+        TEST_info("%s: known answer", info->name);
+        goto err;
+    }
+
+    /* Both lengths are set after the key */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL))
+        || !aead_pak_set_lens(ctx, info, &lens[0])
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            lens[0].taglen, tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, lens[0].taglen, ref_tag[0], lens[0].taglen)) {
+        TEST_info("%s: encrypt, lengths set after the key", info->name);
+        goto err;
+    }
+
+    /* All the bytes of the nonce are used, not just the default number */
+    if (info->ivlen > 0) {
+        memcpy(iv, aead_pak_iv, sizeof(iv));
+        iv[lens[0].ivlen - 1] ^= 0x01;
+        if (!aead_pak_set_iv(ctx, info, iv)
+            || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+            || !TEST_mem_ne(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))) {
+            TEST_info("%s: encrypt, last byte of the nonce", info->name);
+            goto err;
+        }
+    }
+
+    /* Both lengths are changed for the next message, the key is kept */
+    if (!aead_pak_set_lens(ctx, info, &lens[1])
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, pass_len, 1, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                            lens[1].taglen, tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[1], sizeof(ref_ct[1]))
+        || !TEST_mem_eq(tag, lens[1].taglen, ref_tag[1], lens[1].taglen)) {
+        TEST_info("%s: encrypt, lengths changed with the key kept",
+            info->name);
+        goto err;
+    }
+
+    /*
+     * Decryption, with the lengths set after the key, and then changed for
+     * the next message with the key kept.
+     */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL)))
+        goto err;
+    for (i = 0; i < 2; i++) {
+        if (!aead_pak_set_lens(ctx, info, &lens[i])
+            || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                lens[i].taglen, ref_tag[i]),
+                0)
+            || !aead_pak_message(ctx, pass_len, 1, ref_ct[i], out)
+            || !TEST_mem_eq(out, sizeof(out),
+                aead_pak_pt, sizeof(aead_pak_pt))) {
+            TEST_info("%s: decrypt, lengths %s", info->name,
+                i == 0 ? "set after the key" : "changed with the key kept");
+            goto err;
+        }
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * A nonce length that is changed after a message was started cannot be used
+ * for that message, only for the next one. The ciphers with a nonce of a
+ * fixed length have nothing to change.
+ */
+static int test_evp_aead_ivlen_in_message(int idx)
+{
+    const AEAD_DATA *info = &aead_list[idx];
+    int pass_len = info->mode == EVP_CIPH_CCM_MODE;
+    AEAD_PAK_LENS lens[2];
+    unsigned char ref_ct[sizeof(aead_pak_pt)], ref_tag[EVPTEST_TAG_LEN_MAX];
+    unsigned char out[sizeof(aead_pak_pt)], tag[EVPTEST_TAG_LEN_MAX];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int enc, outl = 0, testresult = 0;
+
+    aead_pak_lens(info, lens);
+    if (lens[0].ivlen == info->ivlen)
+        return 1;
+
+    /* Only the nonce length is changed, the tag length is the default one */
+    lens[0].taglen = info->taglen;
+    if (!aead_pak_reference(info, &lens[0], 1, ref_ct, ref_tag)
+        || !TEST_ptr(ctx = EVP_CIPHER_CTX_new())) {
+        TEST_info("%s: nonce length set before the key", info->name);
+        goto err;
+    }
+
+    for (enc = 1; enc >= 0; enc--) {
+        /* The message is started with a nonce of the default length */
+        if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+            || !TEST_true(EVP_CipherInit_ex2(ctx, info->ciph, aead_pak_key,
+                aead_pak_iv, enc, NULL))
+            || (pass_len
+                && !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, NULL,
+                    sizeof(aead_pak_pt))))
+            || !TEST_true(EVP_CipherUpdate(ctx, NULL, &outl, aead_pak_aad,
+                sizeof(aead_pak_aad)))
+            || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN,
+                                lens[0].ivlen, NULL),
+                0)
+            || !TEST_false(EVP_CipherUpdate(ctx, out, &outl, aead_pak_pt,
+                sizeof(aead_pak_pt)))) {
+            TEST_info("%s: %s, nonce length changed in a message", info->name,
+                enc ? "encrypt" : "decrypt");
+            goto err;
+        }
+
+        /* The next message has a nonce of the new length */
+        if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+            || (!enc
+                && !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                    info->taglen, ref_tag),
+                    0))
+            || !aead_pak_message(ctx, pass_len, 1,
+                enc ? aead_pak_pt : ref_ct, out)
+            || !TEST_mem_eq(out, sizeof(out),
+                enc ? ref_ct : aead_pak_pt, sizeof(out))
+            || (enc
+                && (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx,
+                                     EVP_CTRL_AEAD_GET_TAG, info->taglen, tag),
+                        0)
+                    || !TEST_mem_eq(tag, info->taglen,
+                        ref_tag, info->taglen)))) {
+            TEST_info("%s: %s, message after the nonce length was changed",
+                info->name, enc ? "encrypt" : "decrypt");
+            goto err;
+        }
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
+/*
+ * CCM is the only mode that is told the length of a message before the
+ * message itself. A nonce or a tag length that is changed after that cannot
+ * be used for the message, only for the next one.
+ */
+static int test_evp_ccm_params_after_len(int idx)
+{
+    static const AEAD_PAK_LENS lens_12_12 = { 12, 12 };
+    static const AEAD_PAK_LENS lens_12_16 = { 12, 16 };
+    static const AEAD_PAK_LENS lens_13_16 = { 13, 16 };
+    const AEAD_DATA *info = &aead_list[idx];
+    unsigned char ref_ct[3][sizeof(aead_pak_pt)], ref_tag[3][16];
+    unsigned char out[sizeof(aead_pak_pt)], tag[16];
+    EVP_CIPHER_CTX *ctx = NULL;
+    int outl = 0, testresult = 0;
+
+    if (info->mode != EVP_CIPH_CCM_MODE)
+        return 1;
+
+    if (!aead_pak_reference(info, &lens_12_12, 0, ref_ct[0], ref_tag[0])
+        || !aead_pak_reference(info, &lens_12_16, 0, ref_ct[1], ref_tag[1])
+        || !aead_pak_reference(info, &lens_13_16, 1, ref_ct[2], ref_tag[2])) {
+        TEST_info("%s: lengths set before the key", info->name);
+        goto err;
+    }
+
+    /*
+     * The nonce length is changed after the length of a message was passed.
+     * That message cannot be continued, the next one uses the new nonce.
+     */
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_EncryptInit_ex2(ctx, info->ciph, aead_pak_key,
+            aead_pak_iv, NULL))
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, 12,
+                            NULL),
+            0)
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt)))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 0, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, 12, ref_tag[0], 12)) {
+        TEST_info("%s: nonce length changed in a message", info->name);
+        goto err;
+    }
+
+    /* A message that fails on a wrong length does not affect the next one */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt) - 1))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 1, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[0], sizeof(ref_ct[0]))
+        || !TEST_mem_eq(tag, 12, ref_tag[0], 12)) {
+        TEST_info("%s: message of a wrong length", info->name);
+        goto err;
+    }
+
+    /*
+     * The tag length is changed after the length of a message was passed.
+     * That message cannot be continued, the next one uses the new tag length.
+     */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_EncryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                            NULL),
+            0)
+        || !TEST_false(EVP_EncryptUpdate(ctx, out, &outl, aead_pak_pt,
+            sizeof(aead_pak_pt)))
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !aead_pak_message(ctx, 1, 0, aead_pak_pt, out)
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 16,
+                            tag),
+            0)
+        || !TEST_mem_eq(out, sizeof(out), ref_ct[1], sizeof(ref_ct[1]))
+        || !TEST_mem_eq(tag, 16, ref_tag[1], 16)) {
+        TEST_info("%s: tag length changed in a message", info->name);
+        goto err;
+    }
+    /*
+     * CCM authenticates the tag length together with the message, so the tag
+     * cannot be fetched at a length the message was not encrypted with.
+     */
+    if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 12,
+                         NULL),
+            0)
+        || !TEST_int_le(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG, 12,
+                            tag),
+            0)) {
+        TEST_info("%s: tag fetched at a length the message did not use",
+            info->name);
+        goto err;
+    }
+
+    /*
+     * Decryption with the tag value set after the AAD. Its length is not the
+     * default one, so it is set before the length of the message is passed.
+     */
+    if (!TEST_true(EVP_CIPHER_CTX_reset(ctx))
+        || !TEST_true(EVP_DecryptInit_ex2(ctx, info->ciph, aead_pak_key, NULL,
+            NULL))
+        || !aead_pak_set_lens(ctx, info, &lens_13_16)
+        || !aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16,
+                            ref_tag[2]),
+            0)
+        || !aead_pak_message(ctx, 0, 0, ref_ct[2], out)
+        || !TEST_mem_eq(out, sizeof(out), aead_pak_pt, sizeof(aead_pak_pt))) {
+        TEST_info("%s: tag value set after the AAD", info->name);
+        goto err;
+    }
+
+    /* A tag value of another length at that point makes the message fail */
+    if (!aead_pak_set_iv(ctx, info, aead_pak_iv)
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, NULL,
+            sizeof(aead_pak_pt)))
+        || !TEST_true(EVP_DecryptUpdate(ctx, NULL, &outl, aead_pak_aad,
+            sizeof(aead_pak_aad)))
+        || !TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 6,
+                            ref_tag[2]),
+            0))
+        goto err;
+    ERR_clear_error();
+    if (!TEST_false(EVP_DecryptUpdate(ctx, out, &outl, ref_ct[2],
+            sizeof(aead_pak_pt)))
+        || !TEST_err_r(ERR_LIB_PROV, PROV_R_INVALID_TAG_LENGTH)
+        || !TEST_false(EVP_DecryptFinal_ex(ctx, out, &outl))) {
+        TEST_info("%s: tag of another length set after the AAD", info->name);
+        goto err;
+    }
+
+    testresult = 1;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     size_t i = 0;
@@ -2267,6 +3472,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_params, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_zerolen, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_oneshot_aead_aad, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_empty_payload, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_late_aad, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_finished_ctx, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_evp_aead_no_key, OSSL_NELEM(aead_list));
@@ -2278,9 +3484,22 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_evp_aead_update_null_input, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_gcm_reinit, OSSL_NELEM(gcm_reinit_tests));
     ADD_ALL_TESTS(test_evp_stale_key_reinit, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_key_only_reinit, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_gcm_ivgen_key_only_reinit, OSSL_NELEM(aead_list));
     ADD_TEST(test_aes_gcm_ivlen_change_cve_2023_5363);
     ADD_ALL_TESTS(test_evp_aead_tag_reject, OSSL_NELEM(aead_list));
     ADD_ALL_TESTS(test_aead_oneshot_roundtrip, 2 * OSSL_NELEM(aead_oneshot_cfgs));
+#if !defined(OPENSSL_NO_MULTIBLOCK)
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_short_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+    ADD_ALL_TESTS(test_aes_cbc_hmac_sha_large_multiblock_aad,
+        OSSL_NELEM(multiblock_ciphers));
+#endif
+    ADD_ALL_TESTS(test_stitched_null_output, OSSL_NELEM(stitched_ciphers));
+    ADD_ALL_TESTS(test_evp_aead_chunked_aad, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_params_after_key, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_aead_ivlen_in_message, OSSL_NELEM(aead_list));
+    ADD_ALL_TESTS(test_evp_ccm_params_after_len, OSSL_NELEM(aead_list));
     return 1;
 }
 

@@ -116,6 +116,9 @@ TXT_DB *TXT_DB_read(BIO *in, int num)
 err:
     BUF_MEM_free(buf);
     if (ret != NULL) {
+        for (i = 0; i < sk_OPENSSL_PSTRING_num(ret->data); i++)
+            OPENSSL_free(sk_OPENSSL_PSTRING_value(ret->data, i));
+
         sk_OPENSSL_PSTRING_free(ret->data);
         OPENSSL_free(ret->index);
         OPENSSL_free(ret->qual);

@@ -369,7 +369,10 @@ ASN1_OBJECT *OBJ_txt2obj(const char *s, int no_name)
     /* Write out tag+length */
     ASN1_put_object(&p, 0, i, V_ASN1_OBJECT, V_ASN1_UNIVERSAL);
     /* Write out contents */
-    a2d_ASN1_OBJECT(p, i, s, -1);
+    if (a2d_ASN1_OBJECT(p, i, s, -1) != i) {
+        OPENSSL_free(buf);
+        return NULL;
+    }
 
     cp = buf;
     op = d2i_ASN1_OBJECT(NULL, &cp, j);

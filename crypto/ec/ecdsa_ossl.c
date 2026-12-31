@@ -204,8 +204,16 @@ static int ecdsa_sign_setup(EC_KEY *eckey, BN_CTX *ctx_in,
                         digestname,
                         libctx, propq);
                 } else {
+#ifdef FIPS_MODULE
+                    /*
+                     * FIPS 186-5 A.3.2: k must be drawn directly from the
+                     * approved RBG, so do not mix in the key and digest.
+                     */
+                    res = ossl_bn_priv_rand_range_fixed_top(k, order, 0, ctx);
+#else
                     res = ossl_bn_gen_dsa_nonce_fixed_top(k, order, priv_key,
                         dgst, dlen, ctx);
+#endif
                 }
             } else {
                 res = ossl_bn_priv_rand_range_fixed_top(k, order, 0, ctx);

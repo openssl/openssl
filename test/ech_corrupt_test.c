@@ -13,6 +13,8 @@
 #include <openssl/ech.h>
 #include <internal/ech_helpers.h>
 #include <internal/packet.h>
+#include <internal/ssl_unwrap.h>
+#include "../ssl/ssl_local.h"
 
 #define OSSL_ECH_MAX_LINELEN 1000 /* for a sanity check */
 #define DEF_CERTS_DIR "test/certs"
@@ -35,6 +37,7 @@ static char *privkey = NULL;
 static unsigned char *hpke_info = NULL;
 static size_t hpke_infolen = 0;
 static int short_test = 0;
+static SSL *sh_server = NULL;
 
 /*
  * An x25519 ech key and ECHConfigList with public name example.com
@@ -709,6 +712,7 @@ typedef struct {
 #define OSSL_ECH_BORK_LONG_HRR_CONFIRM (1 << 3)
 #define OSSL_ECH_BORK_GREASE (1 << 4)
 #define OSSL_ECH_BORK_REPLACE (1 << 5)
+#define OSSL_ECH_BORK_TRANSCRIPT (1 << 6)
 
 /* a truncated ECH, padded with a known HRR ext to match overall length */
 static unsigned char shortech[] = {
@@ -735,15 +739,24 @@ static TEST_SH test_shs[] = {
     /* 4. flip bits in SH.random ECH confirmation value */
     { OSSL_ECH_BORK_FLIP, NULL, 0, 0,
         SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC },
-    /* 5. flip bits in HRR.exts ECH confirmation value */
+    /*
+     * 5. flip bits in HRR.exts ECH confirmation value, the client then
+     * sees ECH as rejected but the server proceeds with the inner CH
+     */
     { OSSL_ECH_BORK_HRR | OSSL_ECH_BORK_FLIP,
-        NULL, 0, 0, SSL_R_ECH_REQUIRED },
+        NULL, 0, 0, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC },
     /* 6. truncate HRR.exts ECH confirmation value */
     { OSSL_ECH_BORK_HRR | OSSL_ECH_BORK_REPLACE,
         shortech, sizeof(shortech), 0, SSL_R_LENGTH_MISMATCH },
     /* 7. too-long HRR.exts ECH confirmation value */
     { OSSL_ECH_BORK_HRR | OSSL_ECH_BORK_REPLACE,
         longech, sizeof(longech), 0, SSL_R_BAD_EXTENSION },
+    /*
+     * 8. as 5, but also flip those bits in the server's transcript, so
+     * the HRR rejects ECH and the SH.random ECH confirmation value is good
+     */
+    { OSSL_ECH_BORK_HRR | OSSL_ECH_BORK_FLIP | OSSL_ECH_BORK_TRANSCRIPT,
+        NULL, 0, 0, SSL_R_ECH_REQUIRED },
 
 };
 
@@ -1299,6 +1312,21 @@ static int corrupt_or_copy(const char *msg, const int msglen,
                     return 0;
                 if (echoffset > 0) {
                     (*msgout)[9 + echoffset + 4] = (*msgout)[9 + echoffset + 4] ^ 0xaa;
+                    if ((ts->borkage & OSSL_ECH_BORK_TRANSCRIPT) != 0) {
+                        SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(sh_server);
+                        unsigned char *tb = NULL;
+                        size_t tlen = 0;
+
+                        /* the confirmation is the last thing in the HRR */
+                        if (!TEST_ptr(sc))
+                            return 0;
+                        tb = sc->ext.ech.transbuf;
+                        tlen = sc->ext.ech.transbuf_len;
+                        if (!TEST_ptr(tb)
+                            || !TEST_size_t_gt(tlen, OSSL_ECH_SIGNAL_LEN))
+                            return 0;
+                        tb[tlen - OSSL_ECH_SIGNAL_LEN] ^= 0xaa;
+                    }
                 }
             } else {
                 (*msgout)[9 + 2 + SSL3_RANDOM_SIZE - 4] = (*msgout)[9 + 2 + SSL3_RANDOM_SIZE - 4] ^ 0xaa;
@@ -1557,6 +1585,7 @@ static int test_sh_corrupt(int testidx)
     if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client,
             s_to_c_fbio, NULL)))
         goto end;
+    sh_server = server;
     if ((ts->borkage & OSSL_ECH_BORK_GREASE) != 0) {
         if (!TEST_true(SSL_set_options(client, SSL_OP_ECH_GREASE)))
             goto end;

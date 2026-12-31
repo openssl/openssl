@@ -455,7 +455,9 @@ err:
 
 DEF_FUNC(hf_pop_err)
 {
-    ERR_pop();
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+
+    ERR_HANDLE_pop(&hdl);
 
     return 1;
 }
@@ -1995,6 +1997,11 @@ err:
 #define OP_NEW_SSL_C(name) \
     (OP_PUSH_PZ(#name),    \
         OP_PUSH_U64(0),    \
+        OP_FUNC(hf_new_ssl))
+
+#define OP_NEW_SSL_C_TA(name) \
+    (OP_PUSH_PZ(#name),       \
+        OP_PUSH_U64(4),       \
         OP_FUNC(hf_new_ssl))
 
 #define OP_NEW_SSL_L(name) \

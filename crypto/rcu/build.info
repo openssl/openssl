@@ -1,0 +1,5 @@
+LIBS=../../libcrypto
+$COMMON=ptr.c
+
+SOURCE[../../libcrypto]=$COMMON
+SOURCE[../../providers/libfips.a]=$COMMON

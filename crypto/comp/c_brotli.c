@@ -281,6 +281,7 @@ static CRYPTO_ONCE brotli_once = CRYPTO_ONCE_STATIC_INIT;
 DEFINE_RUN_ONCE_STATIC(ossl_comp_brotli_init)
 {
 #ifdef BROTLI_SHARED
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 #if defined(OPENSSL_SYS_WINDOWS) || defined(OPENSSL_SYS_WIN32)
 #define LIBBROTLIENC "BROTLIENC"
 #define LIBBROTLIDEC "BROTLIDEC"
@@ -289,7 +290,7 @@ DEFINE_RUN_ONCE_STATIC(ossl_comp_brotli_init)
 #define LIBBROTLIDEC "brotlidec"
 #endif
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     brotli_encode_dso = DSO_load(NULL, LIBBROTLIENC, NULL, 0);
     if (brotli_encode_dso != NULL) {
         p_encode_init = (encode_init_ft)DSO_bind_func(brotli_encode_dso, "BrotliEncoderCreateInstance");
@@ -316,12 +317,12 @@ DEFINE_RUN_ONCE_STATIC(ossl_comp_brotli_init)
         || p_decode_stream == NULL || p_decode_has_more == NULL || p_decode_end == NULL
         || p_decode_error == NULL || p_decode_error_string == NULL || p_decode_is_finished == NULL
         || p_decode_oneshot == NULL) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         ossl_comp_brotli_cleanup();
         return 0;
     }
     /* Do not leave errors behind on success. */
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 #endif
     return 1;
 }
@@ -537,8 +538,8 @@ static int bio_brotli_read(BIO *b, char *out, int outl)
             bret = BrotliDecoderDecompressStream(ctx->decode.state, &ctx->decode.avail_in, (const uint8_t **)&ctx->decode.next_in,
                 &ctx->decode.avail_out, &ctx->decode.next_out, NULL);
             if (bret == BROTLI_DECODER_RESULT_ERROR) {
-                ERR_raise(ERR_LIB_COMP, COMP_R_BROTLI_DECODE_ERROR);
-                ERR_add_error_data(1, BrotliDecoderErrorString(BrotliDecoderGetErrorCode(ctx->decode.state)));
+                ERR_raise_data(ERR_LIB_COMP, COMP_R_BROTLI_DECODE_ERROR, "%s",
+                    BrotliDecoderErrorString(BrotliDecoderGetErrorCode(ctx->decode.state)));
                 return 0;
             }
             /* If EOF or we've read everything then return */
@@ -637,8 +638,8 @@ static int bio_brotli_write(BIO *b, const char *in, int inl)
         brret = BrotliEncoderCompressStream(ctx->encode.state, BROTLI_OPERATION_FLUSH, &ctx->encode.avail_in, (const uint8_t **)&ctx->encode.next_in,
             &ctx->encode.avail_out, &ctx->encode.next_out, NULL);
         if (brret != BROTLI_TRUE) {
-            ERR_raise(ERR_LIB_COMP, COMP_R_BROTLI_ENCODE_ERROR);
-            ERR_add_error_data(1, "brotli encoder error");
+            ERR_raise_data(ERR_LIB_COMP, COMP_R_BROTLI_ENCODE_ERROR,
+                "brotli encoder error");
             return 0;
         }
         ctx->encode.count = ctx->encode.bufsize - ctx->encode.avail_out;
@@ -686,8 +687,8 @@ static int bio_brotli_flush(BIO *b)
         brret = BrotliEncoderCompressStream(ctx->encode.state, BROTLI_OPERATION_FINISH, &ctx->encode.avail_in,
             (const uint8_t **)&ctx->encode.next_in, &ctx->encode.avail_out, &ctx->encode.next_out, NULL);
         if (brret != BROTLI_TRUE) {
-            ERR_raise(ERR_LIB_COMP, COMP_R_BROTLI_ENCODE_ERROR);
-            ERR_add_error_data(1, "brotli encoder error");
+            ERR_raise_data(ERR_LIB_COMP, COMP_R_BROTLI_ENCODE_ERROR,
+                "brotli encoder error");
             return 0;
         }
         if (!BrotliEncoderHasMoreOutput(ctx->encode.state) && ctx->encode.avail_in == 0)

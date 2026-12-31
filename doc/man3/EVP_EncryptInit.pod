@@ -453,6 +453,9 @@ These functions can be used for decryption or encryption. The operation
 performed depends on the value of the I<enc> parameter. It should be set to 1
 for encryption, 0 for decryption and -1 to leave the value unchanged
 (the actual value of 'enc' being supplied in a previous call).
+For compatibility, any other nonzero value of I<enc> is currently treated as 1
+(encryption), but relying on this is discouraged: only 1, 0 and -1 should be
+used, as other values are undocumented and may be rejected in a future release.
 
 =item EVP_CipherInit_SKEY()
 
@@ -1538,6 +1541,19 @@ In GCM mode all AAD must be supplied before any plaintext or ciphertext is
 processed. An AAD update made after payload data fails and reports
 B<PROV_R_UPDATE_CALL_OUT_OF_ORDER>.
 
+In GCM mode, an EVP_Cipher() call with non-NULL I<in> and I<out> and an
+I<inl> of zero can be made between AAD fragments. It returns 0 (no bytes
+written) and preserves any pending AAD. The call fails (returns -1) if no key
+has been set or the operation has already been finalized. Decryption also
+requires an IV. Passing NULL for I<in> requests finalization. These conventions
+apply outside TLS record processing, which is selected by setting
+B<EVP_CTRL_AEAD_TLS1_AAD> for the current record.
+
+In OCB mode, pass a non-NULL I<in> and a NULL I<out> to EVP_Cipher() to
+supply AAD. The return value counts the AAD bytes in blocks completed by the
+call, including bytes buffered by an earlier call. A partial block is buffered,
+so a call that completes no block returns 0 even though it accepted the input.
+
 The following I<ctrl>s are supported in GCM and OCB modes.
 
 =over 4
@@ -1602,16 +1618,25 @@ The tag length is often referred to as B<M>. If not set a default value is
 used (12 for AES). When decrypting, the tag needs to be set before passing
 in data to be decrypted, but as in GCM and OCB mode, it can be set after
 passing additional authenticated data (see L</AEAD INTERFACE>).
+The tag length can be set before or after the key. As it is authenticated
+together with the message, it must be set before the total plaintext or
+ciphertext length is passed. A tag value that is set later, after passing the
+additional authenticated data, must have that length. If it is not the default
+one, set it first by a call with the C<tag> parameter set to NULL. If the tag
+length is changed after the total length was passed, processing the message
+fails.
 
 =item EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_CCM_SET_L, ivlen, NULL)
 
 Sets the CCM B<L> value. If not set a default is used (8 for AES).
+The same rules apply as for B<EVP_CTRL_AEAD_SET_IVLEN>.
 
 =item EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_IVLEN, ivlen, NULL)
 
-Sets the CCM nonce (IV) length. This call can only be made before specifying a
-nonce value. The nonce length is given by B<15 - L> so it is 7 by default for
-AES.
+Sets the CCM nonce (IV) length. This call can be made before or after the key
+is set. Changing the nonce length discards a nonce that was already set and
+any message in progress, so the nonce has to be set again afterwards. The
+nonce length is given by B<15 - L> so it is 7 by default for AES.
 
 =back
 
@@ -1672,6 +1697,12 @@ EVP_CipherFinal() is not required, but will indicate if the update
 operation succeeded.
 
 =head2 ChaCha20-Poly1305
+
+An EVP_Cipher() call with non-NULL I<in> and I<out> and an I<inl> of zero
+returns 0 (no bytes written) and preserves any pending AAD. The call fails
+(returns -1) if no key has been set. Passing NULL for I<in> requests
+finalization. These conventions apply outside TLS record processing, which is
+selected by setting B<EVP_CTRL_AEAD_TLS1_AAD> for the current record.
 
 The following I<ctrl>s are supported for the ChaCha20-Poly1305 AEAD algorithm.
 

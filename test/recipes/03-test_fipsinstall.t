@@ -63,7 +63,7 @@ my @commandline =
         ( 'x942kdf_key_check',              'x942kdf-key-check' )
     );
 
-plan tests => 43 + (scalar @pedantic_okay) + (scalar @pedantic_fail)
+plan tests => 45 + (scalar @pedantic_okay) + (scalar @pedantic_fail)
               + 4 * (scalar @commandline);
 
 my $infile = bldtop_file('providers', platform->dso('fips'));
@@ -167,8 +167,12 @@ ok(run(app(['openssl', 'fipsinstall', '-in', 'fips.cnf', '-module', $infile,
 # A spaced FIPSversion gate must mean the same as the no-space form
 ok(run(test(["fips_version_test", "-config", $provconf, ">= 3.0.0"])),
    "spaced '>= 3.0.0' gate matches like '>=3.0.0'");
-ok(!run(test(["fips_version_test", "-config", $provconf, "< 3.0.0"])),
-   "spaced '< 3.0.0' gate rejects like '<3.0.0'");
+ok(run(test(["fips_version_test", "-config", $provconf, "< 6.0.0"])),
+   "spaced '< 6.0.0' gate matches like '<6.0.0'");
+ok(run(test(["fips_version_test", "-config", $provconf, "-expecterr", "> 12.0.0"])),
+   "spaced '> 12.0.0' gate fails as expected");
+ok(run(test(["fips_version_test", "-config", $provconf, "-expecterr", "< 2.0.0"])),
+   "spaced '< 2.0.0' gate fails as expected");
 
 # Test that default options for fipsinstall output the 'install-status' for
 # FIPS 140-2 providers.

@@ -7,8 +7,8 @@
         "email": "foundation@openssl.org",
         "description": "The OpenSSL Software Foundation was established in 2014 and is one of two entities that supports the OpenSSL Library. The Foundation relies on donations to fund its software engineers, community manager, and other management staff, and its primary focus is non-commercial communities that use OpenSSL software. It is closely aligned with the OpenSSL Corporation, which focuses on commercial communities. Both organizations share the same mission: We believe everyone should have access to security and privacy tools, whoever they are, wherever they are or whatever their personal beliefs are, as a fundamental human right.",
         "webpageUrl": {
-            "url": "https://openssl-foundation.org/",
-            "wellKnown": "https://openssl-foundation.org/.well-known/funding-manifest-urls"
+            "url": "https://openssl.foundation/",
+            "wellKnown": "https://openssl.foundation/.well-known/funding-manifest-urls"
         }
     },
     "projects": [{

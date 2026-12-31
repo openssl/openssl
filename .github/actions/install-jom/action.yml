@@ -11,9 +11,9 @@ description: Install jom on a Windows runner and add it to PATH
 runs:
   using: composite
   steps:
-  # openssl/openssl uses its own mirror; the checksum is in .github/ci-deps.json
+  # openssl/* repos use the project mirror; the checksum is in .github/ci-deps.json
   - name: install jom
-    if: github.repository == 'openssl/openssl'
+    if: github.repository_owner == 'openssl'
     shell: pwsh
     run: |
       mkdir C:\jom
@@ -23,7 +23,7 @@ runs:
       if ($actual -ne $expected) { throw "SHA256 mismatch for jom.exe (expected $expected, got $actual)" }
       "C:\jom" | Out-File -FilePath "$env:GITHUB_PATH" -Append
   - name: install jom (forks)
-    if: github.repository != 'openssl/openssl'
+    if: github.repository_owner != 'openssl'
     shell: pwsh
     run: |
       mkdir C:\jom

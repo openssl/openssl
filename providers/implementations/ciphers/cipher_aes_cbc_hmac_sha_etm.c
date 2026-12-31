@@ -182,6 +182,12 @@ static void *aes_cbc_hmac_sha1_etm_newctx(void *provctx, size_t kbits,
     if (!ossl_prov_is_running())
         return NULL;
 
+#if defined(FIPS_MODULE)
+    if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
+            ST_ID_CIPHER_AES_128_CBC_HMAC_SHA1_ETM))
+        return NULL;
+#endif /* defined(FIPS_MODULE) */
+
     ctx = OPENSSL_zalloc(sizeof(*ctx));
     if (ctx != NULL)
         base_ctx_init(provctx, &ctx->base_ctx,
@@ -227,6 +233,12 @@ static void *aes_cbc_hmac_sha256_etm_newctx(void *provctx, size_t kbits,
     if (!ossl_prov_is_running())
         return NULL;
 
+#if defined(FIPS_MODULE)
+    if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
+            ST_ID_CIPHER_AES_128_CBC_HMAC_SHA256_ETM))
+        return NULL;
+#endif /* defined(FIPS_MODULE) */
+
     ctx = OPENSSL_zalloc(sizeof(*ctx));
     if (ctx != NULL)
         base_ctx_init(provctx, &ctx->base_ctx,
@@ -271,6 +283,12 @@ static void *aes_cbc_hmac_sha512_etm_newctx(void *provctx, size_t kbits,
 
     if (!ossl_prov_is_running())
         return NULL;
+
+#if defined(FIPS_MODULE)
+    if (!ossl_deferred_self_test(PROV_LIBCTX_OF(provctx),
+            ST_ID_CIPHER_AES_128_CBC_HMAC_SHA512_ETM))
+        return NULL;
+#endif /* defined(FIPS_MODULE) */
 
     ctx = OPENSSL_zalloc(sizeof(*ctx));
     if (ctx != NULL)

@@ -22,8 +22,6 @@
 #include <openssl/pem.h>
 #include <openssl/kdf.h>
 #include <openssl/provider.h>
-#include <openssl/prov_ssl.h>
-#include <openssl/ssl3.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
 #include <openssl/param_build.h>
@@ -4945,14 +4943,17 @@ err:
  * remote 'q' does not match the local domain parameters but is still
  * consistent with the remote key share.
  * (CVE-2026-42770)
+ * The same goes for a remote key without 'q' whose key share is not in
+ * the subgroup defined by the local 'q'.
  */
-static int test_dhx_derive_rejects_bad_peer_q(void)
+static int test_dhx_derive_rejects_bad_peer_q(int omit_q)
 {
     int ret = 0;
     EVP_PKEY *local_key = NULL, *remote_key = NULL;
     EVP_PKEY_CTX *pctx = NULL, *derive_ctx = NULL;
     OSSL_PARAM_BLD *bld = NULL;
     OSSL_PARAM *params = NULL;
+    BN_CTX *bnctx = NULL;
 
     BIGNUM *p = NULL, *g = NULL;
     BIGNUM *q_valid = NULL, *pub_local = NULL, *priv_local = NULL;
@@ -5005,6 +5006,16 @@ static int test_dhx_derive_rejects_bad_peer_q(void)
         || !TEST_true(BN_hex2bn(&priv_local, hex_local_priv)))
         goto err;
 
+    /*
+     * A missing 'q' is filled in if 'p' and 'g' are those of a named group,
+     * so switch to another generator of the same subgroup.
+     */
+    if (omit_q
+        && (!TEST_ptr(bnctx = BN_CTX_new_ex(testctx))
+            || !TEST_true(BN_mod_sqr(g, g, p, bnctx))
+            || !TEST_true(BN_mod_sqr(pub_local, pub_local, p, bnctx))))
+        goto err;
+
     if (!TEST_ptr(bld = OSSL_PARAM_BLD_new())
         || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_P, p))
         || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_Q, q_valid))
@@ -5032,7 +5043,8 @@ static int test_dhx_derive_rejects_bad_peer_q(void)
 
     if (!TEST_ptr(bld = OSSL_PARAM_BLD_new())
         || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_P, p))
-        || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_Q, q_bad))
+        || (!omit_q
+            && !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_Q, q_bad)))
         || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_FFC_G, g))
         || !TEST_true(OSSL_PARAM_BLD_push_BN(bld, OSSL_PKEY_PARAM_PUB_KEY, pub_bad))
         || !TEST_ptr(params = OSSL_PARAM_BLD_to_param(bld)))
@@ -5050,7 +5062,8 @@ static int test_dhx_derive_rejects_bad_peer_q(void)
     /* reject the remote key share, even if it is self-consistent, correct
      * code needs to use local q, not remote-provided q. */
     if (!TEST_int_le(EVP_PKEY_derive_set_peer(derive_ctx, remote_key), 0)) {
-        TEST_error("EVP_PKEY_derive_set_peer incorrectly accepted a peer with malicious 'q'");
+        TEST_error("EVP_PKEY_derive_set_peer incorrectly accepted a peer %s 'q'",
+            omit_q ? "without" : "with malicious");
         goto err;
     }
 
@@ -5064,6 +5077,7 @@ err:
     BN_free(priv_local);
     BN_free(q_bad);
     BN_free(pub_bad);
+    BN_CTX_free(bnctx);
     OSSL_PARAM_free(params);
     OSSL_PARAM_BLD_free(bld);
     EVP_PKEY_CTX_free(pctx);
@@ -6432,7 +6446,7 @@ static int test_evp_aead_tag_direction(int idx)
     const EVP_CIPHER_TEST_INFO *info = &cipher_list[idx];
     EVP_CIPHER_CTX *ctx_enc = NULL; /* set tag while encrypting: must fail */
     EVP_CIPHER_CTX *ctx_dec = NULL; /* get tag while decrypting: must fail */
-
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     OSSL_PARAM tagparams[2];
 
     unsigned char key[EVP_MAX_KEY_LENGTH] = { 0 };
@@ -6475,21 +6489,21 @@ static int test_evp_aead_tag_direction(int idx)
     tagparams[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TAG,
         tag, info->taglen);
     tagparams[1] = OSSL_PARAM_construct_end();
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_false(EVP_CIPHER_CTX_set_params(ctx_enc, tagparams))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         errmsg = "ENC_SET_TAG_NOT_REJECTED";
         goto err;
     }
     err_code = ERR_peek_last_error();
     if (!TEST_int_eq(ERR_GET_LIB(err_code), ERR_LIB_PROV)
         || !TEST_int_eq(ERR_GET_REASON(err_code), PROV_R_TAG_NOT_NEEDED)) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         expected = PROV_R_TAG_NOT_NEEDED;
         errmsg = "ENC_SET_TAG_WRONG_REASON";
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     /* a tag read while decrypting must be rejected */
     if (!TEST_ptr(ctx_dec = EVP_CIPHER_CTX_new())) {
@@ -6511,21 +6525,21 @@ static int test_evp_aead_tag_direction(int idx)
     }
 
     /* but a tag must never be readable back while decrypting */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_false(EVP_CIPHER_CTX_get_params(ctx_dec, tagparams))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         errmsg = "DEC_GET_TAG_NOT_REJECTED";
         goto err;
     }
     err_code = ERR_peek_last_error();
     if (!TEST_int_eq(ERR_GET_LIB(err_code), ERR_LIB_PROV)
         || !TEST_int_eq(ERR_GET_REASON(err_code), PROV_R_TAG_NOT_SET)) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         expected = PROV_R_TAG_NOT_SET;
         errmsg = "DEC_GET_TAG_WRONG_REASON";
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     testresult = 1;
 
@@ -7209,6 +7223,7 @@ static const char *ivlen_change_ciphers[] = {
 /* Negative test for ivlen change after iv being set */
 static int test_ivlen_change(int idx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     int outlen;
     int res = 0;
     unsigned char outbuf[1024];
@@ -7240,13 +7255,13 @@ static int test_ivlen_change(int idx)
     if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx, params)))
         goto err;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_false(EVP_CipherUpdate(ctx, outbuf, &outlen, gcmDefaultPlaintext,
             sizeof(gcmDefaultPlaintext)))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     res = 1;
 err:
@@ -7268,6 +7283,7 @@ static const char *iv_state_ciphers[] = {
 /* Negative test for IV_STATE_FINISHED (avoid IV reuse) */
 static int test_iv_reuse(int idx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     int outlen;
     int res = 0;
     unsigned char outbuf[64];
@@ -7292,14 +7308,14 @@ static int test_iv_reuse(int idx)
         goto err;
 
     /* Without IV change, EncryptUpdate must be rejected */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_false(EVP_EncryptUpdate(ctx, outbuf, &outlen,
             gcmDefaultPlaintext,
             sizeof(gcmDefaultPlaintext)))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     res = 1;
 err:
@@ -7330,6 +7346,7 @@ static const char *keylen_change_ciphers[] = {
 /* Negative test for keylen change after key was set */
 static int test_keylen_change(int idx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     int outlen;
     int res = 0;
     unsigned char outbuf[1024];
@@ -7364,13 +7381,13 @@ static int test_keylen_change(int idx)
     if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx, params)))
         goto err;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!TEST_false(EVP_CipherUpdate(ctx, outbuf, &outlen, gcmDefaultPlaintext,
             sizeof(gcmDefaultPlaintext)))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     res = 1;
 err:
@@ -7501,71 +7518,6 @@ end:
     EVP_CIPHER_free(cipher);
     return ret;
 }
-
-#if !defined(OPENSSL_NO_MULTIBLOCK)
-static int test_aes_cbc_hmac_sha_reject_multiblock_params(const OSSL_PARAM *params)
-{
-    static const unsigned char key[16] = { 0 };
-    static const unsigned char iv[16] = { 0 };
-    EVP_CIPHER *cipher = NULL;
-    EVP_CIPHER_CTX *ctx = NULL;
-    int ret = 0;
-
-    cipher = EVP_CIPHER_fetch(testctx, "AES-128-CBC-HMAC-SHA256",
-        "provider=default");
-    if (cipher == NULL) {
-        ERR_clear_error();
-        return TEST_skip("AES-CBC-HMAC-SHA multiblock cipher is not available");
-    }
-    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
-        || !TEST_true(EVP_EncryptInit_ex2(ctx, cipher, key, iv, NULL))
-        || !TEST_false(EVP_CIPHER_CTX_set_params(ctx, params)))
-        goto end;
-
-    ERR_clear_error();
-    ret = 1;
-end:
-    EVP_CIPHER_CTX_free(ctx);
-    EVP_CIPHER_free(cipher);
-    return ret;
-}
-
-static int test_aes_cbc_hmac_sha_short_multiblock_aad(void)
-{
-    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN - 1] = { 0 };
-    unsigned int interleave = 4;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
-            sizeof(aad)),
-        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
-            &interleave),
-        OSSL_PARAM_END
-    };
-
-    return test_aes_cbc_hmac_sha_reject_multiblock_params(params);
-}
-
-static int test_aes_cbc_hmac_sha_large_multiblock_aad(void)
-{
-    static const unsigned int oversized_len = SSL3_RT_MAX_PLAIN_LENGTH + 1;
-    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
-    unsigned int interleave = 4;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_AAD, aad,
-            sizeof(aad)),
-        OSSL_PARAM_uint(OSSL_CIPHER_PARAM_TLS1_MULTIBLOCK_INTERLEAVE,
-            &interleave),
-        OSSL_PARAM_END
-    };
-
-    aad[9] = (unsigned char)(TLS1_2_VERSION >> 8);
-    aad[10] = (unsigned char)TLS1_2_VERSION;
-    aad[11] = (unsigned char)(oversized_len >> 8);
-    aad[12] = (unsigned char)oversized_len;
-
-    return test_aes_cbc_hmac_sha_reject_multiblock_params(params);
-}
-#endif
 
 #ifndef OPENSSL_NO_ECX
 static int ecxnids[] = {
@@ -8486,6 +8438,7 @@ end:
 
 static int test_aes_xts_rejects_missing_iv(void)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     static const unsigned char key[32] = {
         0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
         0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
@@ -8526,19 +8479,19 @@ static int test_aes_xts_rejects_missing_iv(void)
         goto err;
 
     /* Initialize with a NULL IV, which may fail immediately */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     if (!EVP_EncryptInit_ex2(ctx, cipher, key, NULL, NULL)) {
-        ERR_pop_to_mark();
+        ERR_HANDLE_pop_to_mark(&hdl);
         ret = 1;
         goto err;
     }
 
     /* Test EVP_EncryptUpdate after NULL IV initialization, which should fail */
     if (!TEST_false(EVP_EncryptUpdate(ctx, out, &outl, in, sizeof(in)))) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         goto err;
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     ret = 1;
 
@@ -9702,7 +9655,7 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_DEPRECATED_3_0
     ADD_TEST(test_EVP_PKEY_set1_DH);
 #endif
-    ADD_TEST(test_dhx_derive_rejects_bad_peer_q);
+    ADD_ALL_TESTS(test_dhx_derive_rejects_bad_peer_q, 2);
 #endif
 #ifndef OPENSSL_NO_EC
     ADD_TEST(test_EC_priv_pub);
@@ -9751,10 +9704,6 @@ int setup_tests(void)
         ADD_ALL_TESTS(test_keylen_change, OSSL_NELEM(keylen_change_ciphers) - 1);
     ADD_ALL_TESTS(test_cipher_param_decoding, 2);
     ADD_ALL_TESTS(test_cipher_param_types, OSSL_NELEM(cipher_param_tests));
-#if !defined(OPENSSL_NO_MULTIBLOCK)
-    ADD_TEST(test_aes_cbc_hmac_sha_short_multiblock_aad);
-    ADD_TEST(test_aes_cbc_hmac_sha_large_multiblock_aad);
-#endif
 
 #ifndef OPENSSL_NO_ECX
     ADD_ALL_TESTS(test_ecx_short_keys, OSSL_NELEM(ecxnids));

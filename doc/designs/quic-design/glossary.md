@@ -287,8 +287,6 @@ transmitted, or not yet been acknowledged.
 
 **TPARAM:** Transport parameter. See RFC 9000.
 
-**TSERVER:** Test server. Internal test server object built around a channel.
-
 **TXE:** TX entry. Structure containing encrypted data pending transmission.
 Owned by the QTX.
 

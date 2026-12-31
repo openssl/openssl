@@ -87,6 +87,13 @@ static OSSL_FUNC_BIO_vsnprintf_fn *c_BIO_vsnprintf;
 static OSSL_FUNC_self_test_cb_fn *c_stcbfn = NULL;
 static OSSL_FUNC_indicator_cb_fn *c_indcbfn = NULL;
 static OSSL_FUNC_core_get_libctx_fn *c_get_libctx = NULL;
+static OSSL_FUNC_core_new_error_handle_fn *c_core_new_error_handle;
+static OSSL_FUNC_core_set_error_debug_handle_fn *c_core_set_error_debug_handle;
+static OSSL_FUNC_core_vset_error_handle_fn *c_core_vset_error_handle;
+static OSSL_FUNC_core_set_error_mark_handle_fn *c_core_set_error_mark_handle;
+static OSSL_FUNC_core_clear_last_error_mark_handle_fn *c_core_clear_last_error_mark_handle;
+static OSSL_FUNC_core_pop_error_to_mark_handle_fn *c_core_pop_error_to_mark_handle;
+static OSSL_FUNC_core_count_to_mark_handle_fn *c_core_count_to_mark_handle;
 
 #include "providers/fips/fipsparams.inc"
 
@@ -587,7 +594,7 @@ static const OSSL_ALGORITHM fips_asym_kem[] = {
 #if !defined(OPENSSL_NO_ECX)
     { PROV_NAMES_MLKEM512X25519, FIPS_DEFAULT_PROPERTIES, ossl_mlx_kem_asym_kem_functions },
     { PROV_NAMES_X25519MLKEM768, FIPS_DEFAULT_PROPERTIES, ossl_mlx_kem_asym_kem_functions },
-    { PROV_NAMES_X448MLKEM1024, FIPS_UNAPPROVED_PROPERTIES, ossl_mlx_kem_asym_kem_functions },
+    { PROV_NAMES_MLKEM1024X448, FIPS_UNAPPROVED_PROPERTIES, ossl_mlx_kem_asym_kem_functions },
 #endif
 #if !defined(OPENSSL_NO_EC)
     { PROV_NAMES_SecP256r1MLKEM512, FIPS_DEFAULT_PROPERTIES, ossl_mlx_kem_asym_kem_functions },
@@ -661,8 +668,8 @@ static const OSSL_ALGORITHM fips_keymgmt[] = {
         PROV_DESCS_MLKEM512X25519 },
     { PROV_NAMES_X25519MLKEM768, FIPS_DEFAULT_PROPERTIES, ossl_mlx_x25519_kem_kmgmt_functions,
         PROV_DESCS_X25519MLKEM768 },
-    { PROV_NAMES_X448MLKEM1024, FIPS_UNAPPROVED_PROPERTIES, ossl_mlx_x448_kem_kmgmt_functions,
-        PROV_DESCS_X448MLKEM1024 },
+    { PROV_NAMES_MLKEM1024X448, FIPS_UNAPPROVED_PROPERTIES, ossl_mlx_x448_kem_kmgmt_functions,
+        PROV_DESCS_MLKEM1024X448 },
 #endif
 #if !defined(OPENSSL_NO_EC)
     { PROV_NAMES_SecP256r1MLKEM512, FIPS_DEFAULT_PROPERTIES, ossl_mlx_p256_512_kem_kmgmt_functions,
@@ -842,6 +849,27 @@ int OSSL_provider_init_int(const OSSL_CORE_HANDLE *handle,
     else if (c != f)   \
         return 0;
         switch (in->function_id) {
+        case OSSL_FUNC_CORE_NEW_ERROR_HANDLE:
+            set_func(c_core_new_error_handle, OSSL_FUNC_core_new_error_handle(in));
+            break;
+        case OSSL_FUNC_CORE_SET_ERROR_DEBUG_HANDLE:
+            set_func(c_core_set_error_debug_handle, OSSL_FUNC_core_set_error_debug_handle(in));
+            break;
+        case OSSL_FUNC_CORE_VSET_ERROR_HANDLE:
+            set_func(c_core_vset_error_handle, OSSL_FUNC_core_vset_error_handle(in));
+            break;
+        case OSSL_FUNC_CORE_SET_ERROR_MARK_HANDLE:
+            set_func(c_core_set_error_mark_handle, OSSL_FUNC_core_set_error_mark_handle(in));
+            break;
+        case OSSL_FUNC_CORE_CLEAR_LAST_ERROR_MARK_HANDLE:
+            set_func(c_core_clear_last_error_mark_handle, OSSL_FUNC_core_clear_last_error_mark_handle(in));
+            break;
+        case OSSL_FUNC_CORE_POP_ERROR_TO_MARK_HANDLE:
+            set_func(c_core_pop_error_to_mark_handle, OSSL_FUNC_core_pop_error_to_mark_handle(in));
+            break;
+        case OSSL_FUNC_CORE_COUNT_TO_MARK_HANDLE:
+            set_func(c_core_count_to_mark_handle, OSSL_FUNC_core_count_to_mark_handle(in));
+            break;
         case OSSL_FUNC_CORE_GET_LIBCTX:
             set_func(c_get_libctx, OSSL_FUNC_core_get_libctx(in));
             break;
@@ -1116,6 +1144,50 @@ int ERR_count_to_mark(void)
     return c_count_to_mark != NULL ? c_count_to_mark(NULL) : 0;
 }
 
+int ERR_HANDLE_set_mark(ossl_unused ERR_HANDLE **hdl)
+{
+    return c_core_set_error_mark_handle == NULL ? ERR_set_mark() : c_core_set_error_mark_handle(NULL, hdl);
+}
+
+int ERR_HANDLE_pop_to_mark(ossl_unused ERR_HANDLE **hdl)
+{
+    return c_core_pop_error_to_mark_handle == NULL ? ERR_pop_to_mark() : c_core_pop_error_to_mark_handle(NULL, hdl);
+}
+
+int ERR_HANDLE_clear_last_mark(ossl_unused ERR_HANDLE **hdl)
+{
+    return c_core_clear_last_error_mark_handle == NULL ? ERR_clear_last_mark() : c_core_clear_last_error_mark_handle(NULL, hdl);
+}
+
+int ERR_HANDLE_count_to_mark(ossl_unused ERR_HANDLE **hdl)
+{
+    return c_core_count_to_mark_handle == NULL ? ERR_count_to_mark() : c_core_count_to_mark_handle(NULL, hdl);
+}
+
+void ERR_HANDLE_new(ERR_HANDLE **hdl)
+{
+    c_core_new_error_handle == NULL ? ERR_new() : c_core_new_error_handle(NULL, hdl);
+}
+
+void ERR_HANDLE_set_debug(ERR_HANDLE **hdl, const char *file, int line, const char *func)
+{
+    c_core_set_error_debug_handle == NULL ? ERR_set_debug(file, line, func) : c_core_set_error_debug_handle(NULL, hdl, file, line, func);
+}
+
+void ERR_HANDLE_set_error(ERR_HANDLE **hdl, int lib, int reason, const char *fmt, ...)
+{
+    va_list args;
+
+    va_start(args, fmt);
+    ERR_HANDLE_vset_error(hdl, lib, reason, fmt, args);
+    va_end(args);
+}
+
+void ERR_HANDLE_vset_error(ERR_HANDLE **hdl, int lib, int reason, const char *fmt, va_list args)
+{
+    c_core_vset_error_handle == NULL ? ERR_vset_error(lib, reason, fmt, args) : c_core_vset_error_handle(NULL, hdl, ERR_PACK(lib, 0, reason), fmt, args);
+}
+
 /*
  * This must take a library context, since it's called from the depths
  * of crypto/initthread.c code, where it's (correctly) assumed that the
@@ -1375,6 +1447,7 @@ static void deferred_test_error(int category)
 
     switch (category) {
     case SELF_TEST_KAT_CIPHER:
+    case SELF_TEST_KAT_STITCHED_CIPHER:
         category_name = OSSL_SELF_TEST_TYPE_KAT_CIPHER;
         break;
     case SELF_TEST_KAT_ASYM_CIPHER:

@@ -15,6 +15,7 @@
 #include <openssl/pkcs12.h>
 #include <openssl/x509.h>
 #include "crypto/evp.h"
+#include "crypto/err.h"
 #include "evp_local.h"
 
 /* Password based encryption (PBE) functions */
@@ -125,7 +126,7 @@ int EVP_PBE_CipherInit_ex(ASN1_OBJECT *pbe_obj, const char *pass, int passlen,
         cipher = EVP_CIPHER_fetch(libctx, OBJ_nid2sn(cipher_nid), propq);
         if (cipher == NULL) {
             ERR_raise_data(ERR_LIB_EVP, EVP_R_UNKNOWN_CIPHER,
-                OBJ_nid2sn(cipher_nid));
+                "%s", ossl_string_or_null(OBJ_nid2sn(cipher_nid)));
             goto err;
         }
     }
@@ -246,7 +247,6 @@ int EVP_PBE_find_ex(int type, int pbe_nid, int *pcnid, int *pmnid,
 
     if (pbe_algs != NULL) {
         /* Ideally, this would be done under lock */
-        sk_EVP_PBE_CTL_sort(pbe_algs);
         i = sk_EVP_PBE_CTL_find(pbe_algs, &pbelu);
         pbetmp = sk_EVP_PBE_CTL_value(pbe_algs, i);
     }

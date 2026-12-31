@@ -99,6 +99,7 @@ providers/common/include/prov/der_sm2.h
 providers/common/include/prov/der_ml_dsa.h
 providers/common/include/prov/der_hkdf.h
 providers/fips/fipsparams.inc
+crypto/evp/evp_enc.inc
 ssl/t1_lib.inc
 ssl/record/methods/tls_common.inc
 providers/implementations/asymciphers/rsa_enc.inc
@@ -445,6 +446,8 @@ providers/implementations/rands/test_rng.inc
 
 # Misc auto generated files
 /doc/man7/openssl_user_macros.pod
+/util/libcrypto.num
+/util/libssl.num
 /util/shlib_wrap.sh
 /util/wrap.pl
 /tags

@@ -136,12 +136,13 @@ static int lookup_cert_match(X509 **result, X509_STORE_CTX *ctx, X509 *x)
     STACK_OF(X509) *certs;
     X509 *xtmp = NULL;
     int i, ret;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     *result = NULL;
     /* Lookup all certs with matching subject name */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     certs = ctx->lookup_certs(ctx, X509_get_subject_name(x));
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (certs == NULL)
         return -1;
 
@@ -290,10 +291,12 @@ static int verify_chain(X509_STORE_CTX *ctx)
 
 #ifndef OPENSSL_NO_RFC3779
     /* RFC 3779 path validation, now that CRL check has been done */
-    if ((ok = X509v3_asid_validate_path(ctx)) <= 0)
-        return ok;
-    if ((ok = X509v3_addr_validate_path(ctx)) <= 0)
-        return ok;
+    if ((ctx->param->flags & X509_V_FLAG_RFC3779) != 0) {
+        if ((ok = X509v3_asid_validate_path(ctx)) <= 0)
+            return ok;
+        if ((ok = X509v3_addr_validate_path(ctx)) <= 0)
+            return ok;
+    }
 #endif
 
     /* If we get this far evaluate policies */
@@ -603,6 +606,28 @@ static int check_purpose(X509_STORE_CTX *ctx, X509 *x, int purpose, int depth,
     return verify_cb_cert(ctx, x, depth, X509_V_ERR_INVALID_PURPOSE);
 }
 
+/*
+ * Returns 1 if |x| has a critical RFC 3779 extension and RFC 3779 path
+ * validation is not enabled, 0 otherwise.
+ */
+static int has_unhandled_rfc3779_ext(const X509_STORE_CTX *ctx, const X509 *x)
+{
+#if !defined(OPENSSL_NO_RFC3779)
+    static const int nids[] = { NID_sbgp_ipAddrBlock, NID_sbgp_autonomousSysNum };
+    size_t i;
+
+    if ((ctx->param->flags & X509_V_FLAG_RFC3779) != 0)
+        return 0;
+    for (i = 0; i < OSSL_NELEM(nids); i++) {
+        int loc = X509_get_ext_by_NID(x, nids[i], -1);
+
+        if (loc >= 0 && X509_EXTENSION_get_critical(X509_get_ext(x, loc)))
+            return 1;
+    }
+#endif /* !defined(OPENSSL_NO_RFC3779) */
+    return 0;
+}
+
 /*-
  * Check extensions of a cert chain for consistency with the supplied purpose.
  * Sadly, returns 0 also on internal error in ctx->verify_cb().
@@ -640,7 +665,8 @@ static int check_extensions(X509_STORE_CTX *ctx)
         CB_FAIL_IF((x->ex_flags & EXFLAG_DUPLICATE) != 0,
             ctx, x, i, X509_V_ERR_DUPLICATE_EXTENSION);
         CB_FAIL_IF((ctx->param->flags & X509_V_FLAG_IGNORE_CRITICAL) == 0
-                && (x->ex_flags & EXFLAG_CRITICAL) != 0,
+                && ((x->ex_flags & EXFLAG_CRITICAL) != 0
+                    || has_unhandled_rfc3779_ext(ctx, x)),
             ctx, x, i, X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION);
         CB_FAIL_IF(!allow_proxy_certs && (x->ex_flags & EXFLAG_PROXY) != 0,
             ctx, x, i, X509_V_ERR_PROXY_CERTIFICATES_NOT_ALLOWED);
@@ -1685,6 +1711,9 @@ static int crl_extension_match(X509_CRL *a, X509_CRL *b, int nid)
 /* See if a base and delta are compatible */
 static int check_delta_base(X509_CRL *delta, X509_CRL *base)
 {
+    /* A CRL that failed to decode fully cannot be processed */
+    if ((delta->flags & EXFLAG_INVALID) != 0)
+        return 0;
     /* Delta CRL must be a delta */
     if (delta->base_crl_number == NULL)
         return 0;
@@ -1752,6 +1781,7 @@ static void get_delta_sk(X509_STORE_CTX *ctx, X509_CRL **dcrl, int *pscore,
  * selected.
  *
  * The CRL is rejected outright (score 0) if any of the following hold:
+ *  - it failed to decode fully (EXFLAG_INVALID);
  *  - its issuingDistributionPoint extension is invalid (IDP_INVALID);
  *  - it is a delta CRL (has a BaseCRLNumber). Deltas are considered
  *    separately by get_delta_sk() once a base CRL has been chosen;
@@ -1807,6 +1837,9 @@ static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer,
 
     /* First see if we can reject CRL straight away */
 
+    /* A CRL that failed to decode fully cannot be processed */
+    if ((crl->flags & EXFLAG_INVALID) != 0)
+        return 0;
     /* Invalid IDP cannot be processed */
     if ((crl->idp_flags & IDP_INVALID) != 0)
         return 0;
@@ -2106,6 +2139,7 @@ static int crldp_check_crlissuer(DIST_POINT *dp, X509_CRL *crl, int crl_score)
  */
 static int idp_check_issuer(DIST_POINT_NAME *idpname, X509 *x)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     DIST_POINT_NAME dpname;
     GENERAL_NAMES *gens;
     GENERAL_NAME *gen = NULL;
@@ -2116,9 +2150,9 @@ static int idp_check_issuer(DIST_POINT_NAME *idpname, X509 *x)
      * An undecodable issuerAltName extension is treated as an absent one;
      * any decoding errors are not left in the error queue.
      */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     gens = X509_get_ext_d2i(x, NID_issuer_alt_name, NULL, NULL);
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     if (gens == NULL && (gens = sk_GENERAL_NAME_new_null()) == NULL)
         return 0;
     if ((gen = GENERAL_NAME_new()) == NULL

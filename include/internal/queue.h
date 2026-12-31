@@ -9,53 +9,24 @@
 
 #ifndef OSSL_INTERNAL_QUEUE_H
 #define OSSL_INTERNAL_QUEUE_H
-#pragma once
 
 #include <stddef.h>
 #include <assert.h>
 #include <openssl/e_os2.h>
-
-#define OSSL_CONTAINER_OF(ptr, type, member) \
-    ((type *)((char *)(ptr) - offsetof(type, member)))
-
-#define OSSL_CONTAINER_OF_SAFE(ptr, type, member) \
-    ((ptr) == NULL ? NULL : OSSL_CONTAINER_OF(ptr, type, member))
+#include "internal/common.h"
 
 /*
- * A node's |prev| does not point at the node before it but at the pointer that
- * points at the node: the |next| of the node before it or, for the first node,
- * the |head| of its queue.
+ * An intrusive queue whose head is a single pointer. The API, the reasons
+ * for this layout and examples are in doc/internal/man7/ossl_queue.pod.
+ */
+
+/**
+ * @struct ossl_qnode_st
+ * @brief The link that an element of a queue embeds.
  *
- * What that buys over a list whose nodes point at each other, such as
- * OSSL_LIST (internal/list.h):
- *
- * - A head is one pointer, where OSSL_LIST has a head, a tail and a count.
- *   A table is an array of heads, most of them with no node or one, so it
- *   takes a third of the memory and, with 64-bit pointers, eight heads share
- *   a cache line.
- * - A node is unlinked without its head: *n->prev = n->next is the same for
- *   the first node as for any other. Taking an element out of a table needs
- *   neither its key, nor its hash, nor the table; only the element.
- * - |prev| is NULL exactly while the node is in no queue, so membership
- *   needs no flag of its own (ossl_qnode_hashed()).
- * - An empty head is a NULL pointer, not a sentinel that points at itself as
- *   the head of a circular list is, so a zeroed or statically initialised
- *   table is empty and ready for use.
- * - Walking forward follows |head| and |next| only, to a NULL: a node can be
- *   published to readers that hold no lock with a single store
- *   (DEFINE_HTABLE_RCU_OF of internal/hashtable.h).
- *
- * What it gives up: a queue has no tail and no count, and cannot be walked
- * backwards from its end. A caller that needs the tail keeps it itself
- * (ossl_queue_<name>_add_tail()). Where both ends, the order or the count
- * matter and the heads are few, OSSL_LIST is the better fit.
- *
- * Since |prev| is the membership flag, a node must be clear before it is
- * first used: zeroed along with the object that embeds it, or set up with
- * ossl_qnode_init() or ossl_queue_<name>_init_elem(). Every add asserts that
- * the node is in no queue, and ossl_qnode_hashed() and ossl_qnode_del_init()
- * test the same thing; over uninitialised memory the answer is arbitrary.
- * ossl_qnode_del() clears the node again.
+ * |prev| tells whether the node is in a queue, so a node must be clear
+ * before it is first used: zeroed with the element that embeds it, or set
+ * up with ossl_qnode_init().
  */
 typedef struct ossl_qnode_st OSSL_QNODE;
 struct ossl_qnode_st {
@@ -75,9 +46,9 @@ static ossl_inline void ossl_qnode_init(OSSL_QNODE *n)
     n->prev = NULL;
 }
 
-static ossl_inline void ossl_queue_init(OSSL_QUEUE *a)
+static ossl_inline void ossl_queue_init(OSSL_QUEUE *q)
 {
-    a->head = NULL;
+    q->head = NULL;
 }
 
 /* A node is "hashed" while it is linked into some queue. */
@@ -111,8 +82,8 @@ static ossl_unused ossl_inline OSSL_QNODE *ossl_qnode_next(const OSSL_QNODE *n)
  * at the field that points at |n|: the head of |q| or the |next| of the node
  * before it, which is how BSD's LIST_PREV finds it too.
  */
-static ossl_unused ossl_inline OSSL_QNODE *ossl_qnode_prev(const OSSL_QUEUE *q,
-    const OSSL_QNODE *n)
+static ossl_unused ossl_inline OSSL_QNODE *
+ossl_qnode_prev(const OSSL_QUEUE *q, const OSSL_QNODE *n)
 {
     assert(ossl_qnode_hashed(n));
     if ((const void *)n->prev == (const void *)&q->head)
@@ -176,15 +147,16 @@ static ossl_inline void ossl_qnode_del(OSSL_QNODE *n)
 }
 
 /* Like ossl_qnode_del() but a no-op on a node that is not in a queue. */
-static ossl_inline void ossl_qnode_del_init(OSSL_QNODE *n)
+static ossl_inline void
+ossl_qnode_del_init(OSSL_QNODE *n)
 {
     if (ossl_qnode_hashed(n))
         ossl_qnode_del(n);
 }
 
 /* Move every node of |from| onto the (assumed empty) head |to|. */
-static ossl_unused ossl_inline void ossl_queue_move(OSSL_QUEUE *to,
-    OSSL_QUEUE *from)
+static ossl_unused ossl_inline void
+ossl_queue_move(OSSL_QUEUE *to, OSSL_QUEUE *from)
 {
     assert(ossl_queue_empty(to));
     to->head = from->head;
@@ -196,90 +168,86 @@ static ossl_unused ossl_inline void ossl_queue_move(OSSL_QUEUE *to,
 /* Define the field embedding an element in the queue |name|. */
 #define OSSL_QUEUE_MEMBER(name) OSSL_QNODE ossl_queue_##name
 
-#define DEFINE_QUEUE_OF(name, type)                                  \
-    static ossl_unused ossl_inline type *                            \
-    ossl_queue_##name##_entry(OSSL_QNODE *n)                         \
-    {                                                                \
-        return OSSL_CONTAINER_OF_SAFE(n, type, ossl_queue_##name);   \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_init_elem(type *e)                           \
-    {                                                                \
-        ossl_qnode_init(&e->ossl_queue_##name);                      \
-    }                                                                \
-    static ossl_unused ossl_inline int                               \
-    ossl_queue_##name##_hashed(const type *e)                        \
-    {                                                                \
-        return ossl_qnode_hashed(&e->ossl_queue_##name);             \
-    }                                                                \
-    static ossl_unused ossl_inline type *                            \
-    ossl_queue_##name##_head(const OSSL_QUEUE *l)                    \
-    {                                                                \
-        return ossl_queue_##name##_entry(l->head);                   \
-    }                                                                \
-    static ossl_unused ossl_inline type *                            \
-    ossl_queue_##name##_next(const type *e)                          \
-    {                                                                \
-        return ossl_queue_##name##_entry(e->ossl_queue_##name.next); \
-    }                                                                \
-    static ossl_unused ossl_inline type *                            \
-    ossl_queue_##name##_prev(const OSSL_QUEUE *a, const type *e)     \
-    {                                                                \
-        OSSL_QNODE *n = ossl_qnode_prev(a, &e->ossl_queue_##name);   \
-        return ossl_queue_##name##_entry(n);                         \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_add(OSSL_QUEUE *l, type *e)                  \
-    {                                                                \
-        ossl_queue_add_head(l, &e->ossl_queue_##name);               \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_add_before(type *e, type *next)              \
-    {                                                                \
-        ossl_qnode_add_before(&e->ossl_queue_##name,                 \
-            &next->ossl_queue_##name);                               \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_add_behind(type *e, type *prev)              \
-    {                                                                \
-        ossl_qnode_add_behind(&e->ossl_queue_##name,                 \
-            &prev->ossl_queue_##name);                               \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_del(type *e)                                 \
-    {                                                                \
-        ossl_qnode_del(&e->ossl_queue_##name);                       \
-    }                                                                \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_del_init(type *e)                            \
-    {                                                                \
-        ossl_qnode_del_init(&e->ossl_queue_##name);                  \
-    }                                                                \
-    /*                                                               \
-     * Append |e| to |l|, whose tail is |*tail| (NULL when empty),   \
-     * and make it the tail. A queue has no tail of its own; this    \
-     * and _del_keep_tail() keep one the caller holds right.         \
-     */                                                              \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_add_tail(OSSL_QUEUE *l, type **tail,         \
-        type *e)                                                     \
-    {                                                                \
-        assert((*tail == NULL) == ossl_queue_empty(l));              \
-        if (*tail == NULL)                                           \
-            ossl_queue_##name##_add(l, e);                           \
-        else                                                         \
-            ossl_queue_##name##_add_behind(e, *tail);                \
-        *tail = e;                                                   \
-    }                                                                \
-    /* Remove |e|, moving |*tail| back if |e| was the tail. */       \
-    static ossl_unused ossl_inline void                              \
-    ossl_queue_##name##_del_keep_tail(const OSSL_QUEUE *l,           \
-        type **tail, type *e)                                        \
-    {                                                                \
-        if (e == *tail)                                              \
-            *tail = ossl_queue_##name##_prev(l, e);                  \
-        ossl_queue_##name##_del(e);                                  \
-    }                                                                \
+#define DEFINE_QUEUE_OF(name, type)                                             \
+    static ossl_unused ossl_inline type *                                       \
+    ossl_queue_##name##_entry(OSSL_QNODE *n)                                    \
+    {                                                                           \
+        return OSSL_CONTAINER_OF_SAFE(n, type, ossl_queue_##name);              \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_init_elem(type *e)                                      \
+    {                                                                           \
+        ossl_qnode_init(&e->ossl_queue_##name);                                 \
+    }                                                                           \
+    static ossl_unused ossl_inline int                                          \
+    ossl_queue_##name##_hashed(const type *e)                                   \
+    {                                                                           \
+        return ossl_qnode_hashed(&e->ossl_queue_##name);                        \
+    }                                                                           \
+    static ossl_unused ossl_inline type *                                       \
+    ossl_queue_##name##_head(const OSSL_QUEUE *q)                               \
+    {                                                                           \
+        return ossl_queue_##name##_entry(q->head);                              \
+    }                                                                           \
+    static ossl_unused ossl_inline type *                                       \
+    ossl_queue_##name##_next(const type *e)                                     \
+    {                                                                           \
+        return ossl_queue_##name##_entry(e->ossl_queue_##name.next);            \
+    }                                                                           \
+    static ossl_unused ossl_inline type *                                       \
+    ossl_queue_##name##_prev(const OSSL_QUEUE *q, const type *e)                \
+    {                                                                           \
+        OSSL_QNODE *n = ossl_qnode_prev(q, &e->ossl_queue_##name);              \
+        return ossl_queue_##name##_entry(n);                                    \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_add(OSSL_QUEUE *q, type *e)                             \
+    {                                                                           \
+        ossl_queue_add_head(q, &e->ossl_queue_##name);                          \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_add_before(type *e, type *next)                         \
+    {                                                                           \
+        ossl_qnode_add_before(&e->ossl_queue_##name, &next->ossl_queue_##name); \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_add_behind(type *e, type *prev)                         \
+    {                                                                           \
+        ossl_qnode_add_behind(&e->ossl_queue_##name, &prev->ossl_queue_##name); \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_del(type *e)                                            \
+    {                                                                           \
+        ossl_qnode_del(&e->ossl_queue_##name);                                  \
+    }                                                                           \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_del_init(type *e)                                       \
+    {                                                                           \
+        ossl_qnode_del_init(&e->ossl_queue_##name);                             \
+    }                                                                           \
+    /*                                                                          \
+     * Append |e| to |q|, whose tail is |*tai| (NULL when empty),               \
+     * and make it the tail. A queue has no tail of its own; this               \
+     * and _del_keep_tail() keep one the caller holds right.                    \
+     */                                                                         \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_add_tail(OSSL_QUEUE *q, type **tai, type *e)            \
+    {                                                                           \
+        assert((*tai == NULL) == ossl_queue_empty(q));                          \
+        if (*tai == NULL)                                                       \
+            ossl_queue_##name##_add(q, e);                                      \
+        else                                                                    \
+            ossl_queue_##name##_add_behind(e, *tai);                            \
+        *tai = e;                                                               \
+    }                                                                           \
+    /* Remove |e|, moving |*tai| back if |e| was the tail. */                   \
+    static ossl_unused ossl_inline void                                         \
+    ossl_queue_##name##_del_keep_tail(const OSSL_QUEUE *q, type **tai, type *e) \
+    {                                                                           \
+        if (e == *tai)                                                          \
+            *tai = ossl_queue_##name##_prev(q, e);                              \
+        ossl_queue_##name##_del(e);                                             \
+    }                                                                           \
     struct ossl_queue_dummy_st_##name
 
 #define OSSL_QUEUE_WALK(it, q) \

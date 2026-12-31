@@ -618,11 +618,15 @@ int ossl_ssl_connection_reset(SSL *s)
 
     sc->error = 0;
     sc->hit = 0;
+    sc->ext.psk_deferred = 0;
     sc->shutdown = 0;
     sc->ext.early_data_suppressed = 0;
+    sc->ext.psk_unknown_identity = 0;
     sc->ext.early_exporter_ready = 0;
     SSL_SESSION_free(sc->ext.early_data_session);
     sc->ext.early_data_session = NULL;
+    SSL_SESSION_free(sc->ext.anti_replay_session);
+    sc->ext.anti_replay_session = NULL;
     sc->ext.tick_age_checked = 0;
     sc->ext.tick_age_ms = 0;
 
@@ -1645,6 +1649,7 @@ void ossl_ssl_connection_free(SSL *ssl)
     }
     SSL_SESSION_free(s->psksession);
     SSL_SESSION_free(s->ext.early_data_session);
+    SSL_SESSION_free(s->ext.anti_replay_session);
     OPENSSL_free(s->psksession_id);
 
     ssl_cert_free(s->cert);
@@ -2255,6 +2260,15 @@ int ossl_ssl_copy_session_id(SSL *t, const SSL *f)
 
     ssl_cert_free(tsc->cert);
     tsc->cert = fsc->cert;
+
+    /*
+     * The ClientHello extensions collected so far are indexed by the custom
+     * extensions of the previous CERT.  Have them collected again before any
+     * custom extension is parsed.
+     */
+    if (tsc->clienthello != NULL)
+        tsc->clienthello->cert_replaced = 1;
+
     if (!SSL_set_session_id_context(t, fsc->sid_ctx, (int)fsc->sid_ctx_length)) {
         return 0;
     }
@@ -3039,14 +3053,17 @@ int SSL_write_early_data(SSL *s, const void *buf, size_t num, size_t *written)
             /*
              * 0-RTT was suppressed. Complete the handshake behind the scenes
              * and report success so the application's early data write loop
-             * finishes. Run the internal SSL_connect() in the CONNECTING state,
-             * as the non-suppressed path does, so ossl_statem_check_finish_init()
-             * does not mistake it for the application leaving the early data
-             * write sequence.
+             * finishes.
+             *
+             * The state must stay NONE: in CONNECTING the client state machine
+             * would try to send early data after a ClientHello that was held
+             * up by a full write buffer.  ossl_statem_check_finish_init() clears
+             * the suppressed flag on every ordinary handshake call, so restore
+             * it afterwards, as this internal call is not the application
+             * leaving the early data write sequence.
              */
-            sc->early_data_state = SSL_EARLY_DATA_CONNECTING;
             ret = SSL_connect(s);
-            sc->early_data_state = SSL_EARLY_DATA_NONE;
+            sc->ext.early_data_suppressed = 1;
             if (ret <= 0)
                 return 0;
             *written = num;
@@ -5468,8 +5485,7 @@ void ssl_update_cache(SSL_CONNECTION *s, int mode)
      * Do not cache (on the server) these sessions that are not resumable
      * (clients can set SSL_VERIFY_PEER without needing a sid_ctx set).
      */
-    if (s->server && s->session->sid_ctx_length == 0
-        && (s->verify_mode & SSL_VERIFY_PEER) != 0)
+    if (s->server && ssl_session_lacks_sid_ctx(s))
         return;
 
     i = s->session_ctx->session_cache_mode;
@@ -5637,6 +5653,29 @@ int ossl_ssl_get_error(const SSL *s, int i, int check_err)
         }
 
         if (SSL_want_write(s)) {
+#ifndef OPENSSL_NO_DTLS
+            /*
+             * Connections created by a DTLS listener send with BIO_sendmmsg()
+             * on the listener's shared BIO, which doesn't set retry flags for
+             * them. Any retry flags on that BIO were left by some earlier
+             * operation, so once the handshake is done they're not looked at,
+             * and rwstate being SSL_WRITING is what records the retry. A
+             * permanent failure is reported through error_state, which was
+             * checked first. A blocking connection only gets here when its
+             * wait for the socket failed.
+             *
+             * During initialization the send goes through BIO_f_buffer, which
+             * sets the retry flags on itself for a temporary failure, so the
+             * checks below are used instead. This also applies when KeyUpdate
+             * or an additional session ticket puts an established connection
+             * back into initialization.
+             */
+            if (SSL_CONNECTION_IS_DTLS(sc)
+                && sc->d1 != NULL && sc->d1->listener != NULL
+                && !SSL_in_init(s))
+                return ossl_dtls_blocking(s) ? SSL_ERROR_SYSCALL
+                                             : SSL_ERROR_WANT_WRITE;
+#endif
             /*
              * Access wbio directly - in order to use the buffered bio if
              * present
@@ -6349,6 +6388,14 @@ SSL_CTX *SSL_set_SSL_CTX(SSL *ssl, SSL_CTX *ctx)
     SSL_CTX_free(ssl->ctx); /* decrement reference count */
     ssl->ctx = ctx;
 
+    /*
+     * The ClientHello extensions collected so far are indexed by the custom
+     * extensions of the previous CERT.  Have them collected again before any
+     * custom extension is parsed.
+     */
+    if (sc->clienthello != NULL)
+        sc->clienthello->cert_replaced = 1;
+
     return ssl->ctx;
 
 err:
@@ -6365,6 +6412,7 @@ int SSL_CTX_set_default_verify_paths(SSL_CTX *ctx)
 
 int SSL_CTX_set_default_verify_dir(SSL_CTX *ctx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     X509_LOOKUP *lookup;
 
     lookup = X509_STORE_add_lookup(ctx->cert_store, X509_LOOKUP_hash_dir());
@@ -6372,17 +6420,18 @@ int SSL_CTX_set_default_verify_dir(SSL_CTX *ctx)
         return 0;
 
     /* We ignore errors, in case the directory doesn't exist */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     X509_LOOKUP_add_dir(lookup, NULL, X509_FILETYPE_DEFAULT);
 
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     return 1;
 }
 
 int SSL_CTX_set_default_verify_file(SSL_CTX *ctx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     X509_LOOKUP *lookup;
 
     lookup = X509_STORE_add_lookup(ctx->cert_store, X509_LOOKUP_file());
@@ -6390,18 +6439,19 @@ int SSL_CTX_set_default_verify_file(SSL_CTX *ctx)
         return 0;
 
     /* We ignore errors, in case the file doesn't exist */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     X509_LOOKUP_load_file_ex(lookup, NULL, X509_FILETYPE_DEFAULT, ctx->libctx,
         ctx->propq);
 
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     return 1;
 }
 
 int SSL_CTX_set_default_verify_store(SSL_CTX *ctx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     X509_LOOKUP *lookup;
 
     lookup = X509_STORE_add_lookup(ctx->cert_store, X509_LOOKUP_store());
@@ -6409,11 +6459,11 @@ int SSL_CTX_set_default_verify_store(SSL_CTX *ctx)
         return 0;
 
     /* We ignore errors, in case the directory doesn't exist */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     X509_LOOKUP_add_store_ex(lookup, NULL, ctx->libctx, ctx->propq);
 
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
 
     return 1;
 }
@@ -7264,12 +7314,20 @@ static int ct_extract_ocsp_response_scts(SSL_CONNECTION *s)
             if (single == NULL)
                 continue;
 
+            /*
+             * A single response without the SCT extension, the usual case, or
+             * with a duplicated or undecodable one contributes no SCTs. It
+             * must not discard the SCTs delivered in the certificate or the
+             * TLS extension, nor leave the decoder's errors on the queue.
+             */
+            ERR_set_mark();
             scts = OCSP_SINGLERESP_get1_ext_d2i(single,
                 NID_ct_cert_scts, NULL, NULL);
             if (scts == NULL) {
-                scts_extracted = -1;
-                goto err;
+                ERR_pop_to_mark();
+                continue;
             }
+            ERR_clear_last_mark();
 
             ret = ct_move_scts(&s->scts, scts,
                 SCT_SOURCE_OCSP_STAPLED_RESPONSE);
@@ -8172,6 +8230,7 @@ void SSL_set_post_handshake_auth(SSL *ssl, int val)
 int SSL_verify_client_post_handshake(SSL *ssl)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+    int canask;
 
 #ifndef OPENSSL_NO_QUIC
     if (IS_QUIC(ssl)) {
@@ -8217,6 +8276,10 @@ int SSL_verify_client_post_handshake(SSL *ssl)
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return 0;
     case SSL_PHA_EXT_RECEIVED:
+        if (RECORD_LAYER_write_pending(&sc->rlayer)) {
+            ERR_raise(ERR_LIB_SSL, SSL_R_BAD_WRITE_RETRY);
+            return 0;
+        }
         break;
     case SSL_PHA_REQUEST_PENDING:
         ERR_raise(ERR_LIB_SSL, SSL_R_REQUEST_PENDING);
@@ -8229,9 +8292,12 @@ int SSL_verify_client_post_handshake(SSL *ssl)
     sc->post_handshake_auth = SSL_PHA_REQUEST_PENDING;
 
     /* checks verify_mode and algorithm_auth */
-    if (!send_certificate_request(sc)) {
+    if ((canask = send_certificate_request(sc)) <= 0) {
         sc->post_handshake_auth = SSL_PHA_EXT_RECEIVED; /* restore on error */
-        ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
+        if (canask < 0)
+            ERR_raise(ERR_LIB_SSL, SSL_R_WRONG_CERTIFICATE_TYPE);
+        else
+            ERR_raise(ERR_LIB_SSL, SSL_R_INVALID_CONFIG);
         return 0;
     }
 
@@ -8275,9 +8341,10 @@ const EVP_CIPHER *ssl_evp_cipher_fetch(OSSL_LIB_CTX *libctx,
     const char *name,
     const char *properties)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     const EVP_CIPHER *ciph;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     ciph = EVP_CIPHER_fetch(libctx, name, properties);
     if (ciph != NULL) {
         OSSL_PARAM params[2];
@@ -8293,7 +8360,7 @@ const EVP_CIPHER *ssl_evp_cipher_fetch(OSSL_LIB_CTX *libctx,
             ciph = NULL;
         }
     }
-    ERR_pop_to_mark();
+    ERR_HANDLE_pop_to_mark(&hdl);
     return ciph;
 }
 

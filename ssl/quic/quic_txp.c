@@ -69,6 +69,9 @@ struct ossl_quic_tx_packetiser_st {
 
     size_t unvalidated_credit; /* Limit of data we can send until validated */
 
+    /* Initial CRYPTO offset from which the next PTO probe resends */
+    uint64_t crypto_probe_initial_offset;
+
     /* Internal state - frame (re)generation flags. */
     unsigned int want_handshake_done : 1;
     unsigned int want_max_data : 1;
@@ -81,10 +84,11 @@ struct ossl_quic_tx_packetiser_st {
 
     /*
      * Internal state - connection close terminal state.
-     * Once this is set, it is not unset unlike other want_ flags - we keep
-     * sending it in every packet.
      */
     unsigned int want_conn_close : 1;
+
+    /* Connection close terminal state, not unset unlike want_conn_close. */
+    unsigned int conn_close_scheduled : 1;
 
     /* Has the handshake been completed? */
     unsigned int handshake_complete : 1;
@@ -278,6 +282,15 @@ static size_t tx_helper_get_space_left(struct tx_helper *h)
 }
 
 /*
+ * How many more bytes of space do we have left for an ACK-eliciting frame? It
+ * may use the bytes reserved for PING.
+ */
+static size_t tx_helper_get_space_left_ack_eliciting(struct tx_helper *h)
+{
+    return h->max_ppl - h->bytes_appended;
+}
+
+/*
  * Begin a control frame serialization transaction. This allows the
  * serialization of the control frame to be backed out if it turns out it won't
  * fit. Write the control frame to the returned WPACKET. Ensure you always
@@ -444,8 +457,6 @@ static int txp_pkt_init(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp,
     uint32_t enc_level, uint32_t archetype,
     size_t running_total);
 static void txp_pkt_cleanup(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp);
-static int txp_pkt_postgen_update_pkt_overhead(struct txp_pkt *pkt,
-    OSSL_QUIC_TX_PACKETISER *txp);
 static int txp_pkt_append_padding(struct txp_pkt *pkt,
     OSSL_QUIC_TX_PACKETISER *txp, size_t num_bytes);
 static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp, struct txp_pkt *pkt,
@@ -959,7 +970,6 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
                     && !pkt[enc_level].h.done_implicit)
                     pad_el = enc_level;
 
-                txp_pkt_postgen_update_pkt_overhead(&pkt[enc_level], txp);
                 total_dgram_size += pkt[enc_level].geom.pkt_overhead
                     + pkt[enc_level].h.bytes_appended;
             }
@@ -1008,8 +1018,7 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
         /*
          * The RFC 9000 s. 8.1 limit applies to bytes sent on the wire, so the
          * packet overhead (header, PN, AEAD tag) is charged along with the
-         * payload. Without a padding pass pkt_overhead is still the
-         * pre-generation estimate, which can only overstate the charge.
+         * payload.
          */
         if (!ossl_quic_tx_packetiser_check_unvalidated_credit(txp,
                 pkt[enc_level].h.bytes_appended
@@ -1345,6 +1354,7 @@ static int txp_determine_geometry(OSSL_QUIC_TX_PACKETISER *txp,
     phdr->partial = 0;
     phdr->fixed = 1;
     phdr->reserved = 0;
+    phdr->len_2b = 1;
     phdr->version = txp->args.protocol_version;
     phdr->dst_conn_id = txp->args.cur_dcid;
     phdr->src_conn_id = txp->args.cur_scid;
@@ -1357,17 +1367,11 @@ static int txp_determine_geometry(OSSL_QUIC_TX_PACKETISER *txp,
      * length of the payload depends on the room in the datagram after fitting
      * the header, which depends on the size of the header.
      *
-     * In general, it does not matter if a packet is slightly shorter (because
-     * e.g. we predicted use of a 2-byte length field, but ended up only needing
-     * a 1-byte length field). However this does matter for Initial packets
-     * which must be at least 1200 bytes, which is also the assumed default MTU;
-     * therefore in many cases Initial packets will be padded to 1200 bytes,
-     * which means if we overestimated the header size, we will be short by a
-     * few bytes and the server will ignore the packet for being too short. In
-     * this case, however, such packets always *will* be padded to meet 1200
-     * bytes, which requires a 2-byte length field, so we don't actually need to
-     * worry about this. Thus we estimate the header length assuming a 2-byte
-     * length field here, which should in practice work well in all cases.
+     * Thus we estimate the header length assuming a 2-byte length field here
+     * and always encode the field in at least 2 bytes (len_2b), even for a
+     * packet short enough for a 1-byte length field. This keeps the estimate
+     * exact for packets of less than 16384 bytes, which the padding of a
+     * datagram to an exact size relies on.
      */
     phdr->len = OSSL_QUIC_VLINT_2B_MAX - phdr->pn_len;
 
@@ -1682,7 +1686,12 @@ static void on_regen_notify(uint64_t frame_type, uint64_t stream_id,
         QUIC_STREAM *s
             = ossl_quic_stream_map_get_by_id(txp->args.qsm, stream_id);
 
-        if (s == NULL)
+        /*
+         * MAX_STREAM_DATA notifies remote sender our local rstream
+         * can receive more data, therefore it is applicable to
+         * streams that have receiving part.
+         */
+        if (s == NULL || !ossl_quic_stream_has_recv(s))
             return;
 
         s->want_max_stream_data = 1;
@@ -1760,48 +1769,6 @@ static void txp_pkt_cleanup(struct txp_pkt *pkt, OSSL_QUIC_TX_PACKETISER *txp)
         ossl_quic_txpim_pkt_release(txp->args.txpim, pkt->tpkt);
         pkt->tpkt = NULL;
     }
-}
-
-static int txp_pkt_postgen_update_pkt_overhead(struct txp_pkt *pkt,
-    OSSL_QUIC_TX_PACKETISER *txp)
-{
-    /*
-     * After we have staged and generated our packets, but before we commit
-     * them, it is possible for the estimated packet overhead (packet header +
-     * AEAD tag size) to shrink slightly because we generated a short packet
-     * whose which can be represented in fewer bytes as a variable-length
-     * integer than we were (pessimistically) budgeting for. We need to account
-     * for this to ensure that we get our padding calculation exactly right.
-     *
-     * Update pkt_overhead to be accurate now that we know how much data is
-     * going in a packet.
-     */
-    size_t hdr_len, ciphertext_len;
-
-    if (pkt->h.enc_level == QUIC_ENC_LEVEL_INITIAL)
-        /*
-         * Don't update overheads for the INITIAL EL - we have not finished
-         * appending padding to it and would potentially miscalculate the
-         * correct padding if we now update the pkt_overhead field to switch to
-         * e.g. a 1-byte length field in the packet header. Since we are padding
-         * to QUIC_MIN_INITIAL_DGRAM_LEN which requires a 2-byte length field,
-         * this is guaranteed to be moot anyway. See comment in
-         * txp_determine_geometry for more information.
-         */
-        return 1;
-
-    if (!ossl_qtx_calculate_ciphertext_payload_len(txp->args.qtx, pkt->h.enc_level,
-            pkt->h.bytes_appended,
-            &ciphertext_len))
-        return 0;
-
-    pkt->phdr.len = ciphertext_len;
-
-    hdr_len = ossl_quic_wire_get_encoded_pkt_hdr_len(pkt->phdr.dst_conn_id.id_len,
-        &pkt->phdr);
-
-    pkt->geom.pkt_overhead = hdr_len + ciphertext_len - pkt->h.bytes_appended;
-    return 1;
 }
 
 static void on_confirm_notify(uint64_t frame_type, uint64_t stream_id,
@@ -2141,6 +2108,124 @@ static int determine_stream_len(struct tx_helper *h,
     return determine_len(space_left, orig_len, base_hdr_len, hlen, len);
 }
 
+/*
+ * Resend unacknowledged Initial CRYPTO data, such as the ClientHello, in a PTO
+ * probe rather than a bare PING (RFC 9002 s. 6.2.4), until the Handshake keys
+ * are available. Data still queued goes out first. Otherwise each probe takes
+ * what fits after the data of the probe before it, and the rest stays in
+ * flight. On allocation failure the probe carries what was queued, or a PING.
+ */
+static void txp_requeue_crypto_for_probe(OSSL_QUIC_TX_PACKETISER *txp,
+    struct txp_pkt *pkt, uint32_t pn_space)
+{
+    QUIC_SSTREAM *crypto;
+    OSSL_ACKM_PROBE_INFO *probe_info;
+    OSSL_QUIC_FRAME_CRYPTO chdr = { 0 };
+    uint64_t probe_offset, start, end, hdr_bytes;
+    size_t space_left;
+
+    /* TODO(QUIC FUTURE): resend Handshake CRYPTO data too */
+    if (pn_space != QUIC_PN_SPACE_INITIAL)
+        return;
+
+    if (ossl_qtx_is_enc_level_provisioned(txp->args.qtx,
+            QUIC_ENC_LEVEL_HANDSHAKE))
+        return;
+
+    probe_info = ossl_ackm_get0_probe_request(txp->args.ackm);
+    if (probe_info->pto[pn_space] == 0)
+        return;
+
+    if (txp->conn_close_scheduled) {
+        probe_info->pto[pn_space] = 0;
+        return;
+    }
+
+    crypto = txp->args.crypto[pn_space];
+    if (sstream_is_pending(crypto))
+        return;
+
+    /*
+     * Data requeued here stays queued even if the probe is not sent, so wait
+     * until the anti-amplification limit lets a full probe out.
+     */
+    if (!ossl_quic_tx_packetiser_check_unvalidated_credit(txp,
+            pkt->h.max_ppl + pkt->geom.pkt_overhead))
+        return;
+
+    probe_offset = txp->crypto_probe_initial_offset;
+    space_left = tx_helper_get_space_left_ack_eliciting(&pkt->h);
+    while (space_left >= MIN_FRAME_SIZE_CRYPTO) {
+        if (!ossl_quic_sstream_get_first_unacked(crypto, probe_offset,
+                &start, &end))
+            break;
+
+        chdr.offset = start;
+        chdr.len = end - start + 1;
+        if (!determine_crypto_len(&pkt->h, &chdr, space_left, &hdr_bytes,
+                &chdr.len)
+            || !ossl_quic_sstream_mark_lost(crypto, start,
+                start + chdr.len - 1))
+            break;
+
+        probe_offset = start + chdr.len;
+        space_left -= (size_t)(hdr_bytes + chdr.len);
+    }
+}
+
+/*
+ * After a PTO probe is sent, move the start of the next probe past the CRYPTO
+ * data this one carried, unless unacknowledged data between the start and that
+ * data is still to be resent. With nothing more to resend, or once the
+ * Handshake keys are available, a single probe is enough. When no probe is
+ * left, the next PTO starts from the beginning again.
+ */
+static void txp_crypto_probe_sent(OSSL_QUIC_TX_PACKETISER *txp,
+    QUIC_TXPIM_PKT *tpkt, OSSL_ACKM_PROBE_INFO *probe_info, uint32_t pn_space)
+{
+    QUIC_SSTREAM *crypto;
+    const QUIC_TXPIM_CHUNK *chunks;
+    size_t i, num_chunks;
+    uint64_t probe_offset, start, end;
+
+    /* TODO(QUIC FUTURE): resend Handshake CRYPTO data too */
+    if (pn_space != QUIC_PN_SPACE_INITIAL)
+        return;
+
+    if (probe_info->pto[pn_space] == 0
+        || ossl_qtx_is_enc_level_provisioned(txp->args.qtx,
+            QUIC_ENC_LEVEL_HANDSHAKE))
+        goto reset;
+
+    crypto = txp->args.crypto[pn_space];
+    chunks = ossl_quic_txpim_pkt_get_chunks(tpkt);
+    num_chunks = ossl_quic_txpim_pkt_get_num_chunks(tpkt);
+    probe_offset = txp->crypto_probe_initial_offset;
+    for (i = 0; i < num_chunks; ++i) {
+        if (chunks[i].stream_id != UINT64_MAX || chunks[i].end < probe_offset)
+            continue;
+
+        if (!ossl_quic_sstream_get_first_unacked(crypto, probe_offset,
+                &start, &end))
+            goto reset;
+
+        if (start < chunks[i].start)
+            goto update;
+
+        probe_offset = chunks[i].end + 1;
+    }
+
+    if (ossl_quic_sstream_get_first_unacked(crypto, probe_offset, &start, &end))
+        goto update;
+
+reset:
+    probe_info->pto[pn_space] = 0;
+    probe_offset = 0;
+
+update:
+    txp->crypto_probe_initial_offset = probe_offset;
+}
+
 static int txp_generate_crypto_frames(OSSL_QUIC_TX_PACKETISER *txp,
     struct txp_pkt *pkt,
     int *have_ack_eliciting)
@@ -2156,10 +2241,10 @@ static int txp_generate_crypto_frames(OSSL_QUIC_TX_PACKETISER *txp,
     uint64_t hdr_bytes;
     WPACKET *wpkt;
     QUIC_TXPIM_CHUNK chunk = { 0 };
-    size_t i, space_left;
+    size_t i, j, space_left;
 
     for (i = 0;; ++i) {
-        space_left = tx_helper_get_space_left(h);
+        space_left = tx_helper_get_space_left_ack_eliciting(h);
 
         if (space_left < MIN_FRAME_SIZE_CRYPTO)
             return 1; /* no point trying */
@@ -2212,8 +2297,8 @@ static int txp_generate_crypto_frames(OSSL_QUIC_TX_PACKETISER *txp,
             return 0; /* alloc error */
 
         /* Add payload iovecs to the helper (infallible). */
-        for (i = 0; i < num_stream_iovec; ++i)
-            tx_helper_append_iovec(h, iov[i].buf, iov[i].buf_len);
+        for (j = 0; j < num_stream_iovec; ++j)
+            tx_helper_append_iovec(h, iov[j].buf, iov[j].buf_len);
 
         *have_ack_eliciting = 1;
         tx_helper_unrestrict(h); /* no longer need PING */
@@ -2482,6 +2567,7 @@ static int txp_generate_stream_frames(OSSL_QUIC_TX_PACKETISER *txp,
         chunk.has_fin = shdr->is_fin;
         chunk.has_stop_sending = 0;
         chunk.has_reset_stream = 0;
+        chunk.has_max_stream_data = 0;
         if (!ossl_quic_txpim_pkt_append_chunk(tpkt, &chunk))
             goto err; /* alloc error */
 
@@ -2889,9 +2975,11 @@ static int txp_generate_for_el(OSSL_QUIC_TX_PACKETISER *txp,
             done_pre_token = 1;
 
     /* CRYPTO Frames */
-    if (a.allow_crypto)
+    if (a.allow_crypto) {
+        txp_requeue_crypto_for_probe(txp, pkt, pn_space);
         if (!txp_generate_crypto_frames(txp, pkt, &have_ack_eliciting))
             goto fatal_err;
+    }
 
     /* Stream-specific frames */
     if (a.allow_stream_rel && txp->handshake_complete)
@@ -3038,10 +3126,14 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
     txpkt.pn = txp->next_pn[pn_space];
     txpkt.flags = OSSL_QTX_PKT_FLAG_COALESCE; /* always try to coalesce */
 
-    /* Generate TXPIM chunks representing STOP_SENDING and RESET_STREAM frames. */
+    /*
+     * Generate TXPIM chunks representing STOP_SENDING, RESET_STREAM and
+     * MAX_STREAM_DATA frames.
+     */
     for (stream = pkt->stream_head; stream != NULL; stream = stream->txp_next)
-        if (stream->txp_sent_stop_sending || stream->txp_sent_reset_stream) {
-            /* Log STOP_SENDING/RESET_STREAM chunk to TXPIM. */
+        if (stream->txp_sent_stop_sending || stream->txp_sent_reset_stream
+            || stream->txp_sent_fc) {
+            /* Log STOP_SENDING/RESET_STREAM/MAX_STREAM_DATA chunk to TXPIM. */
             QUIC_TXPIM_CHUNK chunk;
 
             chunk.stream_id = stream->id;
@@ -3050,6 +3142,7 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
             chunk.has_fin = 0;
             chunk.has_stop_sending = stream->txp_sent_stop_sending;
             chunk.has_reset_stream = stream->txp_sent_reset_stream;
+            chunk.has_max_stream_data = stream->txp_sent_fc;
             if (!ossl_quic_txpim_pkt_append_chunk(tpkt, &chunk))
                 return 0; /* alloc error */
         }
@@ -3175,8 +3268,10 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
             --probe_info->anti_deadlock_handshake;
 
         if (a.allow_force_ack_eliciting /* (i.e., not for 0-RTT) */
-            && probe_info->pto[pn_space] > 0)
+            && probe_info->pto[pn_space] > 0) {
             --probe_info->pto[pn_space];
+            txp_crypto_probe_sent(txp, tpkt, probe_info, pn_space);
+        }
     }
 
     ossl_quic_fifd_pkt_discard_unreliable(&txp->fifd, tpkt);
@@ -3230,6 +3325,7 @@ int ossl_quic_tx_packetiser_schedule_conn_close(OSSL_QUIC_TX_PACKETISER *txp,
     txp->conn_close_frame.reason = reason;
     txp->conn_close_frame.reason_len = reason_len;
     txp->want_conn_close = 1;
+    txp->conn_close_scheduled = 1;
     return 1;
 }
 

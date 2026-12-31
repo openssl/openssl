@@ -731,9 +731,9 @@ id-pkix-OCSP 4		: acceptableResponses	: Acceptable OCSP Responses
 id-pkix-OCSP 5		: noCheck		: OCSP No Check
 id-pkix-OCSP 6		: archiveCutoff		: OCSP Archive Cutoff
 id-pkix-OCSP 7		: serviceLocator	: OCSP Service Locator
-id-pkix-OCSP 8		: extendedStatus	: Extended OCSP Status
-id-pkix-OCSP 9		: valid
-id-pkix-OCSP 10		: path
+id-pkix-OCSP 8		: prefSigAlgs		: OCSP Preferred Signature Algorithms
+id-pkix-OCSP 9		: extendedRevoke	: OCSP Extended Revoked Definition
+id-pkix-OCSP 10		: stirTN		: OCSP STIR Telephone Number
 id-pkix-OCSP 11		: trustRoot		: Trust Root
 !global
 

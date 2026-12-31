@@ -7,11 +7,16 @@
  * https://www.openssl.org/source/license.html
  */
 
+#include <stdlib.h>
 #include <string.h>
 #include <openssl/bio.h>
+#include <openssl/buffer.h>
 #include <openssl/crypto.h>
 #include <openssl/ssl.h>
 #include <openssl/err.h>
+#ifndef OPENSSL_NO_OCSP
+#include <openssl/ocsp.h>
+#endif
 
 #include "internal/nelem.h"
 #include "internal/ssl_unwrap.h"
@@ -522,6 +527,8 @@ static int count_client_hello_cb(SSL *s, int *al, void *arg)
  * 2: as 1 with only the HelloVerifyRequest callbacks set
  * 3: DTLS 1.3 client with no callbacks set fails
  * 4: as 1 for a PSK-only resumption, where the HelloRetryRequest has no key_share
+ * 5: as 1 for a resumption on a server that accepts early data, which keeps
+ *    single-use tickets in its session cache
  */
 static int test_cookie_exchange(int idx)
 {
@@ -555,6 +562,12 @@ static int test_cookie_exchange(int idx)
         SSL_CTX_set_options(sctx, SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
         SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
     }
+    /*
+     * With early data the server keeps its tickets in the session cache and
+     * removes each one when it is used. The first ClientHello must not use it.
+     */
+    if (idx == 5)
+        SSL_CTX_set_max_early_data(sctx, 1024);
     SSL_CTX_set_client_hello_cb(sctx, count_client_hello_cb, NULL);
 
     if (idx == 0
@@ -575,7 +588,7 @@ static int test_cookie_exchange(int idx)
         goto end;
     }
 
-    if (idx == 4) {
+    if (idx >= 4) {
         if (!TEST_true(create_ssl_connection(serverssl, clientssl,
                 SSL_ERROR_NONE))
             || !TEST_ptr(sess = SSL_get1_session(clientssl)))
@@ -593,7 +606,7 @@ static int test_cookie_exchange(int idx)
             SSL_ERROR_NONE))
         || !TEST_int_eq(SSL_version(clientssl),
             idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION)
-        || !TEST_int_eq(SSL_session_reused(clientssl), idx == 4)
+        || !TEST_int_eq(SSL_session_reused(clientssl), idx >= 4)
         /* The second ClientHello carries the cookie */
         || !TEST_int_eq(client_hello_count, 2)
         || !TEST_int_eq(client_hello_cookie_count, idx == 0 ? 0 : 1))
@@ -609,6 +622,794 @@ end:
 
     return testresult;
 }
+
+/* An external PSK that the server can look up only after the cookie exchange */
+static SSL_SESSION *deferred_psk = NULL;
+/* The server's copy of it */
+static SSL_SESSION *deferred_srv_psk = NULL;
+static int deferred_psk_known = 0;
+static const unsigned char deferred_psk_id[] = "deferred";
+
+static int deferred_use_session_cb(SSL *ssl, const EVP_MD *md,
+    const unsigned char **id, size_t *idlen, SSL_SESSION **sess)
+{
+    if (!SSL_SESSION_up_ref(deferred_psk))
+        return 0;
+    *sess = deferred_psk;
+    *id = deferred_psk_id;
+    *idlen = sizeof(deferred_psk_id) - 1;
+    return 1;
+}
+
+static int deferred_find_session_cb(SSL *ssl, const unsigned char *identity,
+    size_t identity_len, SSL_SESSION **sess)
+{
+    *sess = NULL;
+    /* Unknown identity: continue without a PSK */
+    if (!deferred_psk_known
+        || identity_len != sizeof(deferred_psk_id) - 1
+        || memcmp(identity, deferred_psk_id, identity_len) != 0)
+        return 1;
+    if (!SSL_SESSION_up_ref(deferred_srv_psk))
+        return 0;
+    *sess = deferred_srv_psk;
+    return 1;
+}
+
+/*
+ * A PSK-only DTLS 1.3 server with SSL_OP_COOKIE_EXCHANGE that cannot look the
+ * PSK up before the client's address is validated still answers the first
+ * ClientHello with a HelloRetryRequest:
+ * 0: the PSK is known for the second ClientHello and the handshake completes
+ * 1: the PSK is still unknown then, which the cookie no longer excuses
+ * 2: as 0 with a PSK-only key exchange, so the second key_share is not used
+ * 3: as 2 on a server that also has a certificate
+ * 4: the server knows the identity from the start, but with another key: the
+ *    first ClientHello still gets a HelloRetryRequest, as for an unknown
+ *    identity, not an alert
+ */
+static int test_cookie_exchange_deferred_psk(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0, ret;
+    static const unsigned char other_key[SHA256_DIGEST_LENGTH] = { 0xff };
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, idx == 3 ? cert : NULL,
+            idx == 3 ? privkey : NULL)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_client_hello_cb(sctx, count_client_hello_cb, NULL);
+    SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+    if (idx >= 2) {
+        SSL_CTX_set_options(sctx,
+            SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+        SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
+    }
+    SSL_CTX_set_psk_use_session_callback(cctx, deferred_use_session_cb);
+    if (!TEST_true(SSL_CTX_set_ciphersuites(cctx, "TLS_AES_128_GCM_SHA256"))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                         SHA256_DIGEST_LENGTH))
+        || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+            DTLS1_3_VERSION)))
+        goto end;
+    if (idx == 4) {
+        if (!TEST_ptr(deferred_srv_psk = SSL_SESSION_dup(deferred_psk))
+            || !TEST_true(SSL_SESSION_set1_master_key(deferred_srv_psk,
+                other_key, sizeof(other_key))))
+            goto end;
+    } else {
+        if (!TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+            goto end;
+        deferred_srv_psk = deferred_psk;
+    }
+
+    client_hello_count = client_hello_cookie_count = 0;
+    deferred_psk_known = (idx == 4);
+
+    /*
+     * First ClientHello: the server cannot use a PSK for it and still answers
+     * with a HelloRetryRequest, not an alert.
+     */
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(client_hello_count, 1)
+        || !TEST_int_eq(client_hello_cookie_count, 0))
+        goto end;
+
+    deferred_psk_known = (idx != 1);
+
+    if (idx == 1 || idx == 4) {
+        /*
+         * The second ClientHello is held to the usual PSK checks. The client
+         * and the server share one error queue: the server's reason comes
+         * first, then the alert the client reads in the last SSL_connect().
+         */
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                idx == 1 ? SSL_R_PSK_IDENTITY_NOT_FOUND
+                         : SSL_R_BINDER_DOES_NOT_VERIFY)
+            || !TEST_int_le(SSL_connect(clientssl), 0)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                SSL_R_TLSV1_ALERT_DECRYPT_ERROR)
+            || !TEST_int_eq(client_hello_count, 2)
+            || !TEST_int_eq(client_hello_cookie_count, 1))
+            goto end;
+        testresult = 1;
+        goto end;
+    }
+
+    /* Second ClientHello: valid cookie, PSK found, the handshake completes */
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_version(clientssl), DTLS1_3_VERSION)
+        || !TEST_true(SSL_session_reused(clientssl))
+        || !TEST_int_eq(client_hello_count, 2)
+        || !TEST_int_eq(client_hello_cookie_count, 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/* Server callbacks and counters for the deferred PSK state tests */
+#define STATE_EXT_TYPE 0xffa5
+static int state_client_hellos = 0;
+static int state_cert_cb_calls = 0;
+static int state_cust_parse_calls = 0;
+static int state_not_resumable_calls = 0;
+static int state_ee_supported_groups = 0;
+
+static int state_client_hello_cb(SSL *s, int *al, void *arg)
+{
+    state_client_hellos++;
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+static int state_cert_cb(SSL *s, void *arg)
+{
+    state_cert_cb_calls++;
+    return 1;
+}
+
+static int state_cust_add_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char **out, size_t *outlen, X509 *x,
+    size_t chainidx, int *al, void *add_arg)
+{
+    static const unsigned char val = 0x42;
+
+    *out = &val;
+    *outlen = sizeof(val);
+    return 1;
+}
+
+/* An extension that a resumption ignores, and that is never acceptable */
+static int state_cust_parse_cb(SSL *s, unsigned int ext_type,
+    unsigned int context, const unsigned char *in, size_t inlen, X509 *x,
+    size_t chainidx, int *al, void *parse_arg)
+{
+    state_cust_parse_calls++;
+    *al = SSL_AD_ACCESS_DENIED;
+    return 0;
+}
+
+static int state_not_resumable_cb(SSL *s, int is_forward_secure)
+{
+    state_not_resumable_calls++;
+    return 0;
+}
+
+static int state_clear_cookie_exchange_cb(SSL *s, int *al, void *arg)
+{
+    SSL_clear_options(s, SSL_OP_COOKIE_EXCHANGE);
+    return SSL_TLSEXT_ERR_OK;
+}
+
+#ifndef OPENSSL_NO_OCSP
+static int state_status_cb(SSL *s, void *arg)
+{
+    return SSL_TLSEXT_ERR_NOACK;
+}
+#endif
+
+/* Counts the supported_groups extensions in the server's EncryptedExtensions */
+static void state_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    PACKET pkt, exts, ext;
+    unsigned int type;
+
+    if (!write_p || content_type != SSL3_RT_HANDSHAKE
+        || !PACKET_buf_init(&pkt, buf, len)
+        || !PACKET_get_1(&pkt, &type)
+        || type != SSL3_MT_ENCRYPTED_EXTENSIONS
+        || !PACKET_forward(&pkt, DTLS1_HM_HEADER_LENGTH - 1)
+        || !PACKET_get_length_prefixed_2(&pkt, &exts))
+        return;
+    while (PACKET_get_net_2(&exts, &type)
+        && PACKET_get_length_prefixed_2(&exts, &ext))
+        if (type == TLSEXT_TYPE_supported_groups)
+            state_ee_supported_groups++;
+}
+
+/*
+ * SSL_clear() after a first ClientHello whose PSK was deferred must not carry
+ * the deferral into the next handshake on the same server object:
+ * 0: a certificate handshake without cookie exchange calls the certificate
+ *    callback and completes
+ * 1: a first ClientHello without a PSK, on a server without a certificate,
+ *    fails at once, without a HelloRetryRequest
+ */
+static int test_deferred_psk_ssl_clear(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0, ret;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, idx == 0 ? cert : NULL,
+            idx == 0 ? privkey : NULL)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+    SSL_CTX_set_cert_cb(sctx, state_cert_cb, NULL);
+    SSL_CTX_set_client_hello_cb(sctx, state_client_hello_cb, NULL);
+    deferred_psk_known = 1;
+
+    /* A PSK client that sends its first ClientHello and then goes away */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_ciphersuites(clientssl,
+            "TLS_AES_128_GCM_SHA256"))
+        || !TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                         SHA256_DIGEST_LENGTH))
+        || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+            DTLS1_3_VERSION))
+        || !TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+        goto end;
+    deferred_srv_psk = deferred_psk;
+    SSL_set_psk_use_session_callback(clientssl, deferred_use_session_cb);
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    SSL_free(clientssl);
+    clientssl = NULL;
+
+    /* The next client offers no PSK */
+    if (!TEST_true(SSL_clear(serverssl)))
+        goto end;
+    if (idx == 0)
+        SSL_clear_options(serverssl, SSL_OP_COOKIE_EXCHANGE);
+    state_client_hellos = state_cert_cb_calls = 0;
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_int_eq(state_cert_cb_calls, 1))
+            goto end;
+    } else {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                SSL_R_NO_SUITABLE_SIGNATURE_ALGORITHM)
+            || !TEST_int_eq(state_client_hellos, 1))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * A first ClientHello whose PSK is deferred until the cookie is valid must not
+ * change the state that the resumption on the second ClientHello uses. Each
+ * case resumes, unless noted otherwise:
+ * 0: a custom extension that a resumption ignores is not parsed
+ * 1: after a HelloRetryRequest that selected a group, a PSK-only key exchange
+ *    sends no supported_groups in EncryptedExtensions
+ * 2: the OCSP responder IDs of status_request are not kept
+ * 3: the not_resumable_session_cb is not called
+ * 4: a servername callback that clears SSL_OP_COOKIE_EXCHANGE
+ * 5: as 4 with an unknown PSK, so the server uses its certificate
+ * 6: a ticket resumption with max_fragment_length 512, which the session did
+ *    not negotiate
+ * 7: as 0 for a ticket resumption
+ */
+static int test_deferred_psk_first_hello_state(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    const unsigned int cust_context = SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_ONLY;
+    int ticket = (idx >= 6), testresult = 0;
+#ifndef OPENSSL_NO_OCSP
+    STACK_OF(OCSP_RESPID) *ids = NULL;
+    OCSP_RESPID *id = NULL;
+    X509 *x509 = NULL;
+#endif
+
+#if defined(OPENSSL_NO_EC) || defined(OPENSSL_NO_ECX)
+    if (idx == 1)
+        return TEST_skip("EC or ECX is disabled");
+#endif
+#ifdef OPENSSL_NO_OCSP
+    if (idx == 2)
+        return TEST_skip("OCSP is disabled");
+#endif
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_cert_cb(sctx, state_cert_cb, NULL);
+
+    if (ticket) {
+        /* A full handshake gets the ticket */
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+                NULL, NULL))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+            goto end;
+        shutdown_ssl_connection(serverssl, clientssl);
+        serverssl = clientssl = NULL;
+    } else {
+        SSL_CTX_set_psk_find_session_callback(sctx, deferred_find_session_cb);
+        SSL_CTX_set_psk_use_session_callback(cctx, deferred_use_session_cb);
+        if (!TEST_true(SSL_CTX_set_ciphersuites(cctx,
+                "TLS_AES_128_GCM_SHA256")))
+            goto end;
+    }
+
+    switch (idx) {
+    case 0:
+    case 7:
+        if (!TEST_true(SSL_CTX_add_custom_ext(cctx, STATE_EXT_TYPE,
+                cust_context, state_cust_add_cb, NULL, NULL, NULL, NULL))
+            || !TEST_true(SSL_CTX_add_custom_ext(sctx, STATE_EXT_TYPE,
+                cust_context | SSL_EXT_IGNORE_ON_RESUMPTION, NULL, NULL,
+                NULL, state_cust_parse_cb, NULL)))
+            goto end;
+        break;
+    case 1:
+        /* The client's first key_share is for a group the server lacks */
+        SSL_CTX_set_options(sctx,
+            SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+        SSL_CTX_set_options(cctx, SSL_OP_ALLOW_NO_DHE_KEX);
+        SSL_CTX_set_msg_callback(sctx, state_msg_cb);
+        if (!TEST_true(SSL_CTX_set1_groups_list(sctx, "P-384:P-256"))
+            || !TEST_true(SSL_CTX_set1_groups_list(cctx, "X25519:P-256")))
+            goto end;
+        break;
+#ifndef OPENSSL_NO_OCSP
+    case 2:
+        SSL_CTX_set_tlsext_status_cb(sctx, state_status_cb);
+        break;
+#endif
+    case 3:
+        SSL_CTX_set_not_resumable_session_callback(sctx,
+            state_not_resumable_cb);
+        break;
+    case 4:
+    case 5:
+        SSL_CTX_set_tlsext_servername_callback(sctx,
+            state_clear_cookie_exchange_cb);
+        break;
+    default:
+        break;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+    if (ticket) {
+        if (!TEST_true(SSL_set_session(clientssl, sess)))
+            goto end;
+    } else {
+        if (!TEST_ptr(deferred_psk = create_a_psk(clientssl,
+                          SHA256_DIGEST_LENGTH))
+            || !TEST_true(SSL_SESSION_set_protocol_version(deferred_psk,
+                DTLS1_3_VERSION))
+            || !TEST_true(SSL_SESSION_up_ref(deferred_psk)))
+            goto end;
+        deferred_srv_psk = deferred_psk;
+        deferred_psk_known = (idx != 5);
+    }
+
+    switch (idx) {
+#ifndef OPENSSL_NO_OCSP
+    case 2:
+        if (!TEST_ptr(ids = sk_OCSP_RESPID_new_null())
+            || !TEST_ptr(id = OCSP_RESPID_new())
+            || !TEST_ptr(x509 = load_cert_pem(cert, NULL))
+            || !TEST_true(OCSP_RESPID_set_by_name(id, x509))
+            || !TEST_int_gt(sk_OCSP_RESPID_push(ids, id), 0))
+            goto end;
+        id = NULL;
+        if (!TEST_true(SSL_set_tlsext_status_type(clientssl,
+                TLSEXT_STATUSTYPE_ocsp))
+            || !TEST_true(SSL_set_tlsext_status_ids(clientssl, ids)))
+            goto end;
+        ids = NULL;
+        break;
+#endif
+    case 4:
+    case 5:
+        if (!TEST_true(SSL_set_tlsext_host_name(clientssl, "localhost")))
+            goto end;
+        break;
+    case 6:
+        if (!TEST_true(SSL_set_tlsext_max_fragment_length(clientssl,
+                TLSEXT_max_fragment_length_512)))
+            goto end;
+        break;
+    default:
+        break;
+    }
+
+    state_cert_cb_calls = state_cust_parse_calls = 0;
+    state_not_resumable_calls = state_ee_supported_groups = 0;
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_session_reused(serverssl), idx != 5)
+        || !TEST_int_eq(state_cert_cb_calls, idx == 5)
+        || !TEST_int_eq(state_cust_parse_calls, 0)
+        || !TEST_int_eq(state_not_resumable_calls, 0)
+        || !TEST_int_eq(state_ee_supported_groups, 0)
+        /* A resumption does not keep the client's signature algorithms */
+        || !TEST_int_eq(SSL_get_sigalgs(serverssl, -1, NULL, NULL, NULL,
+                            NULL, NULL)
+                != 0,
+            idx == 5))
+        goto end;
+#ifndef OPENSSL_NO_OCSP
+    if (idx == 2) {
+        STACK_OF(OCSP_RESPID) *srv_ids = NULL;
+
+        SSL_get_tlsext_status_ids(serverssl, &srv_ids);
+        if (!TEST_ptr_null(srv_ids))
+            goto end;
+    }
+#endif
+
+    testresult = 1;
+end:
+#ifndef OPENSSL_NO_OCSP
+    sk_OCSP_RESPID_pop_free(ids, OCSP_RESPID_free);
+    OCSP_RESPID_free(id);
+    X509_free(x509);
+#endif
+    SSL_SESSION_free(sess);
+    SSL_SESSION_free(deferred_psk);
+    deferred_psk = NULL;
+    SSL_SESSION_free(deferred_srv_psk);
+    deferred_srv_psk = NULL;
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/* A first DTLS 1.3 ClientHello, written byte by byte */
+struct raw_hello {
+    unsigned char data[512];
+    size_t len;
+};
+
+static void raw_put(struct raw_hello *h, unsigned int val, size_t bytes)
+{
+    while (bytes-- > 0)
+        h->data[h->len++] = (unsigned char)(val >> (8 * bytes));
+}
+
+static void raw_fill(struct raw_hello *h, unsigned char val, size_t count)
+{
+    memset(h->data + h->len, val, count);
+    h->len += count;
+}
+
+/* Reserve a length field of |bytes| bytes and return where it is */
+static size_t raw_open(struct raw_hello *h, size_t bytes)
+{
+    size_t at = h->len;
+
+    h->len += bytes;
+    return at;
+}
+
+static void raw_close(struct raw_hello *h, size_t at, size_t bytes)
+{
+    size_t end = h->len;
+
+    h->len = at;
+    raw_put(h, (unsigned int)(end - at - bytes), bytes);
+    h->len = end;
+}
+
+#define RAW_SIGALGS 0x01
+#define RAW_KEY_SHARE 0x02
+#define RAW_PSK 0x04
+/* A second identity with an empty name, which is a decode error */
+#define RAW_BAD_SECOND_ID 0x08
+
+static void raw_client_hello(struct raw_hello *h, unsigned int suite,
+    unsigned int flags, const char *psk_id)
+{
+    size_t rec, hdr, body, ext, sub, sub2, list, end;
+
+    h->len = 0;
+    /* Record header: handshake, epoch 0, sequence number 0 */
+    raw_put(h, SSL3_RT_HANDSHAKE, 1);
+    raw_put(h, DTLS1_2_VERSION, 2);
+    raw_fill(h, 0, 8);
+    rec = raw_open(h, 2);
+    /* Handshake header; the fragment is the whole message */
+    raw_put(h, SSL3_MT_CLIENT_HELLO, 1);
+    hdr = raw_open(h, DTLS1_HM_HEADER_LENGTH - 1);
+    body = h->len;
+
+    raw_put(h, DTLS1_2_VERSION, 2);
+    raw_fill(h, 0x11, SSL3_RANDOM_SIZE);
+    raw_put(h, 0, 1); /* legacy_session_id */
+    raw_put(h, 0, 1); /* legacy_cookie */
+    raw_put(h, 2, 2);
+    raw_put(h, suite, 2);
+    raw_put(h, 0x0100, 2); /* the null compression method */
+
+    ext = raw_open(h, 2);
+    raw_put(h, TLSEXT_TYPE_supported_versions, 2);
+    sub = raw_open(h, 2);
+    list = raw_open(h, 1);
+    raw_put(h, DTLS1_3_VERSION, 2);
+    raw_close(h, list, 1);
+    raw_close(h, sub, 2);
+    if ((flags & RAW_SIGALGS) != 0) {
+        raw_put(h, TLSEXT_TYPE_signature_algorithms, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x0403, 2); /* ecdsa_secp256r1_sha256 */
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    if ((flags & RAW_KEY_SHARE) != 0) {
+        raw_put(h, TLSEXT_TYPE_supported_groups, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x001d, 2); /* x25519 */
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+        raw_put(h, TLSEXT_TYPE_key_share, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        raw_put(h, 0x001d, 2);
+        raw_put(h, 32, 2);
+        raw_fill(h, 0x42, 32);
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    if ((flags & RAW_PSK) != 0) {
+        raw_put(h, TLSEXT_TYPE_psk_kex_modes, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 1);
+        raw_put(h, TLSEXT_KEX_MODE_KE, 1);
+        raw_put(h, TLSEXT_KEX_MODE_KE_DHE, 1);
+        raw_close(h, list, 1);
+        raw_close(h, sub, 2);
+        /* pre_shared_key must be the last extension */
+        raw_put(h, TLSEXT_TYPE_psk, 2);
+        sub = raw_open(h, 2);
+        list = raw_open(h, 2);
+        sub2 = raw_open(h, 2);
+        memcpy(h->data + h->len, psk_id, strlen(psk_id));
+        h->len += strlen(psk_id);
+        raw_close(h, sub2, 2);
+        raw_put(h, 0, 4); /* obfuscated_ticket_age */
+        if ((flags & RAW_BAD_SECOND_ID) != 0) {
+            raw_put(h, 0, 2);
+            raw_put(h, 0, 4);
+        }
+        raw_close(h, list, 2);
+        list = raw_open(h, 2);
+        raw_put(h, SHA256_DIGEST_LENGTH, 1);
+        raw_fill(h, 0xaa, SHA256_DIGEST_LENGTH);
+        if ((flags & RAW_BAD_SECOND_ID) != 0) {
+            raw_put(h, SHA256_DIGEST_LENGTH, 1);
+            raw_fill(h, 0xbb, SHA256_DIGEST_LENGTH);
+        }
+        raw_close(h, list, 2);
+        raw_close(h, sub, 2);
+    }
+    raw_close(h, ext, 2);
+
+    /* length, message_seq 0, fragment_offset 0, fragment_length */
+    end = h->len;
+    h->len = hdr;
+    raw_put(h, (unsigned int)(end - body), 3);
+    raw_fill(h, 0, 5);
+    raw_put(h, (unsigned int)(end - body), 3);
+    h->len = end;
+    raw_close(h, rec, 2);
+}
+
+static int raw_find_session_calls = 0;
+static int raw_cert_cb_calls = 0;
+static SSL_SESSION *raw_known_psk = NULL;
+
+static int raw_find_session_cb(SSL *ssl, const unsigned char *identity,
+    size_t identity_len, SSL_SESSION **sess)
+{
+    raw_find_session_calls++;
+    *sess = NULL;
+    if (identity_len == strlen("known")
+        && memcmp(identity, "known", identity_len) == 0) {
+        if (!SSL_SESSION_up_ref(raw_known_psk))
+            return 0;
+        *sess = raw_known_psk;
+    }
+    return 1;
+}
+
+static int raw_cert_cb(SSL *ssl, void *arg)
+{
+    raw_cert_cb_calls++;
+    return 0;
+}
+
+/*
+ * The first ClientHello to a DTLS 1.3 server with SSL_OP_COOKIE_EXCHANGE and
+ * no certificate. While the cookie is pending, the server must not look the
+ * PSK up or select a credential, and must answer every ClientHello that
+ * offers a PSK in the same way, with a HelloRetryRequest:
+ * 0-2: two identities, the second one malformed. The first one is known with
+ *      a SHA-256 PSK (0), unknown (1), or known but offered for SHA-384 (2)
+ * 3: no pre_shared_key: the server has no credential, so it fails as before
+ * 4: PSK only, without signature_algorithms and key_share (RFC 8446, 9.2)
+ * 5: signature algorithms that the server does not support
+ * 6: a certificate callback that fails is not called
+ */
+static int test_cookie_exchange_raw_first_hello(int idx)
+{
+    static const unsigned char aes128gcmsha256[] = { 0x13, 0x01 };
+    static const unsigned int flags[] = {
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK | RAW_BAD_SECOND_ID,
+        RAW_SIGALGS | RAW_KEY_SHARE,
+        RAW_PSK,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK,
+        RAW_SIGALGS | RAW_KEY_SHARE | RAW_PSK
+    };
+    static const unsigned char key[SHA256_DIGEST_LENGTH] = { 0x55 };
+    SSL_CTX *sctx = NULL;
+    SSL *serverssl = NULL;
+    SSL_CONNECTION *sc;
+    BIO *sbio = NULL, *cbio = NULL;
+    struct raw_hello hello;
+    unsigned char reply[2048];
+    int testresult = 0, ret, n;
+
+#ifdef OPENSSL_NO_ECX
+    return TEST_skip("x25519 is disabled");
+#endif
+    if (!TEST_ptr(sctx = SSL_CTX_new(DTLS_server_method()))
+        || !TEST_true(SSL_CTX_set_min_proto_version(sctx, DTLS1_3_VERSION)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_stateless_cookie_generate_cb(sctx,
+        generate_stateless_cookie_cb);
+    SSL_CTX_set_stateless_cookie_verify_cb(sctx,
+        verify_stateless_cookie_cb);
+    SSL_CTX_set_psk_find_session_callback(sctx, raw_find_session_cb);
+    if (idx == 4)
+        SSL_CTX_set_options(sctx,
+            SSL_OP_ALLOW_NO_DHE_KEX | SSL_OP_PREFER_NO_DHE_KEX);
+    if (idx == 5
+        && !TEST_true(SSL_CTX_set1_sigalgs_list(sctx,
+            "ecdsa_secp521r1_sha512")))
+        goto end;
+    if (idx == 6)
+        SSL_CTX_set_cert_cb(sctx, raw_cert_cb, NULL);
+
+    if (!TEST_ptr(serverssl = SSL_new(sctx))
+        || !TEST_ptr(sc = SSL_CONNECTION_FROM_SSL_ONLY(serverssl))
+        || !TEST_ptr(raw_known_psk = SSL_SESSION_new())
+        || !TEST_true(SSL_SESSION_set1_master_key(raw_known_psk, key,
+            sizeof(key)))
+        || !TEST_true(SSL_SESSION_set_cipher(raw_known_psk,
+            SSL_CIPHER_find(serverssl, aes128gcmsha256)))
+        || !TEST_true(SSL_SESSION_set_protocol_version(raw_known_psk,
+            DTLS1_3_VERSION))
+        || !TEST_true(BIO_new_bio_dgram_pair(&sbio, 0, &cbio, 0)))
+        goto end;
+    SSL_set_bio(serverssl, sbio, sbio);
+
+    raw_find_session_calls = raw_cert_cb_calls = 0;
+    raw_client_hello(&hello, idx == 2 ? 0x1302 : 0x1301, flags[idx],
+        idx == 1 ? "unknown" : "known");
+    if (!TEST_int_eq(BIO_write(cbio, hello.data, (int)hello.len),
+            (int)hello.len)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_gt(n = BIO_read(cbio, reply, sizeof(reply)),
+            DTLS1_RT_HEADER_LENGTH + 1)
+        || !TEST_int_eq(raw_find_session_calls, 0)
+        || !TEST_int_eq(raw_cert_cb_calls, 0))
+        goto end;
+
+    if (idx == 3) {
+        if (!TEST_int_eq(reply[0], SSL3_RT_ALERT)
+            || !TEST_int_eq(reply[DTLS1_RT_HEADER_LENGTH + 1],
+                SSL_AD_HANDSHAKE_FAILURE))
+            goto end;
+    } else if (!TEST_int_eq(reply[0], SSL3_RT_HANDSHAKE)
+        || !TEST_int_eq(reply[DTLS1_RT_HEADER_LENGTH], SSL3_MT_SERVER_HELLO)
+        || !TEST_int_eq(sc->hello_retry_request, SSL_HRR_PENDING)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)) {
+        goto end;
+    }
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(raw_known_psk);
+    raw_known_psk = NULL;
+    SSL_free(serverssl);
+    BIO_free(cbio);
+    SSL_CTX_free(sctx);
+    ERR_clear_error();
+
+    return testresult;
+}
+
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 static int test_dtls_duplicate_records(void)
@@ -653,6 +1454,121 @@ end:
 
     return testresult;
 }
+
+#ifndef OPENSSL_NO_DTLS1_2
+static int old_cookie_verify_count, new_cookie_verify_count;
+static int old_cookie_ctx_freed;
+static int cookie_ctx_ex_index = -1;
+
+static void cookie_ctx_free_cb(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    if (ptr != NULL)
+        (*(int *)ptr)++;
+}
+
+static int verify_old_ctx_cookie_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    old_cookie_verify_count++;
+    /* The SSL_CTX this callback was set on must still be alive */
+    if (!TEST_int_eq(old_cookie_ctx_freed, 0))
+        return 0;
+    return verify_cookie_cb(ssl, cookie, cookie_len);
+}
+
+static int verify_new_ctx_cookie_cb(SSL *ssl, const unsigned char *cookie,
+    unsigned int cookie_len)
+{
+    new_cookie_verify_count++;
+    return verify_cookie_cb(ssl, cookie, cookie_len);
+}
+
+static int switch_cookie_ctx_cb(SSL *ssl, int *al, void *arg)
+{
+    if (SSL_set_SSL_CTX(ssl, arg) == NULL) {
+        *al = SSL_AD_INTERNAL_ERROR;
+        return SSL_CLIENT_HELLO_ERROR;
+    }
+    return SSL_CLIENT_HELLO_SUCCESS;
+}
+
+/*
+ * With the server restricted to DTLS 1.2, the ClientHello callback runs on
+ * the ClientHello carrying the cookie. A context switch must not change
+ * which callback verifies it during the handshake.
+ * Test 0: Switch away from the session context before SSL_accept(), then
+ * switch back in the callback. Both contexts have verifiers. The switch drops
+ * the last reference to the old context, whose verifier fails if it runs
+ * after that context is freed.
+ * Test 1: DTLSv1_listen() then SSL_accept() with no verifier on the replacement.
+ */
+static int test_cookie_ctx_switch(int listen)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL, *newsctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    int testresult = 0;
+
+#ifdef OPENSSL_NO_SOCK
+    if (listen)
+        return TEST_skip("DTLSv1_listen() requires socket support");
+#endif
+
+    if (cookie_ctx_ex_index == -1
+        && !TEST_int_ge(cookie_ctx_ex_index = SSL_CTX_get_ex_new_index(0, NULL,
+                            NULL, NULL, cookie_ctx_free_cb),
+            0))
+        goto end;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(), NULL,
+            DTLS1_2_VERSION, DTLS1_2_VERSION, &newsctx, NULL, cert, privkey))
+        || !TEST_true(SSL_CTX_set_ex_data(sctx, cookie_ctx_ex_index,
+            &old_cookie_ctx_freed)))
+        goto end;
+
+    if (!listen)
+        SSL_CTX_set_cookie_verify_cb(newsctx, verify_new_ctx_cookie_cb);
+    SSL_CTX_set_cookie_generate_cb(sctx, generate_cookie_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, verify_old_ctx_cookie_cb);
+    SSL_CTX_set_client_hello_cb(sctx, switch_cookie_ctx_cb, newsctx);
+
+    old_cookie_verify_count = new_cookie_verify_count = 0;
+    old_cookie_ctx_freed = 0;
+    if (!TEST_true(create_ssl_objects(listen ? sctx : newsctx, cctx,
+            &serverssl, &clientssl, NULL, NULL)))
+        goto end;
+    if (!listen) {
+        if (!TEST_ptr_eq(SSL_set_SSL_CTX(serverssl, sctx), sctx))
+            goto end;
+        SSL_set_options(serverssl, SSL_OP_COOKIE_EXCHANGE);
+        /* Leave the connection holding the only reference to sctx */
+        SSL_CTX_free(sctx);
+        sctx = NULL;
+        if (!TEST_int_eq(old_cookie_ctx_freed, 0))
+            goto end;
+    }
+    if (!TEST_true(create_bare_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE, 1, listen))
+        || !TEST_ptr_eq(SSL_get_SSL_CTX(serverssl), newsctx)
+        /* DTLSv1_listen() verifies the cookie before SSL_accept() checks it. */
+        || !TEST_int_eq(old_cookie_verify_count, listen ? 2 : 1)
+        || !TEST_int_eq(new_cookie_verify_count, 0)
+        || !TEST_int_eq(old_cookie_ctx_freed, listen ? 0 : 1))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(newsctx);
+    return testresult;
+}
+#endif
 
 /*
  * Test just sending a Finished message as the first message. Should fail due
@@ -731,6 +1647,128 @@ end:
 
     return testresult;
 }
+
+#ifndef OPENSSL_NO_DTLS1_2
+/*
+ * During a DTLSv1.2 session ID resumption the server still reads epoch 0
+ * while it waits for the client's ChangeCipherSpec. An out-of-sequence
+ * handshake fragment whose offset plus length exceeds the message length
+ * must fail the handshake with a fatal alert, which also removes the resumed
+ * session from the server's cache. This matches what the in-order path in
+ * dtls1_preprocess_fragment() already does.
+ */
+static int test_out_of_seq_bad_fragment_dtls1(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    SSL_SESSION *sess = NULL;
+    BIO *bio;
+    int testresult = 0, ret;
+    char rdbuf[16];
+    unsigned char buf[] = {
+        /* Record header */
+        SSL3_RT_HANDSHAKE, /* content type */
+        (DTLS1_2_VERSION >> 8) & 0xff, /* protocol version hi byte */
+        DTLS1_2_VERSION & 0xff, /* protocol version lo byte */
+        0, 0, /* epoch */
+        0, 0, 0, 0, 0, 5, /* record sequence */
+        0, DTLS1_HM_HEADER_LENGTH + 4, /* record length */
+
+        /* Message header */
+        SSL3_MT_FINISHED, /* message type */
+        0, 0, 4, /* message length */
+        0, 3, /* message sequence: ahead of the expected sequence 1 */
+        0, 0, 4, /* fragment offset */
+        0, 0, 4, /* fragment length: offset + length > message length */
+
+        /* Message body */
+        0, 0, 0, 0
+    };
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    /* Use session IDs so the server keeps the session in its cache */
+    SSL_CTX_set_options(sctx, SSL_OP_NO_TICKET);
+
+    /* Get a session to resume */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_ptr(sess = SSL_get1_session(clientssl))
+        || !TEST_long_eq(SSL_CTX_sess_number(sctx), 1))
+        goto end;
+
+    SSL_shutdown(clientssl);
+    SSL_shutdown(serverssl);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    serverssl = clientssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, sess)))
+        goto end;
+
+    /* Send the ClientHello and let the server respond with its flight */
+    if (!TEST_int_le(ret = SSL_connect(clientssl), 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ)
+        || !TEST_long_eq(SSL_CTX_sess_hits(sctx), 1))
+        goto end;
+
+    /* The server now expects the client's ChangeCipherSpec at epoch 0 */
+    bio = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(bio)
+        || !TEST_int_eq(mempacket_test_inject(bio, (char *)buf, sizeof(buf),
+                            -1, INJECT_PACKET_IGNORE_REC_SEQ),
+            sizeof(buf)))
+        goto end;
+
+    if (!TEST_int_le(ret = SSL_accept(serverssl), 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_EXCESSIVE_MESSAGE_SIZE))
+        goto end;
+
+    /* The fatal alert removed the resumed session from the server cache */
+    if (!TEST_long_eq(SSL_CTX_sess_number(sctx), 0))
+        goto end;
+    ERR_clear_error();
+
+    /*
+     * The server's flight is queued ahead of the alert, so the client first
+     * completes its side of the handshake and then reads the fatal alert.
+     */
+    if (!TEST_int_eq(SSL_connect(clientssl), 1))
+        goto end;
+
+    ret = SSL_read(clientssl, rdbuf, sizeof(rdbuf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_AD_REASON_OFFSET + SSL_AD_ILLEGAL_PARAMETER)
+        || !TEST_true((SSL_get_shutdown(clientssl) & SSL_RECEIVED_SHUTDOWN)
+            != 0))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
 
 /*
  * Test that swapping later records before Finished or CCS still works
@@ -1765,6 +2803,104 @@ end:
 
     return testresult;
 }
+
+/*
+ * After a DTLSv1.3 handshake every record is protected, so a malformed
+ * handshake fragment can only reach dtls1_process_out_of_seq_message() from
+ * inside a record that decrypts correctly. Without a fatal error on that path
+ * read_state_machine() treats the failure as a dropped post-handshake message
+ * and returns to reading application data. The server must instead fail with
+ * a fatal alert that terminates the connection.
+ */
+static int test_out_of_seq_bad_fragment_dtls13(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    SSL_CONNECTION *ssc, *csc;
+    OSSL_RECORD_TEMPLATE tmpl;
+    unsigned int msg_seq;
+    char buf[16];
+    int ret, testresult = 0;
+    unsigned char fragment[] = {
+        SSL3_MT_KEY_UPDATE, /* message type */
+        0, 0, 1, /* message length */
+        0, 0, /* message sequence: patched below */
+        0, 0, 1, /* fragment offset */
+        0, 0, 1, /* fragment length: offset + length > message length */
+        0 /* message body */
+    };
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(do_dtls13_handshake(sssl, cssl))
+        || !TEST_true(drain_ssl(cssl))
+        || !TEST_true(drain_ssl(sssl)))
+        goto end;
+
+    if (!TEST_ptr(ssc = SSL_CONNECTION_FROM_SSL_ONLY(sssl))
+        || !TEST_ptr(csc = SSL_CONNECTION_FROM_SSL_ONLY(cssl)))
+        goto end;
+
+    /*
+     * The forged record must be protected under the application epoch or the
+     * server drops it at the record layer before the handshake code sees it.
+     */
+    if (!TEST_true(SSL_is_init_finished(sssl))
+        || !TEST_uint64_t_eq(csc->rlayer.wrl->epoch, DTLS13_APPLICATION_EPOCH))
+        goto end;
+
+    /* Any sequence other than the expected one takes the out-of-sequence path */
+    msg_seq = ssc->d1->handshake_read_seq + 1;
+    fragment[4] = (unsigned char)(msg_seq >> 8);
+    fragment[5] = (unsigned char)msg_seq;
+
+    /*
+     * SSL_write() only sends application data and do_dtls1_write() is not
+     * exported from libssl, so write the handshake record through the client's
+     * record layer directly. This protects it under the current write epoch.
+     */
+    tmpl.type = SSL3_RT_HANDSHAKE;
+    tmpl.version = DTLS1_2_VERSION;
+    tmpl.buf = fragment;
+    tmpl.buflen = sizeof(fragment);
+    if (!TEST_int_gt(csc->rlayer.wrlmethod->write_records(csc->rlayer.wrl,
+                         &tmpl, 1),
+            0))
+        goto end;
+
+    ret = SSL_read(sssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(sssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_R_EXCESSIVE_MESSAGE_SIZE)
+        || !TEST_int_eq(ssc->statem.state, MSG_FLOW_ERROR))
+        goto end;
+    ERR_clear_error();
+
+    /* The client must receive the fatal alert */
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            SSL_AD_REASON_OFFSET + SSL_AD_ILLEGAL_PARAMETER)
+        || !TEST_true((SSL_get_shutdown(cssl) & SSL_RECEIVED_SHUTDOWN) != 0))
+        goto end;
+    ERR_clear_error();
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 /*
@@ -2653,6 +3789,666 @@ end:
 }
 #endif /* !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3) */
 
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+/* A DTLSv1.2 record with an unexpected version that gets silently discarded */
+static unsigned char record_badversion[] = {
+    SSL3_RT_APPLICATION_DATA, /* Content type */
+    0xfe, 0xff, /* Unexpected record version */
+    0, 1, /* Epoch */
+    0, 0, 0, 0, 0xff, 0xff, /* Record sequence number */
+    0, 16, /* Record length */
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5,
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 /* Dummy data */
+};
+
+/* A DTLSv1.3 record with mismatched epoch bits that gets silently discarded */
+static unsigned char record_badepochbits[] = {
+    0x2d, /* Unified header: fixed bits, S and L bit, epoch bits 01 */
+    0, 42, /* Record sequence number */
+    0, 16, /* Record length */
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5,
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 /* Dummy data */
+};
+
+/*
+ * Test that a record silently discarded by the record layer does not break
+ * the framing of the records that follow it in the same datagram.
+ */
+static int test_discard_record_framing(int version)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    int testresult = 0;
+    BIO *bio;
+    char msg[] = { 0x00, 0x01, 0x02, 0x03 };
+    unsigned char pkt[512], *fragment;
+    size_t fraglen;
+    char buf[10];
+    int ret;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            version, version,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL))
+        || !TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Drain pending post-handshake messages, e.g. ACKs and session tickets */
+    while ((ret = SSL_read(cssl, buf, sizeof(buf))) > 0)
+        ;
+    if (!TEST_int_eq(SSL_get_error(cssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    if (!TEST_int_eq(SSL_write(sssl, msg, sizeof(msg)), (int)sizeof(msg)))
+        goto end;
+
+    if (version == DTLS1_3_VERSION) {
+        fragment = record_badepochbits;
+        fraglen = sizeof(record_badepochbits);
+    } else {
+        fragment = record_badversion;
+        fraglen = sizeof(record_badversion);
+    }
+    memcpy(pkt, fragment, fraglen);
+
+    /* Recreate the app data datagram with the discarded record prepended */
+    bio = SSL_get_wbio(sssl);
+    if (!TEST_ptr(bio)
+        || !TEST_int_gt(ret = BIO_read(bio, pkt + fraglen,
+                            (int)(sizeof(pkt) - fraglen)),
+            0)
+        || !TEST_int_eq(mempacket_test_inject(bio, (char *)pkt,
+                            (int)fraglen + ret, -1,
+                            INJECT_PACKET_IGNORE_REC_SEQ),
+            (int)fraglen + ret))
+        goto end;
+
+    /* The app data record following the discarded one must still be read */
+    if (!TEST_int_eq(SSL_read(cssl, buf, sizeof(buf)), (int)sizeof(msg))
+        || !TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+
+#ifndef OPENSSL_NO_DTLS1_2
+static int test_discard_record_framing_dtls1(void)
+{
+    return test_discard_record_framing(DTLS1_2_VERSION);
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
+
+#ifndef OPENSSL_NO_DTLS1_3
+static int test_discard_record_framing_dtls13(void)
+{
+    return test_discard_record_framing(DTLS1_3_VERSION);
+}
+
+/* A leftover DTLSv1.3 record with a body that resembles another record */
+static unsigned char record_leftover[] = {
+    0x2f, /* Unified header: fixed bits, S and L bit, epoch bits 11 */
+    0, 42, /* Record sequence number */
+    0, 34, /* Record length */
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, /* Dummy data */
+    0x2c, /* Resembles a unified header with epoch bits 00 */
+    0, 43, /* Resembles a record sequence number */
+    0, 21, /* Resembles a record length */
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5,
+    0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5, 0xa5 /* Dummy data */
+};
+
+/* Test that the body of a discarded record cannot abort a new handshake */
+static int test_discard_record_framing_handshake(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    int testresult = 0;
+    BIO *bio;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL)))
+        goto end;
+
+    /* Queue the leftover record ahead of the ClientHello */
+    bio = SSL_get_rbio(sssl);
+    if (!TEST_ptr(bio)
+        || !TEST_int_eq(mempacket_test_inject(bio, (char *)record_leftover,
+                            (int)sizeof(record_leftover), -1,
+                            INJECT_PACKET_IGNORE_REC_SEQ),
+            (int)sizeof(record_leftover)))
+        goto end;
+
+    /* The server must discard the whole record and complete the handshake */
+    if (!TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(cssl);
+    SSL_free(sssl);
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_3 */
+#endif /* !OPENSSL_NO_DTLS1_2 || !OPENSSL_NO_DTLS1_3 */
+
+/*
+ * Test that invalid DTLS records at the record layer are silently discarded.
+ * All cases test post-handshake (epoch 1) records that fail validation
+ * at the record layer level.
+ */
+
+#define SILENT_DISCARD_INVALID_VERSION 0
+#define SILENT_DISCARD_LENGTH_UNDERFLOW 1
+#define SILENT_DISCARD_FUTURE_EPOCH 2
+#define SILENT_DISCARD_AEAD_BAD_TAG 3
+#define SILENT_DISCARD_ETM_BAD_MAC 4
+#define SILENT_DISCARD_ETM_SHORT 5
+#define SILENT_DISCARD_OVERFLOW 6
+#define SILENT_DISCARD_NUM_TESTS 7
+
+#ifndef OPENSSL_NO_DTLS1_2
+/* Invalid DTLS version (0x00, 0x00) */
+static const unsigned char sd_invalid_version[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0x00, 0x00, /* Invalid version */
+    0x00, 0x01, /* Epoch 1 */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+    0x00, 0x04,
+    0x01, 0x02, 0x03, 0x04
+};
+
+/* Length underflow: zero length record */
+static const unsigned char sd_length_underflow[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD, /* DTLS 1.2 version */
+    0x00, 0x01, /* Epoch 1 */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x13,
+    0x00, 0x00 /* Length = 0 */
+};
+
+/* Future epoch: epoch 99 which hasn't been negotiated */
+static const unsigned char sd_future_epoch[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD, /* DTLS 1.2 version */
+    0x00, 0x63, /* Epoch 99 - far in the future */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x04,
+    0x01, 0x02, 0x03, 0x04
+};
+
+/*
+ * AEAD bad tag: valid-looking encrypted record but garbage ciphertext. The
+ * default DTLS 1.2 handshake negotiates an AEAD cipher, so this record fails
+ * tag verification during decryption rather than a separate MAC check.
+ */
+static const unsigned char sd_aead_bad_tag[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD, /* DTLS 1.2 version */
+    0x00, 0x01, /* Epoch 1 */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x20, /* Sequence 32 */
+    0x00, 0x20, /* Length = 32 (enough for nonce, tag and some data) */
+    /* Garbage ciphertext that will fail tag verification */
+    0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE,
+    0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+    0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+    0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x00, 0x99
+};
+
+/*
+ * EtM Bad MAC: For Encrypt-then-MAC mode (CBC cipher), the MAC is appended
+ * to ciphertext and verified BEFORE decryption.
+ * Record structure for EtM: [header][IV][ciphertext][MAC]
+ * Sequence 65 is one past the 64 entry replay window, so if this record were
+ * ever to update the replay state the genuine follow-up record would fall
+ * outside the window and be dropped, failing the connection survival check.
+ */
+static const unsigned char sd_etm_bad_mac[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD, /* DTLS 1.2 version */
+    0x00, 0x01, /* Epoch 1 */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x41, /* Sequence 65 */
+    0x00, 0x34, /* Length = 52 bytes (16 IV + 16 cipher + 20 MAC) */
+    /* Explicit IV (16 bytes for AES-CBC) */
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F,
+    /* Ciphertext (16 bytes - one AES block) */
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+    0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+    /* Bad MAC (20 bytes for SHA-1) - garbage that will fail verification */
+    0xBA, 0xAD, 0x00, 0xAC, 0xBA, 0xAD, 0x00, 0xAC,
+    0xBA, 0xAD, 0x00, 0xAC, 0xBA, 0xAD, 0x00, 0xAC,
+    0xBA, 0xAD, 0x00, 0xAC
+};
+
+/*
+ * EtM short record: too short to contain the MAC.
+ * Sequence 65 is one past the 64 entry replay window, so if this record were
+ * ever to update the replay state the genuine follow-up record would fall
+ * outside the window and be dropped, failing the connection survival check.
+ */
+static const unsigned char sd_etm_short[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD,
+    0x00, 0x01,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x41, /* Sequence 65 */
+    0x00, 0x10,
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+    0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F
+};
+
+/*
+ * Overflow header: length field declares 17816 bytes (> SSL3_RT_MAX_ENCRYPTED_LENGTH).
+ * Full record is built dynamically in test_dtls_malformed_record.
+ */
+static const unsigned char sd_overflow_header[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD, /* DTLS 1.2 version */
+    0x00, 0x01, /* Epoch 1 */
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x50, /* Sequence 80 */
+    0x45, 0x98 /* Length = 17816 (> 17728) */
+};
+#define SD_OVERFLOW_LEN (13 + 17816)
+
+static int test_dtls_malformed_record(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *sssl = NULL, *cssl = NULL;
+    BIO *server_wbio = NULL;
+    int testresult = 0;
+    char msg[] = "test message";
+    char buf[64];
+    const unsigned char *malformed = NULL;
+    size_t malformed_len = 0;
+    unsigned char *overflow_record = NULL;
+    const SSL_CIPHER *cipher;
+    int ret, err;
+    int use_etm = 0;
+
+    switch (idx) {
+    case SILENT_DISCARD_INVALID_VERSION:
+        malformed = sd_invalid_version;
+        malformed_len = sizeof(sd_invalid_version);
+        break;
+    case SILENT_DISCARD_LENGTH_UNDERFLOW:
+        malformed = sd_length_underflow;
+        malformed_len = sizeof(sd_length_underflow);
+        break;
+    case SILENT_DISCARD_FUTURE_EPOCH:
+        malformed = sd_future_epoch;
+        malformed_len = sizeof(sd_future_epoch);
+        break;
+    case SILENT_DISCARD_AEAD_BAD_TAG:
+        malformed = sd_aead_bad_tag;
+        malformed_len = sizeof(sd_aead_bad_tag);
+        break;
+    case SILENT_DISCARD_ETM_BAD_MAC:
+        malformed = sd_etm_bad_mac;
+        malformed_len = sizeof(sd_etm_bad_mac);
+        use_etm = 1;
+        break;
+    case SILENT_DISCARD_ETM_SHORT:
+        malformed = sd_etm_short;
+        malformed_len = sizeof(sd_etm_short);
+        use_etm = 1;
+        break;
+    case SILENT_DISCARD_OVERFLOW:
+        overflow_record = OPENSSL_malloc(SD_OVERFLOW_LEN);
+        if (!TEST_ptr(overflow_record))
+            return 0;
+        memcpy(overflow_record, sd_overflow_header, sizeof(sd_overflow_header));
+        memset(overflow_record + 13, 0xAA, 17816);
+        malformed = overflow_record;
+        malformed_len = SD_OVERFLOW_LEN;
+        break;
+    default:
+        return 0;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    /*
+     * For EtM tests, force CBC cipher (AES128-SHA) to trigger EtM code path.
+     * EtM is negotiated automatically for CBC ciphers.
+     */
+    if (use_etm) {
+        if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA:@SECLEVEL=0"))
+            || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA:@SECLEVEL=0")))
+            goto end;
+    }
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &sssl, &cssl, NULL, NULL)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(sssl, cssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /*
+     * Make sure the cases reach the record layer path they are named after.
+     * Without EtM a bad EtM record would be discarded by the MAC-then-encrypt
+     * path instead, and without an AEAD cipher the bad tag record would fail
+     * a MAC check instead of decryption.
+     */
+    if (use_etm
+        && !TEST_true(SSL_CONNECTION_FROM_SSL_ONLY(cssl)->rlayer.rrl->use_etm))
+        goto end;
+
+    if (idx == SILENT_DISCARD_AEAD_BAD_TAG
+        && (!TEST_ptr(cipher = SSL_get_current_cipher(cssl))
+            || !TEST_true(SSL_CIPHER_is_aead(cipher))))
+        goto end;
+
+    /*
+     * After handshake, inject malformed record directly into the client's
+     * read BIO. The server's wbio is connected to client's rbio.
+     */
+    server_wbio = SSL_get_wbio(sssl);
+    if (!TEST_ptr(server_wbio))
+        goto end;
+
+    if (!TEST_int_eq(BIO_write(server_wbio, malformed, (int)malformed_len),
+            (int)malformed_len))
+        goto end;
+
+    ret = SSL_read(cssl, buf, sizeof(buf));
+    err = SSL_get_error(cssl, ret);
+
+    if (!TEST_int_le(ret, 0))
+        goto end;
+
+    if (!TEST_int_eq(err, SSL_ERROR_WANT_READ)) {
+        TEST_info("idx=%d: Expected SSL_ERROR_WANT_READ, got %d", idx, err);
+        goto end;
+    }
+
+    /* Verify connection still works after silent discard */
+    if (!TEST_int_eq(SSL_write(sssl, msg, sizeof(msg)), (int)sizeof(msg)))
+        goto end;
+
+    if (!TEST_int_eq(SSL_read(cssl, buf, sizeof(buf)), (int)sizeof(msg)))
+        goto end;
+
+    if (!TEST_mem_eq(buf, sizeof(msg), msg, sizeof(msg)))
+        goto end;
+
+    testresult = 1;
+end:
+    OPENSSL_free(overflow_record);
+    SSL_free(sssl);
+    SSL_free(cssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
+
+/*
+ * Fatal record tests: records that should trigger a fatal alert during handshake.
+ */
+#define FATAL_UNEXPECTED_APP_DATA 0
+#define FATAL_MALFORMED_ALERT 1
+#define FATAL_UNKNOWN_ALERT_LEVEL 2
+#define FATAL_TOO_MANY_WARNINGS 3
+#define FATAL_DTLS12_UNKNOWN_RECORD_TYPE 4
+#define FATAL_DTLS1_UNKNOWN_RECORD_TYPE 5
+#define FATAL_NUM_TESTS 6
+
+#ifndef OPENSSL_NO_DTLS1_2
+/* Unexpected app data during handshake */
+static const unsigned char fatal_unexpected_app_data[] = {
+    SSL3_RT_APPLICATION_DATA,
+    0xFE, 0xFD,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+    0x00, 0x04,
+    0x74, 0x65, 0x73, 0x74
+};
+
+/* Malformed alert: 3 bytes instead of required 2 */
+static const unsigned char fatal_malformed_alert[] = {
+    SSL3_RT_ALERT,
+    0xFE, 0xFD,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x06,
+    0x00, 0x03,
+    0x01, 0x00, 0x99
+};
+
+/* Unknown alert level: 3 instead of 1 (warning) or 2 (fatal) */
+static const unsigned char fatal_unknown_alert_level[] = {
+    SSL3_RT_ALERT,
+    0xFE, 0xFD,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x10,
+    0x00, 0x02,
+    0x03, 0x00
+};
+
+/* Warning alert template */
+static const unsigned char fatal_warning_alert_template[] = {
+    SSL3_RT_ALERT,
+    0xFE, 0xFD,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x0A,
+    0x00, 0x02,
+    0x01, 0x32
+};
+
+/* Unknown record type 0x99 for DTLS 1.2 */
+static const unsigned char fatal_unknown_record_type_dtls12[] = {
+    0x99,
+    0xFE, 0xFD,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+    0x00, 0x04,
+    0x74, 0x65, 0x73, 0x74
+};
+#endif
+
+#ifndef OPENSSL_NO_DTLS1
+/* Unknown record type 0x99 for DTLS 1.0 */
+static const unsigned char fatal_unknown_record_type_dtls1[] = {
+    0x99,
+    0xFE, 0xFF,
+    0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x05,
+    0x00, 0x04,
+    0x74, 0x65, 0x73, 0x74
+};
+#endif
+
+typedef struct fatal_alert_capture_st {
+    int count;
+    int level;
+    int description;
+} FATAL_ALERT_CAPTURE;
+
+static void fatal_alert_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    FATAL_ALERT_CAPTURE *capture = arg;
+    const unsigned char *p = buf;
+
+    if (write_p != 1 || content_type != SSL3_RT_ALERT || len != 2)
+        return;
+
+    capture->count++;
+    capture->level = p[0];
+    capture->description = p[1];
+}
+
+static int test_dtls_fatal_record(int idx)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    BIO *c_to_s_fbio = NULL, *c_to_s_mempacket = NULL;
+    int testresult = 0;
+    const unsigned char *record = NULL;
+    size_t record_len = 0;
+#ifndef OPENSSL_NO_DTLS1_2
+    int i;
+    unsigned char warning_alert[sizeof(fatal_warning_alert_template)];
+#endif
+    int min_ver = DTLS1_2_VERSION;
+    int max_ver = DTLS1_2_VERSION;
+    int expected_alert = SSL_AD_UNEXPECTED_MESSAGE;
+    int expected_reason = 0;
+    FATAL_ALERT_CAPTURE capture = { 0, 0, 0 };
+
+    switch (idx) {
+    case FATAL_UNEXPECTED_APP_DATA:
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS1.2 support disabled");
+#else
+        record = fatal_unexpected_app_data;
+        record_len = sizeof(fatal_unexpected_app_data);
+        expected_reason = SSL_R_UNEXPECTED_RECORD;
+        break;
+#endif
+
+    case FATAL_MALFORMED_ALERT:
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS1.2 support disabled");
+#else
+        record = fatal_malformed_alert;
+        record_len = sizeof(fatal_malformed_alert);
+        expected_reason = SSL_R_INVALID_ALERT;
+        break;
+#endif
+
+    case FATAL_UNKNOWN_ALERT_LEVEL:
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS1.2 support disabled");
+#else
+        record = fatal_unknown_alert_level;
+        record_len = sizeof(fatal_unknown_alert_level);
+        expected_alert = SSL_AD_ILLEGAL_PARAMETER;
+        expected_reason = SSL_R_UNKNOWN_ALERT_TYPE;
+        break;
+#endif
+
+    case FATAL_TOO_MANY_WARNINGS:
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS1.2 support disabled");
+#else
+        expected_reason = SSL_R_TOO_MANY_WARN_ALERTS;
+        break;
+#endif
+
+    case FATAL_DTLS12_UNKNOWN_RECORD_TYPE:
+#ifdef OPENSSL_NO_DTLS1_2
+        return TEST_skip("DTLS1.2 support disabled");
+#else
+        record = fatal_unknown_record_type_dtls12;
+        record_len = sizeof(fatal_unknown_record_type_dtls12);
+        expected_reason = SSL_R_UNEXPECTED_RECORD;
+        break;
+#endif
+
+    case FATAL_DTLS1_UNKNOWN_RECORD_TYPE:
+#ifdef OPENSSL_NO_DTLS1
+        return TEST_skip("DTLS1 support disabled");
+#else
+        record = fatal_unknown_record_type_dtls1;
+        record_len = sizeof(fatal_unknown_record_type_dtls1);
+        min_ver = max_ver = DTLS1_VERSION;
+        expected_reason = SSL_R_UNEXPECTED_RECORD;
+        break;
+#endif
+
+    default:
+        return 0;
+    }
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            min_ver, max_ver,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    /* DTLS 1.0 ciphers require a lower security level */
+    if (max_ver == DTLS1_VERSION) {
+        if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "DEFAULT:@SECLEVEL=0"))
+            || !TEST_true(SSL_CTX_set_cipher_list(cctx, "DEFAULT:@SECLEVEL=0")))
+            goto end;
+    }
+
+    c_to_s_fbio = BIO_new(bio_f_tls_dump_filter());
+    if (!TEST_ptr(c_to_s_fbio))
+        goto end;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, c_to_s_fbio)))
+        goto end;
+
+    c_to_s_mempacket = SSL_get_wbio(clientssl);
+    if (!TEST_ptr(c_to_s_mempacket))
+        goto end;
+    c_to_s_mempacket = BIO_next(c_to_s_mempacket);
+    if (!TEST_ptr(c_to_s_mempacket))
+        goto end;
+
+    SSL_set_msg_callback(serverssl, fatal_alert_msg_cb);
+    SSL_set_msg_callback_arg(serverssl, &capture);
+
+#ifndef OPENSSL_NO_DTLS1_2
+    if (idx == FATAL_TOO_MANY_WARNINGS) {
+        for (i = 0; i < 7; i++) {
+            memcpy(warning_alert, fatal_warning_alert_template,
+                sizeof(warning_alert));
+            warning_alert[10] = (unsigned char)(0x0A + i);
+            mempacket_test_inject(c_to_s_mempacket, (char *)warning_alert,
+                sizeof(warning_alert), 1 + i, INJECT_PACKET_IGNORE_REC_SEQ);
+        }
+    } else
+#endif
+    {
+        mempacket_test_inject(c_to_s_mempacket, (char *)record, (int)record_len,
+            1, INJECT_PACKET_IGNORE_REC_SEQ);
+    }
+
+    if (!TEST_false(create_bare_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_SSL, 0, 0)))
+        goto end;
+
+    if (!TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), expected_reason)
+        || !TEST_int_eq(capture.count, 1)
+        || !TEST_int_eq(capture.level, SSL3_AL_FATAL)
+        || !TEST_int_eq(capture.description, expected_alert))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
 /* Confirm that we can create a connections using DTLSv1_listen() */
 #ifndef OPENSSL_NO_DTLS1_2
 static int test_listen(void)
@@ -3073,6 +4869,1143 @@ end:
     return testresult;
 }
 
+#ifndef OPENSSL_NO_DTLS1_2
+/*
+ * Run a DTLS 1.2 handshake in which the server's write BIO reports a transient
+ * failure, as a full socket buffer does, after |after| operations. The server
+ * must report SSL_ERROR_WANT_WRITE, and repeating the call must go on to
+ * complete the handshake. *retried says whether the failure was reached.
+ *
+ * The server's MTU is small so that its flight is fragmented, and a flush has
+ * to be made part way through writing a handshake message.
+ */
+static int handshake_with_write_retry_after(SSL_CTX *sctx, SSL_CTX *cctx,
+    unsigned int after, int *retried)
+{
+    SSL *serverssl = NULL, *clientssl = NULL;
+    BIO *retry = NULL, *wbio;
+    int testresult = 0, ret, err, i, sdone = 0, cdone = 0;
+
+    *retried = 0;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    SSL_set_options(serverssl, SSL_OP_NO_QUERY_MTU);
+    if (!TEST_true(SSL_set_mtu(serverssl, 256)))
+        goto end;
+
+    if (!TEST_ptr(retry = BIO_new(bio_s_maybe_retry()))
+        || !TEST_ptr(wbio = SSL_get_wbio(serverssl))
+        || !TEST_true(BIO_up_ref(wbio))) {
+        BIO_free(retry);
+        goto end;
+    }
+    SSL_set0_wbio(serverssl, BIO_push(retry, wbio));
+
+    if (!TEST_long_eq(BIO_ctrl(retry, MAYBE_RETRY_CTRL_SET_RETRY_AFTER_CNT,
+                          after, NULL),
+            1))
+        goto end;
+
+    for (i = 0; i < 200 && !(cdone && sdone); i++) {
+        if (!cdone) {
+            ret = SSL_connect(clientssl);
+            if (ret == 1) {
+                cdone = 1;
+            } else {
+                err = SSL_get_error(clientssl, ret);
+                if (!TEST_true(err == SSL_ERROR_WANT_READ
+                        || err == SSL_ERROR_WANT_WRITE))
+                    goto end;
+            }
+        }
+        if (!sdone) {
+            ret = SSL_accept(serverssl);
+            if (ret == 1) {
+                sdone = 1;
+            } else {
+                err = SSL_get_error(serverssl, ret);
+                if (err == SSL_ERROR_WANT_WRITE) {
+                    *retried = 1;
+                    /* Let everything through from now on. */
+                    if (!TEST_long_eq(BIO_ctrl(retry,
+                                          MAYBE_RETRY_CTRL_SET_RETRY_AFTER_CNT,
+                                          1000000, NULL),
+                            1))
+                        goto end;
+                } else if (!TEST_int_eq(err, SSL_ERROR_WANT_READ)) {
+                    goto end;
+                }
+            }
+        }
+    }
+
+    testresult = TEST_true(cdone && sdone);
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    return testresult;
+}
+
+/*
+ * Test that a handshake can be resumed after the server's write fails
+ * transiently, wherever in its flights that happens. A flush made between the
+ * fragments of one handshake message must leave the message to be written
+ * again from where it was.
+ *
+ * The failure is moved one operation later each time, until a handshake
+ * completes without reaching it.
+ */
+static int test_dtls_server_handshake_write_retry(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    unsigned int after;
+    int retried = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey)))
+        return 0;
+
+    for (after = 0; after < 200; after++) {
+        if (!handshake_with_write_retry_after(sctx, cctx, after, &retried)) {
+            TEST_info("Handshake failed with a retry after %u operations",
+                after);
+            goto end;
+        }
+        if (!retried)
+            break;
+    }
+
+    /* The sweep must have exercised retries and then run past the end. */
+    if (!TEST_uint_gt(after, 0) || !TEST_uint_lt(after, 200))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_CTX_free(cctx);
+    SSL_CTX_free(sctx);
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
+
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+
+/*
+ * Handshake message reassembly: memory held for incomplete messages.
+ *
+ * A peer chooses the length a handshake message claims, and the memory held for
+ * a message must depend on the bytes received for it, not on that claim. These
+ * tests inject hand-built handshake fragments into a server and check how much
+ * memory is held, and that what is held is freed.
+ *
+ * Memory is measured with an allocator that wraps the one the test framework
+ * has installed, for as long as a test's server exists. Allocations are
+ * recorded by address, not by a header, so memory allocated before the wrapper
+ * was installed can still be freed through it, and the reverse.
+ */
+
+static CRYPTO_malloc_fn memtrk_base_malloc;
+static CRYPTO_realloc_fn memtrk_base_realloc;
+static CRYPTO_free_fn memtrk_base_free;
+static size_t memtrk_live_bytes;
+
+typedef struct {
+    void *ptr;
+    size_t size;
+} memtrk_ent;
+
+/* Open addressing, with the capacity a power of two; libc is used for it */
+static memtrk_ent *memtrk_tab;
+static size_t memtrk_cap;
+static size_t memtrk_cnt;
+
+/* The next allocation of memtrk_fail_size bytes fails, once, if armed */
+static size_t memtrk_fail_size;
+static int memtrk_fail_armed;
+static int memtrk_fail_hits;
+
+static size_t memtrk_hash(const void *ptr, size_t cap)
+{
+    uint64_t h = (uint64_t)(uintptr_t)ptr;
+
+    h ^= h >> 17;
+    h *= UINT64_C(0x9E3779B97F4A7C15);
+    h ^= h >> 29;
+    return (size_t)(h & (cap - 1));
+}
+
+/* Index of ptr in the table, or memtrk_cap if it is not there */
+static size_t memtrk_find(const void *ptr)
+{
+    size_t i;
+
+    if (memtrk_cap == 0)
+        return memtrk_cap;
+    for (i = memtrk_hash(ptr, memtrk_cap); memtrk_tab[i].ptr != NULL;
+        i = (i + 1) & (memtrk_cap - 1))
+        if (memtrk_tab[i].ptr == ptr)
+            return i;
+    return memtrk_cap;
+}
+
+static int memtrk_grow(void)
+{
+    size_t cap = memtrk_cap == 0 ? 1024 : memtrk_cap * 2;
+    memtrk_ent *tab = calloc(cap, sizeof(*tab));
+    size_t i, j;
+
+    if (tab == NULL)
+        return 0;
+    for (i = 0; i < memtrk_cap; i++) {
+        if (memtrk_tab[i].ptr == NULL)
+            continue;
+        for (j = memtrk_hash(memtrk_tab[i].ptr, cap); tab[j].ptr != NULL;
+            j = (j + 1) & (cap - 1))
+            continue;
+        tab[j] = memtrk_tab[i];
+    }
+    free(memtrk_tab);
+    memtrk_tab = tab;
+    memtrk_cap = cap;
+    return 1;
+}
+
+static int memtrk_add(void *ptr, size_t size)
+{
+    size_t i;
+
+    if ((memtrk_cnt + 1) * 2 > memtrk_cap && !memtrk_grow())
+        return 0;
+    for (i = memtrk_hash(ptr, memtrk_cap); memtrk_tab[i].ptr != NULL;
+        i = (i + 1) & (memtrk_cap - 1))
+        continue;
+    memtrk_tab[i].ptr = ptr;
+    memtrk_tab[i].size = size;
+    memtrk_cnt++;
+    memtrk_live_bytes += size;
+    return 1;
+}
+
+/* Forget the entry at index i, closing the gap it leaves in its probe run */
+static void memtrk_del(size_t i)
+{
+    const size_t mask = memtrk_cap - 1;
+    size_t j, k;
+
+    memtrk_live_bytes -= memtrk_tab[i].size;
+    for (j = (i + 1) & mask; memtrk_tab[j].ptr != NULL; j = (j + 1) & mask) {
+        k = memtrk_hash(memtrk_tab[j].ptr, memtrk_cap);
+        if (i <= j ? (i < k && k <= j) : (i < k || k <= j))
+            continue;
+        memtrk_tab[i] = memtrk_tab[j];
+        i = j;
+    }
+    memtrk_tab[i].ptr = NULL;
+    memtrk_cnt--;
+}
+
+static int memtrk_should_fail(size_t num)
+{
+    if (!memtrk_fail_armed || num != memtrk_fail_size)
+        return 0;
+    memtrk_fail_armed = 0;
+    memtrk_fail_hits++;
+    return 1;
+}
+
+static void *memtrk_malloc(size_t num, const char *file, int line)
+{
+    void *p;
+
+    if (num == 0 || memtrk_should_fail(num))
+        return NULL;
+    p = memtrk_base_malloc(num, file, line);
+    if (p != NULL && !memtrk_add(p, num)) {
+        memtrk_base_free(p, file, line);
+        return NULL;
+    }
+    return p;
+}
+
+static void memtrk_free(void *ptr, const char *file, int line)
+{
+    size_t i;
+
+    if (ptr == NULL)
+        return;
+    i = memtrk_find(ptr);
+    if (i != memtrk_cap)
+        memtrk_del(i);
+    memtrk_base_free(ptr, file, line);
+}
+
+static void *memtrk_realloc(void *ptr, size_t num, const char *file, int line)
+{
+    void *p;
+    size_t i;
+
+    if (ptr == NULL)
+        return memtrk_malloc(num, file, line);
+    if (num == 0) {
+        memtrk_free(ptr, file, line);
+        return NULL;
+    }
+    if (memtrk_should_fail(num))
+        return NULL;
+    i = memtrk_find(ptr);
+    p = memtrk_base_realloc(ptr, num, file, line);
+    if (p == NULL)
+        return NULL;
+    /* Memory which was not recorded when it was allocated stays unrecorded */
+    if (i != memtrk_cap) {
+        memtrk_del(i);
+        if (!memtrk_add(p, num)) {
+            memtrk_base_free(p, file, line);
+            return NULL;
+        }
+    }
+    return p;
+}
+
+/*
+ * Install the allocator wrapper around the one in use, as the other tests
+ * which count allocations do, and restore it with memtrk_uninstall(). The
+ * framework's allocator is installed from the start, so this only fails if it
+ * is not (OPENSSL_TEST_MFAIL_DISABLE), when the library's default allocator
+ * would be wrapped by something it calls.
+ */
+static int memtrk_install(void)
+{
+    CRYPTO_get_mem_functions(&memtrk_base_malloc, &memtrk_base_realloc,
+        &memtrk_base_free);
+    if (memtrk_base_malloc == CRYPTO_malloc
+        || memtrk_base_realloc == CRYPTO_realloc
+        || memtrk_base_free == CRYPTO_free)
+        return 0;
+    memtrk_live_bytes = 0;
+    return CRYPTO_set_mem_functions(memtrk_malloc, memtrk_realloc,
+        memtrk_free);
+}
+
+static void memtrk_uninstall(void)
+{
+    CRYPTO_set_mem_functions(memtrk_base_malloc, memtrk_base_realloc,
+        memtrk_base_free);
+    free(memtrk_tab);
+    memtrk_tab = NULL;
+    memtrk_cap = 0;
+    memtrk_cnt = 0;
+}
+
+/* Largest fragment body a test record carries */
+#define REASM_MAX_BODY 1024
+/* Memory held for a few small fragments, whatever message length they claim */
+#define REASM_SMALL (8 * 1024)
+
+typedef struct {
+    SSL_CTX *sctx;
+    SSL *ssl;
+    BIO *rbio; /* owned by ssl; fragments are written to it */
+    uint64_t recseq;
+    int err; /* SSL error after the last record was read */
+    size_t base; /* live bytes once the server is set up */
+    size_t bio_base; /* of which the memory BIO's buffer */
+    int tracking; /* memtrk_install() was done */
+} REASM_TEST_FIXTURE;
+
+/* Bytes recorded and not freed when the last fixture was freed */
+static size_t reasm_leftover;
+
+static void reasm_fx_free(REASM_TEST_FIXTURE *fx)
+{
+    SSL_free(fx->ssl);
+    SSL_CTX_free(fx->sctx);
+    fx->ssl = NULL;
+    fx->sctx = NULL;
+    fx->rbio = NULL;
+    if (fx->tracking) {
+        reasm_leftover = memtrk_live_bytes;
+        memtrk_uninstall();
+        fx->tracking = 0;
+    }
+}
+
+/* Size of the buffer behind the memory BIO the fragments are written to */
+static size_t reasm_bio_alloc(const REASM_TEST_FIXTURE *fx)
+{
+    BUF_MEM *bm = NULL;
+
+    BIO_get_mem_ptr(fx->rbio, &bm);
+    return bm != NULL ? bm->max : 0;
+}
+
+/*
+ * A server of the given version with nothing yet received, reading from a
+ * memory BIO.
+ * The records written to it use the DTLS 1.2 record header, which is what the
+ * unprotected hellos of every version use.
+ */
+static int reasm_fx_new_ver(REASM_TEST_FIXTURE *fx, int version)
+{
+    BIO *rbio = NULL, *wbio = NULL;
+
+    memset(fx, 0, sizeof(*fx));
+
+    /* The tests which need the counts skip themselves if it cannot be done */
+    fx->tracking = memtrk_install();
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(), NULL,
+            version, version,
+            &fx->sctx, NULL, cert, privkey))
+        || !TEST_ptr(fx->ssl = SSL_new(fx->sctx))
+        || !TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_mem()))) {
+        BIO_free(rbio);
+        BIO_free(wbio);
+        reasm_fx_free(fx);
+        return 0;
+    }
+
+    fx->rbio = rbio;
+    SSL_set0_rbio(fx->ssl, rbio);
+    SSL_set0_wbio(fx->ssl, wbio);
+    DTLS_set_timer_cb(fx->ssl, timer_cb);
+
+    /* Let the server allocate its own state before the baseline is taken. */
+    if (!TEST_int_eq(SSL_get_error(fx->ssl, SSL_accept(fx->ssl)),
+            SSL_ERROR_WANT_READ)) {
+        reasm_fx_free(fx);
+        return 0;
+    }
+    fx->err = SSL_ERROR_WANT_READ;
+    fx->base = memtrk_live_bytes;
+    fx->bio_base = reasm_bio_alloc(fx);
+    return 1;
+}
+
+#ifndef OPENSSL_NO_DTLS1_2
+static int reasm_fx_new(REASM_TEST_FIXTURE *fx)
+{
+    return reasm_fx_new_ver(fx, DTLS1_2_VERSION);
+}
+#endif
+
+/*
+ * Memory the server holds beyond its baseline. The memory BIO the test writes
+ * to keeps its buffer after the server has read from it, so the growth of that
+ * buffer is not the server's and is not counted.
+ */
+static size_t reasm_held(const REASM_TEST_FIXTURE *fx)
+{
+    size_t used = memtrk_live_bytes > fx->base ? memtrk_live_bytes - fx->base
+                                               : 0;
+    size_t bio = reasm_bio_alloc(fx);
+    size_t bio_growth = bio > fx->bio_base ? bio - fx->bio_base : 0;
+
+    return used > bio_growth ? used - bio_growth : 0;
+}
+
+/* Largest message length the server accepts a claim for */
+static size_t reasm_max_len(const REASM_TEST_FIXTURE *fx)
+{
+    return (size_t)SSL_get_max_cert_list(fx->ssl);
+}
+
+/*
+ * Write one epoch 0 handshake record carrying a fragment of frag_len bytes of
+ * fill to the server. The message length and the offsets are claims, not
+ * checked.
+ */
+static int reasm_inject(REASM_TEST_FIXTURE *fx, unsigned char type,
+    size_t msg_len, unsigned int msg_seq, size_t frag_off, size_t frag_len,
+    unsigned char fill)
+{
+    unsigned char buf[DTLS1_RT_HEADER_LENGTH + DTLS1_HM_HEADER_LENGTH
+        + REASM_MAX_BODY];
+    const size_t reclen = DTLS1_HM_HEADER_LENGTH + frag_len;
+    unsigned char *p = buf;
+    uint64_t seq = fx->recseq++;
+    int i;
+
+    if (!TEST_size_t_le(frag_len, REASM_MAX_BODY))
+        return 0;
+
+    *p++ = SSL3_RT_HANDSHAKE;
+    *p++ = (DTLS1_2_VERSION >> 8) & 0xff;
+    *p++ = DTLS1_2_VERSION & 0xff;
+    *p++ = 0; /* epoch */
+    *p++ = 0;
+    for (i = 5; i >= 0; i--)
+        *p++ = (unsigned char)(seq >> (8 * i));
+    *p++ = (unsigned char)(reclen >> 8);
+    *p++ = (unsigned char)reclen;
+
+    *p++ = type;
+    *p++ = (unsigned char)(msg_len >> 16);
+    *p++ = (unsigned char)(msg_len >> 8);
+    *p++ = (unsigned char)msg_len;
+    *p++ = (unsigned char)(msg_seq >> 8);
+    *p++ = (unsigned char)msg_seq;
+    *p++ = (unsigned char)(frag_off >> 16);
+    *p++ = (unsigned char)(frag_off >> 8);
+    *p++ = (unsigned char)frag_off;
+    *p++ = (unsigned char)(frag_len >> 16);
+    *p++ = (unsigned char)(frag_len >> 8);
+    *p++ = (unsigned char)frag_len;
+    memset(p, fill, frag_len);
+    p += frag_len;
+
+    if (!TEST_int_eq(BIO_write(fx->rbio, buf, (int)(p - buf)),
+            (int)(p - buf)))
+        return 0;
+
+    /*
+     * The memory BIO is a byte stream: a read can end part way through a record
+     * if several are queued, and DTLS discards the partial record. Let the
+     * server read each record as it is written, so every one arrives whole.
+     * Once it has failed it is not driven again; the error is kept for
+     * reasm_step().
+     */
+    if (fx->err == SSL_ERROR_WANT_READ) {
+        fx->err = SSL_get_error(fx->ssl, SSL_accept(fx->ssl));
+        ERR_clear_error();
+    }
+    return 1;
+}
+
+/* Let the server read what has been written, and return its SSL error */
+static int reasm_step(REASM_TEST_FIXTURE *fx)
+{
+    if (fx->err == SSL_ERROR_WANT_READ) {
+        fx->err = SSL_get_error(fx->ssl, SSL_accept(fx->ssl));
+        ERR_clear_error();
+    }
+    return fx->err;
+}
+
+#ifndef OPENSSL_NO_DTLS1_2
+
+/*
+ * Whether the server holds the message with this sequence number complete, as
+ * msg_len bytes in order, every one of them fill.
+ */
+static int reasm_message_is(const REASM_TEST_FIXTURE *fx, unsigned int seq,
+    size_t msg_len, unsigned char fill)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(fx->ssl);
+    pitem *item = pqueue_find_u64(&sc->d1->rcvd_messages, seq);
+    hm_fragment *frag;
+    size_t i;
+
+    if (!TEST_ptr(item))
+        return 0;
+    frag = (hm_fragment *)item->data;
+    if (!TEST_false(frag->incomplete) || !TEST_ptr(frag->buf))
+        return 0;
+
+    for (i = 0; i < msg_len; i++)
+        if (!TEST_uchar_eq(frag->buf[i], fill))
+            return 0;
+    return 1;
+}
+
+/*
+ * First fragments of the ten messages after the one expected, each claiming the
+ * largest length the server permits. Held memory must not follow the claim.
+ */
+static int test_dtls_reassembly_future_messages_memory(void)
+{
+    REASM_TEST_FIXTURE fx;
+    unsigned int seq;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    for (seq = 1; seq <= 10; seq++)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), seq, 0,
+                1, 'a'))
+            goto end;
+
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_size_t_lt(reasm_held(&fx), REASM_SMALL))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+#endif /* OPENSSL_NO_DTLS1_2 */
+
+/*
+ * The same for the message the server is waiting for, which claims the largest
+ * length the server permits. A ClientHello is unprotected in every version, so
+ * this one can be built by hand
+ * for DTLS 1.3 as well (idx 0: DTLS 1.2, idx 1: DTLS 1.3).
+ *
+ * The future messages above cannot: a DTLS 1.3 server drops an unprotected
+ * handshake message which is not a hello before it is buffered. Covering that
+ * path needs fragments protected with the handshake keys.
+ */
+static int test_dtls_reassembly_current_message_memory(int idx)
+{
+    REASM_TEST_FIXTURE fx;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+#ifdef OPENSSL_NO_DTLS1_2
+    if (idx == 0)
+        return TEST_skip("DTLS 1.2 disabled");
+#endif
+#ifdef OPENSSL_NO_DTLS1_3
+    if (idx == 1)
+        return TEST_skip("DTLS 1.3 disabled");
+#endif
+    if (!reasm_fx_new_ver(&fx, idx == 0 ? DTLS1_2_VERSION : DTLS1_3_VERSION))
+        return 0;
+
+    if (!reasm_inject(&fx, SSL3_MT_CLIENT_HELLO, reasm_max_len(&fx), 0, 0, 1,
+            'a'))
+        goto end;
+
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_size_t_lt(reasm_held(&fx), REASM_SMALL))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+#ifndef OPENSSL_NO_DTLS1_2
+
+/*
+ * So many one byte fragments with gaps between them that what is saved for
+ * them, with the offset and length saved with each, comes to the length the
+ * message claims. The message is then held in a buffer, so what is held for it
+ * stays near the length it claims however many fragments follow, and all of
+ * them are kept.
+ */
+static int test_dtls_reassembly_tiny_fragments_buffer(void)
+{
+    REASM_TEST_FIXTURE fx;
+    SSL_CONNECTION *sc;
+    pitem *item;
+    hm_fragment *frag;
+    size_t count, i;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    /* Each is saved as 7 bytes: 6 of offset and length, and the byte itself */
+    count = reasm_max_len(&fx) / 7 + 100;
+
+    for (i = 0; i < count; i++)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), 1,
+                i * 2, 1, 'a'))
+            goto end;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(fx.ssl);
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_ptr(item = pqueue_find_u64(&sc->d1->rcvd_messages, 1)))
+        goto end;
+
+    frag = (hm_fragment *)item->data;
+    if (!TEST_ptr(frag->buf)
+        || !TEST_size_t_lt(reasm_held(&fx),
+            reasm_max_len(&fx) + reasm_max_len(&fx) / 8 + REASM_SMALL))
+        goto end;
+    for (i = 0; i < count; i++)
+        if (!TEST_int_ne(frag->covered[(i * 2) >> 3] & (1 << ((i * 2) & 7)), 0))
+            goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/* The same fragment over and over must not accumulate */
+static int test_dtls_reassembly_duplicate_flood(void)
+{
+    REASM_TEST_FIXTURE fx;
+    size_t i;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    for (i = 0; i < 500; i++)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), 1, 0,
+                1, 'a'))
+            goto end;
+
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_size_t_lt(reasm_held(&fx), REASM_SMALL))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/* Whether the message with this sequence number is held in a buffer */
+static int reasm_held_in_buffer(const REASM_TEST_FIXTURE *fx, unsigned int seq)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL_ONLY(fx->ssl);
+    pitem *item = pqueue_find_u64(&sc->d1->rcvd_messages, seq);
+
+    return item != NULL && ((hm_fragment *)item->data)->buf != NULL;
+}
+
+/*
+ * A message with many small fragments saved, just short of what would make it
+ * be held in a buffer, is then sent the same fragment over and over. A
+ * duplicate adds no bytes, but what is saved for it counts, so they must not be
+ * free: once enough of them have arrived the message is held in a buffer, which
+ * a duplicate does not add to.
+ */
+static int test_dtls_reassembly_duplicate_fragments_buffer(void)
+{
+    REASM_TEST_FIXTURE fx;
+    const size_t limit = 30000;
+    size_t i, count;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+
+    /* How many one byte fragments, with gaps, are saved before the buffer */
+    if (!reasm_fx_new(&fx))
+        return 0;
+    for (count = 0; count < limit; count++) {
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), 1,
+                count * 2, 1, 'a'))
+            goto end;
+        if (reasm_held_in_buffer(&fx, 1))
+            break;
+    }
+    reasm_fx_free(&fx);
+    if (!TEST_size_t_gt(count, 1) || !TEST_size_t_lt(count, limit))
+        return 0;
+
+    /* One fewer, so that the fragments are still saved */
+    if (!reasm_fx_new(&fx))
+        return 0;
+    for (i = 0; i < count; i++)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), 1,
+                i * 2, 1, 'a'))
+            goto end;
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_false(reasm_held_in_buffer(&fx, 1)))
+        goto end;
+
+    for (i = 0; i < 500; i++)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), 1, 0,
+                1, 'a'))
+            goto end;
+
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_true(reasm_held_in_buffer(&fx, 1))
+        || !TEST_size_t_lt(reasm_held(&fx),
+            reasm_max_len(&fx) + reasm_max_len(&fx) / 8 + REASM_SMALL))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * A message of the largest permitted length is sent in fragments of 128 bytes
+ * at every other 128 bytes, the rest being lost, and then again in fragments of
+ * 192 bytes, as a sender whose fragment size changed would. The message must
+ * complete, however the fragments of the second pass fall across the gaps left
+ * by the first: once what is saved for it could be all of it, it is held in a
+ * buffer, whatever the fragments saved were.
+ */
+static int test_dtls_reassembly_refragmented_max_message(void)
+{
+    REASM_TEST_FIXTURE fx;
+    SSL_CONNECTION *sc;
+    pitem *item;
+    size_t max, off, len;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+    max = reasm_max_len(&fx);
+
+    for (off = 0; off < max; off += 256)
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, max, 1, off, 128, 'a'))
+            goto end;
+    for (off = 0; off < max; off += 192) {
+        len = max - off < 192 ? max - off : 192;
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, max, 1, off, len, 'a'))
+            goto end;
+    }
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(fx.ssl);
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_ptr(item = pqueue_find_u64(&sc->d1->rcvd_messages, 1))
+        || !TEST_false(((hm_fragment *)item->data)->incomplete)
+        || !TEST_size_t_lt(reasm_held(&fx), 2 * max))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * However little a message claims, what is received of it is saved, and not held
+ * in a buffer of the length it claims, until what is saved with the next
+ * fragment could be all of it. A fragment of one byte is saved with its 6 byte
+ * offset and length, so 7 bytes.
+ *
+ *   0: 1024 bytes claimed, 1 byte received: saved
+ *   1: 7 bytes claimed, 1 byte received: held in a buffer
+ */
+static int test_dtls_reassembly_small_message_saved(int idx)
+{
+    REASM_TEST_FIXTURE fx;
+    SSL_CONNECTION *sc;
+    pitem *item;
+    hm_fragment *frag;
+    int testresult = 0;
+
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, idx == 0 ? 1024 : 7, 1, 0, 1,
+            'a'))
+        goto end;
+
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(fx.ssl);
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_ptr(item = pqueue_find_u64(&sc->d1->rcvd_messages, 1)))
+        goto end;
+
+    frag = (hm_fragment *)item->data;
+    if (!TEST_true(frag->incomplete))
+        goto end;
+    if (idx == 0) {
+        if (!TEST_ptr_null(frag->buf) || !TEST_size_t_eq(frag->saved_len, 7))
+            goto end;
+    } else if (!TEST_ptr(frag->buf) || !TEST_size_t_eq(frag->saved_len, 0)) {
+        goto end;
+    }
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * A message made complete from fragments in different ways holds about what was
+ * sent for it, not more.
+ *
+ *   0: in order
+ *   1: last to first
+ *   2: overlapping
+ *   3: each fragment twice
+ */
+static int test_dtls_reassembly_complete_message_memory(int idx)
+{
+    REASM_TEST_FIXTURE fx;
+    const size_t msg_len = 3000, step = 500;
+    size_t off;
+    int i, ok = 1, testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    switch (idx) {
+    case 0:
+        for (off = 0; ok && off < msg_len; off += step)
+            ok = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, off, step,
+                'a');
+        break;
+    case 1:
+        for (i = (int)(msg_len / step) - 1; ok && i >= 0; i--)
+            ok = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, i * step,
+                step, 'a');
+        break;
+    case 2:
+        /* Each fragment starts 100 bytes before the end of the last one */
+        for (off = 0; ok && off < msg_len; off += step - 100)
+            ok = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, off,
+                off + step > msg_len ? msg_len - off : step, 'a');
+        break;
+    case 3:
+        for (off = 0; ok && off < msg_len; off += step)
+            ok = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, off, step,
+                     'a')
+                && reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, off,
+                    step, 'a');
+        break;
+    }
+    if (!TEST_true(ok))
+        goto end;
+
+    /* A complete message is not consumed until it is the one expected */
+    if (!TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ)
+        || !TEST_true(reasm_message_is(&fx, 1, msg_len, 'a'))
+        || !TEST_size_t_lt(reasm_held(&fx), msg_len + REASM_SMALL))
+        goto end;
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * Everything held for incomplete messages is released however the connection
+ * ends. The allocator is exact, so unlike a leak checker this also fails in a
+ * build without one. A cycle without fragments is run twice first, so that state
+ * which outlives a connection (error queue, lazily created tables) is not
+ * counted.
+ *
+ *   0: SSL_free with fragments held
+ *   1: SSL_clear with fragments held, then SSL_free
+ *   2: a fatal error with fragments held, then SSL_free
+ */
+static int reasm_cleanup_cycle(int idx, int with_fragments)
+{
+    REASM_TEST_FIXTURE fx;
+    unsigned int seq;
+    int testresult = 0;
+
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    if (with_fragments) {
+        for (seq = 1; seq <= 10; seq++)
+            if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), seq,
+                    0, 1, 'a'))
+                goto end;
+        if (idx == 2
+            /* A complete ClientHello which is not one: a fatal error */
+            && !reasm_inject(&fx, SSL3_MT_CLIENT_HELLO, 1, 0, 0, 1, 'a'))
+            goto end;
+        (void)reasm_step(&fx);
+        if (idx == 1 && !TEST_true(SSL_clear(fx.ssl)))
+            goto end;
+    }
+
+    testresult = 1;
+end:
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+static int test_dtls_reassembly_cleanup(int idx)
+{
+    size_t before;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+
+    /*
+     * The first cycle leaves behind state created lazily, which a later cycle
+     * does not create again. Take the count from the second, so that it is not
+     * included and cannot hide a leak of the same size.
+     */
+    if (!reasm_cleanup_cycle(idx, 0)
+        || !reasm_cleanup_cycle(idx, 0))
+        return 0;
+    before = reasm_leftover;
+    if (!reasm_cleanup_cycle(idx, 1))
+        return 0;
+    return TEST_size_t_le(reasm_leftover, before);
+}
+
+/*
+ * An allocation which fails while a fragment is being received must end the
+ * handshake with a fatal error. The body of the fragment has not been read, so
+ * a server which only reported the failure would take the body for a handshake
+ * header when it was called again.
+ *
+ *   0: the buffer a message is switched to, which a third fragment needs
+ *   1: the room for the fragments saved for a message, which a second needs
+ *   2: the buffer of a message which arrives whole, out of sequence
+ */
+static int test_dtls_reassembly_alloc_failure(int idx)
+{
+    REASM_TEST_FIXTURE fx;
+    SSL_CONNECTION *sc;
+    const size_t msg_len = 1000, frag_len = 400, whole_len = 777;
+    int testresult = 0;
+
+    if (!mfail_is_installed())
+        return TEST_skip("allocation tracking not available");
+    if (!reasm_fx_new(&fx))
+        return 0;
+    sc = SSL_CONNECTION_FROM_SSL_ONLY(fx.ssl);
+
+    switch (idx) {
+    case 0:
+        /* Two fragments are saved: with the third what is saved could be it */
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, 0, frag_len,
+                'a')
+            || !reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, frag_len,
+                frag_len, 'a'))
+            goto end;
+        memtrk_fail_size = msg_len + (msg_len + 7) / 8;
+        break;
+    case 1:
+        if (!reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1, 0, frag_len,
+                'a'))
+            goto end;
+        /* Room for two records, the first of which doubles */
+        memtrk_fail_size = 2 * (6 + frag_len);
+        break;
+    case 2:
+        memtrk_fail_size = whole_len;
+        break;
+    }
+
+    memtrk_fail_hits = 0;
+    memtrk_fail_armed = 1;
+    switch (idx) {
+    case 0:
+        testresult = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1,
+            2 * frag_len, 200, 'a');
+        break;
+    case 1:
+        testresult = reasm_inject(&fx, SSL3_MT_CERTIFICATE, msg_len, 1,
+            frag_len, frag_len, 'a');
+        break;
+    case 2:
+        testresult = reasm_inject(&fx, SSL3_MT_CERTIFICATE, whole_len, 1, 0,
+            whole_len, 'a');
+        break;
+    }
+    memtrk_fail_armed = 0;
+
+    if (!TEST_true(testresult)) {
+        testresult = 0;
+        goto end;
+    }
+    testresult = TEST_int_eq(memtrk_fail_hits, 1)
+        && TEST_int_eq(fx.err, SSL_ERROR_SSL)
+        && TEST_true(ossl_statem_in_error(sc));
+end:
+    memtrk_fail_armed = 0;
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * The same sequence run with an allocation failure injected at each point in
+ * turn, from the first fragment being injected until the server has read and
+ * held them all. Nothing may crash or leak wherever the failure falls, which a
+ * leak checker or the cleanup test above shows. Whether the sequence still
+ * succeeds depends on where the failure falls, so that is not checked.
+ *
+ * The framework only counts and fails allocations between MFAIL_start() and
+ * MFAIL_end(). Setting up and freeing the server are left outside, so that
+ * every point tried is on the path being tested.
+ */
+static int test_dtls_reassembly_mfail(void)
+{
+    REASM_TEST_FIXTURE fx;
+    unsigned int seq;
+    int ok = 1, testresult = 0;
+
+    if (!reasm_fx_new(&fx))
+        return 0;
+
+    MFAIL_start();
+    for (seq = 1; ok && seq <= 10; seq++)
+        ok = reasm_inject(&fx, SSL3_MT_CERTIFICATE, reasm_max_len(&fx), seq, 0,
+            1, 'a');
+    ok = ok && TEST_int_eq(reasm_step(&fx), SSL_ERROR_WANT_READ);
+    MFAIL_end();
+
+    testresult = ok;
+    reasm_fx_free(&fx);
+    return testresult;
+}
+
+/*
+ * A real handshake whose server flight is fragmented by a small MTU still
+ * completes when the flight arrives with the last packet first.
+ */
+static int test_dtls_reassembly_handshake(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    BIO *wbio;
+    int i, ret, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(),
+            DTLS1_2_VERSION, DTLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    SSL_set_options(serverssl, SSL_OP_NO_QUERY_MTU);
+    if (!TEST_true(SSL_set_mtu(serverssl, 256)))
+        goto end;
+
+    wbio = SSL_get_wbio(serverssl);
+
+    /* The server's flight is queued for the client, undelivered */
+    ret = SSL_connect(clientssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(clientssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_accept(serverssl);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(serverssl, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    for (i = 1; mempacket_move_packet(wbio, 0, i); i++)
+        continue;
+    if (!TEST_int_gt(i, 1))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif /* OPENSSL_NO_DTLS1_2 */
+#endif /* !OPENSSL_NO_DTLS1_2 || !OPENSSL_NO_DTLS1_3 */
+
 OPT_TEST_DECLARE_USAGE("certfile privkeyfile\n")
 
 int setup_tests(void)
@@ -3097,11 +6030,19 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_cookie);
 #ifndef OPENSSL_NO_DTLS1_3
-    ADD_ALL_TESTS(test_cookie_exchange, 5);
+    ADD_ALL_TESTS(test_cookie_exchange, 6);
+    ADD_ALL_TESTS(test_cookie_exchange_deferred_psk, 5);
+    ADD_ALL_TESTS(test_deferred_psk_ssl_clear, 2);
+    ADD_ALL_TESTS(test_deferred_psk_first_hello_state, 8);
+    ADD_ALL_TESTS(test_cookie_exchange_raw_first_hello, 7);
 #endif
     ADD_TEST(test_dtls_duplicate_records);
+#ifndef OPENSSL_NO_DTLS1_2
+    ADD_ALL_TESTS(test_cookie_ctx_switch, 2);
+#endif
     ADD_TEST(test_just_finished);
 #ifndef OPENSSL_NO_DTLS1_2
+    ADD_TEST(test_out_of_seq_bad_fragment_dtls1);
     ADD_ALL_TESTS(test_swap_records_dtls1, 4);
 #endif
 #if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX) && !defined(OPENSSL_NO_ML_KEM) \
@@ -3111,6 +6052,8 @@ int setup_tests(void)
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_listen);
     ADD_TEST(test_duplicate_app_data_dtls1);
+    ADD_TEST(test_discard_record_framing_dtls1);
+    ADD_ALL_TESTS(test_dtls_malformed_record, SILENT_DISCARD_NUM_TESTS);
 #endif
 #ifndef OPENSSL_NO_DTLS1_3
     ADD_TEST(test_duplicate_app_data_dtls13);
@@ -3120,12 +6063,30 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_epoch0_plaintext_alert);
     ADD_ALL_TESTS(test_dtls13_plaintext_after_hellos, 3);
     ADD_TEST(test_dtls13_ccm8_not_offered);
+    ADD_TEST(test_out_of_seq_bad_fragment_dtls13);
     ADD_TEST(test_dtls13_ack_read_timeout);
     ADD_ALL_TESTS(test_dtls13_early_data_retransmit, 2);
+    ADD_TEST(test_discard_record_framing_dtls13);
+    ADD_TEST(test_discard_record_framing_handshake);
 #endif
 #ifndef OPENSSL_NO_DTLS1_2
     ADD_TEST(test_dtls_client_retransmit);
     ADD_TEST(test_dtls_server_retransmit);
+    ADD_TEST(test_dtls_server_handshake_write_retry);
+    ADD_TEST(test_dtls_reassembly_future_messages_memory);
+    ADD_TEST(test_dtls_reassembly_tiny_fragments_buffer);
+    ADD_TEST(test_dtls_reassembly_duplicate_flood);
+    ADD_TEST(test_dtls_reassembly_duplicate_fragments_buffer);
+    ADD_TEST(test_dtls_reassembly_refragmented_max_message);
+    ADD_ALL_TESTS(test_dtls_reassembly_small_message_saved, 2);
+    ADD_ALL_TESTS(test_dtls_reassembly_complete_message_memory, 4);
+    ADD_ALL_TESTS(test_dtls_reassembly_cleanup, 3);
+    ADD_ALL_TESTS(test_dtls_reassembly_alloc_failure, 3);
+    ADD_MFAIL_NO_CHECK_TEST(test_dtls_reassembly_mfail);
+    ADD_TEST(test_dtls_reassembly_handshake);
+#endif
+#if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
+    ADD_ALL_TESTS(test_dtls_reassembly_current_message_memory, 2);
 #endif
 #if !defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_ECX) && !defined(OPENSSL_NO_ML_KEM) \
     && !defined(OPENSSL_NO_DTLS1_3)
@@ -3136,6 +6097,7 @@ int setup_tests(void)
 #if !defined(OPENSSL_NO_DTLS1_2) || !defined(OPENSSL_NO_DTLS1_3)
     ADD_ALL_TESTS(test_dtls_fragment_write_retry, 8);
 #endif
+    ADD_ALL_TESTS(test_dtls_fatal_record, FATAL_NUM_TESTS);
 
     return 1;
 }
@@ -3144,4 +6106,5 @@ void cleanup_tests(void)
 {
     bio_f_tls_dump_filter_free();
     bio_s_mempacket_test_free();
+    bio_s_maybe_retry_free();
 }

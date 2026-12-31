@@ -63,6 +63,8 @@
 # (***)	strangely enough performance seems to vary from core to core,
 #	listed result is best case;
 
+use File::Spec;
+
 # $output is the last argument if it looks like a file (it has an extension)
 # $flavour is the first argument if it doesn't look like a file
 $output = $#ARGV >= 0 && $ARGV[$#ARGV] =~ m|\.\w+$| ? pop : undef;
@@ -95,8 +97,9 @@ if (!$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*based on LLVM) ([0
 	$avx = ($2>=3.0) + ($2>3.0);
 }
 
-if (!$avx && `$ENV{CC} -x c /dev/null -dM -E|grep __clang_major__`
-	=~ /#define __clang_major__.([0-9]+)/) {
+my $devnull = File::Spec->devnull();
+if (!$avx && $ENV{CC} && `$ENV{CC} -x c -dM -E - <$devnull 2>$devnull`
+	=~ /^#define[ \t]+__clang_major__[ \t]+([0-9]+)\b/m) {
 	if ($1) {
 		$avx = ($1>=11); #icx started with clang 11
 	}
@@ -201,6 +204,7 @@ $code.=<<___	if ($avx>1);
 	lea	poly1305_blocks_avx2(%rip),%rax
 	bt	\$`5+32`,%r9		# AVX2?
 	cmovc	%rax,%r10
+	cmovc	%rcx,%r11		# emit_avx, keep blocks/emit in base 2^26
 ___
 $code.=<<___	if ($avx>3 && !$win64);
 	mov	\$`(1<<31|1<<21|1<<16)`,%rax

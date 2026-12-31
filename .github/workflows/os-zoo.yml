@@ -24,6 +24,12 @@ on:
         description: 'Internal: openssl-ci-bot check-run ID. Leave empty for a normal manual run.'
         required: false
         type: string
+  workflow_call:
+    inputs:
+      merge_queue:
+        description: 'Set by merge-queue.yml when it calls this workflow.'
+        type: boolean
+        default: false
 
 # Keep in sync with openssl-ci-bot's run-name parser, and with the Actions statistics
 # collector that attributes CI load by parsing this same string. Both break silently.
@@ -31,7 +37,7 @@ run-name: >-
   ${{ github.event.inputs.pr && format('ci-dispatch pr={0} head={1} check_run_id={2}', github.event.inputs.pr, github.event.inputs.head_sha, github.event.inputs.check_run_id) || github.workflow }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.inputs.pr || github.run_id }}
+  group: os-zoo.yml-${{ github.event.inputs.pr || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -41,7 +47,7 @@ jobs:
   # Only a dispatch carries inputs, so this is skipped on the nightly cron.
   validate-dispatch-inputs:
     if: |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       (inputs.pr != '' || inputs.head_sha != '' || inputs.check_run_id != '')
     uses: ./.github/workflows/validate-dispatch-inputs.yml
     with:
@@ -52,7 +58,7 @@ jobs:
   alpine:
     needs: [validate-dispatch-inputs]
     if: &upstream_or_dispatch |
-      (github.repository == 'openssl/openssl' || github.event_name == 'workflow_dispatch') &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     strategy:
@@ -304,7 +310,7 @@ jobs:
   linux-aarch64-graviton4:
     needs: [validate-dispatch-inputs]
     if: |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       !cancelled() &&
       (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     runs-on: graviton4-zoo
@@ -412,10 +418,10 @@ jobs:
   linux-ppc64le:
     runs-on: linux-ppc64le
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: &nightly_only |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       ( github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.pr == '') ) &&
       !cancelled() &&
@@ -438,7 +444,7 @@ jobs:
   linux-s390x:
     runs-on: linux-s390x
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: *nightly_only
     steps:
@@ -459,7 +465,7 @@ jobs:
   linux-riscv64:
     runs-on: linux-riscv64
     needs: [validate-dispatch-inputs]
-    # Self-hosted runner; its label only exists in openssl/openssl, so keep
+    # Self-hosted runner; its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     if: *nightly_only
     steps:
@@ -481,11 +487,11 @@ jobs:
     runs-on: solaris-sparc
     needs: [validate-dispatch-inputs]
     # Self-hosted runner: a Linux VM that runs each step in a Solaris zone on
-    # sparc-solaris over ssh. Its label only exists in openssl/openssl, so keep
+    # sparc-solaris over ssh. Its label only exists in openssl/* repos, so keep
     # this job out of forks (a manual dispatch there would hang forever).
     # Step env: does not reach the zone; pass variables on the command line.
     if: |
-      github.repository == 'openssl/openssl' &&
+      github.repository_owner == 'openssl' &&
       ( github.event_name == 'schedule' ||
         (github.event_name == 'workflow_dispatch' && inputs.pr == '') ) &&
       !cancelled() &&
@@ -532,7 +538,7 @@ jobs:
     steps:
     - *checkout
     - name: config
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: freebsd
         version: "14.4"
@@ -541,21 +547,21 @@ jobs:
           sudo pkg install -y gcc perl5
           ./config --strict-warnings enable-fips enable-ec_nistp_64_gcc_128 enable-md2 enable-rc5 enable-trace
     - name: config dump
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: freebsd
         version: "14.4"
         shell: cpa.sh {0}
         run: ./configdata.pm --dump
     - name: make
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: freebsd
         version: "14.4"
         shell: cpa.sh {0}
         run: make -j4
     - name: make test
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: freebsd
         version: "14.4"
@@ -566,12 +572,23 @@ jobs:
 
   openbsd-x86_64:
     runs-on: ubuntu-latest
+    # make test sometimes stalls here (#33722); a good run takes under 20 minutes.
+    # OpenBSD 7.8 to 8.0 can leave a blocking connect(2) to a loopback listener
+    # asleep forever. Fixed in sys/kern/uipc_socket2.c 1.189 (2026-12-14,
+    # https://github.com/openbsd/src/commit/5ad3494377), not yet in a release.
+    timeout-minutes: 30
     needs: [validate-dispatch-inputs]
-    if: *upstream_or_dispatch
+    # *upstream_or_dispatch plus !inputs.merge_queue: about a quarter of the
+    # runs stall, so a merge queue candidate skips it until the fix is released.
+    if: |
+      !inputs.merge_queue &&
+      (github.repository_owner == 'openssl' || github.event_name == 'workflow_dispatch') &&
+      !cancelled() &&
+      (needs.validate-dispatch-inputs.result == 'success' || needs.validate-dispatch-inputs.result == 'skipped')
     steps:
     - *checkout
     - name: config
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: openbsd
         architecture: x86-64
@@ -580,7 +597,7 @@ jobs:
         run: |
           ./config --strict-warnings enable-fips enable-ec_nistp_64_gcc_128 enable-md2 enable-rc5 enable-trace
     - name: config dump
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: openbsd
         architecture: x86-64
@@ -589,7 +606,7 @@ jobs:
         run: |
           ./configdata.pm --dump
     - name: make
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: openbsd
         architecture: x86-64
@@ -598,7 +615,7 @@ jobs:
         run: |
           make -j4
     - name: make test
-      uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 #v1.7.0
+      uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 #v1.8.0
       with:
         operating_system: openbsd
         architecture: x86-64

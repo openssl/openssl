@@ -174,6 +174,8 @@ In each table entry, the following keys are significant:
         perlasm_scheme  => The perlasm method used to create the
                            assembler files used when compiling with
                            assembler implementations.
+        m4flags         => Extra flags passed to m4 when generating
+                           assembler files from .m4 sources.
         shared_target   => The shared library building method used.
                            This serves multiple purposes:
                            - as index for targets found in shared_info.pl.

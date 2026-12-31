@@ -93,6 +93,19 @@ void OPENSSL_LH_free(OPENSSL_LHASH *lh)
     OPENSSL_free(lh);
 }
 
+int ossl_lh_set_key(OPENSSL_LHASH *lh,
+    const unsigned char key[OSSL_SIPHASH24_KEY_SIZE],
+    OSSL_LH_keyed_hash_fn *keyed_hash)
+{
+    if (lh->num_items != 0)
+        return 0;
+
+    memcpy(lh->key, key, sizeof(lh->key));
+    lh->keyed_hash = keyed_hash;
+
+    return 1;
+}
+
 void OPENSSL_LH_flush(OPENSSL_LHASH *lh)
 {
     unsigned int i;
@@ -337,6 +350,9 @@ static OPENSSL_LH_NODE **getrn(OPENSSL_LHASH *lh,
         hash = lh->hashw(data, lh->hash);
     else
         hash = lh->hash(data);
+
+    if (lh->keyed_hash != NULL)
+        hash = (unsigned long)lh->keyed_hash(lh->key, &hash, sizeof(hash));
 
     *rhash = hash;
 

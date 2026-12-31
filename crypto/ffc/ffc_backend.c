@@ -109,7 +109,8 @@ int ossl_ffc_params_fromdata(FFC_PARAMS *ffc, const OSSL_PARAM params[])
                 goto err;
             props = p1->data;
         }
-        ossl_ffc_set_digest(ffc, prm->data, props);
+        if (!ossl_ffc_set_digest(ffc, prm->data, props))
+            goto err;
     }
     ossl_ffc_params_set0_pqg(ffc, p, q, g);
     ossl_ffc_params_set0_j(ffc, j);

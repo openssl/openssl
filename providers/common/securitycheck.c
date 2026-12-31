@@ -36,11 +36,11 @@ int ossl_rsa_key_op_get_protect(const RSA *rsa, int operation, int *outprotect)
         break;
     case EVP_PKEY_OP_ENCAPSULATE:
     case EVP_PKEY_OP_ENCRYPT:
+    case EVP_PKEY_OP_DECAPSULATE:
+    case EVP_PKEY_OP_DECRYPT:
         protect = 1;
         /* fallthrough */
     case EVP_PKEY_OP_VERIFYRECOVER:
-    case EVP_PKEY_OP_DECAPSULATE:
-    case EVP_PKEY_OP_DECRYPT:
         if (RSA_test_flags(rsa,
                 RSA_FLAG_TYPE_MASK)
             == RSA_FLAG_TYPE_RSASSAPSS) {
@@ -60,9 +60,10 @@ int ossl_rsa_key_op_get_protect(const RSA *rsa, int operation, int *outprotect)
 }
 
 /*
- * FIPS requires a minimum security strength of 112 bits (for encryption or
- * signing), and for legacy purposes 80 bits (for decryption or verifying).
- * Set protect = 1 for encryption or signing operations, or 0 otherwise. See
+ * FIPS 140-3 requires a minimum security strength of 112 bits for
+ * encryption, decryption and signing, and for legacy purposes 80 bits for
+ * verifying (FIPS 140-3 IG C.M and D.G). Set protect = 1 for all operations
+ * other than verifying, or 0 otherwise. See
  * https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-131Ar2.pdf.
  */
 int ossl_rsa_check_key_size(const RSA *rsa, int protect)

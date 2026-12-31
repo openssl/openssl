@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   non-caching:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     runs-on: ubuntu-latest
     env:
       OSSL_RUN_CI_TESTS: 1
@@ -53,7 +53,7 @@ jobs:
         path: artifacts.tar.gz
 
   full_featured:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     runs-on: ubuntu-latest
     env:
       OSSL_RUN_CI_TESTS: 1
@@ -89,7 +89,7 @@ jobs:
         path: artifacts.tar.gz
 
   threads_sanitizer_atomic_fallback:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v7
@@ -113,7 +113,7 @@ jobs:
       run: make test V=1 TESTS="test_lhash test_threads test_internal_provider test_provfetch test_provider test_pbe test_evp_kdf test_pkcs12 test_store test_evp test_quic* test_dtls_listener_races"
 
   cygwin:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     # Run a job for each of the specified target architectures:
     strategy:
       matrix:
@@ -151,7 +151,7 @@ jobs:
 #      run: bash -c "cd openssl && make V=1 test"
 
   msys2-mingw64:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     strategy:
       matrix:
         platform:
@@ -197,7 +197,7 @@ jobs:
 #        run: C:\msys64\usr\bin\bash.exe -lc 'make test'
 
   mingw64:
-    if: github.event_name == 'workflow_dispatch' || github.repository == 'openssl/openssl'
+    if: github.event_name == 'workflow_dispatch' || github.repository_owner == 'openssl'
     strategy:
       matrix:
         platform:
@@ -255,6 +255,13 @@ jobs:
     - name: build crypto-auditing
       working-directory: crypto-auditing
       run: cargo build --offline --verbose
+    # crau-agent drops CAP_DAC_OVERRIDE before libbpf opens the libraries
+    # to attach USDT probes, so the build tree must be reachable without
+    # it; the runner's home directory is not world-searchable by default
+    - name: make the build tree accessible to crau-agent
+      run: |
+        chmod o+x "$HOME"
+        namei -l "$GITHUB_WORKSPACE/libssl.so.4"
     # crau-agent loads BPF programs, so the test runs as root with the runner's Rust toolchain
     - name: test external crypto-auditing
       run: sudo -E env "PATH=$PATH" "HOME=$HOME" make test TESTS="test_external_crypto_auditing" V=1

@@ -52,3 +52,20 @@
 #define NID_grasshopper_mac NID_kuznyechik_mac
 
 #endif /* OPENSSL_NO_DEPRECATED_3_0 */
+
+#ifndef OPENSSL_NO_DEPRECATED_4_2
+
+#define SN_id_pkix_OCSP_extendedStatus SN_id_pkix_OCSP_prefSigAlgs
+#define LN_id_pkix_OCSP_extendedStatus LN_id_pkix_OCSP_prefSigAlgs
+#define NID_id_pkix_OCSP_extendedStatus NID_id_pkix_OCSP_prefSigAlgs
+#define OBJ_id_pkix_OCSP_extendedStatus OBJ_id_pkix_OCSP_prefSigAlgs
+
+#define SN_id_pkix_OCSP_valid SN_id_pkix_OCSP_extendedRevoke
+#define NID_id_pkix_OCSP_valid NID_id_pkix_OCSP_extendedRevoke
+#define OBJ_id_pkix_OCSP_valid OBJ_id_pkix_OCSP_extendedRevoke
+
+#define SN_id_pkix_OCSP_path SN_id_pkix_OCSP_stirTN
+#define NID_id_pkix_OCSP_path NID_id_pkix_OCSP_stirTN
+#define OBJ_id_pkix_OCSP_path OBJ_id_pkix_OCSP_stirTN
+
+#endif /* OPENSSL_NO_DEPRECATED_4_2 */

@@ -158,6 +158,7 @@ static int test_generic(INFO *info, int kind)
             goto err;
 
         chunk.has_fin = hdr.is_fin;
+        chunk.has_max_stream_data = 1;
         chunk.stream_id = 42 + i;
         if (!TEST_true(ossl_quic_txpim_pkt_append_chunk(pkt, &chunk)))
             goto err;

@@ -1454,8 +1454,6 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
                 SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
                 return 0;
             }
-            memcpy(s->session->session_id, s->tmp_session_id, sess_id_len);
-            s->session->session_id_length = sess_id_len;
         } else {
             sess_id_len = 0;
         }
@@ -1499,8 +1497,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
     ossl_ech_pbuf("inner CH", s->ext.ech.innerch, s->ext.ech.innerch_len);
     ossl_ech_pbuf("inner, client_random", s->ext.ech.client_random,
         SSL3_RANDOM_SIZE);
-    ossl_ech_pbuf("inner, session_id", s->session->session_id,
-        s->session->session_id_length);
+    ossl_ech_pbuf("inner, session_id", s->tmp_session_id,
+        s->tmp_session_id_len);
 #endif
     /* Decode inner so that we can make up encoded inner */
     if (!PACKET_buf_init(&rpkt, (unsigned char *)s->ext.ech.innerch + 4,
@@ -1537,8 +1535,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
 #ifdef OSSL_ECH_SUPERVERBOSE
     ossl_ech_pbuf("outer, client_random", s->s3.client_random,
         SSL3_RANDOM_SIZE);
-    ossl_ech_pbuf("outer, session_id", s->session->session_id,
-        s->session->session_id_length);
+    ossl_ech_pbuf("outer, session_id", s->tmp_session_id,
+        s->tmp_session_id_len);
 #endif
     /* Finally, calculate AAD and encrypt using HPKE */
     if (ossl_ech_aad_and_encrypt(s, pkt) != 1) {
@@ -1682,10 +1680,12 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s, WPACKET *pk
             SSLfatal(s, SSL_AD_PROTOCOL_VERSION, SSL_R_UNSUPPORTED_SSL_VERSION);
             return CON_FUNC_ERROR;
         }
-        if ((s->options & SSL_OP_ENABLE_MIDDLEBOX_COMPAT) != 0)
+        if ((s->options & SSL_OP_ENABLE_MIDDLEBOX_COMPAT) != 0) {
             sess_id_len = sizeof(s->tmp_session_id);
-        else
+            session_id = s->tmp_session_id;
+        } else {
             sess_id_len = 0;
+        }
     } else {
 #endif
         if (s->new_session || s->session->ssl_version == version1_3) {
@@ -2044,6 +2044,14 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
         && s->ext.ech.done != 1 && s->ext.ech.ch_depth == 0
         && s->ext.ech.grease == OSSL_ECH_NOT_GREASE
         && s->ext.ech.attempted_type == TLSEXT_TYPE_ech) {
+        /*
+         * At the ServerHello after a HRR, success still says whether that
+         * HRR accepted ECH. If it didn't, we already fell back to the
+         * public_name when processing the HRR.
+         */
+        int after_hrr = !hrr && s->hello_retry_request != SSL_HRR_NONE;
+        int hrr_accepted = after_hrr && s->ext.ech.success == 1;
+
         if (!set_client_ciphersuite(s, cipherchars)) {
             /* SSLfatal() already called */
             goto err;
@@ -2086,6 +2094,14 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
             OSSL_TRACE_END(TLS);
             s->ext.ech.success = 1;
         }
+        if (after_hrr && s->ext.ech.success != hrr_accepted) {
+            /*
+             * the HRR and SH.random ECH acceptance signals disagree,
+             * so that's an illegal protocol error
+             */
+            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_ECH_REQUIRED);
+            goto err;
+        }
         if (!hrr && s->ext.ech.success == 1) {
             if (ossl_ech_swaperoo(s) != 1
                 || ossl_ech_intbuf_fetch(s, &abuf, &alen) != 1
@@ -2100,16 +2116,7 @@ MSG_PROCESS_RETURN tls_process_server_hello(SSL_CONNECTION *s, PACKET *pkt)
              * the outer CH, so we better set the hostname for the
              * connection accordingly.
              */
-        } else if (!hrr && s->ext.ech.success == 0
-            && s->ext.ech.hrrsignal_p != NULL) {
-            /*
-             * we previously saw a good HRR ECH acceptance but now
-             * the SH.random ECH acceptance signal is bad so that's an
-             * illegal protocol error
-             */
-            SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_ECH_REQUIRED);
-            goto err;
-        } else {
+        } else if (!after_hrr) {
             OSSL_TRACE1(TLS, "ECH falling back to public_name: %s\n",
                 s->ext.ech.outer_hostname != NULL ? s->ext.ech.outer_hostname : "NONE");
             s->ext.ech.former_inner = s->ext.hostname;
@@ -2533,6 +2540,7 @@ MSG_PROCESS_RETURN tls_process_server_rpk(SSL_CONNECTION *sc, PACKET *pkt)
 static WORK_STATE tls_post_process_server_rpk(SSL_CONNECTION *sc,
     WORK_STATE wst)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     size_t certidx;
     const SSL_CERT_LOOKUP *clu;
     int v_ok;
@@ -2546,15 +2554,15 @@ static WORK_STATE tls_post_process_server_rpk(SSL_CONNECTION *sc,
     if (sc->rwstate == SSL_RETRY_VERIFY)
         sc->rwstate = SSL_NOTHING;
 
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
     v_ok = ssl_verify_rpk(sc, sc->session->peer_rpk);
     if (v_ok <= 0 && sc->verify_mode != SSL_VERIFY_NONE) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         SSLfatal(sc, ssl_x509err2alert(sc->verify_result),
             SSL_R_CERTIFICATE_VERIFY_FAILED);
         return WORK_ERROR;
     }
-    ERR_pop_to_mark(); /* but we keep s->verify_result */
+    ERR_HANDLE_pop_to_mark(&hdl); /* but we keep s->verify_result */
     if (v_ok > 0 && sc->rwstate == SSL_RETRY_VERIFY) {
         return WORK_MORE_A;
     }
@@ -2707,6 +2715,7 @@ err:
 WORK_STATE tls_post_process_server_certificate(SSL_CONNECTION *s,
     WORK_STATE wst)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
     X509 *x;
     EVP_PKEY *pkey = NULL;
     const SSL_CERT_LOOKUP *clu;
@@ -2733,18 +2742,18 @@ WORK_STATE tls_post_process_server_certificate(SSL_CONNECTION *s,
      * (less clean) historic behaviour of performing validation if any flag is
      * set. The *documented* interface remains the same.
      */
-    ERR_set_mark();
+    ERR_HANDLE_set_mark(&hdl);
 
     OSSL_USDT_new_context(s, "tls::verify_cert_chain");
 
     i = ssl_verify_cert_chain(s, s->session->peer_chain);
     if (i <= 0 && s->verify_mode != SSL_VERIFY_NONE) {
-        ERR_clear_last_mark();
+        ERR_HANDLE_clear_last_mark(&hdl);
         SSLfatal(s, ssl_x509err2alert(s->verify_result),
             SSL_R_CERTIFICATE_VERIFY_FAILED);
         return WORK_ERROR;
     }
-    ERR_pop_to_mark(); /* but we keep s->verify_result */
+    ERR_HANDLE_pop_to_mark(&hdl); /* but we keep s->verify_result */
     if (i > 0 && s->rwstate == SSL_RETRY_VERIFY)
         return WORK_MORE_A;
 

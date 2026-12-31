@@ -11,6 +11,7 @@
 #define OSSL_INTERNAL_COMMON_H
 #pragma once
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "crypto/ctype.h"
@@ -26,6 +27,44 @@
 #define ossl_likely(x) (x)
 #define ossl_unlikely(x) (x)
 #endif
+
+/**
+ * @def OSSL_CPU_PREFETCH
+ * @brief Ask the CPU to start loading the cache line at |p|, to be read.
+ *
+ * It is a hint: nothing the program can observe changes, and where the
+ * compiler has no prefetch it does nothing.
+ *
+ * No hint is given for NULL. A prefetch of NULL does not fault, but it is
+ * not free: the CPU has to translate the address before it can load from
+ * it. For a mapped address the translation is usually in the TLB. A TLB hit
+ * is cheap, not free, and a mapped address that misses the TLB also pays a
+ * walk of the page tables, but that walk leaves the translation in the TLB
+ * for the hints and the reads that follow. NULL is not mapped, so the walk
+ * finds nothing to keep and is done again for every such hint. It can cost
+ * many times what a hint for a mapped address does, while the test for NULL
+ * is a branch that costs next to nothing.
+ *
+ * It is a statement. |p| is evaluated once and not dereferenced. An address
+ * that is not mapped does not fault either.
+ *
+ * @param p the address to prefetch, a pointer to an object of any type, or
+ *        NULL
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define OSSL_CPU_PREFETCH(p)                          \
+    do {                                              \
+        const void *ossl_cpu_prefetch_p_ = (p);       \
+                                                      \
+        if (ossl_cpu_prefetch_p_ != NULL)             \
+            __builtin_prefetch(ossl_cpu_prefetch_p_); \
+    } while (0)
+#else
+#define OSSL_CPU_PREFETCH(p) \
+    do {                     \
+        (void)(p);           \
+    } while (0)
+#endif /* defined(__GNUC__) || defined(__clang__) */
 
 #if defined(__GNUC__) || defined(__clang__)
 #define ALIGN16 __attribute((aligned(16)))
@@ -111,6 +150,38 @@ __owur static ossl_inline int ossl_assert_int(int expr, const char *exprstr,
 /* size of string representations */
 #define DECIMAL_SIZE(type) ((sizeof(type) * 8 + 2) / 3 + 1)
 #define HEX_SIZE(type) (sizeof(type) * 2)
+
+/**
+ * @def OSSL_CONTAINER_OF
+ * @brief The structure that a member belongs to, from the address of the
+ * member.
+ *
+ * |ptr| must be the address of the |member| of a |type|: nothing checks
+ * that, and the type of |ptr| is not looked at. It is evaluated once, and
+ * must not be NULL.
+ *
+ * @param ptr the address of the member
+ * @param type the type of the structure
+ * @param member the name of the member in |type|
+ * @returns the address of the structure, as a |type| *
+ */
+#define OSSL_CONTAINER_OF(ptr, type, member) \
+    ((type *)((char *)(ptr) - offsetof(type, member)))
+
+/**
+ * @def OSSL_CONTAINER_OF_SAFE
+ * @brief OSSL_CONTAINER_OF for a |ptr| that can be NULL.
+ *
+ * |ptr| is evaluated twice, so it must have no side effects.
+ *
+ * @param ptr the address of the member, or NULL
+ * @param type the type of the structure
+ * @param member the name of the member in |type|
+ * @returns the address of the structure, as a |type| *, or NULL if |ptr|
+ *          is NULL
+ */
+#define OSSL_CONTAINER_OF_SAFE(ptr, type, member) \
+    ((ptr) == NULL ? NULL : OSSL_CONTAINER_OF(ptr, type, member))
 
 #define c2l(c, l) (l = ((unsigned long)(*((c)++))), \
     l |= (((unsigned long)(*((c)++))) << 8),        \

@@ -505,18 +505,30 @@ static BIGNUM *bin2bn(const unsigned char *s, int len, BIGNUM *ret,
     }
     ret->top = n;
     ret->neg = neg;
-    for (i = 0; n-- > 0; i++) {
-        BN_ULONG l = 0; /* Accumulator */
-        unsigned int m = 0; /* Offset in a bignum chunk, in bits */
+    if (signedness == UNSIGNED) {
+        for (i = 0; n-- > 0; i++) {
+            BN_ULONG l = 0; /* Accumulator */
+            unsigned int m = 0; /* Offset in a bignum chunk, in bits */
 
-        for (; len > 0 && m < BN_BYTES * 8; len--, s += inc, m += 8) {
-            BN_ULONG byte_xored = *s ^ xor;
-            BN_ULONG byte = (byte_xored + carry) & 0xff;
-
-            carry = byte_xored > byte; /* Implicit 1 or 0 */
-            l |= (byte << m);
+            for (; len > 0 && m < BN_BYTES * 8; len--, s += inc, m += 8) {
+                l |= (BN_ULONG)*s << m;
+            }
+            ret->d[i] = l;
         }
-        ret->d[i] = l;
+    } else {
+        for (i = 0; n-- > 0; i++) {
+            BN_ULONG l = 0; /* Accumulator */
+            unsigned int m = 0; /* Offset in a bignum chunk, in bits */
+
+            for (; len > 0 && m < BN_BYTES * 8; len--, s += inc, m += 8) {
+                BN_ULONG byte_xored = *s ^ xor;
+                BN_ULONG byte = (byte_xored + carry) & 0xff;
+
+                carry = byte_xored > byte; /* Implicit 1 or 0 */
+                l |= (byte << m);
+            }
+            ret->d[i] = l;
+        }
     }
     /*
      * need to call this due to clear byte at top if avoiding having the top

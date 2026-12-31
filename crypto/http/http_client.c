@@ -24,6 +24,7 @@
 #include "internal/sockets.h"
 #include "internal/common.h" /* for ossl_assert() */
 #include "internal/cryptlib.h" /* for ossl_asprintf() */
+#include "crypto/err.h"
 
 #define HTTP_PREFIX "HTTP/"
 #define HTTP_VERSION_PATT "1." /* allow 1.x */
@@ -430,8 +431,11 @@ static OSSL_HTTP_REQ_CTX *http_req_ctx_new(int free_wbio, BIO *wbio, BIO *rbio,
 {
     OSSL_HTTP_REQ_CTX *rctx = OSSL_HTTP_REQ_CTX_new(wbio, rbio, buf_size);
 
-    if (rctx == NULL)
+    if (rctx == NULL) {
+        if (free_wbio)
+            BIO_free_all(wbio);
         return NULL;
+    }
     rctx->free_wbio = free_wbio;
     rctx->upd_fn = bio_update_fn;
     rctx->upd_arg = arg;
@@ -521,7 +525,7 @@ static int parse_http_line1(char *line, int *found_keep_alive)
             || retcode < HTTP_STATUS_CODES_NONFATAL_ERROR) {
             ERR_raise_data(ERR_LIB_HTTP, HTTP_R_STATUS_CODE_UNSUPPORTED, "code=%s", code);
             if (*reason != '\0')
-                ERR_add_error_data(2, ", reason=", reason);
+                ossl_err_add_error_fmt(", reason=%s", reason);
         } /* must return content normally if status >= 400, still tentatively raised error on 404 */
         return retcode;
     }
@@ -579,11 +583,12 @@ static int may_still_retry(time_t max_time, int *ptimeout)
  */
 int OSSL_HTTP_REQ_CTX_nbio(OSSL_HTTP_REQ_CTX *rctx)
 {
-    int i;
     long n;
+    int i;
     size_t resp_len;
     const unsigned char *p;
     char *buf, *key, *value, *line_end = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (rctx == NULL) {
         ERR_raise(ERR_LIB_HTTP, ERR_R_PASSED_NULL_PARAMETER);
@@ -601,13 +606,13 @@ next_io:
         if (rctx->expect_asn1 && (rctx->state == OHS_ASN1_HEADER || rctx->state == OHS_ASN1_CONTENT)) {
             n = BIO_read(rctx->rbio, buf, rctx->buf_size);
         } else { /* read one text line */
-            (void)ERR_set_mark();
+            (void)ERR_HANDLE_set_mark(&hdl);
             n = BIO_gets(rctx->rbio, buf, rctx->buf_size);
             if (n == -2) { /* some BIOs, such as SSL, do not support "gets" */
-                (void)ERR_pop_to_mark();
+                (void)ERR_HANDLE_pop_to_mark(&hdl);
                 n = BIO_get_line(rctx->rbio, buf, rctx->buf_size);
             } else {
-                (void)ERR_clear_last_mark();
+                (void)ERR_HANDLE_clear_last_mark(&hdl);
             }
         }
         if (n <= 0) {
@@ -1114,6 +1119,7 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 {
     BIO *cbio; /* == bio if supplied, used as connection BIO if rbio is NULL */
     OSSL_HTTP_REQ_CTX *rctx = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (use_ssl && bio_update_fn == NULL) {
         ERR_raise(ERR_LIB_HTTP, HTTP_R_TLS_NOT_ENABLED);
@@ -1157,7 +1163,7 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 #endif
     }
 
-    (void)ERR_set_mark(); /* prepare removing any spurious libssl errors */
+    (void)ERR_HANDLE_set_mark(&hdl); /* prepare removing any spurious libssl errors */
     if (rbio == NULL && BIO_do_connect_retry(cbio, overall_timeout, -1) <= 0) {
         if (bio == NULL) /* cbio was not provided by caller */
             BIO_free_all(cbio);
@@ -1185,9 +1191,9 @@ OSSL_HTTP_REQ_CTX *OSSL_HTTP_open(const char *server, const char *port,
 end:
     if (rctx != NULL)
         /* remove any spurious error queue entries by ssl_add_cert_chain() */
-        (void)ERR_pop_to_mark();
+        (void)ERR_HANDLE_pop_to_mark(&hdl);
     else
-        (void)ERR_clear_last_mark();
+        (void)ERR_HANDLE_clear_last_mark(&hdl);
 
     return rctx;
 }
@@ -1247,7 +1253,6 @@ BIO *OSSL_HTTP_exchange(OSSL_HTTP_REQ_CTX *rctx, char **redirection_url)
                 /* may be NULL if out of memory: */
                 *redirection_url = OPENSSL_strdup(rctx->redirection_url);
         } else {
-            char buf[200];
             unsigned long err = ERR_peek_error();
             int lib = ERR_GET_LIB(err);
             int reason = ERR_GET_REASON(err);
@@ -1260,20 +1265,16 @@ BIO *OSSL_HTTP_exchange(OSSL_HTTP_REQ_CTX *rctx, char **redirection_url)
                     && reason == CMP_R_POTENTIALLY_INVALID_CERTIFICATE)
 #endif
             ) {
-                if (rctx->server != NULL && *rctx->server != '\0') {
-                    snprintf(buf, sizeof(buf), "server=http%s://%s%s%s",
+                if (rctx->server != NULL && *rctx->server != '\0')
+                    ossl_err_add_error_fmt("server=http%s://%s%s%s",
                         rctx->use_ssl ? "s" : "", rctx->server,
                         rctx->port != NULL ? ":" : "",
                         rctx->port != NULL ? rctx->port : "");
-                    ERR_add_error_data(1, buf);
-                }
                 if (rctx->proxy != NULL)
-                    ERR_add_error_data(2, " proxy=", rctx->proxy);
-                if (err == 0) {
-                    snprintf(buf, sizeof(buf), " peer has disconnected%s",
+                    ossl_err_add_error_fmt(" proxy=%s", rctx->proxy);
+                if (err == 0)
+                    ossl_err_add_error_fmt(" peer has disconnected%s",
                         rctx->use_ssl ? " violating the protocol" : ", likely because it requires the use of TLS");
-                    ERR_add_error_data(1, buf);
-                }
             }
         }
     }
@@ -1450,7 +1451,8 @@ static char *base64encode(const void *buf, size_t len)
     size_t outl;
     char *out;
 
-    if (len > INT_MAX)
+    /* Ensure the base64 output length does not overflow. */
+    if (len > (INT_MAX / 4) * 3)
         return 0;
     /* Calculate size of encoded data */
     outl = (len / 3);

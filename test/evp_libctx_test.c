@@ -640,24 +640,44 @@ static int kem_rsa_gen_recover(void)
  */
 static int test_cipher_tdes_randkey(void)
 {
-    int ret;
+    int ret = 0;
     EVP_CIPHER_CTX *ctx = NULL;
     EVP_CIPHER *tdes_cipher = NULL, *aes_cipher = NULL;
     unsigned char key[24] = { 0 };
     OSSL_PARAM params[2];
     int check = 0;
+    int no_rand_key;
 
     params[0] = OSSL_PARAM_construct_int("encrypt-check", &check);
     params[1] = OSSL_PARAM_construct_end();
-    ret = TEST_ptr(aes_cipher = EVP_CIPHER_fetch(libctx, "AES-256-CBC", NULL))
-        && TEST_int_eq(EVP_CIPHER_get_flags(aes_cipher) & EVP_CIPH_RAND_KEY, 0)
-        && TEST_ptr(tdes_cipher = EVP_CIPHER_fetch(libctx, "DES-EDE3-CBC", NULL))
-        && TEST_int_ne(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY, 0)
-        && TEST_ptr(ctx = EVP_CIPHER_CTX_new())
-        && TEST_true(EVP_CipherInit_ex2(ctx, tdes_cipher, NULL, NULL, 1,
-            params))
-        && TEST_int_gt(EVP_CIPHER_CTX_rand_key(ctx, key), 0);
+    if (!TEST_ptr(aes_cipher = EVP_CIPHER_fetch(libctx, "AES-256-CBC", NULL))
+        || !TEST_int_eq(EVP_CIPHER_get_flags(aes_cipher) & EVP_CIPH_RAND_KEY, 0))
+        goto err;
 
+    if (!TEST_ptr(tdes_cipher = EVP_CIPHER_fetch(libctx, "DES-EDE3-CBC", NULL)))
+        goto err;
+
+    /*
+     * FIPS TDES ciphers don't support the RAND_KEY param from 3.5.11 in 3.5,
+     * 4.0.5 in 4.0 and 4.1.2 on.  Older FIPS providers still announce it.
+     */
+    no_rand_key = is_fips
+        && (fips_provider_version_match(libctx, ">=3.5.11 <3.6.0")
+            || fips_provider_version_match(libctx, ">=4.0.5 <4.1.0")
+            || fips_provider_version_ge(libctx, 4, 1, 2));
+    if (!TEST_int_eq(EVP_CIPHER_get_flags(tdes_cipher) & EVP_CIPH_RAND_KEY,
+            no_rand_key ? 0 : EVP_CIPH_RAND_KEY))
+        goto err;
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_CipherInit_ex2(ctx, tdes_cipher, NULL, NULL, 1,
+            params))
+        || !TEST_int_gt(EVP_CIPHER_CTX_rand_key(ctx, key), 0))
+        goto err;
+
+    ret = 1;
+
+err:
     EVP_CIPHER_CTX_free(ctx);
     EVP_CIPHER_free(tdes_cipher);
     EVP_CIPHER_free(aes_cipher);

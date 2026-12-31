@@ -208,6 +208,14 @@ the rest of the logical vectors unchanged:
 
 C<env OPENSSL_ia32cap=~0x200000000000000:~0x20000000000:~0x0:~0x0:~0x0>
 
+When overriding the detected capabilities it is the responsibility of the
+user to respect the dependencies between CPU features. For example AVX2
+implies AVX, so clearing the AVX bit while leaving AVX2 set describes a
+processor that cannot exist. The B<OPENSSL_ia32cap> mask is applied after
+detection without re-checking such dependencies, so an inconsistent override
+may select mismatched code paths and cause OpenSSL to produce incorrect
+results.
+
 =head1 NOTES
 
 Not all capability bits are copied from CPUID output verbatim. An example

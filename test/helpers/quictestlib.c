@@ -20,10 +20,10 @@
 #include "internal/quic_ssl.h"
 #include "internal/quic_channel.h"
 #include "internal/quic_port.h"
+#include "internal/quic_reactor.h"
 #include "internal/statem.h"
 #include "internal/quic_wire_pkt.h"
 #include "internal/quic_record_tx.h"
-#include "internal/quic_error.h"
 #include "internal/packet.h"
 #include "internal/tsan_assist.h"
 
@@ -37,7 +37,6 @@ struct noise_args_data_st {
 };
 
 struct qtest_fault {
-    QUIC_TSERVER *qtserv;
     /* Latest server channel when using a listener */
     QUIC_CHANNEL *ch;
     unsigned int want_pplain_mutator : 1;
@@ -78,12 +77,6 @@ struct qtest_fault {
     size_t msgalloc;
     struct noise_args_data_st noiseargs;
 };
-
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-static int client_ready = 0;
-static CRYPTO_CONDVAR *client_ready_cond = NULL;
-static CRYPTO_MUTEX *client_ready_mutex = NULL;
-#endif
 
 static void packet_plain_finish(void *arg);
 static void handshake_finish(void *arg);
@@ -139,15 +132,13 @@ static void noise_msg_callback(int write_p, int version, int content_type,
 #endif
 }
 
-/* Exactly one of |qtserv| or |listener| must be non-NULL */
-static int create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
+int qtest_create_quic_objects_ex(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
     SSL_CTX *serverctx, char *certfile, char *keyfile,
-    int flags, QUIC_TSERVER **qtserv, SSL **listener,
-    SSL **cssl, QTEST_FAULT **fault, BIO **tracebio)
+    int flags, SSL **listener, SSL **cssl,
+    QTEST_FAULT **fault, BIO **tracebio)
 {
-    /* ALPN value as recognised by QUIC_TSERVER */
     unsigned char alpn[] = { 8, 'o', 's', 's', 'l', 't', 'e', 's', 't' };
-    QUIC_TSERVER_ARGS tserver_args = { 0 };
+    QUIC_PORT *port;
     BIO *cbio = NULL, *sbio = NULL, *fisbio = NULL;
     BIO_ADDR *peeraddr = NULL;
     struct in_addr ina = { 0 };
@@ -156,31 +147,11 @@ static int create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
     int own_bdata = 1;
     SSL_CTX *sctx = NULL;
 
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-    if (client_ready_cond == NULL) {
-        client_ready_cond = ossl_crypto_condvar_new();
-        if (client_ready_cond == NULL)
-            return 0;
-    }
-
-    if (client_ready_mutex == NULL) {
-        client_ready_mutex = ossl_crypto_mutex_new();
-        if (client_ready_mutex == NULL) {
-            ossl_crypto_condvar_free(&client_ready_cond);
-            client_ready_cond = NULL;
-            return 0;
-        }
-    }
-#endif
-
     bdata = OPENSSL_zalloc(sizeof(QTEST_DATA));
     if (bdata == NULL)
         return 0;
 
-    if (qtserv != NULL)
-        *qtserv = NULL;
-    else
-        *listener = NULL;
+    *listener = NULL;
 
     if (fault != NULL) {
         *fault = OPENSSL_zalloc(sizeof(**fault));
@@ -365,92 +336,59 @@ static int create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
         using_fake_time = 0;
     }
 
-    if (qtserv != NULL) {
-        tserver_args.libctx = libctx;
-        tserver_args.net_rbio = sbio;
-        tserver_args.net_wbio = fisbio;
-        tserver_args.alpn = NULL;
-        if (serverctx != NULL && !TEST_true(SSL_CTX_up_ref(serverctx)))
+    if (serverctx != NULL) {
+        if (!TEST_true(SSL_CTX_up_ref(serverctx)))
             goto err;
-        tserver_args.ctx = serverctx;
-        if (using_fake_time)
-            tserver_args.now_cb = fake_now_cb;
-
-        if (!TEST_ptr(*qtserv = ossl_quic_tserver_new(&tserver_args, certfile,
-                          keyfile)))
-            goto err;
-
-        bdata->short_conn_id_len = ossl_quic_tserver_get_short_header_conn_id_len(*qtserv);
-        /* Ownership of fisbio and sbio is now held by *qtserv */
-        sbio = NULL;
-        fisbio = NULL;
-
-        if ((flags & QTEST_FLAG_NOISE) != 0)
-            ossl_quic_tserver_set_msg_callback(*qtserv, noise_msg_callback,
-                &(*fault)->noiseargs);
-
-        if (fault != NULL)
-            (*fault)->qtserv = *qtserv;
+        sctx = serverctx;
     } else {
-        QUIC_PORT *port;
-
-        if (serverctx != NULL) {
-            if (!TEST_true(SSL_CTX_up_ref(serverctx)))
-                goto err;
-            sctx = serverctx;
-        } else {
-            sctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_server_method());
-            if (!TEST_ptr(sctx))
-                goto err;
-        }
-
-        if (certfile != NULL
-            && !TEST_int_eq(SSL_CTX_use_certificate_file(sctx, certfile,
-                                SSL_FILETYPE_PEM),
-                1))
+        sctx = SSL_CTX_new_ex(libctx, NULL, OSSL_QUIC_server_method());
+        if (!TEST_ptr(sctx))
             goto err;
-        if (keyfile != NULL
-            && !TEST_int_eq(SSL_CTX_use_PrivateKey_file(sctx, keyfile,
-                                SSL_FILETYPE_PEM),
-                1))
-            goto err;
-        SSL_CTX_set_alpn_select_cb(sctx, select_alpn, NULL);
-
-        if (!TEST_ptr(*listener = SSL_new_listener(sctx, 0)))
-            goto err;
-
-        SSL_set0_rbio(*listener, sbio);
-        SSL_set0_wbio(*listener, fisbio);
-        /* Ownership of fisbio and sbio is now held by *listener */
-        sbio = NULL;
-        fisbio = NULL;
-
-        if (!TEST_true(SSL_set_blocking_mode(*listener, 0)))
-            goto err;
-
-        if (using_fake_time
-            && !TEST_true(ossl_quic_set_override_now_cb(*listener,
-                fake_now_cb, NULL)))
-            goto err;
-
-        if (!TEST_ptr(port = ossl_quic_listener_get_port(*listener)))
-            goto err;
-        bdata->short_conn_id_len = ossl_quic_port_get_rx_short_dcid_len(port);
-
-        /* Server channels don't exist yet, so set up faults when created */
-        if (fault != NULL)
-            ossl_quic_port_set_new_channel_cb(port, fault_on_new_channel,
-                *fault);
-
-        SSL_CTX_free(sctx);
-        sctx = NULL;
     }
 
+    if (certfile != NULL
+        && !TEST_int_eq(SSL_CTX_use_certificate_file(sctx, certfile,
+                            SSL_FILETYPE_PEM),
+            1))
+        goto err;
+    if (keyfile != NULL
+        && !TEST_int_eq(SSL_CTX_use_PrivateKey_file(sctx, keyfile,
+                            SSL_FILETYPE_PEM),
+            1))
+        goto err;
+    SSL_CTX_set_alpn_select_cb(sctx, select_alpn, NULL);
+
+    if (!TEST_ptr(*listener = SSL_new_listener(sctx, 0)))
+        goto err;
+
+    SSL_set0_rbio(*listener, sbio);
+    SSL_set0_wbio(*listener, fisbio);
+    /* Ownership of fisbio and sbio is now held by *listener */
+    sbio = NULL;
+    fisbio = NULL;
+
+    if (!TEST_true(SSL_set_blocking_mode(*listener, 0)))
+        goto err;
+
+    if (using_fake_time
+        && !TEST_true(ossl_quic_set_override_now_cb(*listener,
+            fake_now_cb, NULL)))
+        goto err;
+
+    if (!TEST_ptr(port = ossl_quic_listener_get_port(*listener)))
+        goto err;
+    bdata->short_conn_id_len = ossl_quic_port_get_rx_short_dcid_len(port);
+
+    /* Server channels don't exist yet, so set up faults when created */
+    if (fault != NULL)
+        ossl_quic_port_set_new_channel_cb(port, fault_on_new_channel,
+            *fault);
+
+    SSL_CTX_free(sctx);
     BIO_ADDR_free(peeraddr);
 
     return 1;
 err:
-    SSL_CTX_free(tserver_args.ctx);
     SSL_CTX_free(sctx);
     BIO_ADDR_free(peeraddr);
     BIO_free_all(cbio);
@@ -458,13 +396,8 @@ err:
     BIO_free_all(sbio);
     SSL_free(*cssl);
     *cssl = NULL;
-    if (qtserv != NULL) {
-        ossl_quic_tserver_free(*qtserv);
-        *qtserv = NULL;
-    } else {
-        SSL_free(*listener);
-        *listener = NULL;
-    }
+    SSL_free(*listener);
+    *listener = NULL;
     if (fault != NULL) {
         OPENSSL_free(*fault);
         *fault = NULL;
@@ -476,24 +409,6 @@ err:
         *tracebio = NULL;
 
     return 0;
-}
-
-int qtest_create_quic_objects(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
-    SSL_CTX *serverctx, char *certfile, char *keyfile,
-    int flags, QUIC_TSERVER **qtserv, SSL **cssl,
-    QTEST_FAULT **fault, BIO **tracebio)
-{
-    return create_quic_objects(libctx, clientctx, serverctx, certfile, keyfile,
-        flags, qtserv, NULL, cssl, fault, tracebio);
-}
-
-int qtest_create_quic_objects_ex(OSSL_LIB_CTX *libctx, SSL_CTX *clientctx,
-    SSL_CTX *serverctx, char *certfile, char *keyfile,
-    int flags, SSL **listener, SSL **cssl,
-    QTEST_FAULT **fault, BIO **tracebio)
-{
-    return create_quic_objects(libctx, clientctx, serverctx, certfile, keyfile,
-        flags, NULL, listener, cssl, fault, tracebio);
 }
 
 void qtest_add_time(uint64_t millis)
@@ -535,18 +450,6 @@ uint64_t qtest_get_stopwatch_time(void)
     return ossl_time2ms(ossl_time_subtract(qtest_get_time(), start_time));
 }
 
-QTEST_FAULT *qtest_create_injector(QUIC_TSERVER *ts)
-{
-    QTEST_FAULT *f;
-
-    f = OPENSSL_zalloc(sizeof(*f));
-    if (f == NULL)
-        return NULL;
-
-    f->qtserv = ts;
-    return f;
-}
-
 int qtest_supports_blocking(void)
 {
 #if !defined(OPENSSL_NO_POSIX_IO) && defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
@@ -558,31 +461,10 @@ int qtest_supports_blocking(void)
 
 #define MAXLOOPS 1000
 
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-static int globserverret = 0;
-static TSAN_QUALIFIER int abortserverthread = 0;
-static QUIC_TSERVER *globtserv;
-static SSL *globlistener;
-static SSL **globsconn;
-static const thread_t thread_zero;
-static int create_quic_connection(QUIC_TSERVER *qtserv, SSL *listener,
-    SSL *clientssl, SSL **sconn, int wanterr);
-static void run_server_thread(void)
-{
-    /*
-     * This will operate in a busy loop because the server does not block,
-     * but should be acceptable because it is local and we expect this to be
-     * fast
-     */
-    globserverret = create_quic_connection(globtserv, globlistener, NULL,
-        globsconn, SSL_ERROR_NONE);
-}
-#endif
-
-static int wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv, SSL *listener)
+int qtest_wait_for_timeout_ssl(SSL *s, SSL *listener)
 {
     struct timeval tv;
-    OSSL_TIME ctimeout, stimeout, mintimeout, now;
+    OSSL_TIME ctimeout, stimeout, mintimeout;
     int cinf, sinf;
     BIO *srbio;
 
@@ -590,8 +472,7 @@ static int wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv, SSL *listener)
     if (s == NULL || SSL_get_blocking_mode(s))
         return 1;
 
-    srbio = qtserv != NULL ? ossl_quic_tserver_get0_rbio(qtserv)
-                           : SSL_get_rbio(listener);
+    srbio = SSL_get_rbio(listener);
 
     /* Don't wait if either BIO has data waiting */
     if (BIO_pending(SSL_get_rbio(s)) > 0 || BIO_pending(srbio) > 0)
@@ -607,20 +488,10 @@ static int wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv, SSL *listener)
     if (!SSL_get_event_timeout(s, &tv, &cinf))
         return 0;
 
-    if (using_fake_time)
-        now = qtest_get_time();
-    else
-        now = ossl_time_now();
-
     ctimeout = cinf ? ossl_time_infinite() : ossl_time_from_timeval(tv);
-    if (qtserv != NULL) {
-        stimeout = ossl_time_subtract(ossl_quic_tserver_get_deadline(qtserv),
-            now);
-    } else {
-        if (!SSL_get_event_timeout(listener, &tv, &sinf))
-            return 0;
-        stimeout = sinf ? ossl_time_infinite() : ossl_time_from_timeval(tv);
-    }
+    if (!SSL_get_event_timeout(listener, &tv, &sinf))
+        return 0;
+    stimeout = sinf ? ossl_time_infinite() : ossl_time_from_timeval(tv);
     mintimeout = ossl_time_min(ctimeout, stimeout);
     if (ossl_time_is_infinite(mintimeout))
         return 0;
@@ -633,191 +504,239 @@ static int wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv, SSL *listener)
     return 1;
 }
 
-int qtest_wait_for_timeout(SSL *s, QUIC_TSERVER *qtserv)
+static int tick_server(SSL *listener, SSL **sconn)
 {
-    return wait_for_timeout(s, qtserv, NULL);
+    uint64_t events;
+
+    if (!SSL_handle_events(listener))
+        return 0;
+    if (*sconn == NULL)
+        *sconn = SSL_accept_connection(listener, SSL_ACCEPT_CONNECTION_NO_BLOCK);
+
+    /* An empty accept queue and a failed port can both give us NULL. */
+    if (!ossl_quic_conn_poll_events(listener, SSL_POLL_EVENT_EL, 0, &events))
+        return 0;
+    if ((events & SSL_POLL_EVENT_EL) != 0) {
+        TEST_info("QUIC listener failed during handshake");
+        return 0;
+    }
+    return 1;
 }
 
-static void tick_server(QUIC_TSERVER *qtserv, SSL *listener)
+/* The caller is the only thread driving the server. */
+static int server_handshake_status(SSL **sconn)
 {
-    if (qtserv != NULL)
-        ossl_quic_tserver_tick(qtserv);
-    else
-        (void)SSL_handle_events(listener);
+    QUIC_CHANNEL *ch;
+
+    if (*sconn == NULL)
+        return 0;
+    ch = ossl_quic_conn_get_channel(*sconn);
+
+    if (ossl_quic_channel_is_term_any(ch))
+        return -1;
+    return ossl_quic_channel_is_handshake_confirmed(ch);
 }
 
-/* Both servers NULL means the server is ticked by another thread */
-static int create_quic_connection(QUIC_TSERVER *qtserv, SSL *listener,
-    SSL *clientssl, SSL **sconn, int wanterr)
+static int connect_client(SSL *clientssl, int wanterr, int *paused)
 {
-    int retc = -1, rets = 0, abortctr = 0, ret = 0;
-    int clienterr = 0, servererr = 0;
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+    int ret = SSL_connect(clientssl);
+    int err;
 
-    /*
-     * Pointless initialisation to avoid bogus compiler warnings about using
-     * t uninitialised
-     */
-    thread_t t = thread_zero;
-
-    if (clientssl != NULL)
-        abortserverthread = 0;
-
-    /*
-     * Only set the client_ready flag to zero if we are the client
-     */
-    if (clientssl != NULL) {
-        ossl_crypto_mutex_lock(client_ready_mutex);
-        client_ready = 0;
-        ossl_crypto_mutex_unlock(client_ready_mutex);
+    if (ret > 0)
+        return 1;
+    err = SSL_get_error(clientssl, ret);
+    if (err == wanterr) {
+        *paused = 1;
+        return 1;
     }
-#endif
-
-    if (!TEST_true(qtserv != NULL || listener != NULL)) {
-        goto err;
-    } else if (clientssl == NULL) {
-        retc = 1;
-    } else if (SSL_get_blocking_mode(clientssl) > 0) {
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-        /*
-         * clientssl is blocking. We will need a thread to complete the
-         * connection
-         */
-        globtserv = qtserv;
-        globlistener = listener;
-        globsconn = sconn;
-        if (!TEST_true(run_thread(&t, run_server_thread)))
-            goto err;
-
-        qtserv = NULL;
-        listener = NULL;
-        rets = 1;
-#else
-        TEST_error("No thread support in this build");
-        goto err;
-#endif
-    }
-
-    do {
-        if (!clienterr && retc <= 0) {
-            int err;
+    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+        return 0;
+    TEST_info("SSL_connect() failed %d, %d", ret, err);
+    TEST_openssl_errors();
+    return -1;
+}
 
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-            ossl_crypto_mutex_lock(client_ready_mutex);
-            client_ready = 1;
-            ossl_crypto_condvar_broadcast(client_ready_cond);
-            ossl_crypto_mutex_unlock(client_ready_mutex);
-#endif
-            retc = SSL_connect(clientssl);
-            if (retc <= 0) {
-                err = SSL_get_error(clientssl, retc);
+#define BLOCKING_HANDSHAKE_TIMEOUT_MS 10000
+#define BLOCKING_HANDSHAKE_POLL_MS 25
 
-                if (err == wanterr) {
-                    retc = 1;
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-                    if (qtserv == NULL && listener == NULL && rets > 0)
-                        tsan_store(&abortserverthread, 1);
-                    else
-#endif
-                        rets = 1;
-                } else {
-                    if (err != SSL_ERROR_WANT_READ
-                        && err != SSL_ERROR_WANT_WRITE) {
-                        TEST_info("SSL_connect() failed %d, %d", retc, err);
-                        TEST_openssl_errors();
-                        clienterr = 1;
-                    }
-                }
-            }
+struct blocking_handshake {
+    SSL *listener;
+    SSL **sconn;
+    QUIC_CHANNEL *client;
+    OSSL_TIME deadline, tick_deadline;
+    CRYPTO_MUTEX *mutex; /* Protects stop and server_failed. */
+    int stop, server_failed;
+    int client_aborted; /* Protected by the client engine mutex. */
+    void (*tick_cb)(QUIC_TICK_RESULT *res, void *arg, uint32_t flags);
+    void *tick_arg;
+};
+
+static CRYPTO_THREAD_RETVAL run_server_thread(void *arg)
+{
+    struct blocking_handshake *h = arg;
+    int ret = 0;
+
+    for (;;) {
+        int stop, status;
+
+        if (ossl_time_compare(ossl_time_now(), h->deadline) >= 0) {
+            TEST_info("QUIC test server handshake timed out");
+            break;
         }
-
         qtest_add_time(1);
-        if (clientssl != NULL)
-            SSL_handle_events(clientssl);
-        if (qtserv != NULL || listener != NULL) {
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-            ossl_crypto_mutex_lock(client_ready_mutex);
-            for (;;) {
-                if (client_ready == 1)
-                    break;
-                ossl_crypto_condvar_wait(client_ready_cond, client_ready_mutex);
-            }
-            ossl_crypto_mutex_unlock(client_ready_mutex);
-#endif
-            tick_server(qtserv, listener);
-            if (listener != NULL && *sconn == NULL)
-                *sconn = SSL_accept_connection(listener, 0);
+        if (!tick_server(h->listener, h->sconn))
+            break;
+        status = server_handshake_status(h->sconn);
+        if (status < 0)
+            break;
+
+        /* Finish this tick and accept before returning a paused connection. */
+        ossl_crypto_mutex_lock(h->mutex);
+        stop = h->stop;
+        ossl_crypto_mutex_unlock(h->mutex);
+        if (stop || status > 0) {
+            ret = 1;
+            break;
         }
-
-        if (!servererr && rets <= 0) {
-            if (qtserv != NULL) {
-                servererr = ossl_quic_tserver_is_term_any(qtserv);
-                if (!servererr)
-                    rets = ossl_quic_tserver_is_handshake_confirmed(qtserv);
-            } else if (listener != NULL && *sconn != NULL) {
-                QUIC_CHANNEL *ch = ossl_quic_conn_get_channel(*sconn);
-
-                servererr = ossl_quic_channel_is_term_any(ch);
-                if (!servererr)
-                    rets = ossl_quic_channel_is_handshake_confirmed(ch);
-            }
-        }
-
-        if (clienterr && servererr)
-            goto err;
-
-        if (clientssl != NULL && ++abortctr == MAXLOOPS) {
-            TEST_info("No progress made");
-            goto err;
-        }
-
-        if ((retc <= 0 && !clienterr) || (rets <= 0 && !servererr)) {
-            if (!wait_for_timeout(clientssl, qtserv, listener))
-                goto err;
-        }
-    } while ((retc <= 0 && !clienterr)
-        || (rets <= 0 && !servererr
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-            && !tsan_load(&abortserverthread)
-#endif
-                ));
-
-    if (qtserv == NULL && listener == NULL && rets > 0) {
-#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
-        /*
-         * Make sure we unblock the server before we wait on completion here
-         * in case it didn't happen in the connect loop above
-         */
-        ossl_crypto_mutex_lock(client_ready_mutex);
-        client_ready = 1;
-        ossl_crypto_condvar_broadcast(client_ready_cond);
-        ossl_crypto_mutex_unlock(client_ready_mutex);
-        if (!TEST_true(wait_for_thread(t)) || !TEST_true(globserverret))
-            goto err;
-#else
-        TEST_error("Should not happen");
-        goto err;
-#endif
+        OSSL_sleep(1);
     }
 
-    if (!clienterr && !servererr)
-        ret = 1;
-err:
+    if (ret == 0) {
+        ossl_crypto_mutex_lock(h->mutex);
+        h->server_failed = 1;
+        ossl_crypto_mutex_unlock(h->mutex);
+    }
+    OPENSSL_thread_stop();
     return ret;
 }
 
-int qtest_create_quic_connection_ex(QUIC_TSERVER *qtserv, SSL *clientssl,
-    int wanterr)
+/* Keep SSL_connect() blocking but check the server result between OS waits. */
+static void tick_blocking_client(QUIC_TICK_RESULT *res, void *arg,
+    uint32_t flags)
 {
-    if (!TEST_ptr(qtserv))
-        return 0;
+    struct blocking_handshake *h = arg;
+    OSSL_TIME now = ossl_time_now();
+    OSSL_TIME next_check = ossl_time_add(now,
+        ossl_ms2time(BLOCKING_HANDSHAKE_POLL_MS));
+    int failed;
 
-    return create_quic_connection(qtserv, NULL, clientssl, NULL, wanterr);
+    ossl_crypto_mutex_lock(h->mutex);
+    failed = h->server_failed;
+    ossl_crypto_mutex_unlock(h->mutex);
+    /* The reactor already holds the client engine lock here. */
+    if (failed || ossl_time_compare(now, h->deadline) >= 0) {
+        h->client_aborted = 1;
+        ossl_quic_channel_local_close(h->client, 0,
+            failed ? "QUIC test server handshake failed"
+                   : "QUIC test client handshake timed out");
+    }
+
+    h->tick_cb(res, h->tick_arg, flags);
+    h->tick_deadline = res->tick_deadline;
+    res->tick_deadline = ossl_time_min(res->tick_deadline,
+        ossl_time_min(h->deadline, next_check));
 }
 
-int qtest_create_quic_connection(QUIC_TSERVER *qtserv, SSL *clientssl)
+static int create_quic_connection_blocking(SSL *listener, SSL *clientssl, SSL **sconn, int wanterr)
 {
-    return qtest_create_quic_connection_ex(qtserv, clientssl, SSL_ERROR_NONE);
+    struct blocking_handshake h = { 0 };
+    QUIC_REACTOR *reactor;
+    CRYPTO_THREAD *worker;
+    CRYPTO_THREAD_RETVAL server_ok;
+    int ret = 0, paused = 0, i;
+
+    h.listener = listener;
+    h.sconn = sconn;
+    if (!TEST_ptr(h.client = ossl_quic_conn_get_channel(clientssl))
+        || !TEST_ptr(h.mutex = ossl_crypto_mutex_new()))
+        return 0;
+    h.deadline = ossl_time_add(ossl_time_now(),
+        ossl_ms2time(BLOCKING_HANDSHAKE_TIMEOUT_MS));
+    reactor = ossl_quic_channel_get_reactor(h.client);
+    worker = ossl_crypto_thread_native_start(run_server_thread, &h, 1);
+    if (!TEST_ptr(worker)) {
+        ossl_crypto_mutex_free(&h.mutex);
+        return 0;
+    }
+
+    ossl_crypto_mutex_lock(reactor->mutex);
+    h.tick_cb = reactor->tick_cb;
+    h.tick_arg = reactor->tick_cb_arg;
+    h.tick_deadline = reactor->tick_deadline;
+    reactor->tick_cb = tick_blocking_client;
+    reactor->tick_cb_arg = &h;
+    ossl_crypto_mutex_unlock(reactor->mutex);
+
+    for (i = 0; i < MAXLOOPS && ret == 0; ++i) {
+        ret = connect_client(clientssl, wanterr, &paused);
+        if (ret >= 0) {
+            qtest_add_time(1);
+            if (!SSL_handle_events(clientssl))
+                ret = -1;
+        }
+    }
+    if (ret == 0)
+        TEST_info("No blocking handshake progress made");
+
+    ossl_crypto_mutex_lock(reactor->mutex);
+    if (h.client_aborted)
+        ret = -1;
+    reactor->tick_cb = h.tick_cb;
+    reactor->tick_cb_arg = h.tick_arg;
+    reactor->tick_deadline = h.tick_deadline;
+    ossl_crypto_mutex_unlock(reactor->mutex);
+
+    if (ret <= 0 || paused) {
+        ossl_crypto_mutex_lock(h.mutex);
+        h.stop = 1;
+        ossl_crypto_mutex_unlock(h.mutex);
+    }
+
+    /* The worker still borrows the listener and |sconn| until joined. */
+    if (!ossl_crypto_thread_native_join(worker, &server_ok))
+        OPENSSL_die("Couldn't join QUIC test server thread", __FILE__, __LINE__);
+    ossl_crypto_thread_native_clean(worker);
+    ossl_crypto_mutex_free(&h.mutex);
+    return ret > 0 && server_ok;
+}
+#endif
+
+static int create_quic_connection(SSL *listener, SSL *clientssl, SSL **sconn, int wanterr)
+{
+    int retc = 0, rets = 0, paused = 0, i;
+
+    if (!TEST_ptr(clientssl))
+        return 0;
+    if (SSL_get_blocking_mode(clientssl) > 0) {
+#if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+        return create_quic_connection_blocking(listener, clientssl, sconn,
+            wanterr);
+#else
+        TEST_error("No thread support in this build");
+        return 0;
+#endif
+    }
+
+    for (i = 0; i < MAXLOOPS; ++i) {
+        if (retc == 0)
+            retc = connect_client(clientssl, wanterr, &paused);
+        qtest_add_time(1);
+        if (!SSL_handle_events(clientssl)
+            || !tick_server(listener, sconn))
+            return 0;
+        /* An expected client error can end the handshake before the server. */
+        if (paused)
+            return rets >= 0;
+        if (rets == 0)
+            rets = server_handshake_status(sconn);
+        if (retc != 0 && rets != 0)
+            return retc > 0 && rets > 0;
+        if (!qtest_wait_for_timeout_ssl(clientssl, listener))
+            return 0;
+    }
+    TEST_info("No progress made");
+    return 0;
 }
 
 int qtest_create_quic_connection_ssl_ex(SSL *listener, SSL *clientssl,
@@ -826,7 +745,7 @@ int qtest_create_quic_connection_ssl_ex(SSL *listener, SSL *clientssl,
     if (!TEST_ptr(listener) || !TEST_ptr(sconn))
         return 0;
 
-    return create_quic_connection(NULL, listener, clientssl, sconn, wanterr);
+    return create_quic_connection(listener, clientssl, sconn, wanterr);
 }
 
 int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
@@ -837,6 +756,8 @@ int qtest_create_quic_connection_ssl(SSL *listener, SSL *clientssl,
 }
 
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
+static SSL *globlistener;
+static const thread_t thread_zero;
 static TSAN_QUALIFIER int shutdowndone;
 
 static void run_server_shutdown_thread(void)
@@ -846,13 +767,15 @@ static void run_server_shutdown_thread(void)
      * but should be acceptable because it is local and we expect this to be
      * fast
      */
+    SSL *sconn = NULL;
+
     do {
-        ossl_quic_tserver_tick(globtserv);
+        (void)tick_server(globlistener, &sconn);
     } while (!tsan_load(&shutdowndone));
 }
 #endif
 
-int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl)
+int qtest_shutdown_ssl(SSL *listener, SSL *clientssl)
 {
     int tickserver = 1;
     int ret = 0;
@@ -862,12 +785,10 @@ int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl)
      * t uninitialised
      */
     thread_t t = thread_zero;
-
-    ossl_crypto_condvar_free(&client_ready_cond);
-    client_ready_cond = NULL;
-    ossl_crypto_mutex_free(&client_ready_mutex);
-    client_ready_mutex = NULL;
 #endif
+
+    if (!TEST_ptr(listener))
+        return 0;
 
     if (SSL_get_blocking_mode(clientssl) > 0) {
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
@@ -875,7 +796,7 @@ int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl)
          * clientssl is blocking. We will need a thread to complete the
          * connection
          */
-        globtserv = qtserv;
+        globlistener = listener;
         shutdowndone = 0;
         if (!TEST_true(run_thread(&t, run_server_shutdown_thread)))
             return 0;
@@ -899,8 +820,11 @@ int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl)
         if (rc < 0)
             break;
 
-        if (tickserver)
-            ossl_quic_tserver_tick(qtserv);
+        if (tickserver) {
+            SSL *sconn = NULL;
+
+            (void)tick_server(listener, &sconn);
+        }
     }
 
 #if defined(OPENSSL_THREADS) && !defined(CRYPTO_TDEBUG)
@@ -914,36 +838,22 @@ int qtest_shutdown(QUIC_TSERVER *qtserv, SSL *clientssl)
     return ret;
 }
 
-int qtest_check_server_transport_err(QUIC_TSERVER *qtserv, uint64_t code)
+int qtest_check_server_transport_err_ssl(SSL *sconn, uint64_t code)
 {
-    const QUIC_TERMINATE_CAUSE *cause;
+    SSL_CONN_CLOSE_INFO info;
 
-    ossl_quic_tserver_tick(qtserv);
-
-    /*
-     * Check that the server has closed with the specified code from the client
-     */
-    if (!TEST_true(ossl_quic_tserver_is_term_any(qtserv)))
+    if (!TEST_ptr(sconn))
         return 0;
 
-    cause = ossl_quic_tserver_get_terminate_cause(qtserv);
-    if (!TEST_ptr(cause)
-        || !TEST_true(cause->remote)
-        || !TEST_false(cause->app)
-        || !TEST_uint64_t_eq(cause->error_code, code))
+    (void)SSL_handle_events(sconn);
+
+    if (!TEST_int_eq(SSL_get_conn_close_info(sconn, &info, sizeof(info)), 1)
+        || !TEST_false(info.flags & SSL_CONN_CLOSE_FLAG_LOCAL)
+        || !TEST_true(info.flags & SSL_CONN_CLOSE_FLAG_TRANSPORT)
+        || !TEST_uint64_t_eq(info.error_code, code))
         return 0;
 
     return 1;
-}
-
-int qtest_check_server_protocol_err(QUIC_TSERVER *qtserv)
-{
-    return qtest_check_server_transport_err(qtserv, OSSL_QUIC_ERR_PROTOCOL_VIOLATION);
-}
-
-int qtest_check_server_frame_encoding_err(QUIC_TSERVER *qtserv)
-{
-    return qtest_check_server_transport_err(qtserv, OSSL_QUIC_ERR_FRAME_ENCODING_ERROR);
 }
 
 void qtest_fault_free(QTEST_FAULT *fault)
@@ -1041,12 +951,6 @@ int qtest_fault_set_packet_plain_listener(QTEST_FAULT *fault,
 {
     fault->pplaincb = pplaincb;
     fault->pplaincbarg = pplaincbarg;
-
-    if (fault->qtserv != NULL)
-        return ossl_quic_tserver_set_plain_packet_mutator(fault->qtserv,
-            packet_plain_mutate,
-            packet_plain_finish,
-            fault);
 
     fault->want_pplain_mutator = 1;
     if (fault->ch == NULL)
@@ -1190,12 +1094,6 @@ static void handshake_finish(void *arg)
 
 static int set_handshake_mutator(QTEST_FAULT *fault)
 {
-    if (fault->qtserv != NULL)
-        return ossl_quic_tserver_set_handshake_mutator(fault->qtserv,
-            handshake_mutate,
-            handshake_finish,
-            fault);
-
     fault->want_handshake_mutator = 1;
     if (fault->ch == NULL)
         return 1;
