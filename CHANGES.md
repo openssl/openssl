@@ -33,6 +33,16 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * A DTLS 1.3 server that requires a HelloRetryRequest cookie
+   (`SSL_OP_COOKIE_EXCHANGE`) no longer calls the ALPN selection, certificate
+   status or certificate callbacks for the first ClientHello, before the
+   client's address has been validated.  They are called for the retried
+   ClientHello that carries the valid cookie.  The certificate callback
+   still runs for the first ClientHello when no certificate is set, as it
+   is then the only source of one.
+
+   *Adrian Martinez*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
