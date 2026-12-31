@@ -623,7 +623,7 @@ int dtls1_get_timeout(const SSL_CONNECTION *s, OSSL_TIME *timeleft)
     OSSL_TIME timenow;
 
     /* If no timeout is set, just return NULL */
-    if (ossl_time_is_zero(s->d1->next_timeout))
+    if (!dtls1_is_timer_running(s))
         return 0;
 
     /* Get current time */
