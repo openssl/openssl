@@ -1149,6 +1149,7 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
         sig = NULL;
     } else {
         OSSL_LIB_CTX *libctx = ossl_cms_ctx_get0_libctx(ctx);
+        const char *propq = ossl_cms_ctx_get0_propq(ctx);
         const char *algorithm;
         unsigned int siglen;
         int has_msg_update;
@@ -1169,11 +1170,11 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
                 goto err;
             }
 
-            pctx = EVP_PKEY_CTX_new(si->pkey, NULL);
+            pctx = EVP_PKEY_CTX_new_from_pkey(libctx, si->pkey, propq);
             if (!pctx)
                 goto err;
 
-            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, NULL);
+            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, propq);
             if (!sig_alg)
                 goto err;
 
@@ -1188,8 +1189,7 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
                 goto err;
             siglen = (unsigned int)sig_len;
         } else {
-            if (!EVP_SignFinal_ex(mctx, sig, &siglen, si->pkey, libctx,
-                    ossl_cms_ctx_get0_propq(ctx))) {
+            if (!EVP_SignFinal_ex(mctx, sig, &siglen, si->pkey, libctx, propq)) {
                 ERR_raise(ERR_LIB_CMS, CMS_R_SIGNFINAL_ERROR);
                 goto err;
             }
@@ -1481,11 +1481,11 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
         const EVP_MD *md = EVP_MD_CTX_get0_md(mctx);
         const CMS_CTX *ctx = si->cms_ctx;
         OSSL_LIB_CTX *libctx = ossl_cms_ctx_get0_libctx(ctx);
+        const char *propq = ossl_cms_ctx_get0_propq(ctx);
         const char *algorithm;
         int has_msg_update;
 
-        pkctx = EVP_PKEY_CTX_new_from_pkey(libctx, si->pkey,
-            ossl_cms_ctx_get0_propq(ctx));
+        pkctx = EVP_PKEY_CTX_new_from_pkey(libctx, si->pkey, propq);
         if (pkctx == NULL)
             goto err;
 
@@ -1495,7 +1495,7 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
                 goto err;
             }
 
-            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, NULL);
+            sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, propq);
             if (!sig_alg)
                 goto err;
             if (EVP_PKEY_verify_message_init(pkctx, sig_alg, NULL) != 1)

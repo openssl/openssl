@@ -1071,6 +1071,56 @@ static int test_CMS_add1_signer_ed448_noattr(void)
     return test_CMS_add1_signer_ed448(NULL, CMS_NOATTR, 1);
 }
 
+#if !defined(OPENSSL_NO_ML_DSA)
+/*
+ * Override an unsatisfiable default property query when signing or verifying
+ * without signed attributes. Set it only after signing in the second case
+ * to exercise verification independently of the signing path.
+ */
+static int test_cms_mdless_propq(int idx)
+{
+    OSSL_LIB_CTX *libctx = NULL;
+    OSSL_PROVIDER *prov = NULL;
+    EVP_PKEY *pkey = NULL;
+    X509 *signer = NULL;
+    CMS_ContentInfo *cms = NULL;
+    BIO *in = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(prov = OSSL_PROVIDER_load(libctx, "default"))
+        || !TEST_ptr(pkey = EVP_PKEY_Q_keygen(libctx, NULL, "ML-DSA-65"))
+        || !TEST_ptr(signer = X509_new_ex(libctx, NULL))
+        || !TEST_true(X509_set_pubkey(signer, pkey))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notBefore(signer), 0))
+        || !TEST_ptr(X509_gmtime_adj(X509_getm_notAfter(signer), 3600))
+        || !TEST_int_gt(X509_sign(signer, pkey, NULL), 0)
+        || !TEST_ptr(in = BIO_new_mem_buf("test content", -1)))
+        goto end;
+
+    if (idx == 0 && !TEST_true(EVP_set_default_properties(libctx, "provider=absent")))
+        goto end;
+    cms = CMS_sign_ex(signer, pkey, NULL, in,
+        CMS_DETACHED | CMS_NOATTR | CMS_BINARY,
+        libctx, "provider=default");
+    if (!TEST_ptr(cms)
+        || !TEST_int_eq(BIO_reset(in), 1))
+        goto end;
+    if (idx == 1 && !TEST_true(EVP_set_default_properties(libctx, "provider=absent")))
+        goto end;
+    ret = TEST_true(CMS_verify(cms, NULL, NULL, in, NULL,
+        CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY));
+end:
+    BIO_free(in);
+    CMS_ContentInfo_free(cms);
+    X509_free(signer);
+    EVP_PKEY_free(pkey);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_LIB_CTX_free(libctx);
+    return ret;
+}
+#endif /* !defined(OPENSSL_NO_ML_DSA) */
+
 static int test_d2i_CMS_bio_NULL(void)
 {
     BIO *bio, *content = NULL;
@@ -2240,6 +2290,9 @@ int setup_tests(void)
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
     ADD_TEST(test_CMS_verify_reused_after_check_content_failure);
     ADD_TEST(test_CMS_verify_result_partial_independence);
+#if !defined(OPENSSL_NO_ML_DSA)
+    ADD_ALL_TESTS(test_cms_mdless_propq, 2);
+#endif /* !defined(OPENSSL_NO_ML_DSA) */
     ADD_TEST(test_d2i_CMS_bio_NULL);
     ADD_TEST(test_CMS_set1_key_mem_leak);
     ADD_TEST(test_encrypted_data);
