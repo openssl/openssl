@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * RSA PKCS#1 v1.5 signatures with MD4 now encode the MD4 OID
+   (1.2.840.113549.2.4) in the DigestInfo, as OpenSSL 1.1.1 and other
+   implementations do. OpenSSL 3.0 to 4.1 encoded 1.2.840.113549.2.3, so
+   RSA signatures with MD4 made by those releases no longer verify, and such
+   signatures made by other implementations now do. MD4 is only available
+   from the legacy provider.
+
+   *Bhabani Sankar Das*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
