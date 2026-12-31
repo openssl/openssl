@@ -13,6 +13,8 @@
 #include <openssl/x509v3.h>
 
 int ossl_v3_name_cmp(const char *name, const char *cmp);
+void *ossl_v3_ext_d2i(const X509V3_EXT_METHOD *method,
+    const X509_EXTENSION *ext);
 
 extern const X509V3_EXT_METHOD ossl_v3_bcons, ossl_v3_nscert, ossl_v3_key_usage, ossl_v3_ext_ku;
 extern const X509V3_EXT_METHOD ossl_v3_pkey_usage_period, ossl_v3_sxnet, ossl_v3_info, ossl_v3_sinfo;

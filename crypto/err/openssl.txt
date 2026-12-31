@@ -1840,6 +1840,7 @@ X509V3_R_POLICY_WHEN_PROXY_LANGUAGE_REQUIRES_NO_POLICY:159:\
 	policy when proxy language requires no policy
 X509V3_R_PURPOSE_NOT_UNIQUE:173:purpose not unique
 X509V3_R_SECTION_NOT_FOUND:150:section not found
+X509V3_R_TRAILING_DATA_IN_EXTENSION:176:trailing data in extension
 X509V3_R_UNABLE_TO_GET_ISSUER_DETAILS:122:unable to get issuer details
 X509V3_R_UNABLE_TO_GET_ISSUER_KEYID:123:unable to get issuer keyid
 X509V3_R_UNKNOWN_BIT_STRING_ARGUMENT:111:unknown bit string argument

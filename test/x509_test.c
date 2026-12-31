@@ -12,9 +12,11 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/asn1.h>
+#include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/pkcs7.h>
 #include <openssl/rsa.h>
+#include <openssl/params.h>
 #include <openssl/pem.h>
 #include "crypto/x509.h" /* x509_st definition */
 #include "testutil.h"
@@ -735,6 +737,90 @@ err:
     return ret;
 }
 
+/* Numbers that are only good enough to be encoded and decoded */
+static const struct {
+    const char *type;
+    const char *names[4];
+    unsigned int values[4];
+} spki_keys[] = {
+    { "RSA", { OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E }, { 3233, 17 } },
+#ifndef OPENSSL_NO_DSA
+    { "DSA",
+        { OSSL_PKEY_PARAM_FFC_P, OSSL_PKEY_PARAM_FFC_Q, OSSL_PKEY_PARAM_FFC_G,
+            OSSL_PKEY_PARAM_PUB_KEY },
+        { 23, 11, 4, 16 } },
+#endif
+#ifndef OPENSSL_NO_DH
+    { "DH",
+        { OSSL_PKEY_PARAM_FFC_P, OSSL_PKEY_PARAM_FFC_G,
+            OSSL_PKEY_PARAM_PUB_KEY },
+        { 23, 5, 8 } },
+#endif
+};
+
+/* There must be nothing after the key in a SubjectPublicKeyInfo */
+static int test_spki_trailing_data(int idx)
+{
+    OSSL_PARAM params[OSSL_NELEM(spki_keys[0].names) + 1], *param = params;
+    unsigned int values[OSSL_NELEM(spki_keys[0].names)];
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL, *decoded = NULL;
+    X509_PUBKEY *xpk = NULL;
+    ASN1_OBJECT *alg;
+    const unsigned char *key, *p;
+    unsigned char *longer = NULL, *der = NULL;
+    size_t i;
+    int len, ret = 0;
+
+    for (i = 0; i < OSSL_NELEM(values) && spki_keys[idx].names[i] != NULL; i++) {
+        values[i] = spki_keys[idx].values[i];
+        *param++ = OSSL_PARAM_construct_uint(spki_keys[idx].names[i], &values[i]);
+    }
+    *param = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(NULL, spki_keys[idx].type,
+                      NULL))
+        || !TEST_int_eq(EVP_PKEY_fromdata_init(ctx), 1)
+        || !TEST_int_eq(EVP_PKEY_fromdata(ctx, &pkey, EVP_PKEY_PUBLIC_KEY,
+                            params),
+            1)
+        || !TEST_true(X509_PUBKEY_set(&xpk, pkey))
+        || !TEST_int_gt(len = i2d_X509_PUBKEY(xpk, &der), 0))
+        goto err;
+    p = der;
+    if (!TEST_ptr(decoded = d2i_PUBKEY(NULL, &p, len)))
+        goto err;
+    EVP_PKEY_free(decoded);
+    OPENSSL_free(der);
+    der = NULL;
+
+    /* Add an ASN.1 NULL after the key */
+    if (!TEST_true(X509_PUBKEY_get0_param(&alg, &key, &len, NULL, xpk))
+        || !TEST_ptr(longer = OPENSSL_malloc(len + 2)))
+        goto err;
+    memcpy(longer, key, len);
+    longer[len] = V_ASN1_NULL;
+    longer[len + 1] = 0;
+    X509_PUBKEY_set0_public_key(xpk, longer, len + 2);
+    longer = NULL;
+    if (!TEST_int_gt(len = i2d_X509_PUBKEY(xpk, &der), 0))
+        goto err;
+    p = der;
+    if (!TEST_ptr_null(decoded = d2i_PUBKEY(NULL, &p, len))) {
+        EVP_PKEY_free(decoded);
+        goto err;
+    }
+    ret = 1;
+err:
+    ERR_clear_error();
+    OPENSSL_free(longer);
+    OPENSSL_free(der);
+    X509_PUBKEY_free(xpk);
+    EVP_PKEY_free(pkey);
+    EVP_PKEY_CTX_free(ctx);
+    return ret;
+}
+
 /*
  * TPM 1.2 Endorsement Key certificate with a NID_rsaesOaep
  * SubjectPublicKeyInfo AlgorithmIdentifier (per TCG Credential
@@ -1298,6 +1384,7 @@ int setup_tests(void)
     ADD_TEST(test_drop_empty_cert_keyids);
     ADD_TEST(test_drop_empty_csr_keyids);
     ADD_TEST(test_rsaesoaep_spki);
+    ADD_ALL_TESTS(test_spki_trailing_data, OSSL_NELEM(spki_keys));
     ADD_TEST(test_x509_verify_with_new);
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);

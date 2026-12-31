@@ -76,15 +76,21 @@ static int rsa_pub_encode(X509_PUBKEY *pk, const EVP_PKEY *pkey)
 
 static int rsa_pub_decode(EVP_PKEY *pkey, const X509_PUBKEY *pubkey)
 {
-    const unsigned char *p;
+    const unsigned char *p, *end;
     int pklen;
     X509_ALGOR *alg;
     RSA *rsa = NULL;
 
     if (!X509_PUBKEY_get0_param(NULL, &p, &pklen, &alg, pubkey))
         return 0;
+    end = p + pklen;
     if ((rsa = d2i_RSAPublicKey(NULL, &p, pklen)) == NULL)
         return 0;
+    if (p != end) {
+        ERR_raise(ERR_LIB_ASN1, ASN1_R_DECODE_ERROR);
+        RSA_free(rsa);
+        return 0;
+    }
     if (!ossl_rsa_param_decode(rsa, alg)) {
         RSA_free(rsa);
         return 0;

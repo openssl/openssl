@@ -1430,6 +1430,124 @@ end:
 
 #endif /* OPENSSL_NO_RFC3779 */
 
+/* The DER encoding of a valid value for each extension */
+static const struct {
+    int nid;
+    unsigned char value[8];
+    int len;
+} ext_values[] = {
+    { NID_basic_constraints, { 0x30, 0x03, 0x01, 0x01, 0xff }, 5 },
+    { NID_key_usage, { 0x03, 0x02, 0x02, 0x04 }, 4 },
+    { NID_subject_key_identifier, { 0x04, 0x01, 0x2a }, 3 },
+    { NID_subject_alt_name, { 0x30, 0x03, 0x82, 0x01, 'a' }, 5 },
+    { NID_netscape_comment, { 0x16, 0x01, 'a' }, 3 },
+#ifndef OPENSSL_NO_CT
+    /* This type has its own function to decode it */
+    { NID_ct_precert_scts, { 0x04, 0x02, 0x00, 0x00 }, 4 },
+#endif
+};
+
+static X509_EXTENSION *make_ext(int nid, const unsigned char *value, int len)
+{
+    ASN1_OCTET_STRING *os = ASN1_OCTET_STRING_new();
+    X509_EXTENSION *ext = NULL;
+
+    if (TEST_ptr(os) && TEST_true(ASN1_OCTET_STRING_set(os, value, len)))
+        ext = X509_EXTENSION_create_by_NID(NULL, nid, 1, os);
+    ASN1_OCTET_STRING_free(os);
+    return ext;
+}
+
+/* There must be nothing after the value of an extension */
+static int test_ext_trailing_data(int idx)
+{
+    static const char parse_error[] = "<Parse Error>";
+    const X509V3_EXT_METHOD *method;
+    X509_EXTENSION *ext = NULL;
+    BIO *out = NULL;
+    void *decoded = NULL;
+    unsigned char value[sizeof(ext_values[0].value) + 1] = { 0 };
+    int len = ext_values[idx].len, ret = 0;
+
+    memcpy(value, ext_values[idx].value, len);
+    if (!TEST_ptr(ext = make_ext(ext_values[idx].nid, value, len))
+        || !TEST_ptr(method = X509V3_EXT_get(ext))
+        || !TEST_ptr(decoded = X509V3_EXT_d2i(ext)))
+        goto end;
+    if (method->it != NULL)
+        ASN1_item_free(decoded, ASN1_ITEM_ptr(method->it));
+    else
+        method->ext_free(decoded);
+    X509_EXTENSION_free(ext);
+
+    ERR_clear_error();
+    if (!TEST_ptr(ext = make_ext(ext_values[idx].nid, value, len + 1))
+        || !TEST_ptr_null(X509V3_EXT_d2i(ext))
+        || !TEST_err_r(ERR_LIB_X509V3, X509V3_R_TRAILING_DATA_IN_EXTENSION))
+        goto end;
+
+    if (!TEST_ptr(out = BIO_new(BIO_s_mem()))
+        || !TEST_true(X509V3_EXT_print(out, ext, X509V3_EXT_ERROR_UNKNOWN, 0)))
+        goto end;
+    {
+        char *text;
+        long text_len = BIO_get_mem_data(out, &text);
+
+        ret = TEST_mem_eq(text, text_len, parse_error, sizeof(parse_error) - 1);
+    }
+end:
+    X509_EXTENSION_free(ext);
+    BIO_free(out);
+    ERR_clear_error();
+    return ret;
+}
+
+/* A certificate with such an extension is not valid */
+static int test_cert_ext_trailing_data(void)
+{
+    static const unsigned char value[] = {
+        0x30, 0x03, 0x01, 0x01, 0xff, /* CA:TRUE */
+        0x30, 0x03, 0x01, 0x01, 0x00 /* CA:FALSE */
+    };
+    X509 *cert = NULL;
+    X509_EXTENSION *ext = NULL;
+    BIO *in = NULL;
+    int i, ret = 0;
+
+    for (i = 0; i < 2; i++) {
+        uint32_t flags;
+
+        if (!TEST_ptr(in = BIO_new_file(infile, "r"))
+            || !TEST_ptr(cert = PEM_read_bio_X509(in, NULL, 0, NULL))
+            || !TEST_int_ge(X509_get_ext_by_NID(cert, NID_basic_constraints, -1),
+                0))
+            goto end;
+        X509_EXTENSION_free(X509_delete_ext(cert,
+            X509_get_ext_by_NID(cert, NID_basic_constraints, -1)));
+        if (!TEST_ptr(ext = make_ext(NID_basic_constraints, value,
+                          i == 0 ? 5 : sizeof(value)))
+            || !TEST_true(X509_add_ext(cert, ext, -1)))
+            goto end;
+        flags = X509_get_extension_flags(cert);
+        if (!TEST_int_eq((flags & EXFLAG_INVALID) != 0, i)
+            || !TEST_int_eq((flags & EXFLAG_CA) != 0, !i))
+            goto end;
+        X509_EXTENSION_free(ext);
+        X509_free(cert);
+        BIO_free(in);
+        ext = NULL;
+        cert = NULL;
+        in = NULL;
+    }
+    ret = 1;
+end:
+    X509_EXTENSION_free(ext);
+    X509_free(cert);
+    BIO_free(in);
+    ERR_clear_error();
+    return ret;
+}
+
 OPT_TEST_DECLARE_USAGE("cert.pem\n")
 
 int setup_tests(void)
@@ -1447,6 +1565,8 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_proxy_pathlen_range_value, OSSL_NELEM(pathlen_range_values));
     ADD_ALL_TESTS(test_set_proxy_pathlen_value, OSSL_NELEM(pathlen_range_values));
     ADD_ALL_TESTS(test_duplicate_field, OSSL_NELEM(duplicate_field_configs));
+    ADD_ALL_TESTS(test_ext_trailing_data, OSSL_NELEM(ext_values));
+    ADD_TEST(test_cert_ext_trailing_data);
     ADD_MFAIL_TEST(test_asn1_multi_mfail);
 #ifndef OPENSSL_NO_RFC3779
     ADD_TEST(test_asid);
