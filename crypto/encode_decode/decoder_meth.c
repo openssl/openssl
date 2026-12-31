@@ -58,7 +58,7 @@ static OSSL_DECODER *ossl_decoder_new(void)
     if ((decoder = OPENSSL_zalloc(sizeof(*decoder))) == NULL)
         return NULL;
     if (!CRYPTO_NEW_REF(&decoder->base.refcnt, 1)) {
-        ossl_decoder_free(decoder);
+        OPENSSL_free(decoder);
         return NULL;
     }
 
@@ -417,7 +417,7 @@ inner_ossl_decoder_fetch(struct decoder_data_st *methdata,
                  */
 #ifndef OPENSSL_NO_CACHED_FETCH
                 if (!OSSL_DECODER_up_ref((OSSL_DECODER *)method)) {
-                    ossl_decoder_free(method);
+                    methdata->flag_construct_error_occurred = 1;
                     method = NULL;
                 }
 #endif
