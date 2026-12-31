@@ -56,6 +56,11 @@ typedef struct rand_global_st {
 
     /*
      * The provider which we'll use to generate randomness.
+     * random_provider_name is protected by the provider store lock.
+     * Only active providers stored in the same concrete OSSL_LIB_CTX provider
+     * store are published to random_provider; store ownership keeps the
+     * provider object and provctx alive through deactivation until the library
+     * context itself is freed, so readers take a single atomic snapshot.
      */
 #ifndef FIPS_MODULE
     OSSL_PROVIDER *random_provider;
@@ -99,6 +104,7 @@ static RAND_GLOBAL *rand_get_global(OSSL_LIB_CTX *libctx)
 #include "prov/seeding.h"
 #include "internal/e_os.h"
 #include "internal/property.h"
+#include "internal/rcu.h"
 
 /*
  * The default name for the random provider.
@@ -106,17 +112,6 @@ static RAND_GLOBAL *rand_get_global(OSSL_LIB_CTX *libctx)
  * requirements.
  */
 static const char random_provider_fips_name[] = "fips";
-
-static int set_random_provider_name(RAND_GLOBAL *dgbl, const char *name)
-{
-    if (dgbl->random_provider_name != NULL
-        && OPENSSL_strcasecmp(dgbl->random_provider_name, name) == 0)
-        return 1;
-
-    OPENSSL_free(dgbl->random_provider_name);
-    dgbl->random_provider_name = OPENSSL_strdup(name);
-    return dgbl->random_provider_name != NULL;
-}
 
 #ifndef OPENSSL_NO_DEPRECATED_3_0
 static CRYPTO_RWLOCK *rand_meth_lock;
@@ -387,10 +382,13 @@ int RAND_priv_bytes_ex(OSSL_LIB_CTX *ctx, unsigned char *buf, size_t num,
     if (dgbl == NULL)
         return 0;
 #ifndef FIPS_MODULE
-    if (dgbl->random_provider != NULL)
-        return ossl_provider_random_bytes(dgbl->random_provider,
-            OSSL_PROV_RANDOM_PRIVATE,
-            buf, num, strength);
+    {
+        OSSL_PROVIDER *prov = ossl_rcu_deref(&dgbl->random_provider);
+
+        if (prov != NULL)
+            return ossl_provider_random_bytes(prov, OSSL_PROV_RANDOM_PRIVATE,
+                buf, num, strength);
+    }
 #endif /* !FIPS_MODULE */
     rand = rand_get0_private(ctx, dgbl);
     if (rand != NULL)
@@ -430,10 +428,13 @@ int RAND_bytes_ex(OSSL_LIB_CTX *ctx, unsigned char *buf, size_t num,
     if (dgbl == NULL)
         return 0;
 #ifndef FIPS_MODULE
-    if (dgbl->random_provider != NULL)
-        return ossl_provider_random_bytes(dgbl->random_provider,
-            OSSL_PROV_RANDOM_PUBLIC,
-            buf, num, strength);
+    {
+        OSSL_PROVIDER *prov = ossl_rcu_deref(&dgbl->random_provider);
+
+        if (prov != NULL)
+            return ossl_provider_random_bytes(prov, OSSL_PROV_RANDOM_PUBLIC,
+                buf, num, strength);
+    }
 #endif /* !FIPS_MODULE */
 
     rand = rand_get0_public(ctx, dgbl);
@@ -1124,28 +1125,11 @@ static int random_conf_init(CONF_IMODULE *md, const CONF *cnf)
                 return 0;
         } else if (OPENSSL_strcasecmp(cval->name, "random_provider") == 0) {
 #ifndef FIPS_MODULE
-            OSSL_PROVIDER *prov = ossl_provider_find(libctx, cval->value, 0);
-
-            if (prov != NULL) {
-                if (!RAND_set1_random_provider(libctx, prov)) {
-                    ERR_raise(ERR_LIB_CRYPTO, ERR_R_INTERNAL_ERROR);
-                    OSSL_PROVIDER_unload(prov);
-                    return 0;
-                }
-                /*
-                 * We need to release the reference from ossl_provider_find because
-                 * we don't want to keep a reference counted handle to the provider.
-                 *
-                 * The provider unload code checks for the random provider and,
-                 * if present, our reference will be NULLed when it is fully freed.
-                 * The provider load code, conversely, checks the provider name
-                 * and re-hooks our reference if required.  This means that a load,
-                 * hook random provider, use, unload, reload, reuse sequence will
-                 * work as expected.
-                 */
-                OSSL_PROVIDER_unload(prov);
-            } else if (!set_random_provider_name(dgbl, cval->value))
+            if (!ossl_provider_set_random(libctx, NULL, cval->value)) {
+                ERR_raise_data(ERR_LIB_CRYPTO, CRYPTO_R_RANDOM_SECTION_ERROR,
+                    "name=%s, value=%s", cval->name, cval->value);
                 return 0;
+            }
 #endif
         } else {
             ERR_raise_data(ERR_LIB_CRYPTO,
@@ -1202,67 +1186,67 @@ int RAND_set_seed_source_type(OSSL_LIB_CTX *ctx, const char *seed,
 
 int RAND_set1_random_provider(OSSL_LIB_CTX *ctx, OSSL_PROVIDER *prov)
 {
+    return ossl_provider_set_random(ctx, prov, NULL);
+}
+
+/*
+ * Record |name| as the configured random provider and publish |prov|, which is
+ * NULL if there is no usable active provider with that name.
+ * Caller holds the provider store write lock.
+ */
+int ossl_rand_set_random_provider(OSSL_LIB_CTX *ctx, OSSL_PROVIDER *prov,
+    const char *name)
+{
     RAND_GLOBAL *dgbl = rand_get_global(ctx);
+    char *copy = NULL;
 
     if (dgbl == NULL)
         return 0;
 
-    if (prov == NULL) {
-        OPENSSL_free(dgbl->random_provider_name);
-        dgbl->random_provider_name = NULL;
-        dgbl->random_provider = NULL;
-        return 1;
-    }
-
-    if (dgbl->random_provider == prov)
+    /* A name that differs only in case keeps the current selection */
+    if (prov == NULL && name != NULL && dgbl->random_provider_name != NULL
+        && OPENSSL_strcasecmp(dgbl->random_provider_name, name) == 0)
         return 1;
 
-    if (!set_random_provider_name(dgbl, OSSL_PROVIDER_get0_name(prov)))
+    if (name != NULL && (copy = OPENSSL_strdup(name)) == NULL)
         return 0;
 
-    dgbl->random_provider = prov;
+    OPENSSL_free(dgbl->random_provider_name);
+    dgbl->random_provider_name = copy;
+    ossl_rcu_assign_ptr(&dgbl->random_provider, &prov);
     return 1;
 }
 
 /*
- * When a new provider is loaded, we need to check to see if it is the
- * designated randomness provider and register it if it is.
+ * When a provider becomes active in the store, check whether it is the
+ * designated randomness provider and register it if so.
+ * Caller holds the provider store write lock, or the store read lock together
+ * with prov->flag_lock for writing.
  */
-int ossl_rand_check_random_provider_on_load(OSSL_LIB_CTX *ctx,
+void ossl_rand_check_random_provider_on_load(OSSL_LIB_CTX *ctx,
     OSSL_PROVIDER *prov)
 {
     RAND_GLOBAL *dgbl = rand_get_global(ctx);
 
-    if (dgbl == NULL)
-        return 0;
-
-    /* No random provider name specified, or one is installed already */
-    if (dgbl->random_provider_name == NULL || dgbl->random_provider != NULL)
-        return 1;
-
-    /* Does this provider match the name we're using? */
-    if (strcmp(dgbl->random_provider_name, OSSL_PROVIDER_get0_name(prov)) != 0)
-        return 1;
-
-    dgbl->random_provider = prov;
-    return 1;
+    if (dgbl != NULL && dgbl->random_provider_name != NULL
+        && strcmp(dgbl->random_provider_name, OSSL_PROVIDER_get0_name(prov)) == 0)
+        ossl_rcu_assign_ptr(&dgbl->random_provider, &prov);
 }
 
 /*
- * When a provider is being unloaded, if it is the randomness provider,
- * we need to deregister it.
+ * When a stored provider transitions to inactive (activatecnt drops to 0),
+ * deregister it if it is currently installed as the randomness provider.
+ * During OSSL_LIB_CTX teardown, ctx->drbg is freed before ctx->provider_store,
+ * so dgbl may already be NULL.
  */
-int ossl_rand_check_random_provider_on_unload(OSSL_LIB_CTX *ctx,
+void ossl_rand_check_random_provider_on_unload(OSSL_LIB_CTX *ctx,
     OSSL_PROVIDER *prov)
 {
     RAND_GLOBAL *dgbl = rand_get_global(ctx);
+    OSSL_PROVIDER *null_prov = NULL;
 
-    if (dgbl == NULL)
-        return 0;
-
-    if (dgbl->random_provider == prov)
-        dgbl->random_provider = NULL;
-    return 1;
+    if (dgbl != NULL && ossl_rcu_deref(&dgbl->random_provider) == prov)
+        ossl_rcu_assign_ptr(&dgbl->random_provider, &null_prov);
 }
 
 #endif /* !FIPS_MODULE */

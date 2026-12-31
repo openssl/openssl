@@ -89,6 +89,23 @@ int ossl_provider_get_capabilities(const OSSL_PROVIDER *prov,
 int ossl_provider_self_test(const OSSL_PROVIDER *prov);
 int ossl_provider_random_bytes(const OSSL_PROVIDER *prov, int which,
     void *buf, size_t n, unsigned int strength);
+#ifndef FIPS_MODULE
+/**
+ * @brief Select or configure the random provider for a library context.
+ *
+ * Acquires the provider store write lock to validate an explicit provider
+ * handle (@p prov non-NULL) or look up a configured provider by @p name
+ * (@p prov NULL), and updates the library context's random provider state.
+ * Pass NULL for both @p prov and @p name to disable random provider routing.
+ *
+ * @param[in] ctx the library context to update (NULL for thread default)
+ * @param[in] prov explicit active provider handle, or NULL for name/disable
+ * @param[in] name provider name when @p prov is NULL, or NULL to disable
+ * @returns 1 on success, 0 on error
+ */
+int ossl_provider_set_random(OSSL_LIB_CTX *ctx, OSSL_PROVIDER *prov,
+    const char *name);
+#endif
 const OSSL_ALGORITHM *ossl_provider_query_operation(const OSSL_PROVIDER *prov,
     int operation_id,
     int *no_cache);

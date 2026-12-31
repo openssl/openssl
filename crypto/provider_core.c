@@ -621,6 +621,11 @@ OSSL_PROVIDER *ossl_provider_new(OSSL_LIB_CTX *libctx, const char *name,
 
     prov->libctx = libctx;
 #ifndef FIPS_MODULE
+    /*
+     * Bind to the concrete owning context. |libctx| can be NULL (the calling
+     * thread's default context), which can change while the provider is loaded.
+     */
+    prov->libctx = store->libctx;
     prov->error_lib = ERR_get_next_error_library();
 #endif
 
@@ -690,6 +695,10 @@ int ossl_provider_add_to_store(OSSL_PROVIDER *prov, OSSL_PROVIDER **actualprov,
             sk_OSSL_PROVIDER_delete_ptr(store->providers, prov);
             goto err;
         }
+#ifndef FIPS_MODULE
+        if (prov->flag_activated && prov->random_bytes != NULL)
+            ossl_rand_check_random_provider_on_load(prov->libctx, prov);
+#endif
         if (!retain_fallbacks)
             store->use_fallbacks = 0;
     }
@@ -1175,12 +1184,6 @@ static int provider_deactivate(OSSL_PROVIDER *prov, int upcalls,
     if (!ossl_assert(prov != NULL))
         return -1;
 
-#ifndef FIPS_MODULE
-    if (prov->random_bytes != NULL
-        && !ossl_rand_check_random_provider_on_unload(prov->libctx, prov))
-        return -1;
-#endif
-
     /*
      * No need to lock if we've got no store because we've not been shared with
      * other threads.
@@ -1221,6 +1224,9 @@ static int provider_deactivate(OSSL_PROVIDER *prov, int upcalls,
 #ifndef FIPS_MODULE
     else
         removechildren = 0;
+
+    if (count < 1 && prov->random_bytes != NULL)
+        ossl_rand_check_random_provider_on_unload(prov->libctx, prov);
 #endif
 
 #ifndef FIPS_MODULE
@@ -1277,10 +1283,6 @@ static int provider_activate(OSSL_PROVIDER *prov, int lock, int upcalls)
     }
 
 #ifndef FIPS_MODULE
-    if (prov->random_bytes != NULL
-        && !ossl_rand_check_random_provider_on_load(prov->libctx, prov))
-        return -1;
-
     if (prov->ischild && upcalls && !ossl_provider_up_ref_parent(prov, 1))
         return -1;
 #endif
@@ -1306,6 +1308,10 @@ static int provider_activate(OSSL_PROVIDER *prov, int lock, int upcalls)
 
         if (count == 1 && store != NULL) {
             ret = create_provider_children(prov);
+#ifndef FIPS_MODULE
+            if (ret && prov->random_bytes != NULL)
+                ossl_rand_check_random_provider_on_load(prov->libctx, prov);
+#endif
             if (!ret
                 && CRYPTO_atomic_add(&prov->activatecnt, -1, &count,
                     prov->activatecnt_lock))
@@ -1950,6 +1956,49 @@ int ossl_provider_random_bytes(const OSSL_PROVIDER *prov, int which,
                                       : prov->random_bytes(prov->provctx, which,
                                             buf, n, strength);
 }
+
+#ifndef FIPS_MODULE
+/*
+ * Select |ctx|'s random provider: |prov| if non-NULL, or else the provider
+ * named |name|. In config-by-name mode, if that provider isn't active yet or
+ * doesn't support random_bytes, only the name is recorded and activating a
+ * matching provider selects it. The store write lock excludes all activations
+ * and deactivations on stored providers.
+ */
+int ossl_provider_set_random(OSSL_LIB_CTX *ctx, OSSL_PROVIDER *prov,
+    const char *name)
+{
+    struct provider_store_st *store = get_provider_store(ctx);
+    OSSL_PROVIDER tmpl = { 0 };
+    int i, err = 0, ret = 0;
+
+    if (store == NULL || !CRYPTO_THREAD_write_lock(store->lock))
+        return 0;
+
+    if (prov != NULL) {
+        name = prov->name;
+        if (prov->random_bytes == NULL)
+            err = ERR_R_UNSUPPORTED;
+        else if (prov->store != store || !prov->flag_activated)
+            err = ERR_R_PASSED_INVALID_ARGUMENT;
+    } else if (name != NULL) {
+        tmpl.name = (char *)name;
+        i = sk_OSSL_PROVIDER_find(store->providers, &tmpl);
+        if (i >= 0)
+            prov = sk_OSSL_PROVIDER_value(store->providers, i);
+        if (prov != NULL
+            && (prov->random_bytes == NULL || !prov->flag_activated))
+            prov = NULL;
+    }
+    if (err == 0)
+        ret = ossl_rand_set_random_provider(store->libctx, prov, name);
+    CRYPTO_THREAD_unlock(store->lock);
+
+    if (err != 0)
+        ERR_raise(ERR_LIB_RAND, err);
+    return ret;
+}
+#endif
 
 int ossl_provider_get_capabilities(const OSSL_PROVIDER *prov,
     const char *capability,
