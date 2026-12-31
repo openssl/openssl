@@ -14,6 +14,7 @@
 #include "internal/endian.h"
 #include <openssl/params.h>
 #include <openssl/bn.h>
+#include <openssl/err.h>
 #include <openssl/core_names.h>
 
 /* The maximum size of the static buffers used to test most things */
@@ -588,6 +589,41 @@ static int test_param_real(void)
         && TEST_double_eq(p, 3.14159);
 }
 
+/* INT64_MIN has a magnitude of 2^63, above the limit for conversion to a double */
+static int inexact_error(void)
+{
+    return TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+        CRYPTO_R_PARAM_CANNOT_BE_REPRESENTED_EXACTLY);
+}
+
+static int test_param_real_int64_min(void)
+{
+    double d = 0.0;
+    int64_t i64 = -2;
+    OSSL_PARAM rparam = OSSL_PARAM_double("r", &d);
+    OSSL_PARAM iparam = OSSL_PARAM_int64("i", &i64);
+
+    if (!TEST_true(OSSL_PARAM_get_double(&iparam, &d))
+        || !TEST_double_eq(d, -2.0)
+        || !TEST_true(OSSL_PARAM_set_int64(&rparam, -3))
+        || !TEST_double_eq(d, -3.0))
+        return 0;
+
+    i64 = INT64_MIN;
+    ERR_clear_error();
+    if (!TEST_false(OSSL_PARAM_set_int64(&rparam, INT64_MIN))
+        || !inexact_error()
+        || !TEST_double_eq(d, -3.0))
+        return 0;
+    ERR_clear_error();
+    if (!TEST_false(OSSL_PARAM_get_double(&iparam, &d))
+        || !inexact_error()
+        || !TEST_double_eq(d, -3.0))
+        return 0;
+    ERR_clear_error();
+    return 1;
+}
+
 static int test_param_construct(int tstid)
 {
     static const char *int_names[] = {
@@ -955,6 +991,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_param_bignum, OSSL_NELEM(raw_values));
     ADD_ALL_TESTS(test_param_signed_bignum, OSSL_NELEM(raw_values));
     ADD_TEST(test_param_real);
+    ADD_TEST(test_param_real_int64_min);
     ADD_ALL_TESTS(test_param_construct, 4);
     ADD_TEST(test_param_modified);
     ADD_TEST(test_param_copy_null);
