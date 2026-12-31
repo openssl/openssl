@@ -11,6 +11,7 @@
 # or
 #
 # Copyright (c) 2023, Christoph Müllner <christoph.muellner@vrull.eu>
+# Copyright (c) 2026, Julian Zhu <jz531210@gmail.com>
 # Copyright (c) 2026, Julian Zhu <julian.oerv@isrc.iscas.ac.cn>
 # All rights reserved.
 #
@@ -84,7 +85,7 @@ gcm_init_rv64i_zvkb_zvbc:
     add $H, $H, 8
     li $TMP0, -8
     li $TMP1, 63
-    la $TMP2, Lpolymod
+    la $TMP2, .Lpolymod_zvbc
 
     @{[vsetivli__x0_2_e64_m1_tu_mu]} # vsetivli x0, 2, e64, m1, tu, mu
 
@@ -119,7 +120,7 @@ gcm_init_rv64i_zvkb_zvbc:
     # --- Compute H^2 = H * H for multi-block aggregation ---
     ld      $TMP0, 0($Htable)
     ld      $TMP1, 8($Htable)
-    la      $TMP3, Lpolymod
+    la      $TMP3, .Lpolymod_zvbc
     ld      $TMP3, 8($TMP3)
 
     @{[vmv_v_v $V5, $V1]}           # copy H to v5
@@ -247,7 +248,62 @@ gcm_init_rv64i_zvkb_zvbc:
     addi    $Htable, $Htable, 16
     @{[vse64_v $V2, $Htable]}
 
+    # --- Compute H^5..H^8 for the VLEN>=256 8-block path ---
+    # Skip on VLEN<256 (VLMAX at e64,m1 < 4) since they are never used.
+    li      t4, 4
+    @{[vsetvli "t4", "t4", "e64", "m1", "tu", "mu"]}
+    li      t6, 4
+    bne     t4, t6, .Ldone_zvbc_init
+
+    # H^(4+k) = H^4 * H^k for k = 1..4, one lane per k.
+    # $Htable points at H^4.
+    ld      $TMP0, 0($Htable)
+    ld      $TMP1, 8($Htable)
+
+    # V8/V9 = [H^1, H^2, H^3, H^4] lo/hi
+    li      t5, 16
+    addi    $TMP2, $Htable, -48
+    @{[vlse64_v $V8, $TMP2, "t5"]}
+    addi    $TMP2, $Htable, -40
+    @{[vlse64_v $V9, $TMP2, "t5"]}
+
+    @{[vclmul_vx  $V10, $V8, $TMP0]}
+    @{[vclmulh_vx $V11, $V8, $TMP0]}
+    @{[vclmul_vx  $V12, $V8, $TMP1]}
+    @{[vclmulh_vx $V13, $V8, $TMP1]}
+    @{[vclmul_vx  $V14, $V9, $TMP0]}
+    @{[vclmulh_vx $V15, $V9, $TMP0]}
+    @{[vclmul_vx  $V16, $V9, $TMP1]}
+    @{[vclmulh_vx $V17, $V9, $TMP1]}
+
+    # Combine limbs: V10 = L0, V11 = L1, V13 = L2, V17 = L3
+    @{[vxor_vv $V11, $V11, $V12]}
+    @{[vxor_vv $V11, $V11, $V14]}
+    @{[vxor_vv $V13, $V13, $V15]}
+    @{[vxor_vv $V13, $V13, $V16]}
+
+    # Gueron reduction in each lane
+    @{[vclmul_vx  $V18, $V10, $TMP3]}
+    @{[vxor_vv $V11, $V11, $V18]}
+    @{[vclmulh_vx $V18, $V10, $TMP3]}
+    @{[vxor_vv $V10, $V10, $V18]}
+    @{[vclmul_vx  $V18, $V11, $TMP3]}
+    @{[vxor_vv $V10, $V10, $V18]}
+    @{[vclmulh_vx $V18, $V11, $TMP3]}
+    @{[vxor_vv $V11, $V11, $V18]}
+
+    @{[vxor_vv $V13, $V13, $V10]}
+    @{[vxor_vv $V17, $V17, $V11]}
+
+    # Store H^5..H^8 at Htable+64..127
+    addi    $TMP2, $Htable, 16
+    @{[vsse64_v $V13, $TMP2, "t5"]}
+    addi    $TMP2, $Htable, 24
+    @{[vsse64_v $V17, $TMP2, "t5"]}
+
+.Ldone_zvbc_init:
     ret
+
 .size gcm_init_rv64i_zvkb_zvbc,.-gcm_init_rv64i_zvkb_zvbc
 ___
 }
@@ -270,7 +326,7 @@ gcm_gmult_rv64i_zvkb_zvbc:
     ld $TMP0, ($Htable)
     ld $TMP1, 8($Htable)
     li $TMP2, 63
-    la $TMP3, Lpolymod
+    la $TMP3, .Lpolymod_zvbc
     ld $TMP3, 8($TMP3)
 
     # Load/store data in reverse order.
@@ -393,7 +449,7 @@ gcm_ghash_rv64i_zvkb_zvbc:
     # Load H^2 (for first multiply in 2-block)
     ld $TMP2, 16($Htable)
     ld $TMP5, 24($Htable)
-    la $TMP3, Lpolymod
+    la $TMP3, .Lpolymod_zvbc
     ld $TMP3, 8($TMP3)
 
     # Load/store data in reverse order for endianness swap.
@@ -405,9 +461,286 @@ gcm_ghash_rv64i_zvkb_zvbc:
 
     @{[vlse64_v $V5, $Xi, $M8]}      # load Xi (word-swapped)
 
-    # Check for 4-block path (len >= 64)
+    # On VLEN>=256 (VLMAX at e64,m1 >= 4) use the vl=4 vclmul.vv paths,
+    # which multiply 4 blocks by 4 different H powers in parallel.
     li $TMP6, 64
-    blt $len, $TMP6, Lcheck_2x
+    blt $len, $TMP6, .Lcheck_2x_zvbc
+    @{[vsetivli $TMP6, 4, "e64", "m1", "tu", "mu"]}
+    addi $TMP6, $TMP6, -4
+    bnez $TMP6, .Lvlen128_zvbc
+
+    # Use the 8-block path for len >= 128, otherwise the 4-block path.
+    li $TMP6, 128
+    bge $len, $TMP6, .Lsetup_8x_zvbc
+    j .Lsetup_4x_zvbc_vl4
+
+.Lvlen128_zvbc:
+    # VLEN<256: use the vl=2 vclmul.vx 4-block/2-block paths.
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    j .Lsetup_4x_zvbc_vl2
+
+    # --- 8-block aggregation path (VLEN>=256) ---
+    # One reduction per 128 bytes.
+.Lsetup_8x_zvbc:
+    addi sp, sp, -16
+    sd s0, 0(sp)
+    sd s1, 8(sp)
+
+    # V8/V9   = [H^8, H^7, H^6, H^5] lo/hi for blocks 0..3
+    # V12/V13 = [H^4, H^3, H^2, H^1] lo/hi for blocks 4..7
+    li s1, -16
+    addi s0, $Htable, 112
+    @{[vlse64_v $V8, "s0", "s1"]}
+    addi s0, $Htable, 120
+    @{[vlse64_v $V9, "s0", "s1"]}
+    addi s0, $Htable, 48
+    @{[vlse64_v $V12, "s0", "s1"]}
+    addi s0, $Htable, 56
+    @{[vlse64_v $V13, "s0", "s1"]}
+
+    # Byte-swap Xi
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vrev8_v $V5, $V5]}
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+
+    li s1, 16
+
+.Lghash_8x_zvbc:
+    # XiLo in V5[0], XiHi in V7[0]
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vslidedown_vi $V7, $V5, 1]}
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+
+    # Load blocks 0..3 transposed: V10 = low halves, V11 = high halves.
+    # $inp points 8 bytes into the block (set up at function entry).
+    @{[vlse64_v $V10, $inp, "s1"]}
+    addi s0, $inp, -8
+    @{[vlse64_v $V11, "s0", "s1"]}
+    @{[vrev8_v $V10, $V10]}
+    @{[vrev8_v $V11, $V11]}
+
+    # XOR Xi into block 0
+    @{[vmv_v_i $V0, 1]}
+    @{[vxor_vv_v0t $V10, $V10, $V5]}
+    @{[vxor_vv_v0t $V11, $V11, $V7]}
+
+    # Multiply blocks 0..3 by [H^8, H^7, H^6, H^5]
+    @{[vclmul_vv  $V14, $V10, $V8]}
+    @{[vclmulh_vv $V15, $V10, $V8]}
+    @{[vclmul_vv  $V16, $V10, $V9]}
+    @{[vclmulh_vv $V17, $V10, $V9]}
+    @{[vclmul_vv  $V18, $V11, $V8]}
+    @{[vclmulh_vv $V19, $V11, $V8]}
+    @{[vclmul_vv  $V20, $V11, $V9]}
+    @{[vclmulh_vv $V21, $V11, $V9]}
+
+    # Combine limbs: V14 = L0, V15 = L1, V17 = L2, V21 = L3
+    @{[vxor_vv $V15, $V15, $V16]}
+    @{[vxor_vv $V15, $V15, $V18]}
+    @{[vxor_vv $V17, $V17, $V19]}
+    @{[vxor_vv $V17, $V17, $V20]}
+
+    # Load blocks 4..7 transposed
+    addi s0, $inp, 64
+    @{[vlse64_v $V10, "s0", "s1"]}
+    addi s0, $inp, 56
+    @{[vlse64_v $V11, "s0", "s1"]}
+    addi $inp, $inp, 128
+    addi $len, $len, -128
+    @{[vrev8_v $V10, $V10]}
+    @{[vrev8_v $V11, $V11]}
+
+    # Multiply blocks 4..7 by [H^4, H^3, H^2, H^1]
+    @{[vclmul_vv  $V16, $V10, $V12]}
+    @{[vclmulh_vv $V18, $V10, $V12]}
+    @{[vclmul_vv  $V19, $V10, $V13]}
+    @{[vclmulh_vv $V20, $V10, $V13]}
+    @{[vclmul_vv  $V22, $V11, $V12]}
+    @{[vclmulh_vv $V23, $V11, $V12]}
+    @{[vclmul_vv  $V24, $V11, $V13]}
+    @{[vclmulh_vv $V25, $V11, $V13]}
+
+    # Combine limbs: V16 = L0, V18 = L1, V20 = L2, V25 = L3
+    @{[vxor_vv $V18, $V18, $V19]}
+    @{[vxor_vv $V18, $V18, $V22]}
+    @{[vxor_vv $V20, $V20, $V23]}
+    @{[vxor_vv $V20, $V20, $V24]}
+
+    # Sum both groups
+    @{[vxor_vv $V14, $V14, $V16]}
+    @{[vxor_vv $V15, $V15, $V18]}
+    @{[vxor_vv $V17, $V17, $V20]}
+    @{[vxor_vv $V21, $V21, $V25]}
+
+    # XOR the 4 lanes of each limb into lane 0
+    @{[vslidedown_vi $V22, $V14, 2]}
+    @{[vxor_vv $V14, $V14, $V22]}
+    @{[vslidedown_vi $V22, $V14, 1]}
+    @{[vxor_vv $V14, $V14, $V22]}
+    @{[vslidedown_vi $V22, $V15, 2]}
+    @{[vxor_vv $V15, $V15, $V22]}
+    @{[vslidedown_vi $V22, $V15, 1]}
+    @{[vxor_vv $V15, $V15, $V22]}
+    @{[vslidedown_vi $V22, $V17, 2]}
+    @{[vxor_vv $V17, $V17, $V22]}
+    @{[vslidedown_vi $V22, $V17, 1]}
+    @{[vxor_vv $V17, $V17, $V22]}
+    @{[vslidedown_vi $V22, $V21, 2]}
+    @{[vxor_vv $V21, $V21, $V22]}
+    @{[vslidedown_vi $V22, $V21, 1]}
+    @{[vxor_vv $V21, $V21, $V22]}
+
+    # V14 = [L0, L1], V17 = [L2, L3]
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vslideup_vi $V14, $V15, 1]}
+    @{[vslideup_vi $V17, $V21, 1]}
+
+    # Gueron reduction
+    @{[vmv_v_i $V0, 2]}
+    @{[vslideup_vi_v0t $V3, $V14, 1]}
+    @{[vclmul_vx_v0t $V3, $V3, $TMP3]}
+    @{[vxor_vv_v0t $V14, $V14, $V3]}
+
+    @{[vclmul_vx_v0t $V3, $V14, $TMP3]}
+    @{[vclmulh_vx $V4, $V14, $TMP3]}
+
+    @{[vmv_v_i $V0, 1]}
+    @{[vslidedown_vi $V3, $V3, 1]}
+
+    @{[vxor_vv $V14, $V14, $V4]}
+    @{[vxor_vv_v0t $V14, $V14, $V3]}
+
+    @{[vxor_vv $V5, $V17, $V14]}
+
+    # Continue if len >= 128
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+    li $TMP6, 128
+    bge $len, $TMP6, .Lghash_8x_zvbc
+
+    # Continue with the 4-block loop if len >= 64
+    li $TMP6, 64
+    bge $len, $TMP6, .Lghash_4x_zvbc_vl4
+
+    # Restore Xi layout and s0/s1, handle the rest in the vl=2 paths
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vrev8_v $V5, $V5]}
+    ld s0, 0(sp)
+    ld s1, 8(sp)
+    addi sp, sp, 16
+    j .Lcheck_2x_zvbc
+
+    # --- 4-block aggregation path (VLEN>=256) ---
+.Lsetup_4x_zvbc_vl4:
+    addi sp, sp, -16
+    sd s0, 0(sp)
+    sd s1, 8(sp)
+
+    # V12/V13 = [H^4, H^3, H^2, H^1] lo/hi
+    li s1, -16
+    addi s0, $Htable, 48
+    @{[vlse64_v $V12, "s0", "s1"]}
+    addi s0, $Htable, 56
+    @{[vlse64_v $V13, "s0", "s1"]}
+
+    # Byte-swap Xi
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vrev8_v $V5, $V5]}
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+
+    li s1, 16
+
+.Lghash_4x_zvbc_vl4:
+    # XiLo in V5[0], XiHi in V24[0]
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vslidedown_vi $V24, $V5, 1]}
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+
+    # Load blocks 0..3 transposed: V10 = low halves, V11 = high halves
+    @{[vlse64_v $V10, $inp, "s1"]}
+    addi s0, $inp, -8
+    @{[vlse64_v $V11, "s0", "s1"]}
+    addi $inp, $inp, 64
+    addi $len, $len, -64
+    @{[vrev8_v $V10, $V10]}
+    @{[vrev8_v $V11, $V11]}
+
+    # XOR Xi into block 0
+    @{[vmv_v_i $V0, 1]}
+    @{[vxor_vv_v0t $V10, $V10, $V5]}
+    @{[vxor_vv_v0t $V11, $V11, $V24]}
+
+    # Multiply blocks 0..3 by [H^4, H^3, H^2, H^1]
+    @{[vclmul_vv  $V14, $V10, $V12]}
+    @{[vclmulh_vv $V15, $V10, $V12]}
+    @{[vclmul_vv  $V16, $V10, $V13]}
+    @{[vclmulh_vv $V17, $V10, $V13]}
+    @{[vclmul_vv  $V18, $V11, $V12]}
+    @{[vclmulh_vv $V19, $V11, $V12]}
+    @{[vclmul_vv  $V20, $V11, $V13]}
+    @{[vclmulh_vv $V21, $V11, $V13]}
+
+    # Combine limbs: V14 = L0, V15 = L1, V17 = L2, V21 = L3
+    @{[vxor_vv $V15, $V15, $V16]}
+    @{[vxor_vv $V15, $V15, $V18]}
+    @{[vxor_vv $V17, $V17, $V19]}
+    @{[vxor_vv $V17, $V17, $V20]}
+
+    # XOR the 4 lanes of each limb into lane 0
+    @{[vslidedown_vi $V22, $V14, 2]}
+    @{[vxor_vv $V14, $V14, $V22]}
+    @{[vslidedown_vi $V22, $V14, 1]}
+    @{[vxor_vv $V14, $V14, $V22]}
+    @{[vslidedown_vi $V22, $V15, 2]}
+    @{[vxor_vv $V15, $V15, $V22]}
+    @{[vslidedown_vi $V22, $V15, 1]}
+    @{[vxor_vv $V15, $V15, $V22]}
+    @{[vslidedown_vi $V22, $V17, 2]}
+    @{[vxor_vv $V17, $V17, $V22]}
+    @{[vslidedown_vi $V22, $V17, 1]}
+    @{[vxor_vv $V17, $V17, $V22]}
+    @{[vslidedown_vi $V22, $V21, 2]}
+    @{[vxor_vv $V21, $V21, $V22]}
+    @{[vslidedown_vi $V22, $V21, 1]}
+    @{[vxor_vv $V21, $V21, $V22]}
+
+    # V14 = [L0, L1], V17 = [L2, L3]
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vslideup_vi $V14, $V15, 1]}
+    @{[vslideup_vi $V17, $V21, 1]}
+
+    # Gueron reduction
+    @{[vmv_v_i $V0, 2]}
+    @{[vslideup_vi_v0t $V3, $V14, 1]}
+    @{[vclmul_vx_v0t $V3, $V3, $TMP3]}
+    @{[vxor_vv_v0t $V14, $V14, $V3]}
+
+    @{[vclmul_vx_v0t $V3, $V14, $TMP3]}
+    @{[vclmulh_vx $V4, $V14, $TMP3]}
+
+    @{[vmv_v_i $V0, 1]}
+    @{[vslidedown_vi $V3, $V3, 1]}
+
+    @{[vxor_vv $V14, $V14, $V4]}
+    @{[vxor_vv_v0t $V14, $V14, $V3]}
+
+    @{[vxor_vv $V5, $V17, $V14]}
+
+    # Continue if len >= 64
+    @{[vsetivli__x0_4_e64_m1_tu_mu]}
+    li $TMP6, 64
+    bge $len, $TMP6, .Lghash_4x_zvbc_vl4
+
+    # Restore Xi layout and s0/s1
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
+    @{[vrev8_v $V5, $V5]}
+
+    ld s0, 0(sp)
+    ld s1, 8(sp)
+    addi sp, sp, 16
+    j .Lcheck_2x_zvbc
+
+.Lsetup_4x_zvbc_vl2:
+    @{[vsetivli__x0_2_e64_m1_tu_mu]}
 
     # --- 4-block aggregation path ---
     # Save callee-saved registers
@@ -423,7 +756,7 @@ gcm_ghash_rv64i_zvkb_zvbc:
     ld s2, 48($Htable)              # H^4_lo
     ld s3, 56($Htable)              # H^4_hi
 
-Lstep_4x:
+.Lghash_4x_zvbc_vl2:
     # === Block 1: (Xi ^ C1) * H^4 ===
     @{[vlse64_v $V7, $inp, $M8]}
     add $inp, $inp, 16
@@ -550,7 +883,7 @@ Lstep_4x:
     @{[vrev8_v $V5, $V2]}
 
     li $TMP6, 64
-    bge $len, $TMP6, Lstep_4x
+    bge $len, $TMP6, .Lghash_4x_zvbc_vl2
 
     # Restore callee-saved registers
     ld   s0, 0(sp)
@@ -559,12 +892,12 @@ Lstep_4x:
     ld   s3, 24(sp)
     addi sp, sp, 32
 
-Lcheck_2x:
+.Lcheck_2x_zvbc:
     # Check for 2-block path (len >= 32)
     li $TMP6, 32
-    blt $len, $TMP6, Lcheck_1x
+    blt $len, $TMP6, .Lcheck_1x_zvbc
 
-Lstep_2x:
+.Lghash_2x_zvbc:
     # === 2-block iteration: (Xi ^ C1) * H^2 + C2 * H ===
 
     # Block 1: load C1, XOR with Xi
@@ -644,13 +977,13 @@ Lstep_2x:
     @{[vrev8_v $V5, $V2]}
 
     li $TMP6, 32
-    bge $len, $TMP6, Lstep_2x
+    bge $len, $TMP6, .Lghash_2x_zvbc
 
-Lcheck_1x:
+.Lcheck_1x_zvbc:
     # Check for remaining single block
-    beqz $len, Ldone
+    beqz $len, .Ldone_zvbc
 
-Lstep:
+.Lstep_zvbc:
     # === Single-block: (Xi ^ block) * H ===
     @{[vlse64_v $V7, $inp, $M8]}
     add $inp, $inp, 16
@@ -694,9 +1027,9 @@ Lstep:
 
     @{[vrev8_v $V5, $V2]}
 
-    bnez $len, Lstep
+    bnez $len, .Lstep_zvbc
 
-Ldone:
+.Ldone_zvbc:
     @{[vsse64_v $V5, $Xi, $M8]}
     ret
 .size gcm_ghash_rv64i_zvkb_zvbc,.-gcm_ghash_rv64i_zvkb_zvbc
@@ -705,10 +1038,10 @@ ___
 
 $code .= <<___;
 .p2align 4
-Lpolymod:
+.Lpolymod_zvbc:
         .dword 0x0000000000000001
         .dword 0xc200000000000000
-.size Lpolymod,.-Lpolymod
+.size .Lpolymod_zvbc,.-.Lpolymod_zvbc
 ___
 
 print $code;
