@@ -192,6 +192,19 @@ OSSL_TIME ossl_quic_reactor_get_tick_deadline(QUIC_REACTOR *rtor);
 
 int ossl_quic_reactor_tick(QUIC_REACTOR *rtor, uint32_t flags);
 
+/**
+ * Make the tick deadline immediate. To be used when there is new work for the
+ * reactor but the caller must not tick itself. The deadline is computed again by
+ * the next tick. Threads blocked in ossl_quic_reactor_block_until_pred() wait for
+ * the old deadline, so they are woken up to tick.
+ *
+ * The reactor mutex must be held while calling this function. The mutex may be
+ * released and reacquired during the call.
+ *
+ * @param rtor pointer to QUIC_RECACTOR
+ */
+void ossl_quic_reactor_request_tick(QUIC_REACTOR *rtor);
+
 RIO_NOTIFIER *ossl_quic_reactor_get0_notifier(QUIC_REACTOR *rtor);
 
 /*
