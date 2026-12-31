@@ -1738,6 +1738,20 @@ int tls_hrr_cookie_pending(const SSL_CONNECTION *s)
         && !s->ext.cookieok;
 }
 
+/*
+ * Has it sent a HelloRetryRequest that asks for a cookie, and no valid one come
+ * back? This goes by what was sent rather than by what is required now: a
+ * callback may have cleared SSL_OP_COOKIE_EXCHANGE, see final_key_share().
+ */
+int tls_hrr_cookie_awaited(const SSL_CONNECTION *s)
+{
+    return SSL_CONNECTION_IS_DTLS13(s)
+        && s->server
+        && s->hello_retry_request == SSL_HRR_PENDING
+        && s->ext.hrr_cookie_sent
+        && !s->ext.cookieok;
+}
+
 static int final_key_share(SSL_CONNECTION *s, unsigned int context, int sent)
 {
 #if !(defined(OPENSSL_NO_TLS1_3) && defined(OPENSSL_NO_DTLS1_3))

@@ -327,6 +327,17 @@ __owur int tls_hrr_cookie_required(const SSL_CONNECTION *s);
  * otherwise.
  */
 __owur int tls_hrr_cookie_pending(const SSL_CONNECTION *s);
+/**
+ * @brief Has a DTLS 1.3 server sent a HelloRetryRequest that asks for a cookie,
+ * and is it still waiting for a ClientHello with a valid one?
+ *
+ * The client's address is not validated then, so the HelloRetryRequest must not
+ * be repeated on a timer. Always false for TLS and for DTLS 1.2.
+ *
+ * @param s The connection.
+ * @returns 1 if such a HelloRetryRequest is unanswered, 0 otherwise.
+ */
+__owur int tls_hrr_cookie_awaited(const SSL_CONNECTION *s);
 int tls_parse_ctos_renegotiate(SSL_CONNECTION *s, PACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx);

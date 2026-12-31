@@ -675,6 +675,11 @@ again:
 
     s->d1->handshake_read_seq++;
 
+    if (*mt == SSL3_MT_CLIENT_HELLO) {
+        s->d1->client_hello_len = s->s3.tmp.message_size;
+        s->d1->repeated_hello_len = 0;
+    }
+
     s->init_msg = s->init_buf->data + DTLS1_HM_HEADER_LENGTH;
 
     return 1;
@@ -1285,6 +1290,111 @@ static int dtls_should_skip_hello_request(const SSL_CONNECTION *s)
         && ssl_version_cmp(s, s->version, DTLS1_3_VERSION) < 0;
 }
 
+/*
+ * Is this a fragment of the ClientHello that a HelloRetryRequest asking for a
+ * cookie has already answered?
+ */
+static int dtls13_is_repeated_hello(const SSL_CONNECTION *s,
+    const struct hm_header_st *msg_hdr)
+{
+    return tls_hrr_cookie_awaited(s)
+        && msg_hdr->type == SSL3_MT_CLIENT_HELLO
+        && msg_hdr->seq == 0
+        && s->d1->handshake_read_seq == 1
+        && msg_hdr->msg_len == s->d1->client_hello_len;
+}
+
+/*
+ * How many bytes the fragment whose header has just been read took on the
+ * network. The header of its record is counted for the fragment that ends the
+ * record, so once for however many fragments share it.
+ */
+static size_t dtls1_fragment_wire_len(const SSL_CONNECTION *s, size_t frag_len)
+{
+    size_t len = DTLS1_HM_HEADER_LENGTH + frag_len;
+
+    /* A record that had nothing but the header left is released already */
+    if (s->rlayer.curr_rec >= s->rlayer.num_recs
+        || s->rlayer.tlsrecs[s->rlayer.curr_rec].length == frag_len)
+        len += DTLS1_RT_HEADER_LENGTH;
+    return len;
+}
+
+/*
+ * How many bytes the HelloRetryRequest took on the network when it was last
+ * sent: its body, and for each fragment of it the header of a message and
+ * that of the record it went in, which is not protected.
+ */
+static size_t dtls13_hrr_wire_len(const SSL_CONNECTION *s)
+{
+    piterator iter = pqueue_iterator(&s->d1->sent_messages);
+    pitem *item;
+    size_t len = 0;
+
+    while ((item = pqueue_next(&iter)) != NULL) {
+        const dtls_sent_msg *sent_msg = (const dtls_sent_msg *)item->data;
+        size_t frag_count = ossl_list_record_number_num(&sent_msg->rec_nums);
+
+        /* A send that failed may have noted no record: it takes one */
+        if (frag_count == 0)
+            frag_count = 1;
+        len += sent_msg->msg_info.msg_body_len
+            + frag_count * (DTLS1_RT_HEADER_LENGTH + DTLS1_HM_HEADER_LENGTH);
+    }
+    return len;
+}
+
+/*
+ * Answer a client that repeats its first ClientHello by sending it the
+ * HelloRetryRequest again, as the first one may have been lost and no timer
+ * repeats it: see dtls1_retransmit_sent_messages().
+ *
+ * The address of the client is not validated, so an answer must not take more
+ * bytes on the network than what brought it about. A HelloRetryRequest is
+ * therefore sent again only once the repetitions have taken as many bytes as
+ * it took when it was last sent, and as many as the whole ClientHello has, in
+ * however many fragments of |wire_len| bytes they come: neither a small
+ * fragment nor a ClientHello that is smaller than the HelloRetryRequest brings
+ * about a larger answer. It is sent again DTLS13_MAX_HRR_RESENDS times at
+ * most, however much comes in.
+ *
+ * Returns 0 on a fatal error, with SSLfatal() called, and 1 otherwise. An
+ * answer that cannot be sent is left for the next repetitions to bring about.
+ */
+static int dtls13_answer_repeated_hello(SSL_CONNECTION *s, size_t wire_len)
+{
+    piterator iter;
+    pitem *item;
+    size_t hello_len = DTLS1_HM_HEADER_LENGTH + s->d1->client_hello_len;
+
+    if (s->d1->hrr_resend_count >= DTLS13_MAX_HRR_RESENDS)
+        return 1;
+
+    s->d1->repeated_hello_len += wire_len;
+    if (s->d1->repeated_hello_len < hello_len
+        || s->d1->repeated_hello_len < dtls13_hrr_wire_len(s))
+        return 1;
+    s->d1->repeated_hello_len = 0;
+    s->d1->hrr_resend_count++;
+
+    iter = pqueue_iterator(&s->d1->sent_messages);
+    while ((item = pqueue_next(&iter)) != NULL) {
+        dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;
+
+        /*
+         * The second ClientHello acknowledges a HelloRetryRequest, not an ACK,
+         * so the records it was sent in before are of no use, and keeping them
+         * would let the client grow the list without limit.
+         */
+        ossl_list_record_number_elem_free(&sent_msg->rec_nums);
+        if (dtls1_retransmit_message(s, sent_msg) <= 0)
+            break;
+    }
+    s->init_num = 0;
+    s->init_off = 0;
+    return !ossl_statem_in_error(s);
+}
+
 static int dtls_get_reassembled_message(SSL_CONNECTION *s, int *errtype,
     size_t *len)
 {
@@ -1446,7 +1556,14 @@ redo:
             || s->d1->handshake_read_seq != 1
             || msg_hdr.type != SSL3_MT_CLIENT_HELLO
             || s->statem.hand_state != DTLS_ST_SW_HELLO_VERIFY_REQUEST) {
+            int repeated_hello = dtls13_is_repeated_hello(s, &msg_hdr);
+            /* Before the fragment is taken out of its record */
+            size_t wire_len = dtls1_fragment_wire_len(s, msg_hdr.frag_len);
+
             *errtype = dtls1_process_out_of_seq_message(s, &msg_hdr);
+            if (repeated_hello && *errtype == DTLS1_HM_FRAGMENT_RETRY
+                && !dtls13_answer_repeated_hello(s, wire_len))
+                *errtype = 0;
             return 0;
         }
         /*
@@ -1930,6 +2047,15 @@ int dtls1_retransmit_sent_messages(SSL_CONNECTION *s)
 {
     piterator iter = pqueue_iterator(&s->d1->sent_messages);
     pitem *item;
+
+    /*
+     * A HelloRetryRequest that asks for a cookie goes to an address that is
+     * not validated, so a timer must not repeat it: one datagram with a forged
+     * source address would have several sent to its victim. The client repeats
+     * its ClientHello if either is lost, see dtls13_answer_repeated_hello().
+     */
+    if (tls_hrr_cookie_awaited(s))
+        return 1;
 
     for (item = pqueue_next(&iter); item != NULL; item = pqueue_next(&iter)) {
         dtls_sent_msg *sent_msg = (dtls_sent_msg *)item->data;

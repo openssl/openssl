@@ -970,7 +970,7 @@ int SSL_SESSION_up_ref(SSL_SESSION *ss)
     return ((i > 1) ? 1 : 0);
 }
 
-int SSL_set_session(SSL *s, SSL_SESSION *session)
+int ossl_ssl_set_session_keep_orphan(SSL *s, SSL_SESSION *session)
 {
     SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(s);
 
@@ -982,7 +982,7 @@ int SSL_set_session(SSL *s, SSL_SESSION *session)
 
     ssl_clear_bad_session(sc);
     if (s->defltmeth != s->method) {
-        if (!SSL_set_ssl_method(s, s->defltmeth)) {
+        if (!ossl_ssl_set_ssl_method_keep_orphan(s, s->defltmeth)) {
             SSL_SESSION_free(session);
             return 0;
         }
@@ -995,6 +995,21 @@ int SSL_set_session(SSL *s, SSL_SESSION *session)
     sc->session = session;
 
     return 1;
+}
+
+int SSL_set_session(SSL *s, SSL_SESSION *session)
+{
+    int ret = ossl_ssl_set_session_keep_orphan(s, session);
+
+#ifndef OPENSSL_NO_DTLS
+    /*
+     * Going back to the default method cut a DTLS listener's pending
+     * connection off from the listener, which frees it once it is handed
+     * back. Nothing below may use |s|.
+     */
+    ossl_dtls_listener_release_orphan(s);
+#endif
+    return ret;
 }
 
 int SSL_SESSION_set1_id(SSL_SESSION *s, const unsigned char *sid,

@@ -1599,6 +1599,16 @@ struct ssl_connection_st {
     /* Stable alias for d1->rx while SSL_clear() resets or replaces d1. */
     DTLS_RX *listener_rx;
     /*
+     * Membership of the listener's lookup tables and run queue, see
+     * DTLS_LISTENER_CONN. NULL until the connection is first registered in a
+     * lookup, which allocates it, and then kept until the connection is
+     * freed: a connection that no listener created never has one. Hangs off
+     * the connection rather than off d1 because the tables and the queue
+     * point into it, and d1 is wiped (dtls1_clear) or reallocated (SSL_clear)
+     * while the connection stays registered.
+     */
+    struct dtls_listener_conn_st *listener_conn;
+    /*
      * Set when this connection is being driven by dtls_listener_drive_pending().
      * Used to prevent multiple threads from driving the same connection
      * concurrently and to allow the demux pump to be called without holding
@@ -1618,6 +1628,35 @@ struct ssl_connection_st {
      * is queued for it or its retransmission timer expires.
      */
     unsigned int listener_idle;
+    /*
+     * Set when the listener's last drive of this pending connection left it
+     * waiting to write to the network. Written by its driver, as
+     * listener_idle is, and copied under the listener mutex to
+     * DTLS_LISTENER_CONN.want_write, which is what other threads read.
+     */
+    unsigned int listener_want_write;
+    /*
+     * Set once SSL_accept_connection() has handed this connection to the
+     * application, which is when it takes its reference on the listener; the
+     * reference is released with it, or when it loses the listener. Until
+     * then the listener owns the connection, which points at it through
+     * d1->listener without a reference.
+     */
+    unsigned int listener_ref_held;
+    /*
+     * Set when the connection is being freed, so that its last deinit takes
+     * it out of the listener for good rather than leaving it for the listener
+     * to free: see ossl_dtls_listener_unregister_conn().
+     */
+    unsigned int listener_freeing;
+    /*
+     * The listener this pending connection was cut off from by a call that
+     * is still using it, and NULL otherwise. The listener owns the
+     * connection but leaves it alone until that call hands it back with
+     * ossl_dtls_listener_release_orphan(). Written under the listener mutex.
+     * The listener is not referenced.
+     */
+    SSL *listener_orphan_of;
 #endif
     /* callback that allows applications to peek at protocol messages */
     void (*msg_callback)(int write_p, int version, int content_type,
@@ -1970,6 +2009,12 @@ struct ssl_connection_st {
          */
         bool psk_deferred;
 
+        /*
+         * Server-only. The HelloRetryRequest that was sent asks for a cookie,
+         * see tls_hrr_cookie_awaited().
+         */
+        bool hrr_cookie_sent;
+
         /* indicate that we sent the extension, so we'll accept it */
         bool compress_certificate_sent;
     } ext;
@@ -2241,6 +2286,12 @@ typedef struct dtls_msg_info_st {
 /* A nonempty ACK contains the prefix and at least one record number. */
 #define DTLS13_ACK_MIN_NONEMPTY_LEN \
     (DTLS13_ACK_HEADER_LEN + DTLS13_RECORD_NUMBER_LEN)
+/*
+ * How often at most a server sends a HelloRetryRequest that asks for a cookie
+ * again to a client that repeats its ClientHello. The client side gives up
+ * after as many repetitions: see dtls1_check_timeout_num().
+ */
+#define DTLS13_MAX_HRR_RESENDS DTLS1_TMO_ALERT_COUNT
 
 /* rfc9147, section 4 */
 typedef struct dtls1_record_number_st DTLS1_RECORD_NUMBER;
@@ -2348,6 +2399,15 @@ typedef struct dtls1_state_st {
     unsigned short handshake_write_seq;
     unsigned short next_handshake_write_seq;
     unsigned short handshake_read_seq;
+    /*
+     * Server only: the length of the last ClientHello read, without its
+     * header, how many bytes repetitions of it have taken on the network since
+     * the HelloRetryRequest was last sent, and how often it has been sent
+     * again: see dtls13_answer_repeated_hello().
+     */
+    size_t client_hello_len;
+    size_t repeated_hello_len;
+    unsigned int hrr_resend_count;
     /* Buffered received handshake messages */
     pqueue rcvd_messages;
     /* Buffered (sent) handshake records */
@@ -2452,6 +2512,51 @@ typedef struct dtls1_state_st {
 
 } DTLS1_STATE;
 
+#ifndef OPENSSL_NO_DTLS
+/*
+ * What a connection carries for the DTLS listener that created it: its
+ * membership of the listener's lookup tables and of its run queue. Kept out
+ * of SSL_CONNECTION, which points at it (listener_conn), so that connections
+ * with no listener do not pay for it.
+ */
+typedef struct dtls_listener_conn_st {
+    /* The connection this belongs to. */
+    SSL_CONNECTION *sc;
+    /*
+     * Membership of the listener's pending or established connection lookup
+     * table (DGRAM_CONN_LOOKUP): zeroed, i.e. unlinked, until registered.
+     */
+    DGRAM_CONN_LINK lookup_link;
+    /*
+     * Membership of the listener's run queue (DTLS_LISTENER.run_queue), the
+     * pending connections its next tick drives. Protected by the listener
+     * mutex; zeroed, i.e. not queued, until the listener queues it.
+     *
+     * A connection that is being driven is not on the run queue, and neither
+     * is one that has been unlinked from the listener to be freed. The link
+     * is the thread's then that drives or frees the connection, which keeps
+     * those it has collected on a list of its own: see DRIVE_PENDING_CTX.
+     */
+    OSSL_QUEUE_MEMBER(listener_run);
+    /*
+     * DTLS_LISTENER.run_gen as it was when the connection was put on the run
+     * queue. Protected by the listener mutex.
+     */
+    uint64_t run_gen;
+    /*
+     * What the last drive left the connection as, one of DTLS_DRIVEN_*. Its
+     * driver's alone.
+     */
+    int driven;
+    /*
+     * Set when the connection's last drive left it waiting to write to the
+     * network, and counted in DTLS_LISTENER.num_want_write while it is.
+     * Protected by the listener mutex: see ossl_dtls_listener_wants_write().
+     */
+    unsigned int want_write;
+} DTLS_LISTENER_CONN;
+#endif /* !OPENSSL_NO_DTLS */
+
 #if !defined(OPENSSL_NO_DTLS) && !defined(OPENSSL_NO_SOCK)
 /*
  * Blocking mode of a DTLS listener or of a connection created from one.
@@ -2516,6 +2621,32 @@ typedef struct dtls_listener_st {
      */
     CRYPTO_MUTEX *mutex;
 
+    /*
+     * The read side on which a datagram is routed to an established
+     * connection without |mutex|: established_conns is searched on it, and
+     * unregistering a connection from that table waits for it. See
+     * dtls_listener_route_rcu(). Usable only if route_rcu_ok is set.
+     *
+     * Only one thread at a time may wait for it, and a connection being
+     * freed waits after it has released |mutex|, so every wait is made with
+     * |route_sync| held. Taken inside |mutex| or without it; nothing else is
+     * taken while it is held.
+     *
+     * Every thread that routes writes to it, so it has its cache lines to
+     * itself.
+     */
+    char route_rcu_pad0[OSSL_CPU_CACHE_LINE];
+    OSSL_RCU_LOCK_FAST route_rcu;
+    char route_rcu_pad1[OSSL_CPU_CACHE_LINE];
+    unsigned int route_rcu_ok;
+    CRYPTO_MUTEX *route_sync;
+
+    /*
+     * cur_blocking_waiters > 0, for the readers without |mutex|. Written
+     * under the mutex.
+     */
+    TSAN_QUALIFIER int have_blocking_waiters;
+
     /* Datagram demultiplexer for incoming connections. */
     DGRAM_DEMUX *demux;
 
@@ -2527,6 +2658,14 @@ typedef struct dtls_listener_st {
     STACK_OF(SSL) *incoming_connections;
 
     /*
+     * The key that pending_conns and established_conns hash peer addresses
+     * with, drawn once when the listener is created, so that a datagram's
+     * peer address is hashed once for both and a table that is recreated
+     * needs no RAND call. Written only then.
+     */
+    OSSL_HTABLE_KEY conn_hash_key;
+
+    /*
      * Use DGRAM_CONN_LOOKUP to find pending connections.
      */
     DGRAM_CONN_LOOKUP *pending_conns;
@@ -2535,6 +2674,32 @@ typedef struct dtls_listener_st {
      * Use DGRAM_CONN_LOOKUP to keep track of established connections.
      */
     DGRAM_CONN_LOOKUP *established_conns;
+
+    /*
+     * The pending connections the next tick drives: created, given input, or
+     * left by their last drive with work (see dtls_listener_queue_run()). The
+     * rest of pending_conns waits for a peer and costs a tick nothing, so a
+     * tick is proportional to the connections with something to do, not to the
+     * pending table. Driven in the order queued: |run_last| is the tail of
+     * |run_queue|, or NULL. Protected by mutex.
+     */
+    OSSL_QUEUE run_queue;
+    DTLS_LISTENER_CONN *run_last;
+
+    /*
+     * The number of drive passes begun. A connection is queued with the
+     * number as it is then, so |run_queue| is in the order of these numbers
+     * too, and a pass that takes the mutex several times drives what was
+     * queued before it began and leaves what was queued since, by itself
+     * among others, to the next. Protected by mutex.
+     */
+    uint64_t run_gen;
+
+    /*
+     * The pending connections with |want_write| set, wherever they are: one
+     * being driven is not on the run queue. Protected by mutex.
+     */
+    size_t num_want_write;
 
     /* Have we started listening yet? */
     TSAN_QUALIFIER int listening;
@@ -2554,8 +2719,12 @@ typedef struct dtls_listener_st {
     /* Using the notifier architecture */
     unsigned int have_notifier : 1;
 
-    /* Notifier has been signalled */
-    int signalled_notifier;
+    /*
+     * Notifier has been signalled. Written under |mutex|. Read without it
+     * where a datagram is routed to an established connection, to tell
+     * whether there is anything left to signal.
+     */
+    TSAN_QUALIFIER int signalled_notifier;
 
     /* Advanced when the last waiter clears the notifier. */
     uint64_t notify_generation;
@@ -3079,6 +3248,34 @@ __owur int ossl_ssl_connection_reset(SSL *ssl);
  */
 __owur int ossl_ssl_copy_session_id(SSL *t, const SSL *f);
 
+/**
+ * @brief SSL_set_ssl_method() for a caller that goes on using @p s.
+ *
+ * Replacing the method of a DTLS listener's pending connection cuts it off
+ * from the listener, which may free it, on another thread, as soon as
+ * ossl_dtls_listener_release_orphan() has handed it back. The public
+ * function does that as the last thing it does. This one leaves it to its
+ * caller, which must do it once it is done with @p s, whatever is returned.
+ *
+ * @param s The SSL object.
+ * @param meth The method to set.
+ * @return 1 on success, 0 on failure.
+ */
+__owur int ossl_ssl_set_ssl_method_keep_orphan(SSL *s, const SSL_METHOD *meth);
+
+/**
+ * @brief SSL_set_session() for a caller that goes on using @p s.
+ *
+ * Setting a session goes back to the default method of @p s, so what
+ * ossl_ssl_set_ssl_method_keep_orphan() says of a DTLS listener's pending
+ * connection, and of what the caller must do, holds here as well.
+ *
+ * @param s The SSL object.
+ * @param session The session to set, or NULL.
+ * @return 1 on success, 0 on failure.
+ */
+__owur int ossl_ssl_set_session_keep_orphan(SSL *s, SSL_SESSION *session);
+
 __owur int ssl_read_internal(SSL *s, void *buf, size_t num, size_t *readbytes);
 __owur int ssl_write_internal(SSL *s, const void *buf, size_t num,
     uint64_t flags, size_t *written);
@@ -3339,8 +3536,31 @@ BIO *ossl_dtls_listener_get_net_wbio(const SSL *s);
 /* Established connections API - these handle their own locking */
 SSL *ossl_dtls_listener_find_established_conn(DTLS_LISTENER *dl,
     const DGRAM_URXE *urxe);
-void ossl_dtls_listener_unregister_established_conn(SSL *s,
-    const BIO_ADDR *peer_addr);
+/**
+ * Unlink a connection created by listener |s| from whichever of its lookup
+ * tables it is registered in, drop it from the listener's run queue, and
+ * clear its listener_rx: the caller frees that input queue next.
+ * Takes the listener mutex, and for an established connection waits, after
+ * releasing it, for the threads that are routing a datagram to the
+ * connection without it; that can sleep. Does nothing if |s| is not a DTLS
+ * listener or |conn| is NULL.
+ *
+ * @param s    the DTLS listener
+ * @param conn the connection to unlink
+ */
+void ossl_dtls_listener_unregister_conn(SSL *s, SSL *conn);
+
+/**
+ * Hand a pending connection back to the listener that
+ * ossl_dtls_listener_unregister_conn() cut it off from, for the listener to
+ * free. Called by whatever replaced the connection's DTLS state, once it is
+ * done with the connection: the listener may free it as soon as this
+ * returns. Does nothing for any other connection, and then touches no
+ * listener.
+ *
+ * @param conn the connection
+ */
+void ossl_dtls_listener_release_orphan(SSL *conn);
 void ossl_dtls_listener_clear_established_conns(DTLS_LISTENER *dl);
 
 size_t ossl_dtls_get_accept_connection_queue_len(SSL *ssl);
@@ -3354,8 +3574,20 @@ int ossl_dtls_set_value_uint(SSL *s, uint32_t class_, uint32_t id, uint64_t valu
 /* DTLS poll event functions - used by SSL_poll() */
 int ossl_dtls_listener_poll_events(SSL *s, uint64_t events, int do_tick,
     uint64_t *revents);
+/**
+ * @brief The events of a DTLS connection that SSL_poll() reports.
+ *
+ * @param s the connection
+ * @param events the SSL_POLL_EVENT_* flags asked for
+ * @param do_tick whether to handle the connection's events first, and to tick
+ *        the listener that created it, if any
+ * @param ticked the listener ticked last, or NULL: it is not ticked again. Set
+ *        to the connection's listener if that is ticked.
+ * @param revents where to store which of |events| the connection has
+ * @return 1 on success, 0 on failure
+ */
 int ossl_dtls_conn_poll_events(SSL *s, uint64_t events, int do_tick,
-    uint64_t *revents);
+    SSL **ticked, uint64_t *revents);
 void ossl_dtls_listener_enter_blocking_section(SSL *s);
 void ossl_dtls_listener_leave_blocking_section(SSL *s);
 /* Deregister without waiting, then wait only for the recorded signal cycle. */
@@ -3370,6 +3602,21 @@ int ossl_dtls_conn_wait_for_datagram(SSL *s);
 int ossl_dtls_conn_wait_for_write(SSL *s);
 int ossl_dtls_tick(DTLS_LISTENER *dl);
 int ossl_dtls_listener_has_pending_input(SSL *s);
+
+/**
+ * @brief Is a pending connection of the listener waiting to write?
+ *
+ * A thread about to block on the listener then waits for the network to
+ * take a write as well as for input: only a tick of the listener writes for
+ * a pending connection.
+ *
+ * @param s the DTLS listener
+ * @returns 1 if the last drive of a pending connection left it waiting to
+ *          write to the network, and 0 if none did, if the listener has
+ *          failed fatally or has no network BIO to read, or if |s| is not a
+ *          DTLS listener.
+ */
+int ossl_dtls_listener_wants_write(SSL *s);
 
 /* DTLS Listener internal cookie callbacks */
 int ossl_dtls_listener_gen_cookie_cb(SSL *ssl, unsigned char *cookie,
