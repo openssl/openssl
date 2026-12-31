@@ -640,6 +640,30 @@ start:
 
     if (sc->shutdown & SSL_SENT_SHUTDOWN) { /* but we have not received a
                                              * shutdown */
+        if (!SSL_CONNECTION_IS_DTLS13(sc) && rr->type == SSL3_RT_HANDSHAKE) {
+            /*
+             * Ignore handshake messages (e.g. HelloRequest) for DTLS 1.2 and
+             * below after we have sent close_notify, as ssl3_read_bytes()
+             * does before TLS 1.3: we cannot write any response after
+             * close_notify.
+             */
+            if (!ssl_release_record(sc, rr, 0))
+                return -1;
+            if (!(sc->mode & SSL_MODE_AUTO_RETRY)
+                && !sc->rlayer.rrlmethod->unprocessed_read_pending(sc->rlayer.rrl)) {
+                BIO *bio;
+
+                sc->rwstate = SSL_READING;
+                bio = SSL_get_rbio(s);
+                /* No read BIO on a connection from a DTLS listener */
+                if (bio != NULL) {
+                    BIO_clear_retry_flags(bio);
+                    BIO_set_retry_read(bio);
+                }
+                return -1;
+            }
+            goto start;
+        }
         sc->rwstate = SSL_NOTHING;
         if (!ssl_release_record(sc, rr, 0))
             return -1;
