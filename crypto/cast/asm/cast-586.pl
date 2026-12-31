@@ -83,7 +83,7 @@ EOF
     if($enc) {
 	&push($tmp3);
     } else {
-	&or($tmp3,$tmp3);
+	&test($tmp3,$tmp3);
 	&jnz(&label('cast_dec_skip'));
     }
 
@@ -106,7 +106,7 @@ EOF
 	&E_CAST(11,$S,$R,$L,$K,@F3,$tmp1,$tmp2,$tmp3,$tmp4);
 	&comment('test short key flag');
 	&pop($tmp4);
-	&or($tmp4,$tmp4);
+	&test($tmp4,$tmp4);
 	&jnz(&label('cast_enc_done'));
 	&E_CAST(12,$S,$L,$R,$K,@F1,$tmp1,$tmp2,$tmp3,$tmp4);
 	&E_CAST(13,$S,$R,$L,$K,@F2,$tmp1,$tmp2,$tmp3,$tmp4);

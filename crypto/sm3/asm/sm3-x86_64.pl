@@ -127,7 +127,7 @@ ___
   $code .= <<___;
 # Prolog ends here.
 .Lossl_hwsm3_block_data_order_seh_prolog_end:
-    or $num, $num
+    test $num, $num
     je .done_hash
 
     # xmm = D C B A

@@ -628,7 +628,7 @@ keccak_1600_partial_add_x4:
 .align  32
 keccak_1600_extract_bytes_x4:
 .cfi_startproc
-    or      %r12, %r12
+    test    %r12, %r12
     jz      .Lextract_zero_bytes
 
     test    \$7, %r11d
@@ -966,7 +966,7 @@ $code.=<<___;
 .Lshake128_absorb_body:
     # check for partially processed block
     mov     8*100($arg1), %r14
-    or      %r14, %r14 # s[100] == 0?
+    test    %r14, %r14 # s[100] == 0?
     je      .Lshake128_absorb_main_loop_start
 
     # process remaining bytes if message long enough
@@ -1053,7 +1053,7 @@ $code.=<<___;
     call    keccak_1600_save_state_x4
 
     mov     %r11, 8*100($arg1) # update s[100]
-    or      %r11, %r11
+    test    %r11, %r11
     jz      .Lshake128_absorb_exit
 
     movq    \$0, 8*100($arg1) # clear s[100]
@@ -1226,12 +1226,12 @@ ___
 $code.=<<___;
 
 .Lshake128_squeeze_body:
-    or      $arg5, $arg5
+    test    $arg5, $arg5
     jz      .Lshake128_squeeze_done
 
     # check for partially processed block
     mov     8*100($arg6), %r15 # s[100] - capacity
-    or      %r15, %r15
+    test    %r15, %r15
     jnz     .Lshake128_squeeze_no_init_permute
 
     mov     $arg1, %r14
@@ -1264,7 +1264,7 @@ $code.=<<___;
     call    keccak_1600_extract_bytes_x4
     mov     %r14, $arg6        # restore state pointer after helper clobbers
 
-    or      %r15, %r15
+    test    %r15, %r15
     jnz     .Lshake128_squeeze_done # check s[100] not zero
 
     mov     $arg1, %r13 # preserve arg1
@@ -1303,7 +1303,7 @@ $code.=<<___;
 
 .align  32
 .Lshake128_squeeze_final_extract:
-    or      $arg5, $arg5
+    test    $arg5, $arg5
     jz      .Lshake128_squeeze_no_end_permute
 
     # update output pointers
@@ -1615,7 +1615,7 @@ $code.=<<___;
 .Lshake256_absorb_body:
     # check for partially processed block
     mov     8*100($arg1), %r14
-    or      %r14, %r14 # s[100] == 0?
+    test    %r14, %r14 # s[100] == 0?
     je      .Lshake256_absorb_main_loop_start
 
     # process remaining bytes if message long enough
@@ -1702,7 +1702,7 @@ $code.=<<___;
     call    keccak_1600_save_state_x4
 
     mov     %r11, 8*100($arg1) # update s[100]
-    or      %r11, %r11
+    test    %r11, %r11
     jz      .Lshake256_absorb_exit
 
     movq    \$0, 8*100($arg1) # clear s[100]
@@ -1875,12 +1875,12 @@ ___
 $code.=<<___;
 
 .Lshake256_squeeze_body:
-    or      $arg5, $arg5
+    test    $arg5, $arg5
     jz      .Lshake256_squeeze_done
 
     # check for partially processed block
     mov     8*100($arg6), %r15 # s[100] - capacity
-    or      %r15, %r15
+    test    %r15, %r15
     jnz     .Lshake256_squeeze_no_init_permute
 
     mov     $arg1, %r14
@@ -1913,7 +1913,7 @@ $code.=<<___;
     call    keccak_1600_extract_bytes_x4
     mov     %r14, $arg6        # restore state pointer after helper clobbers
 
-    or      %r15, %r15
+    test    %r15, %r15
     jnz     .Lshake256_squeeze_done # check s[100] not zero
 
     mov     $arg1, %r13 # preserve arg1
@@ -1952,7 +1952,7 @@ $code.=<<___;
 
 .align  32
 .Lshake256_squeeze_final_extract:
-    or      $arg5, $arg5
+    test    $arg5, $arg5
     jz      .Lshake256_squeeze_no_end_permute
 
     # update output pointers
