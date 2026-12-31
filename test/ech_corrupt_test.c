@@ -37,6 +37,7 @@ static char *privkey = NULL;
 static unsigned char *hpke_info = NULL;
 static size_t hpke_infolen = 0;
 static int short_test = 0;
+static int force_trial_decrypt = 0;
 static SSL *sh_server = NULL;
 
 /*
@@ -525,12 +526,12 @@ static TEST_ECHINNER test_inners[] = {
         encoded_inner_post, sizeof(encoded_inner_post),
         0, /* expected result */
         SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC },
-    /* 5. fails HPKE decryption due to bad padding so treated as GREASE */
+    /* 5. fails inner ClientHello padding check after HPKE decryption */
     { encoded_inner_pre, sizeof(encoded_inner_pre),
         encoded_inner_outers, sizeof(encoded_inner_outers),
         bad_pad_encoded_inner_post, sizeof(bad_pad_encoded_inner_post),
         0, /* expected result */
-        SSL_R_TLS_ALERT_ILLEGAL_PARAMETER },
+        SSL_R_BAD_EXTENSION },
     /*
      * 6. unsupported extension instead of outers - resulting decoded
      * inner missing so much it seems to be the wrong protocol
@@ -551,7 +552,7 @@ static TEST_ECHINNER test_inners[] = {
         encoded_inner_outers, sizeof(encoded_inner_outers),
         encoded_inner_post, sizeof(bad_pad_encoded_inner_post),
         0, /* expected result */
-        SSL_R_TLSV1_ALERT_DECODE_ERROR },
+        SSL_R_BAD_EXTENSION },
     /* 8. so many padding bytes recovered clear is short */
     { NULL, 0,
         short_encoded_inner, sizeof(short_encoded_inner),
@@ -1141,6 +1142,8 @@ static int seal_encoded_inner(char **out, int *outlen,
     ctlen = OSSL_HPKE_get_ciphertext_size(hpke_suite, eilen);
     chout[echoffset + 12 + mypublen] = (ctlen >> 8) & 0xff;
     chout[echoffset + 12 + mypublen + 1] = ctlen & 0xff;
+    if (force_trial_decrypt)
+        chout[echoffset + 9] ^= 0x01;
     /* the 9 skips the record layer header */
     aad = chout + SSL3_RT_HEADER_LENGTH + SSL3_HM_HEADER_LENGTH;
     aadlen = chlen - (SSL3_RT_HEADER_LENGTH + SSL3_HM_HEADER_LENGTH);
@@ -1476,7 +1479,30 @@ static void bio_f_tls_corrupt_filter_free(void)
     BIO_meth_free(method_tls_corrupt);
 }
 
-static int test_ch_corrupt(int testidx)
+typedef struct {
+    int saw_fatal_alert;
+    int saw_server_hello_after_alert;
+    int fatal_alert_desc;
+} SERVER_ECH_TRACE;
+
+static void trace_server_ech_msgs(int write_p, int version, int content_type,
+    const void *buf, size_t msglen, SSL *ssl, void *arg)
+{
+    SERVER_ECH_TRACE *tr = (SERVER_ECH_TRACE *)arg;
+    const unsigned char *msg = (const unsigned char *)buf;
+
+    if (write_p != 1 || tr == NULL)
+        return;
+    if (content_type == SSL3_RT_ALERT && msglen >= 2 && msg[0] == SSL3_AL_FATAL) {
+        tr->saw_fatal_alert = 1;
+        tr->fatal_alert_desc = msg[1];
+    } else if (content_type == SSL3_RT_HANDSHAKE && msglen >= 1
+        && msg[0] == SSL3_MT_SERVER_HELLO && tr->saw_fatal_alert) {
+        tr->saw_server_hello_after_alert = 1;
+    }
+}
+
+static int test_ch_corrupt_ex(int testidx, int trial_decrypt)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *server = NULL, *client = NULL;
@@ -1485,9 +1511,11 @@ static int test_ch_corrupt(int testidx)
     int exp_err = SSL_ERROR_NONE;
     TEST_ECHINNER *ti = NULL;
     const char *err_str = NULL;
+    SERVER_ECH_TRACE srv_trace = { 0 };
 
     testcase = TESTCASE_CH;
     testiter = testidx;
+    force_trial_decrypt = trial_decrypt;
     ti = &test_inners[testidx];
     if (verbose)
         TEST_info("Starting #%d", testidx + 1);
@@ -1511,12 +1539,16 @@ static int test_ch_corrupt(int testidx)
         goto end;
     if (!TEST_true(SSL_CTX_set1_echstore(sctx, es)))
         goto end;
+    if (trial_decrypt)
+        SSL_CTX_set_options(sctx, SSL_OP_ECH_TRIALDECRYPT);
     if (!TEST_ptr(c_to_s_fbio = BIO_new(bio_f_tls_corrupt_filter())))
         goto end;
     /* BIO is freed by create_ssl_connection on error */
     if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL,
             c_to_s_fbio)))
         goto end;
+    SSL_set_msg_callback(server, trace_server_ech_msgs);
+    SSL_set_msg_callback_arg(server, &srv_trace);
     if (!TEST_true(SSL_set1_ech_config_list(client, (unsigned char *)echconfig,
             echconfiglen)))
         goto end;
@@ -1527,6 +1559,14 @@ static int test_ch_corrupt(int testidx)
         exp_err = SSL_ERROR_NONE;
     connrv = create_ssl_connection(server, client, exp_err);
     if (!TEST_int_eq(connrv, ti->rv_expected))
+        goto end;
+    if (!TEST_false(srv_trace.saw_server_hello_after_alert))
+        goto end;
+    if ((testidx == 4 || testidx == 6)
+        && (!TEST_true(srv_trace.saw_fatal_alert)
+            || !TEST_int_eq(srv_trace.fatal_alert_desc,
+                testidx == 4 ? SSL_AD_ILLEGAL_PARAMETER
+                             : SSL_AD_DECODE_ERROR)))
         goto end;
     if (verbose) {
         err_str = ERR_reason_error_string(ti->err_expected);
@@ -1548,11 +1588,22 @@ static int test_ch_corrupt(int testidx)
     }
     testresult = 1;
 end:
+    force_trial_decrypt = 0;
     SSL_free(server);
     SSL_free(client);
     SSL_CTX_free(sctx);
     SSL_CTX_free(cctx);
     return testresult;
+}
+
+static int test_ch_corrupt(int testidx)
+{
+    return test_ch_corrupt_ex(testidx, 0);
+}
+
+static int test_ch_trialdecrypt_corrupt(void)
+{
+    return test_ch_corrupt_ex(4, 1);
 }
 
 static int test_sh_corrupt(int testidx)
@@ -1896,6 +1947,7 @@ int setup_tests(void)
             hpke_info, &hpke_infolen)))
         goto err;
     ADD_ALL_TESTS(test_ch_corrupt, OSSL_NELEM(test_inners));
+    ADD_TEST(test_ch_trialdecrypt_corrupt);
     ADD_ALL_TESTS(test_sh_corrupt, OSSL_NELEM(test_shs));
     ADD_ALL_TESTS(test_ech_corrupt, OSSL_NELEM(test_echs));
 #ifndef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
