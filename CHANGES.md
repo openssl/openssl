@@ -33,6 +33,21 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The FIPS provider now reports AES-GCM encryption of TLS 1.3 records as
+   approved.  `libssl` passes the static IV and the record sequence number in the
+   new cipher parameters `OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV` and
+   `OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE`, and the FIPS provider checks the
+   record nonce before setting `fips-indicator` to 1.  DTLS 1.3 and QUIC are not
+   covered.
+
+   *Alexandr Nedvedicky*
+
+ * The callback set with `OSSL_INDICATOR_set_callback()` is now invoked when the
+   FIPS provider is given an external IV for AES-GCM encryption.  Previously only
+   `fips-indicator` reported that such an operation is not approved.
+
+   *Alexandr Nedvedicky*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

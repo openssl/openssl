@@ -13,6 +13,16 @@
 #include "../record_local.h"
 #include "recmethod_local.h"
 
+static int tls13_gcm_nonce_supported(EVP_CIPHER_CTX *ctx)
+{
+    const OSSL_PARAM *params = EVP_CIPHER_CTX_settable_params(ctx);
+
+    return params != NULL
+        && OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_TLS_VERSION) != NULL
+        && OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV) != NULL
+        && OSSL_PARAM_locate_const(params, OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE) != NULL;
+}
+
 static int tls13_set_crypto_state(OSSL_RECORD_LAYER *rl, int level,
     unsigned char *snkey,
     unsigned char *key, size_t keylen,
@@ -28,7 +38,8 @@ static int tls13_set_crypto_state(OSSL_RECORD_LAYER *rl, int level,
     EVP_CIPHER_CTX *ciph_ctx;
     EVP_MAC_CTX *mac_ctx;
     EVP_MAC *mac;
-    OSSL_PARAM params[2], *p = params;
+    OSSL_PARAM params[3], *p = params;
+    unsigned int tlsversion = TLS1_3_VERSION;
     int mode;
     int enc = (rl->direction == OSSL_RECORD_DIRECTION_WRITE) ? 1 : 0;
 
@@ -77,8 +88,25 @@ static int tls13_set_crypto_state(OSSL_RECORD_LAYER *rl, int level,
         || (mode == EVP_CIPH_CCM_MODE
             && EVP_CIPHER_CTX_ctrl(ciph_ctx, EVP_CTRL_AEAD_SET_TAG, (int)taglen,
                    NULL)
-                <= 0)
-        || EVP_CipherInit_ex(ciph_ctx, NULL, NULL, key, NULL, enc) <= 0) {
+                <= 0)) {
+        ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
+        return OSSL_RECORD_RETURN_FATAL;
+    }
+
+    /*
+     * Only encryption needs the TLS nonce checks for FIPS IV approval. The
+     * answer cannot change for this key, so remember it for tls13_cipher().
+     */
+    rl->check_gcm_nonce = enc && !rl->isdtls && mode == EVP_CIPH_GCM_MODE
+        && tls13_gcm_nonce_supported(ciph_ctx);
+    if (rl->check_gcm_nonce) {
+        *p++ = OSSL_PARAM_construct_uint(OSSL_CIPHER_PARAM_TLS_VERSION,
+            &tlsversion);
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS13_STATIC_IV,
+            iv, ivlen);
+    }
+    *p = OSSL_PARAM_construct_end();
+    if (EVP_CipherInit_ex2(ciph_ctx, NULL, key, NULL, enc, params) <= 0) {
         ERR_raise(ERR_LIB_SSL, ERR_R_INTERNAL_ERROR);
         return OSSL_RECORD_RETURN_FATAL;
     }
@@ -119,6 +147,8 @@ static int tls13_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
     unsigned char *nonce;
     unsigned char seq[SEQ_NUM_SIZE], *p_seq = seq;
     uint64_t seqnum = 0;
+    uint64_t record_sequence = rl->sequence;
+    OSSL_PARAM params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
     int lenu, lenf;
     TLS_RL_RECORD *rec = &recs[0];
     WPACKET wpkt;
@@ -284,7 +314,12 @@ static int tls13_cipher(OSSL_RECORD_LAYER *rl, TLS_RL_RECORD *recs,
     }
     mode = EVP_CIPHER_get_mode(cipher);
 
-    if (EVP_CipherInit_ex(enc_ctx, NULL, NULL, NULL, nonce, sending) <= 0
+    /* Only ever set for write record layers, see tls13_set_crypto_state() */
+    if (rl->check_gcm_nonce)
+        params[0] = OSSL_PARAM_construct_uint64(OSSL_CIPHER_PARAM_AEAD_TLS13_SEQUENCE,
+            &record_sequence);
+
+    if (EVP_CipherInit_ex2(enc_ctx, NULL, NULL, nonce, sending, params) <= 0
         || (!sending && EVP_CIPHER_CTX_ctrl(enc_ctx, EVP_CTRL_AEAD_SET_TAG, (int)rl->taglen, rec->data + rec->length) <= 0)) {
         RLAYERfatal(rl, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
         return 0;

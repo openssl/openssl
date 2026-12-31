@@ -608,8 +608,8 @@ including X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024.
 The unapproved (non FIPS validated) algorithms have a property query value of
 "fips=no".
 
-The following algorithms use a unique indicator and do not trigger the
-indicator callback.
+The following algorithms use a unique indicator.  They do not trigger the
+indicator callback, except where noted below.
 
 =over 4
 
@@ -617,8 +617,21 @@ indicator callback.
 
 See L<EVP_EncryptInit(3)/PARAMETERS> for further information.
 The AES-GCM "fips-indicator" also accounts for the IV source and returns 0
-after encryption with an externally supplied IV.  It also returns 0 for GCM
-tag lengths other than 4, 8, or 12 through 16 bytes.
+after encryption with an externally supplied IV, unless the IV was checked as a
+TLS 1.3 record nonce.  It also returns 0 for GCM tag lengths other than 4, 8, or
+12 through 16 bytes.
+
+Supplying an external IV for encryption triggers the indicator callback, unless
+the IV was checked as a TLS 1.3 record nonce.  The callback is not triggered for
+decryption, for GMAC, or for an unapproved tag length.  Applications must
+therefore use "fips-indicator", not the callback, to determine whether an
+operation was approved.  See L<EVP_CIPHER-AES(7)> for further information.
+
+F<libssl> supplies the parameters needed to check the nonce when it encrypts
+TLS 1.3 records, if the FIPS provider supports them.  With an older version of
+either F<libssl> or the FIPS provider the "fips-indicator" for these records
+is 0.  The check does not cover DTLS 1.3 and QUIC, so AES-GCM encryption of
+their records is reported as unapproved.
 
 =item ECDSA and RSA Signatures support the indicator "verify-message".
 
@@ -652,6 +665,7 @@ want to operate in a FIPS approved manner.
 =head1 SEE ALSO
 
 L<ossl-guide-migration(7)>, L<crypto(7)>, L<fips_config(5)>,
+L<EVP_CIPHER-AES(7)>, L<OSSL_INDICATOR_set_callback(3)>,
 L<https://www.openssl.org/source/>
 
 =head1 HISTORY
@@ -659,6 +673,8 @@ L<https://www.openssl.org/source/>
 The FIPS module guide was created for use with the new FIPS provider
 in OpenSSL 3.0.
 FIPS indicators were added in OpenSSL 3.4.
+The indicator callback for AES-GCM encryption with an external IV, and the
+approval of checked TLS 1.3 record nonces, were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

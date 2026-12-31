@@ -11,6 +11,7 @@
 
 #include <openssl/rand.h>
 #include <openssl/proverr.h>
+#include <openssl/tls1.h>
 #include "prov/ciphercommon.h"
 #include "prov/ciphercommon_gcm.h"
 #include "prov/providercommon.h"
@@ -28,8 +29,96 @@ static int gcm_cipher_internal(PROV_GCM_CTX *ctx, unsigned char *out,
     size_t *padlen, const unsigned char *in,
     size_t len);
 static int on_preupdate_generate_iv(PROV_GCM_CTX *ctx);
+static int gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[]);
 
 #ifdef FIPS_MODULE
+static int gcm_tls13_set_ctx_params(PROV_GCM_CTX *ctx,
+    const OSSL_PARAM params[], int newkey)
+{
+    struct ossl_cipher_gcm_set_ctx_params_st p;
+    unsigned int version;
+    uint64_t sequence;
+
+    /* External IVs are already approved for decryption. */
+    if (!ctx->enc)
+        return 1;
+
+    if (!ossl_cipher_gcm_set_ctx_params_decoder(params, &p))
+        return 0;
+    if (p.tlsver != NULL) {
+        if (!OSSL_PARAM_get_uint(p.tlsver, &version)
+            || (ctx->tls13_static_iv_set && version != ctx->tlsversion))
+            goto err;
+        ctx->tlsversion = version;
+    }
+    if (p.tls13iv != NULL) {
+        /* Bind the static IV to a newly installed traffic key. */
+        if (!newkey || ctx->tlsversion != TLS1_3_VERSION
+            || (ctx->keylen != 16 && ctx->keylen != 32)
+            || p.tls13iv->data_type != OSSL_PARAM_OCTET_STRING
+            || p.tls13iv->data == NULL
+            || p.tls13iv->data_size != sizeof(ctx->tls13_static_iv))
+            goto err;
+        memcpy(ctx->tls13_static_iv, p.tls13iv->data,
+            sizeof(ctx->tls13_static_iv));
+        ctx->tls13_static_iv_set = 1;
+        ctx->tls_aad_len = UNINITIALISED_SIZET;
+        ctx->taglen = UNINITIALISED_SIZET;
+        ctx->iv_gen = 0;
+        ctx->iv_gen_rand = 0;
+        ctx->iv_advanced = 0;
+        ctx->iv_state = IV_STATE_UNINITIALISED;
+    }
+    if (ctx->tls13_static_iv_set
+        && (p.aad != NULL || p.fixed != NULL || p.inviv != NULL))
+        goto err;
+    if (p.tls13seq != NULL) {
+        if (!ctx->tls13_static_iv_set || ctx->tls13_sequence_set
+            || ctx->tls13_exhausted
+            || ctx->iv_state == IV_STATE_BUFFERED
+            || ctx->iv_state == IV_STATE_COPIED
+            || !OSSL_PARAM_get_uint64(p.tls13seq, &sequence)
+            || sequence != ctx->tls13_next_sequence)
+            goto err;
+        ctx->tls13_sequence = sequence;
+        ctx->tls13_sequence_set = 1;
+    }
+    return 1;
+err:
+    ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DATA);
+    return 0;
+}
+
+static int gcm_tls13_check_iv(PROV_GCM_CTX *ctx,
+    const unsigned char *iv, size_t ivlen)
+{
+    unsigned char expected[GCM_IV_DEFAULT_SIZE];
+    uint64_t sequence = ctx->tls13_sequence;
+    size_t i;
+
+    if (!ctx->tls13_sequence_set || ivlen != sizeof(expected))
+        goto err;
+    ctx->tls13_sequence_set = 0;
+    memcpy(expected, ctx->tls13_static_iv, sizeof(expected));
+    for (i = 0; i < sizeof(sequence); i++) {
+        expected[sizeof(expected) - 1 - i] ^= sequence & 0xff;
+        sequence >>= 8;
+    }
+    if (CRYPTO_memcmp(expected, iv, sizeof(expected)) != 0)
+        goto err;
+
+    /* Reserve the sequence even if subsequent processing fails. */
+    if (ctx->tls13_next_sequence == UINT64_MAX)
+        ctx->tls13_exhausted = 1;
+    else
+        ctx->tls13_next_sequence++;
+    ctx->tls13_iv_validated = 1;
+    return 1;
+err:
+    ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_DATA);
+    return 0;
+}
+
 static int gcm_fips_taglen_approved(size_t taglen)
 {
     return taglen == UNINITIALISED_SIZET || taglen == 4 || taglen == 8
@@ -68,6 +157,30 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
 
     ctx->enc = enc;
     ctx->unapproved = 0;
+    ctx->tls13_iv_validated = 0;
+    /* TLS nonce state belongs only to encryption with the current key. */
+    if (key != NULL || !enc) {
+        if (ctx->tls13_static_iv_set)
+            ctx->iv_state = IV_STATE_UNINITIALISED;
+        ctx->tlsversion = 0;
+        ctx->tls13_static_iv_set = 0;
+        ctx->tls13_sequence_set = 0;
+        ctx->tls13_exhausted = 0;
+        ctx->tls13_sequence = 0;
+        ctx->tls13_next_sequence = 0;
+    }
+#ifdef FIPS_MODULE
+    /* TLS metadata must be available before checking a supplied IV. */
+    if (!gcm_tls13_set_ctx_params(ctx, params, key != NULL)) {
+        ctx->iv_state = IV_STATE_FINISHED;
+        return 0;
+    }
+#endif
+    if (iv == NULL && ctx->tls13_sequence_set) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_STATE);
+        ctx->iv_state = IV_STATE_FINISHED;
+        return 0;
+    }
 
     if (iv != NULL) {
         if (ivlen == 0 || ivlen > sizeof(ctx->iv)) {
@@ -75,6 +188,23 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
             return 0;
         }
         ctx->iv_gen_rand = 0;
+#ifdef FIPS_MODULE
+        if (ctx->tls13_static_iv_set && !gcm_tls13_check_iv(ctx, iv, ivlen)) {
+            ctx->iv_state = IV_STATE_FINISHED;
+            return 0;
+        }
+        /*
+         * TLS 1.3 protocol nonces have been checked separately. GMAC is a
+         * different service, which always uses a caller supplied IV.
+         */
+        if (enc && !ctx->tls13_iv_validated
+            && OSSL_PARAM_locate_const(params, PROV_GCM_PARAM_GMAC_IV) == NULL
+            && !ossl_FIPS_IND_callback(ctx->libctx, "AES-GCM", "External IV")) {
+            ctx->iv_state = IV_STATE_FINISHED;
+            ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
+            return 0;
+        }
+#endif
         ctx->ivlen = ivlen;
         memcpy(ctx->iv, iv, ivlen);
         ctx->iv_state = IV_STATE_BUFFERED;
@@ -99,7 +229,7 @@ static int gcm_init(void *vctx, const unsigned char *key, size_t keylen,
             ctx->iv_state = ctx->iv_advanced ? IV_STATE_FINISHED
                                              : IV_STATE_BUFFERED;
     }
-    return ossl_gcm_set_ctx_params(ctx, params);
+    return gcm_set_ctx_params(ctx, params);
 }
 
 int ossl_gcm_einit(void *vctx, const unsigned char *key, size_t keylen,
@@ -247,7 +377,8 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
             sz = ctx->taglen;
         } else {
             sz = p.tag->data_size;
-            if (sz > EVP_GCM_TLS_TAG_LEN || sz == 0) {
+            if (sz > EVP_GCM_TLS_TAG_LEN || sz == 0
+                || (ctx->tls13_static_iv_set && sz != GCM_TAG_MAX_SIZE)) {
                 ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_TAG);
                 return 0;
             }
@@ -273,13 +404,14 @@ int ossl_gcm_get_ctx_params(void *vctx, OSSL_PARAM params[])
         return 0;
 
     /*
-     * Externally supplied IVs are permitted but not approved for encryption.
+     * Externally supplied IVs require the checked TLS 1.3 nonce construction
+     * for approved encryption. Their iv-generated indicator remains zero.
      * Approved tag lengths are 4, 8, and 12 through 16 bytes.
      * For encryption, retrieving the tag at an unapproved length makes the
      * operation unapproved.
      */
     if (!OSSL_FIPS_IND_GET_PARAM_CONDITIONAL(p.ind,
-            (!ctx->enc || ctx->iv_gen_rand)
+            (!ctx->enc || ctx->iv_gen_rand || ctx->tls13_iv_validated)
                 && gcm_fips_taglen_approved(ctx->taglen)
                 && !ctx->unapproved))
         return 0;
@@ -294,6 +426,18 @@ const OSSL_PARAM *ossl_gcm_settable_ctx_params(
 }
 
 int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
+{
+    PROV_GCM_CTX *ctx = (PROV_GCM_CTX *)vctx;
+
+#ifdef FIPS_MODULE
+    return ctx != NULL && gcm_tls13_set_ctx_params(ctx, params, 0)
+        && gcm_set_ctx_params(ctx, params);
+#else
+    return ctx != NULL && gcm_set_ctx_params(ctx, params);
+#endif
+}
+
+static int gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
 {
     PROV_GCM_CTX *ctx = (PROV_GCM_CTX *)vctx;
     uint8_t tag[EVP_GCM_TLS_TAG_LEN];
@@ -327,7 +471,8 @@ int ossl_gcm_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
             return 0;
         }
-        if (sz == 0 || sz > sizeof(ctx->iv)) {
+        if (sz == 0 || sz > sizeof(ctx->iv)
+            || (ctx->tls13_static_iv_set && sz != GCM_IV_DEFAULT_SIZE)) {
             ERR_raise(ERR_LIB_PROV, PROV_R_INVALID_IV_LENGTH);
             return 0;
         }
@@ -487,7 +632,8 @@ static int gcm_cipher_internal(PROV_GCM_CTX *ctx, unsigned char *out,
     if (ctx->tls_aad_len != UNINITIALISED_SIZET)
         return gcm_tls_cipher(ctx, out, padlen, in, len);
 
-    if (ctx->key_set == 0 || ctx->iv_state == IV_STATE_FINISHED) {
+    if (ctx->key_set == 0 || ctx->iv_state == IV_STATE_FINISHED
+        || (ctx->tls13_static_iv_set && !ctx->tls13_iv_validated)) {
         ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
         goto err;
     }
@@ -596,6 +742,15 @@ static int gcm_tls_iv_set_fixed(PROV_GCM_CTX *ctx, unsigned char *iv,
 {
     /* Special case: -1 length restores whole IV */
     if (len == (size_t)-1) {
+#ifdef FIPS_MODULE
+        /* The caller supplies the whole IV, as in gcm_init() */
+        if (ctx->enc
+            && !ossl_FIPS_IND_callback(ctx->libctx, "AES-GCM", "External IV")) {
+            ctx->iv_state = IV_STATE_FINISHED;
+            ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
+            return 0;
+        }
+#endif
         memcpy(ctx->iv, iv, ctx->ivlen);
         ctx->iv_gen_rand = 0;
         ctx->iv_gen = 1;

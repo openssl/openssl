@@ -334,6 +334,8 @@ struct ossl_record_layer_st {
     /* TLSv1.3 fields */
     unsigned char *iv; /* static IV */
     unsigned char *nonce; /* part of static IV followed by sequence number */
+    /* Set if the cipher checks the TLSv1.3 GCM nonce; see tls13_set_crypto_state() */
+    int check_gcm_nonce;
     int allow_plain_alerts;
 
     /* TLS "any" fields */

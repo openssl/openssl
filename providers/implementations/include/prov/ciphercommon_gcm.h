@@ -52,6 +52,14 @@ typedef struct S390X_kma_params_st {
 
 #endif
 
+/*
+ * Provider internal, not a public parameter. GMAC sets this when it passes its
+ * IV to the underlying GCM cipher, so that the FIPS indicator callback does not
+ * report an AES-GCM encryption with an external IV. It has no effect on the
+ * "fips-indicator" value of the cipher.
+ */
+#define PROV_GCM_PARAM_GMAC_IV "ossl-gmac-iv"
+
 typedef struct prov_gcm_ctx_st {
     unsigned int mode; /* The mode that we are using */
     size_t keylen;
@@ -77,6 +85,15 @@ typedef struct prov_gcm_ctx_st {
     unsigned int iv_gen : 1; /* It is OK to generate IVs */
     unsigned int iv_advanced : 1; /* iv holds the next generated IV */
     unsigned int unapproved : 1; /* All operations report unapproved until the next init */
+    unsigned int tls13_static_iv_set : 1;
+    unsigned int tls13_sequence_set : 1;
+    unsigned int tls13_exhausted : 1;
+    unsigned int tls13_iv_validated : 1;
+
+    unsigned int tlsversion;
+    uint64_t tls13_sequence;
+    uint64_t tls13_next_sequence;
+    unsigned char tls13_static_iv[GCM_IV_DEFAULT_SIZE];
 
     unsigned char iv[GCM_IV_MAX_SIZE]; /* Buffer to use for IV's */
     unsigned char buf[AES_BLOCK_SIZE]; /* Buffer of partial blocks processed via update calls */
