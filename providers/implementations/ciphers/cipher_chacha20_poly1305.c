@@ -286,6 +286,7 @@ static int chacha20_poly1305_cipher(void *vctx, unsigned char *out,
     const unsigned char *in, size_t inl)
 {
     PROV_CIPHER_CTX *ctx = (PROV_CIPHER_CTX *)vctx;
+    PROV_CHACHA20_POLY1305_CTX *cctx = (PROV_CHACHA20_POLY1305_CTX *)vctx;
     PROV_CIPHER_HW_CHACHA20_POLY1305 *hw = (PROV_CIPHER_HW_CHACHA20_POLY1305 *)ctx->hw;
 
     if (!ossl_prov_is_running())
@@ -293,6 +294,11 @@ static int chacha20_poly1305_cipher(void *vctx, unsigned char *out,
 
     if (!ctx->key_set) {
         ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+        return 0;
+    }
+
+    if (cctx->iv_state == IV_STATE_FINISHED) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
         return 0;
     }
 
@@ -344,6 +350,11 @@ static int chacha20_poly1305_final(void *vctx, unsigned char *out, size_t *outl,
 
     if (!ctx->base.key_set) {
         ERR_raise(ERR_LIB_PROV, PROV_R_NO_KEY_SET);
+        return 0;
+    }
+
+    if (ctx->iv_state == IV_STATE_FINISHED) {
+        ERR_raise(ERR_LIB_PROV, PROV_R_CIPHER_OPERATION_FAILED);
         return 0;
     }
 
