@@ -49,6 +49,9 @@
 #define CRL_SCORE_AKID 0x004 /* CRL issuer matches CRL AKID */
 #define CRL_SCORE_TIME_DELTA 0x002 /* Have a delta CRL with valid times */
 
+/* Maximum number of issuerAltName names in a certificate checked against CRLs */
+#define MAX_ISSUER_ALT_NAMES 64
+
 static int x509_verify_x509(X509_STORE_CTX *ctx);
 static int x509_verify_rpk(X509_STORE_CTX *ctx);
 static int build_chain(X509_STORE_CTX *ctx);
@@ -89,7 +92,7 @@ static int matching_crl_issuer_and_akid(const X509_CRL *crl,
     const X509 *issuer, const X509_NAME *crl_issuer_name);
 static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score,
     unsigned int *preasons, STACK_OF(X509_NAME) **crldp_names,
-    int *vfy_cb_err);
+    GENERAL_NAMES *issuer_altname, int *vfy_cb_err);
 static int check_crl_path(X509_STORE_CTX *ctx, X509 *x);
 static int check_crl_chain(X509_STORE_CTX *ctx,
     STACK_OF(X509) *cert_path,
@@ -1475,6 +1478,7 @@ static int check_cert_crl(X509_STORE_CTX *ctx)
     X509 *x = sk_X509_value(ctx->chain, cnum);
     STACK_OF(X509_NAME) *crldp_names = NULL;
     int vfy_cb_err = X509_V_OK;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     ctx->current_cert = x;
     ctx->current_issuer = NULL;
@@ -1486,6 +1490,15 @@ static int check_cert_crl(X509_STORE_CTX *ctx)
         return 1;
     if ((x->ex_flags & EXFLAG_PROXY) != 0)
         return 1;
+
+    /* An undecodable issuerAltName is treated as absent */
+    ERR_HANDLE_set_mark(&hdl);
+    ctx->current_issuer_altname = X509_get_ext_d2i(x, NID_issuer_alt_name, NULL, NULL);
+    ERR_HANDLE_pop_to_mark(&hdl);
+    if (sk_GENERAL_NAME_num(ctx->current_issuer_altname) > MAX_ISSUER_ALT_NAMES) {
+        ok = verify_cb_crl(ctx, X509_V_ERR_UNSPECIFIED);
+        goto done;
+    }
 
     while (ctx->current_reasons != CRLDP_ALL_REASONS) {
         unsigned int last_reasons = ctx->current_reasons;
@@ -1558,6 +1571,8 @@ done:
     X509_CRL_free(crl);
     X509_CRL_free(dcrl);
     sk_X509_NAME_pop_free(crldp_names, X509_NAME_free);
+    GENERAL_NAMES_free(ctx->current_issuer_altname);
+    ctx->current_issuer_altname = NULL;
     ctx->current_crl = NULL;
     return ok;
 }
@@ -1881,7 +1896,8 @@ static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer,
         return 0;
 
     /* Check cert for matching CRL distribution points */
-    if (crl_crldp_check(x, crl, crl_score, &crl_reasons, crldp_names, vfy_cb_err)) {
+    if (crl_crldp_check(x, crl, crl_score, &crl_reasons, crldp_names,
+            ctx->current_issuer_altname, vfy_cb_err)) {
         /* If no new reasons reject */
         if ((crl_reasons & ~tmp_reasons) == 0)
             return 0;
@@ -2129,57 +2145,25 @@ static int crldp_check_crlissuer(DIST_POINT *dp, X509_CRL *crl, int crl_score)
     return 0;
 }
 
-/*
- * Check whether the distribution point name |idpname| of a CRL's IDP extension
- * matches the default distribution point that RFC 5280, section 6.3.3, assumes
- * for CRLs not specified in any of the certificate's distribution points: one
- * whose fullName consists of the certificate issuer name and the names in the
- * certificate's issuerAltName extension.  The assumed distribution point is
- * constructed and matched with idp_check_dp().
- */
-static int idp_check_issuer(DIST_POINT_NAME *idpname, X509 *x)
+/* Does |idpname| match the issuer name of |x| or a name in |issuer_altname|? */
+static int idp_check_issuer(DIST_POINT_NAME *idpname, X509 *x,
+    GENERAL_NAMES *issuer_altname)
 {
-    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
-    DIST_POINT_NAME dpname;
-    GENERAL_NAMES *gens;
-    GENERAL_NAME *gen = NULL;
-    X509_NAME *iname = NULL;
-    int ret = 0;
+    DIST_POINT_NAME dpname = { 0 };
 
-    /*
-     * An undecodable issuerAltName extension is treated as an absent one;
-     * any decoding errors are not left in the error queue.
-     */
-    ERR_HANDLE_set_mark(&hdl);
-    gens = X509_get_ext_d2i(x, NID_issuer_alt_name, NULL, NULL);
-    ERR_HANDLE_pop_to_mark(&hdl);
-    if (gens == NULL && (gens = sk_GENERAL_NAME_new_null()) == NULL)
-        return 0;
-    if ((gen = GENERAL_NAME_new()) == NULL
-        || (iname = X509_NAME_dup(X509_get_issuer_name(x))) == NULL)
-        goto end;
-    GENERAL_NAME_set0_value(gen, GEN_DIRNAME, iname);
-    iname = NULL; /* now owned by |gen| */
-    if (!sk_GENERAL_NAME_push(gens, gen))
-        goto end;
-    gen = NULL; /* now owned by |gens| */
+    dpname.type = 1;
+    if (idp_check_dp(&dpname, X509_get_issuer_name(x), idpname))
+        return 1;
 
-    dpname.type = 0; /* fullName */
-    dpname.name.fullname = gens;
-    dpname.dpname = NULL;
-    ret = idp_check_dp(&dpname, NULL, idpname);
-
-end:
-    GENERAL_NAME_free(gen);
-    X509_NAME_free(iname);
-    GENERAL_NAMES_free(gens);
-    return ret;
+    dpname.type = 0;
+    dpname.name.fullname = issuer_altname;
+    return idp_check_dp(&dpname, NULL, idpname);
 }
 
 /* Check CRLDP and IDP */
 static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score,
     unsigned int *preasons, STACK_OF(X509_NAME) **crldp_names,
-    int *vfy_cb_err)
+    GENERAL_NAMES *issuer_altname, int *vfy_cb_err)
 {
     int i;
 
@@ -2230,7 +2214,7 @@ static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score,
      */
     return (crl_score & CRL_SCORE_ISSUER_NAME) != 0
         && (crl->idp == NULL || crl->idp->distpoint == NULL
-            || idp_check_issuer(crl->idp->distpoint, x));
+            || idp_check_issuer(crl->idp->distpoint, x, issuer_altname));
 }
 
 /*

@@ -730,6 +730,55 @@ static int test_self_signed_error(void)
     return test_self_signed("nonexistent file name", 1, -1);
 }
 
+/* There is no CRL, so 64 names fail differently from 65, which is too many */
+static int test_issuer_alt_names(int idx)
+{
+    X509 *cert = NULL;
+    STACK_OF(X509) *trusted = NULL;
+    GENERAL_NAMES *names = NULL;
+    GENERAL_NAME *name = NULL;
+    ASN1_IA5STRING *dns = NULL;
+    X509_STORE_CTX *ctx = NULL;
+    int i, ret = 0;
+
+    if (!TEST_ptr(cert = load_cert_from_file(ee_cert))
+        || !TEST_ptr(names = sk_GENERAL_NAME_new_null()))
+        goto err;
+    for (i = 0; i < 64 + idx; i++) {
+        if (!TEST_ptr(name = GENERAL_NAME_new())
+            || !TEST_ptr(dns = ASN1_IA5STRING_new()))
+            goto err;
+        GENERAL_NAME_set0_value(name, GEN_DNS, dns);
+        dns = NULL;
+        if (!TEST_true(sk_GENERAL_NAME_push(names, name)))
+            goto err;
+        name = NULL;
+    }
+
+    if (!TEST_int_eq(X509_add1_ext_i2d(cert, NID_issuer_alt_name, names, 0,
+                         X509V3_ADD_DEFAULT),
+            1)
+        || !TEST_ptr(trusted = sk_X509_new_null())
+        || !TEST_true(X509_add_cert(trusted, cert, X509_ADD_FLAG_UP_REF))
+        || !TEST_ptr(ctx = X509_STORE_CTX_new())
+        || !TEST_true(X509_STORE_CTX_init(ctx, NULL, cert, NULL)))
+        goto err;
+    X509_STORE_CTX_set0_trusted_stack(ctx, trusted);
+    X509_STORE_CTX_set_flags(ctx, X509_V_FLAG_PARTIAL_CHAIN | X509_V_FLAG_CRL_CHECK);
+
+    ret = TEST_int_eq(X509_verify_cert(ctx), 0)
+        && TEST_int_eq(X509_STORE_CTX_get_error(ctx),
+            idx == 0 ? X509_V_ERR_UNABLE_TO_GET_CRL : X509_V_ERR_UNSPECIFIED);
+err:
+    X509_STORE_CTX_free(ctx);
+    OSSL_STACK_OF_X509_free(trusted);
+    ASN1_IA5STRING_free(dns);
+    GENERAL_NAME_free(name);
+    GENERAL_NAMES_free(names);
+    X509_free(cert);
+    return ret;
+}
+
 static int test_store_ctx(void)
 {
     /* Verifying a cert where we have no trusted certs should fail */
@@ -1101,6 +1150,7 @@ int setup_tests(void)
 
     ADD_TEST(test_alt_chains_cert_forgery);
     ADD_TEST(test_store_ctx);
+    ADD_ALL_TESTS(test_issuer_alt_names, 2);
     ADD_TEST(test_distinguishing_id);
     ADD_TEST(test_req_distinguishing_id);
     ADD_TEST(test_self_signed_good);
