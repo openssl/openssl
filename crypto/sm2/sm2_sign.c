@@ -248,6 +248,17 @@ static ECDSA_SIG *sm2_sig_gen(const EC_KEY *key, const BIGNUM *e)
         goto done;
     }
 
+    /*
+     * With a degenerate group order (n <= 1) the retry loop below can
+     * never produce a valid r or s, so reject such a key up front
+     * instead of looping forever.  The SM2 group order is fixed in
+     * practice; this is defence in depth for malformed keys.
+     */
+    if (order == NULL || BN_cmp(order, BN_value_one()) <= 0) {
+        ERR_raise(ERR_LIB_SM2, SM2_R_INVALID_PRIVATE_KEY);
+        goto done;
+    }
+
     if (mont == NULL) {
         ERR_raise(ERR_LIB_SM2, ERR_R_EC_LIB);
         goto done;
