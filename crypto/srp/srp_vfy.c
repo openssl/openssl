@@ -342,6 +342,15 @@ static void SRP_gN_free(SRP_gN_cache *gN_cache)
     OPENSSL_free(gN_cache);
 }
 
+/* g and N are owned by the gN cache, only free the id and the container */
+static void SRP_gN_tab_free(SRP_gN *gN)
+{
+    if (gN == NULL)
+        return;
+    OPENSSL_free(gN->id);
+    OPENSSL_free(gN);
+}
+
 static SRP_gN *SRP_get_gN_by_id(const char *id, STACK_OF(SRP_gN) *gN_tab)
 {
     int i;
@@ -504,7 +513,7 @@ err:
     TXT_DB_free(tmpdb);
     BIO_free_all(in);
 
-    sk_SRP_gN_free(SRP_gN_tab);
+    sk_SRP_gN_pop_free(SRP_gN_tab, SRP_gN_tab_free);
 
     return error_code;
 }
