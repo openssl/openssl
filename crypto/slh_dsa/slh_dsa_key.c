@@ -379,8 +379,14 @@ int ossl_slh_dsa_generate_key(SLH_DSA_HASH_CTX *ctx, SLH_DSA_KEY *out,
             goto err;
         memcpy(priv, entropy, entropy_len_expected);
     } else {
-        if (RAND_priv_bytes_ex(lib_ctx, priv, secret_key_len, 0) <= 0
-            || RAND_bytes_ex(lib_ctx, pub, pk_seed_len, 0) <= 0)
+        /*
+         * FIPS 205 Section 3.1: the RBG shall have a security strength of
+         * at least 8n bits.
+         */
+        unsigned int strength = (unsigned int)(8 * n);
+
+        if (RAND_priv_bytes_ex(lib_ctx, priv, secret_key_len, strength) <= 0
+            || RAND_bytes_ex(lib_ctx, pub, pk_seed_len, strength) <= 0)
             goto err;
     }
 
