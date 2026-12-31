@@ -46,10 +46,11 @@ L<SSL_get_early_data_status(3)> reports SSL_EARLY_DATA_REJECTED in that
 case, just as it does for early data that the server declined; but early data
 the server declined was nevertheless sent, so there the secret was derived and
 the export succeeds.
-The secret is likewise unavailable while an SSL_write_early_data() call is
-still incomplete: one that returned a retryable error, such as
-SSL_ERROR_WANT_WRITE on a large ClientHello, must first be retried through to
-success.
+The secret becomes available as soon as it has been derived. A retryable
+error from SSL_write_early_data(), such as SSL_ERROR_WANT_WRITE while
+flushing a large ClientHello or the early data itself, can occur either
+before or after that point; after it, SSL_export_keying_material_early()
+succeeds even though the write has yet to be retried through to success.
 
 An application may need to securely establish the context within which this
 keying material will be used. For example this may include identifiers for the
