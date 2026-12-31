@@ -1284,7 +1284,46 @@ end:
 #define OSSL_ECH_TEST_V12 6 /* test TLSv1.2 */
 #define OSSL_ECH_TEST_NO_INNER 7 /* test no inner SNI */
 #define OSSL_ECH_TEST_CUSTOM_HRR 8 /* custom CH ext + HRR */
-/* note: early-data is prohibited after HRR so no tests for that */
+#define OSSL_ECH_TEST_EARLY_HRR 9 /* early data + HRR: no early_data in 2nd CH */
+
+/* Record, for each ClientHello sent, whether it carries early_data. */
+static int ech_ch_count = 0;
+static int ech_ch_early[4] = { 0 };
+
+static void ech_ch_msg_cb(int write_p, int version, int content_type,
+                          const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    PACKET pkt, exts, ext;
+        unsigned int type, exttype;
+
+        (void)version;
+        (void)ssl;
+        (void)arg;
+        if (!write_p || content_type != SSL3_RT_HANDSHAKE
+            || ech_ch_count >= (int)OSSL_NELEM(ech_ch_early)
+            || !PACKET_buf_init(&pkt, buf, len)
+            || !PACKET_get_1(&pkt, &type)
+            || type != SSL3_MT_CLIENT_HELLO)
+            return;
+        /* skip handshake length, client version and random */
+        if (!PACKET_forward(&pkt, 3 + 2 + SSL3_RANDOM_SIZE)
+            || !PACKET_as_length_prefixed_1(&pkt, &exts) /* session id */
+            || !PACKET_as_length_prefixed_2(&pkt, &exts) /* cipher suites */
+            || !PACKET_as_length_prefixed_1(&pkt, &exts) /* compression */
+            || !PACKET_as_length_prefixed_2(&pkt, &exts)) { /* extensions */
+            ech_ch_count++;
+            return;
+        }
+        ech_ch_early[ech_ch_count] = 0;
+        while (PACKET_remaining(&exts) > 0) {
+            if (!PACKET_get_net_2(&exts, &exttype)
+                || !PACKET_as_length_prefixed_2(&exts, &ext))
+                break;
+            if (exttype == TLSEXT_TYPE_early_data)
+                ech_ch_early[ech_ch_count] = 1;
+        }
+        ech_ch_count++;
+}
 
 /*
  * @brief ECH roundtrip test helper
@@ -1352,7 +1391,8 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         if (!TEST_true(SSL_CTX_set_min_proto_version(cctx, TLS1_2_VERSION)))
             goto end;
     }
-    if (combo == OSSL_ECH_TEST_EARLY || combo == OSSL_ECH_TEST_ENOE) {
+    if (combo == OSSL_ECH_TEST_EARLY || combo == OSSL_ECH_TEST_ENOE
+        || combo == OSSL_ECH_TEST_EARLY_HRR) {
         if (!TEST_true(SSL_CTX_set_options(sctx, SSL_OP_NO_ANTI_REPLAY))
             || !TEST_true(SSL_CTX_set_max_early_data(sctx,
                 SSL3_RT_MAX_PLAIN_LENGTH))
@@ -1441,7 +1481,8 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         goto end;
     }
     /* continue for EARLY test */
-    if (combo != OSSL_ECH_TEST_EARLY && combo != OSSL_ECH_TEST_ENOE)
+    if (combo != OSSL_ECH_TEST_EARLY && combo != OSSL_ECH_TEST_ENOE
+        && combo != OSSL_ECH_TEST_EARLY_HRR)
         goto end;
     /* shutdown for start over */
     sess = SSL_get1_session(clientssl);
@@ -1455,9 +1496,37 @@ static int test_ech_roundtrip_helper(int idx, int combo)
     SSL_free(serverssl);
     SSL_free(clientssl);
     serverssl = clientssl = NULL;
+    /*
+    * Early data plus HRR: the followup ClientHelloOuter must not
+    * carry early_data, even though the first one did.
+    */
+    if (combo == OSSL_ECH_TEST_EARLY_HRR) {
+        ech_ch_count = 0;
+        memset(ech_ch_early, 0, sizeof(ech_ch_early));
+        if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+                                        &clientssl, NULL, NULL))
+            || !TEST_true(SSL_set1_groups_list(serverssl, "P-384"))
+            || !TEST_true(SSL_set_tlsext_host_name(clientssl,
+                                                "server.example"))
+            || !TEST_true(SSL_set_session(clientssl, sess)))
+            goto end;
+        SSL_set_msg_callback(clientssl, ech_ch_msg_cb);
+        if (!TEST_true(SSL_write_early_data(clientssl, ed, sizeof(ed),
+                                            &written))
+            || !TEST_size_t_eq(written, sizeof(ed))
+            || !TEST_true(create_ssl_connection(serverssl, clientssl,
+                                                SSL_ERROR_NONE))
+            || !TEST_int_ge(ech_ch_count, 2)
+            || !TEST_int_eq(ech_ch_early[0], 1)
+            || !TEST_int_eq(ech_ch_early[1], 0))
+            goto end;
+            res = 1;
+        goto end;
+    }
+
     /* second connection */
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
-            &clientssl, NULL, NULL))
+                                    &clientssl, NULL, NULL))
         || !TEST_true(SSL_set_tlsext_host_name(clientssl, "server.example"))
         || !TEST_true(SSL_set_session(clientssl, sess))
         || !TEST_true(SSL_write_early_data(clientssl, ed, sizeof(ed), &written))
@@ -1544,6 +1613,14 @@ static int test_ech_early(int idx)
     if (verbose)
         TEST_info("Doing: test_ech_early");
     return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_EARLY);
+}
+
+/* ECH with early data and HRR for the given suite */
+static int test_ech_early_hrr(int idx)
+{
+    if (verbose)
+        TEST_info("Doing: test_ech_early_hrr");
+    return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_EARLY_HRR);
 }
 
 /* Test a roundtrip with ECH, and a custom CH extension */
@@ -3166,6 +3243,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_suites, suite_combos);
     ADD_ALL_TESTS(test_ech_hrr, suite_combos);
     ADD_ALL_TESTS(test_ech_early, suite_combos);
+ADD_ALL_TESTS(test_ech_early_hrr, suite_combos);
     ADD_ALL_TESTS(ech_custom_test, suite_combos);
     ADD_ALL_TESTS(ech_custom_hrr_test, suite_combos);
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
