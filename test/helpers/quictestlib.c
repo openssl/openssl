@@ -565,8 +565,8 @@ struct blocking_handshake {
     SSL **sconn;
     QUIC_CHANNEL *client;
     OSSL_TIME deadline, tick_deadline;
-    CRYPTO_MUTEX *mutex; /* Protects stop and server_failed. */
-    int stop, server_failed;
+    CRYPTO_MUTEX *mutex; /* Protects stop, server_done and server_failed. */
+    int stop, server_done, server_failed;
     int client_aborted; /* Protected by the client engine mutex. */
     void (*tick_cb)(QUIC_TICK_RESULT *res, void *arg, uint32_t flags);
     void *tick_arg;
@@ -602,13 +602,23 @@ static CRYPTO_THREAD_RETVAL run_server_thread(void *arg)
         OSSL_sleep(1);
     }
 
-    if (ret == 0) {
-        ossl_crypto_mutex_lock(h->mutex);
+    ossl_crypto_mutex_lock(h->mutex);
+    h->server_done = 1;
+    if (ret == 0)
         h->server_failed = 1;
-        ossl_crypto_mutex_unlock(h->mutex);
-    }
+    ossl_crypto_mutex_unlock(h->mutex);
     OPENSSL_thread_stop();
     return ret;
+}
+
+static int server_is_done(struct blocking_handshake *h)
+{
+    int done;
+
+    ossl_crypto_mutex_lock(h->mutex);
+    done = h->server_done;
+    ossl_crypto_mutex_unlock(h->mutex);
+    return done;
 }
 
 /* Keep SSL_connect() blocking but check the server result between OS waits. */
@@ -678,6 +688,20 @@ static int create_quic_connection_blocking(SSL *listener, SSL *clientssl, SSL **
     }
     if (ret == 0)
         TEST_info("No blocking handshake progress made");
+
+    /*
+     * SSL_connect() returns once the client has queued its Finished, which
+     * the client may not have sent yet, for example while its congestion
+     * window is full. The server needs the Finished to confirm the
+     * handshake, so keep ticking the client until the server is done or the
+     * client connection is closed.
+     */
+    while (ret > 0 && !paused && !server_is_done(&h)) {
+        OSSL_sleep(1);
+        (void)SSL_handle_events(clientssl);
+        if (ossl_quic_channel_is_term_any(h.client))
+            ret = -1;
+    }
 
     ossl_crypto_mutex_lock(reactor->mutex);
     if (h.client_aborted)
