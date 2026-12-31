@@ -11,6 +11,9 @@ B<openssl> B<verify>
 [B<-help>]
 [B<-CRLfile> I<filename>|I<uri>]
 [B<-crl_download>]
+[B<-ocsp_check_leaf>]
+[B<-ocsp_check_all>]
+[B<-ocsp_resp> I<filename>]
 [B<-show_chain>]
 [B<-verbose>]
 [B<-trusted> I<filename>|I<uri>]
@@ -45,6 +48,28 @@ sources.
 =item B<-crl_download>
 
 Attempt to download CRL information for certificates via their CDP entries.
+
+=item B<-ocsp_check_leaf>
+
+Require revocation status checking for the target certificate, trying the
+OCSP response supplied with B<-ocsp_resp> first. A revoked status fails
+verification. If no conclusive, valid response is available, verification
+fails unless CRL checking is enabled for the certificate and succeeds.
+No OCSP responses are downloaded.
+
+=item B<-ocsp_check_all>
+
+Like B<-ocsp_check_leaf>, but also check intermediate CA certificates.
+OCSP checking skips apparently self-signed certificates and, with
+B<-partial_chain>, stops before the first trusted certificate.
+
+=item B<-ocsp_resp> I<filename>
+
+Read one DER-encoded OCSP response from I<filename>. Supply the response
+for the target certificate first, then repeat this option for each
+intermediate CA in order towards the trust anchor. The same list is used
+for each target certificate. This option requires B<-ocsp_check_leaf>
+or B<-ocsp_check_all>.
 
 =item B<-show_chain>
 
@@ -127,6 +152,7 @@ certificate chain to be determined.
 =head1 SEE ALSO
 
 L<openssl-verification-options(1)>,
+L<openssl-ocsp(1)>,
 L<openssl-x509(1)>,
 L<ossl_store-file(7)>
 
@@ -135,6 +161,9 @@ L<ossl_store-file(7)>
 The B<-show_chain> option was added in OpenSSL 1.1.0.
 
 The B<-engine> option was removed in OpenSSL 4.0.
+
+The B<-ocsp_check_leaf>, B<-ocsp_check_all> and B<-ocsp_resp> options
+were added in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

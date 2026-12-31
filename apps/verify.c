@@ -17,12 +17,13 @@
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/pem.h>
+#include <openssl/ocsp.h>
 
 static int cb(int ok, X509_STORE_CTX *ctx);
 static int check(X509_STORE *ctx, const char *file,
     STACK_OF(X509) *uchain, STACK_OF(X509) *tchain,
-    STACK_OF(X509_CRL) *crls, int show_chain,
-    STACK_OF(OPENSSL_STRING) *opts);
+    STACK_OF(X509_CRL) *crls, STACK_OF(OCSP_RESPONSE) *responses,
+    X509_VERIFY_PARAM *target, int show_chain, STACK_OF(OPENSSL_STRING) *opts);
 static int v_verbose = 0, vflags = 0;
 
 typedef enum OPTION_choice {
@@ -37,6 +38,11 @@ typedef enum OPTION_choice {
     OPT_TRUSTED,
     OPT_CRLFILE,
     OPT_CRL_DOWNLOAD,
+#ifndef OPENSSL_NO_OCSP
+    OPT_OCSP_CHECK_LEAF,
+    OPT_OCSP_CHECK_ALL,
+    OPT_OCSP_RESP,
+#endif
     OPT_SHOW_CHAIN,
     OPT_V_ENUM,
     OPT_NAMEOPT,
@@ -70,6 +76,14 @@ const OPTIONS verify_options[] = {
         "File containing one or more CRL's (in PEM format) to load" },
     { "crl_download", OPT_CRL_DOWNLOAD, '-',
         "Try downloading CRL information for certificates via their CDP entries" },
+#ifndef OPENSSL_NO_OCSP
+    { "ocsp_check_leaf", OPT_OCSP_CHECK_LEAF, '-',
+        "Check the leaf certificate status using OCSP first" },
+    { "ocsp_check_all", OPT_OCSP_CHECK_ALL, '-',
+        "Check the chain's certificate status using OCSP first" },
+    { "ocsp_resp", OPT_OCSP_RESP, '<',
+        "File containing one DER-encoded OCSP response (repeat, leaf first)" },
+#endif
     { "show_chain", OPT_SHOW_CHAIN, '-',
         "Display information about the certificate chain" },
 
@@ -83,10 +97,67 @@ const OPTIONS verify_options[] = {
     { NULL }
 };
 
+#ifndef OPENSSL_NO_OCSP
+static int load_ocsp_response(const char *file, STACK_OF(OCSP_RESPONSE) **responses)
+{
+    BIO *in = bio_open_default(file, 'r', FORMAT_ASN1);
+    OCSP_RESPONSE *resp;
+    char extra;
+
+    if (in == NULL)
+        return 0;
+    resp = d2i_OCSP_RESPONSE_bio(in, NULL);
+    if (resp == NULL || BIO_read(in, &extra, 1) != 0 || !BIO_eof(in)) {
+        BIO_printf(bio_err, "Could not read a single OCSP response from %s\n",
+            file);
+        BIO_free(in);
+        OCSP_RESPONSE_free(resp);
+        ERR_print_errors(bio_err);
+        return 0;
+    }
+    BIO_free(in);
+    if (*responses == NULL)
+        *responses = sk_OCSP_RESPONSE_new_null();
+    if (*responses == NULL || !sk_OCSP_RESPONSE_push(*responses, resp)) {
+        OCSP_RESPONSE_free(resp);
+        ERR_print_errors(bio_err);
+        return 0;
+    }
+    return 1;
+}
+
+/*
+ * OCSP_basic_verify() uses a separate context with the same store. Share
+ * the trust anchors and chain constraints, not target identity, purpose,
+ * revocation options or the diagnostic callback.
+ */
+static int setup_ocsp_store(X509_STORE *store, STACK_OF(X509) *trusted,
+    const X509_VERIFY_PARAM *vpm)
+{
+    X509_VERIFY_PARAM *param = X509_STORE_get0_param(store);
+    unsigned long flags = X509_VERIFY_PARAM_get_flags(vpm);
+    int i;
+
+    for (i = 0; i < sk_X509_num(trusted); i++)
+        if (!X509_STORE_add_cert(store, sk_X509_value(trusted, i)))
+            return 0;
+    X509_VERIFY_PARAM_set_auth_level(param, X509_VERIFY_PARAM_get_auth_level(vpm));
+    X509_VERIFY_PARAM_set_depth(param, X509_VERIFY_PARAM_get_depth(vpm));
+    if ((flags & X509_V_FLAG_USE_CHECK_TIME) != 0)
+        X509_VERIFY_PARAM_set_time(param, X509_VERIFY_PARAM_get_time(vpm));
+    return X509_VERIFY_PARAM_set_flags(param,
+        flags & (X509_V_FLAG_PARTIAL_CHAIN | X509_V_FLAG_X509_STRICT
+            | X509_V_FLAG_NO_CHECK_TIME | X509_V_FLAG_CHECK_SS_SIGNATURE
+            | X509_V_FLAG_SUITEB_128_LOS));
+}
+#endif
+
 int verify_main(int argc, char **argv)
 {
     STACK_OF(X509) *untrusted = NULL, *trusted = NULL;
     STACK_OF(X509_CRL) *crls = NULL;
+    STACK_OF(OCSP_RESPONSE) *responses = NULL;
+    X509_VERIFY_PARAM *target = NULL;
     STACK_OF(OPENSSL_STRING) *vfyopts = NULL;
     X509_STORE *store = NULL;
     X509_VERIFY_PARAM *vpm = NULL;
@@ -171,6 +242,19 @@ int verify_main(int argc, char **argv)
         case OPT_CRL_DOWNLOAD:
             crl_download = 1;
             break;
+#ifndef OPENSSL_NO_OCSP
+        case OPT_OCSP_CHECK_ALL:
+        case OPT_OCSP_CHECK_LEAF:
+            target = vpm;
+            if (!X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_OCSP_RESP_CHECK
+                    | (o == OPT_OCSP_CHECK_ALL ? X509_V_FLAG_OCSP_RESP_CHECK_ALL : 0)))
+                goto end;
+            break;
+        case OPT_OCSP_RESP:
+            if (!load_ocsp_response(opt_arg(), &responses))
+                goto end;
+            break;
+#endif
         case OPT_SHOW_CHAIN:
             show_chain = 1;
             break;
@@ -198,6 +282,15 @@ int verify_main(int argc, char **argv)
     argc = opt_num_rest();
     argv = opt_rest();
 
+#ifndef OPENSSL_NO_OCSP
+    if (responses != NULL && target == NULL) {
+        BIO_printf(bio_err,
+            "%s: -ocsp_resp requires -ocsp_check_leaf or -ocsp_check_all\n",
+            prog);
+        goto end;
+    }
+#endif
+
     if (trusted != NULL
         && (CAfile != NULL || CApath != NULL || CAstore != NULL)) {
         BIO_printf(bio_err,
@@ -210,10 +303,19 @@ int verify_main(int argc, char **argv)
              CAstore, noCAstore))
         == NULL)
         goto end;
-    X509_STORE_set_verify_cb(store, cb);
-
-    if (vpmtouched)
-        X509_STORE_set1_param(store, vpm);
+#ifndef OPENSSL_NO_OCSP
+    if (target != NULL) {
+        if (!setup_ocsp_store(store, trusted, target)) {
+            ERR_print_errors(bio_err);
+            goto end;
+        }
+    } else
+#endif
+    {
+        X509_STORE_set_verify_cb(store, cb);
+        if (vpmtouched)
+            X509_STORE_set1_param(store, vpm);
+    }
 
     ERR_clear_error();
 
@@ -222,14 +324,14 @@ int verify_main(int argc, char **argv)
 
     ret = 0;
     if (argc < 1) {
-        if (check(store, NULL, untrusted, trusted, crls, show_chain,
-                vfyopts)
+        if (check(store, NULL, untrusted, trusted, crls, responses,
+                target, show_chain, vfyopts)
             != 1)
             ret = -1;
     } else {
         for (i = 0; i < argc; i++)
-            if (check(store, argv[i], untrusted, trusted, crls, show_chain,
-                    vfyopts)
+            if (check(store, argv[i], untrusted, trusted, crls, responses,
+                    target, show_chain, vfyopts)
                 != 1)
                 ret = -1;
     }
@@ -240,14 +342,17 @@ end:
     OSSL_STACK_OF_X509_free(untrusted);
     OSSL_STACK_OF_X509_free(trusted);
     sk_X509_CRL_pop_free(crls, X509_CRL_free);
+#ifndef OPENSSL_NO_OCSP
+    sk_OCSP_RESPONSE_pop_free(responses, OCSP_RESPONSE_free);
+#endif
     sk_OPENSSL_STRING_free(vfyopts);
     return (ret < 0 ? 2 : ret);
 }
 
 static int check(X509_STORE *ctx, const char *file,
     STACK_OF(X509) *uchain, STACK_OF(X509) *tchain,
-    STACK_OF(X509_CRL) *crls, int show_chain,
-    STACK_OF(OPENSSL_STRING) *opts)
+    STACK_OF(X509_CRL) *crls, STACK_OF(OCSP_RESPONSE) *responses,
+    X509_VERIFY_PARAM *target, int show_chain, STACK_OF(OPENSSL_STRING) *opts)
 {
     X509 *x = NULL;
     int i = 0, ret = 0;
@@ -290,6 +395,17 @@ static int check(X509_STORE *ctx, const char *file,
         X509_STORE_CTX_set0_trusted_stack(csc, tchain);
     if (crls != NULL)
         X509_STORE_CTX_set0_crls(csc, crls);
+#ifndef OPENSSL_NO_OCSP
+    if (target != NULL) {
+        if (!X509_VERIFY_PARAM_set1(X509_STORE_CTX_get0_param(csc), target)
+            || !X509_STORE_CTX_set_purpose(csc, X509_VERIFY_PARAM_get_purpose(target))) {
+            X509_STORE_CTX_free(csc);
+            goto end;
+        }
+        X509_STORE_CTX_set_verify_cb(csc, cb);
+        X509_STORE_CTX_set_ocsp_resp(csc, responses);
+    }
+#endif
     i = X509_verify_cert(csc);
     if (i > 0 && X509_STORE_CTX_get_error(csc) == X509_V_OK) {
         BIO_printf(bio_out, "%s: OK\n", (file == NULL) ? "stdin" : file);
