@@ -2393,12 +2393,23 @@ end:
  * One element comes and goes, at the same address every time. The writer
  * announces each addition in |rcu_order_added| and each removal in
  * |rcu_order_removed| beforehand. Neither is reached through the table, and
- * both are stored and loaded with no ordering of their own, so the order can
- * only come from the table's loads. A reader that finds the element must
- * find its addition announced, and a reader that then loses it must find
- * its removal announced.
+ * both are plain, so the order can only come from the table's stores and
+ * loads. A reader that finds the element must find its addition announced,
+ * and a reader that then loses it must find its removal announced.
+ *
+ * A reader loads each only after the lookup that entitles it to, and the
+ * writer does not store them again before that reader has left the read side.
+ * So there is no data race as long as the table orders them, and there is one
+ * for ThreadSanitizer to report when it does not, on any CPU.
+ *
+ * The element is in the table only briefly, and the readers can miss it
+ * every time. In the first RCU_ORDER_SYNC_ROUNDS rounds the writer therefore
+ * waits for a reader to find it, and the readers wait for its removal. Both
+ * give up after RCU_ORDER_WAIT_MS.
  */
 #define RCU_ORDER_ROUNDS 50000
+#define RCU_ORDER_SYNC_ROUNDS 4
+#define RCU_ORDER_WAIT_MS 50
 #define RCU_ORDER_KEY 42
 #define RCU_ORDER_SPINS 100000
 #define RCU_ORDER_LOOKUPS 32
@@ -2406,53 +2417,69 @@ end:
 static OSSL_HTABLE(mva) move_a;
 static OSSL_HTABLE(mvb) move_b;
 static MOVE_ENTRY move_elem;
-static TSAN_QUALIFIER int rcu_order_added;
-static TSAN_QUALIFIER int rcu_order_removed;
+static int rcu_order_added;
+static int rcu_order_removed;
+static int rcu_order_seen;
+static int rcu_order_observed;
 
 static void rcu_del_order_reader_fn(void)
 {
     const uint64_t hash = key_hash(RCU_ORDER_KEY);
     MOVE_ENTRY *p;
-    int stop = 0, errs = 0, round, spins, i, added = 0, removed = 0;
+    int stop = 0, errs = 0, observed = 0, round, spins, i;
 
     while (!stop && errs == 0) {
         if (!ossl_rcu_read_lock(rcu_del_lock)) {
             errs++;
             break;
         }
-        /*
-         * Wait a little for the element to come. What the writer announced
-         * is loaded after each lookup, found or not, as a reader does that
-         * goes by it.
-         */
+        /* Wait a little for the element to come */
         p = NULL;
-        for (i = 0; p == NULL && i < RCU_ORDER_LOOKUPS; i++) {
+        for (i = 0; p == NULL && i < RCU_ORDER_LOOKUPS; i++)
             OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
                 p->key == RCU_ORDER_KEY);
-            added = tsan_load(&rcu_order_added);
-        }
         if (p != NULL) {
+            OSSL_TIME wait_end = ossl_time_zero();
+
             /* The round of the addition, as the element has it */
             round = p->visits;
-            if (round <= 0 || added < round)
+            if (round <= 0 || rcu_order_added < round)
                 errs++;
+            if (round <= RCU_ORDER_SYNC_ROUNDS) {
+                (void)CRYPTO_atomic_store_int(&rcu_order_seen, round,
+                    rcu_count_lock);
+                wait_end = ossl_time_add(ossl_time_now(),
+                    ossl_ms2time(RCU_ORDER_WAIT_MS));
+            }
             /*
              * The element can go while this reader is here, but it cannot
              * come back, so the removal that follows is this round's.
              */
-            for (spins = 0; p != NULL && spins < RCU_ORDER_SPINS; spins++) {
-                if (p->visits != round)
+            do {
+                for (spins = 0; p != NULL && spins < RCU_ORDER_SPINS; spins++) {
+                    if (p->visits != round)
+                        errs++;
+                    OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
+                        p->key == RCU_ORDER_KEY);
+                }
+            } while (p != NULL && round <= RCU_ORDER_SYNC_ROUNDS
+                && ossl_time_compare(ossl_time_now(), wait_end) < 0);
+            if (p == NULL) {
+                observed = 1;
+                if (rcu_order_removed < round)
                     errs++;
-                OSSL_HTABLE_FIND_RCU(p, mva, &move_a, hash,
-                    p->key == RCU_ORDER_KEY);
-                removed = tsan_load(&rcu_order_removed);
             }
-            if (p == NULL && removed < round)
-                errs++;
         }
         ossl_rcu_read_unlock(rcu_del_lock);
 
         if (!CRYPTO_atomic_load_int(&rcu_del_stop, &stop, rcu_count_lock))
+            errs++;
+    }
+    if (observed != 0) {
+        int dummy;
+
+        if (!CRYPTO_atomic_add(&rcu_order_observed, observed, &dummy,
+                rcu_count_lock))
             errs++;
     }
     if (errs != 0) {
@@ -2468,12 +2495,14 @@ static int test_rcu_del_order_threads(void)
     const uint64_t hash = key_hash(RCU_ORDER_KEY);
     thread_t readers[RCU_READERS];
     OSSL_TIME deadline;
-    int i, started = 0, ret = 0, errs = -1;
+    int i, started = 0, ret = 0, errs = -1, observed = 0;
 
     rcu_del_stop = 0;
     rcu_reader_errors = 0;
-    tsan_store(&rcu_order_added, 0);
-    tsan_store(&rcu_order_removed, 0);
+    rcu_order_added = 0;
+    rcu_order_removed = 0;
+    rcu_order_seen = 0;
+    rcu_order_observed = 0;
     ossl_htable_mva_init(&move_a);
     memset(&move_elem, 0, sizeof(move_elem));
     move_elem.key = RCU_ORDER_KEY;
@@ -2492,10 +2521,26 @@ static int test_rcu_del_order_threads(void)
     for (i = 1; i <= RCU_ORDER_ROUNDS && !rcu_writer_time_is_up(deadline); i++) {
         /* Out of the table for a grace period: the writer's to change */
         move_elem.visits = i;
-        tsan_store(&rcu_order_added, i);
+        rcu_order_added = i;
         ossl_htable_mva_add_rcu(&move_a, &move_elem, hash);
 
-        tsan_store(&rcu_order_removed, i);
+        /* Have the element found before it goes */
+        if (i <= RCU_ORDER_SYNC_ROUNDS) {
+            OSSL_TIME wait_end = ossl_time_add(ossl_time_now(),
+                ossl_ms2time(RCU_ORDER_WAIT_MS));
+            int seen = 0, polls = 0;
+
+            while (seen < i
+                && ossl_time_compare(ossl_time_now(), wait_end) < 0) {
+                if (!CRYPTO_atomic_load_int(&rcu_order_seen, &seen,
+                        rcu_count_lock))
+                    break;
+                if (++polls > 10000)
+                    OSSL_sleep(1);
+            }
+        }
+
+        rcu_order_removed = i;
         ossl_htable_mva_del_rcu(&move_a, &move_elem);
         ossl_synchronize_rcu(rcu_del_lock);
     }
@@ -2510,6 +2555,11 @@ static int test_rcu_del_order_threads(void)
             rcu_count_lock))
         || !TEST_int_eq(errs, 0))
         ret = 0;
+    if (!TEST_true(CRYPTO_atomic_load_int(&rcu_order_observed, &observed,
+            rcu_count_lock)))
+        ret = 0;
+    if (ret && observed == 0)
+        ret = TEST_skip("no reader observed a removal in the same read section");
 end:
     if (rcu_del_lock != NULL)
         ossl_rcu_lock_free(rcu_del_lock);
