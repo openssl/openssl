@@ -588,6 +588,9 @@ static int rsa_multiprime_keygen(RSA *rsa, int bits, int primes,
      */
     BN_clear_free(sk_BIGNUM_delete(factors, 0));
     BN_clear_free(sk_BIGNUM_delete(factors, 0));
+    BN_clear_free(rsa->dmp1);
+    BN_clear_free(rsa->dmq1);
+    BN_clear_free(rsa->iqmp);
     rsa->dmp1 = sk_BIGNUM_delete(exps, 0);
     rsa->dmq1 = sk_BIGNUM_delete(exps, 0);
     rsa->iqmp = sk_BIGNUM_delete(coeffs, 0);
