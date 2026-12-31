@@ -305,26 +305,57 @@ static int verify_chain(X509_STORE_CTX *ctx)
     return ok;
 }
 
+/**
+ * Finish a verification or chain building that started with
+ * ERR_HANDLE_set_mark().  Lookups may leave errors on the queue, such as
+ * those of files that failed to load.  They are kept if the verification
+ * fails, as they may explain why, and dropped if it succeeds.
+ *
+ * @param[in,out]  hdl  the error handle the mark was set with.
+ * @param[in]      ok   whether the verification succeeded.
+ */
+static void end_error_mark(ERR_HANDLE **hdl, int ok)
+{
+    if (ok)
+        ERR_HANDLE_pop_to_mark(hdl);
+    else
+        ERR_HANDLE_clear_last_mark(hdl);
+}
+
 int X509_STORE_CTX_verify(X509_STORE_CTX *ctx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+    int ret;
+
     if (ctx == NULL) {
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
         return -1;
     }
-    if (ctx->rpk != NULL)
-        return x509_verify_rpk(ctx);
-    if (ctx->cert == NULL && sk_X509_num(ctx->untrusted) >= 1)
-        ctx->cert = sk_X509_value(ctx->untrusted, 0);
-    return x509_verify_x509(ctx);
+    ERR_HANDLE_set_mark(&hdl);
+    if (ctx->rpk != NULL) {
+        ret = x509_verify_rpk(ctx);
+    } else {
+        if (ctx->cert == NULL && sk_X509_num(ctx->untrusted) >= 1)
+            ctx->cert = sk_X509_value(ctx->untrusted, 0);
+        ret = x509_verify_x509(ctx);
+    }
+    end_error_mark(&hdl, ret > 0);
+    return ret;
 }
 
 int X509_verify_cert(X509_STORE_CTX *ctx)
 {
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
+    int ret;
+
     if (ctx == NULL) {
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
         return -1;
     }
-    return (ctx->rpk != NULL) ? x509_verify_rpk(ctx) : x509_verify_x509(ctx);
+    ERR_HANDLE_set_mark(&hdl);
+    ret = (ctx->rpk != NULL) ? x509_verify_rpk(ctx) : x509_verify_x509(ctx);
+    end_error_mark(&hdl, ret > 0);
+    return ret;
 }
 
 /*-
@@ -4318,14 +4349,16 @@ STACK_OF(X509) *X509_build_chain(const X509 *target, STACK_OF(X509) *certs,
     X509_STORE_CTX *ctx;
     int flags = X509_ADD_FLAG_UP_REF;
     STACK_OF(X509) *result = NULL;
+    ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
 
     if (target == NULL) {
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
         return NULL;
     }
 
+    ERR_HANDLE_set_mark(&hdl);
     if ((ctx = X509_STORE_CTX_new_ex(libctx, propq)) == NULL)
-        return NULL;
+        goto err;
     if (!X509_STORE_CTX_init(ctx, store, target, finish_chain ? certs : NULL))
         goto err;
     if (!finish_chain)
@@ -4350,6 +4383,7 @@ STACK_OF(X509) *X509_build_chain(const X509 *target, STACK_OF(X509) *certs,
 
 err:
     X509_STORE_CTX_free(ctx);
+    end_error_mark(&hdl, result != NULL);
     return result;
 }
 
