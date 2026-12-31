@@ -2310,16 +2310,16 @@ int ossl_ml_kem_genkey(uint8_t *pubenc, size_t publen, ML_KEM_KEY *key)
 
     if (key->seedbuf != NULL) {
         if (!ossl_ml_kem_encode_seed(seed, sizeof(seed), key))
-            return 0;
+            goto end;
         ossl_ml_kem_key_reset(key);
     } else if (RAND_priv_bytes_ex(key->libctx, seed, sizeof(seed),
                    key->vinfo->secbits)
         <= 0) {
-        return 0;
+        goto end;
     }
 
     if ((mdctx = EVP_MD_CTX_new()) == NULL)
-        return 0;
+        goto end;
 
     /*
      * Data derived from (d, z) defaults secret, and to avoid side-channel
@@ -2353,6 +2353,10 @@ int ossl_ml_kem_genkey(uint8_t *pubenc, size_t publen, ML_KEM_KEY *key)
     CONSTTIME_DECLASSIFY(key->s, vinfo->rank * sizeof(scalar));
     CONSTTIME_DECLASSIFY(key->z, 2 * ML_KEM_RANDOM_BYTES);
     return 1;
+
+end:
+    OPENSSL_cleanse(seed, sizeof(seed));
+    return 0;
 }
 
 /*
