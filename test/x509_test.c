@@ -259,6 +259,9 @@ static int test_x509_make_unsigned(void)
     const unsigned char *p = certdata;
     X509 *x = NULL, *decoded = NULL;
     X509_NAME *issuer = NULL, *empty_issuer = NULL;
+    const ASN1_BIT_STRING *issuer_uid = NULL;
+    AUTHORITY_KEYID *akid = NULL;
+    X509_EXTENSION *akid_ext = NULL, *ian_ext = NULL;
     int derlen, ret = 0;
 
     unsigned char *der = NULL;
@@ -266,6 +269,19 @@ static int test_x509_make_unsigned(void)
     if (!TEST_ptr(x = d2i_X509(NULL, &p, sizeof(certdata)))
         || !TEST_ptr(issuer = X509_NAME_dup(X509_get_issuer_name(x)))
         || !TEST_ptr(X509_NAME_get_entry(issuer, 0))
+        || !TEST_ptr(x->cert_info.issuerUID = ASN1_BIT_STRING_new())
+        || !TEST_true(ASN1_BIT_STRING_set1(x->cert_info.issuerUID, (const uint8_t *)"uid", 3, 0))
+        || !TEST_ptr(ian_ext = X509V3_EXT_conf_nid(NULL, NULL, NID_issuer_alt_name, "DNS:issuer"))
+        || !TEST_true(X509_add_ext(x, ian_ext, -1))
+        || !TEST_ptr(akid = AUTHORITY_KEYID_new())
+        || !TEST_ptr(akid_ext = X509V3_EXT_i2d(NID_authority_key_identifier, 0, akid))
+        /* X509_add_ext() would ignore an empty AKID, so add it directly */
+        || !TEST_int_gt(sk_X509_EXTENSION_push(x->cert_info.extensions, akid_ext), 0))
+        goto end;
+    akid_ext = NULL; /* now owned by x */
+
+    if (!TEST_int_ge(X509_get_ext_by_NID(x, NID_authority_key_identifier, -1), 0)
+        || !TEST_int_ge(X509_get_ext_by_NID(x, NID_issuer_alt_name, -1), 0)
         || !TEST_true(X509_set_unsigned(x))
         || !TEST_int_eq(X509_NAME_cmp(X509_get_issuer_name(x), issuer), 0)
         || !TEST_true(test_x509_is_unsigned(x)))
@@ -281,6 +297,11 @@ static int test_x509_make_unsigned(void)
         || !TEST_int_eq(X509_NAME_cmp(X509_get_issuer_name(decoded), issuer), 0)
         || !TEST_true(test_x509_is_unsigned(decoded)))
         goto end;
+    X509_get0_uids(decoded, &issuer_uid, NULL);
+    if (!TEST_ptr_null(issuer_uid)
+        || !TEST_int_eq(X509_get_ext_by_NID(decoded, NID_authority_key_identifier, -1), -1)
+        || !TEST_int_eq(X509_get_ext_by_NID(decoded, NID_issuer_alt_name, -1), -1))
+        goto end;
 
     if (!TEST_ptr(X509_NAME_get_entry(X509_get_subject_name(decoded), 0))
         || !TEST_ptr(empty_issuer = X509_NAME_new())
@@ -292,6 +313,9 @@ static int test_x509_make_unsigned(void)
 
 end:
     OPENSSL_free(der);
+    AUTHORITY_KEYID_free(akid);
+    X509_EXTENSION_free(akid_ext);
+    X509_EXTENSION_free(ian_ext);
     X509_NAME_free(empty_issuer);
     X509_NAME_free(issuer);
     X509_free(decoded);

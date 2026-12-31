@@ -219,6 +219,14 @@ static int x509_prepare_for_signing(X509 *x)
     return 1;
 }
 
+static void x509_remove_exts_by_nid(X509 *x, int nid)
+{
+    int loc;
+
+    while ((loc = X509_get_ext_by_NID(x, nid, -1)) >= 0)
+        X509_EXTENSION_free(X509_delete_ext(x, loc));
+}
+
 int X509_set_unsigned(X509 *x)
 {
     const X509_NAME *issuer;
@@ -230,6 +238,10 @@ int X509_set_unsigned(X509 *x)
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
     }
+
+    /* Drop issuer-related extensions first, such that an empty AKID does not cause failure below */
+    x509_remove_exts_by_nid(x, NID_authority_key_identifier);
+    x509_remove_exts_by_nid(x, NID_issuer_alt_name);
     if (!x509_prepare_for_signing(x))
         return 0;
 
@@ -241,6 +253,10 @@ int X509_set_unsigned(X509 *x)
             || !X509_set_issuer_name(x, placeholder))
             goto end;
     }
+
+    /* RFC 9925 requires omitting the issuerUniqueID field */
+    ASN1_BIT_STRING_free(x->cert_info.issuerUID);
+    x->cert_info.issuerUID = NULL;
 
     if ((unsigned_alg = ossl_X509_ALGOR_from_nid(NID_id_alg_unsigned, V_ASN1_UNDEF, NULL)) != NULL
         && X509_set1_signature_algo(x, unsigned_alg)

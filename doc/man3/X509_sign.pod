@@ -35,6 +35,8 @@ C<id-alg-unsigned> with no parameters, and the signature value is empty.
 If the issuer is empty (the NULL-DN), it sets it to a single attribute with
 OID C<id-rdna-unsigned> and an empty UTF8String value, acting as a placeholder.
 Otherwise, the issuer is retained.
+Any authority key identifier and issuer alternative name extensions are removed,
+as well as any issuerUniqueID field.
 Unsigned certificates are not self-signed and their (pseudo-)signatures
 can not be verified or used as part of a certification path.
 
@@ -65,10 +67,11 @@ is not always updated meaning a stale version is sometimes used. This is not
 normally a problem because modifying the signed portion will invalidate the
 signature and signing will always update the encoding.
 
-When signing X509 certificates and certificate requests,
-and when using X509_set_unsigned(), any B<empty>
+When signing X509 certificates and certificate requests, any B<empty>
 subjectKeyIdentifier (empty string) or authorityKeyIdentifier (empty sequence)
 extensions are flagged as an error and the signature operation fails.
+The same holds for X509_set_unsigned() regarding empty subjectKeyIdentifier
+extensions, while it removes any authorityKeyIdentifier extensions.
 
 =head1 RETURN VALUES
 

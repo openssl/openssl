@@ -348,7 +348,8 @@ int X509_signature_print(BIO *bp, const X509_ALGOR *alg,
     const ASN1_STRING *sig);
 
 /**
- * @brief Make an X509 certificate unsigned, removing signature and adapting the issuer.
+ * @brief Make an X509 certificate unsigned, removing the signature, any AKID and IAN extensions,
+ * and any issuerUniqueID, and adapting the issuer.
  * @see X509_set_unsigned(3)
  */
 int X509_set_unsigned(X509 *x);
