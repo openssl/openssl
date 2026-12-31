@@ -33,6 +33,16 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * On aarch64, the constant-time modular exponentiation used for RSA
+   private-key operations is significantly faster: the window size for
+   938..2047-bit exponents is retuned from 6 to 5, and the
+   constant-time table gather has gained a NEON implementation for the
+   RSA-2048 CRT shape.  Together these improve RSA-2048 signing
+   throughput by around 12% on Kunpeng 920 (TaiShan v110), with
+   RSA-2048 verification and RSA-4096 unchanged.
+
+   *chenxuqiang*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

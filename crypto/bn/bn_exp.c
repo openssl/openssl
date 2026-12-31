@@ -27,6 +27,10 @@
 
 #include "rsaz_exp.h"
 
+#if defined(__aarch64__)
+# include <arm_neon.h>
+#endif
+
 #undef SPARC_T4_MONT
 #if defined(OPENSSL_BN_ASM_MONT) && (defined(__sparc__) || defined(__sparc))
 #include "arch/sparc_arch.h"
@@ -558,6 +562,58 @@ static int MOD_EXP_CTIME_COPY_FROM_PREBUF(BIGNUM *b, int top,
             b->d[i] = acc;
         }
     } else {
+#if defined(__aarch64__)
+        /*
+         * NEON constant-time gather for the RSA-2048 CRT hot shape
+         * (window == 5, top == 16: 32 entries x 16 words, word-major rows).
+         * Row-outer masked scan, BSL selects, two accumulators per row
+         * (chain depth 8) merged once, so no 16-deep accumulator pressure.
+         * Preserves the CT contract of the scalar path: every one of the 512
+         * table words is loaded exactly once via an idx-independent sequence,
+         * selection by CMEQ/BSL/OR data only, single back-branch on the public
+         * row counter. idx is register-barriered before the broadcast so the
+         * compiler cannot range-analyze it into the compares. Per-row empty
+         * asm memory barriers stand in for the volatile qualifier that
+         * vld1q_u64's signature cannot carry. The gate is on PUBLIC values
+         * (window, top); every other shape falls through to the unchanged
+         * scalar loop below (rsa4096 / w=6 / top!=16 stay bit-identical).
+         */
+        if (window == 5 && top == 16) {
+            const uint64_t *t = (const uint64_t *)buf;
+            static const uint64_t Ep[32] = {
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+                16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+            };
+            uint64x2_t vidx = vdupq_n_u64(value_barrier_bn((BN_ULONG)idx));
+            uint64x2_t mask[16];
+            int m, r;
+
+#pragma GCC unroll 16
+            for (m = 0; m < 16; m++)
+                mask[m] = vceqq_u64(vld1q_u64(Ep + 2 * m), vidx);
+
+            for (r = 0; r < 16; r++) {
+                const uint64_t *row = t + (size_t)r * 32;
+                uint64x2_t a0 = vdupq_n_u64(0), a1 = vdupq_n_u64(0);
+                uint64x2_t acc;
+                int p;
+
+#pragma GCC unroll 8
+                for (p = 0; p < 8; p++) {
+                    a0 = vbslq_u64(mask[2 * p], vld1q_u64(row + 4 * p), a0);
+                    a1 = vbslq_u64(mask[2 * p + 1], vld1q_u64(row + 4 * p + 2), a1);
+                }
+                acc = vorrq_u64(a0, a1);
+                __asm__ volatile("" ::: "memory");
+                b->d[r] = (BN_ULONG)(vgetq_lane_u64(acc, 0)
+                                     | vgetq_lane_u64(acc, 1));
+            }
+
+            b->top = top;
+            b->flags |= BN_FLG_FIXED_TOP;
+            return 1;
+        }
+#endif
         int xstride = 1 << (window - 2);
         BN_ULONG y0, y1, y2, y3;
 
