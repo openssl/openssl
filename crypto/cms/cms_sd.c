@@ -8,6 +8,7 @@
  */
 
 #include "internal/cryptlib.h"
+#include "internal/bio.h"
 #include <openssl/asn1t.h>
 #include <openssl/pem.h>
 #include <openssl/x509.h>
@@ -955,6 +956,182 @@ ASN1_OCTET_STRING *CMS_SignerInfo_get0_signature(CMS_SignerInfo *si)
     return si->signature;
 }
 
+/*
+ * Filter BIO that keeps a copy of all content that passes through it.
+ *
+ * Signature algorithms without a separate digest need the content itself if
+ * there are no signed attributes.  Like the digest BIOs, this BIO is part of
+ * the chain made by CMS_dataInit(), so what is signed or verified is what CMS
+ * stores, transports or outputs.  Reading the original input a second time does
+ * not ensure that: the content may have been converted on its way through the
+ * chain, and the input may not be seekable.
+ */
+static char cms_content_name[] = "CMS signed content";
+
+static int cms_content_new(BIO *b)
+{
+    BUF_MEM *content = BUF_MEM_new();
+
+    if (content == NULL)
+        return 0;
+    BIO_set_data(b, content);
+    BIO_set_init(b, 1);
+    return 1;
+}
+
+static int cms_content_free(BIO *b)
+{
+    if (b == NULL)
+        return 0;
+    BUF_MEM_free(BIO_get_data(b));
+    BIO_set_data(b, NULL);
+    BIO_set_init(b, 0);
+    return 1;
+}
+
+static int cms_content_append(BIO *b, const char *in, int inl)
+{
+    BUF_MEM *content = BIO_get_data(b);
+    size_t len = content->length;
+
+    if (BUF_MEM_grow(content, len + inl) != len + inl) {
+        /* The copy is now incomplete, so it must not be used */
+        BIO_set_init(b, 0);
+        return 0;
+    }
+    memcpy(content->data + len, in, inl);
+    return 1;
+}
+
+static int cms_content_read(BIO *b, char *out, int outl)
+{
+    BIO *next = BIO_next(b);
+    int ret;
+
+    if (out == NULL || next == NULL || !BIO_get_init(b))
+        return 0;
+    ret = BIO_read(next, out, outl);
+    BIO_clear_retry_flags(b);
+    BIO_copy_next_retry(b);
+    if (ret > 0 && !cms_content_append(b, out, ret))
+        return -1;
+    return ret;
+}
+
+static int cms_content_write(BIO *b, const char *in, int inl)
+{
+    BIO *next = BIO_next(b);
+    int ret;
+
+    if (in == NULL || inl <= 0 || next == NULL || !BIO_get_init(b))
+        return 0;
+    ret = BIO_write(next, in, inl);
+    BIO_clear_retry_flags(b);
+    BIO_copy_next_retry(b);
+    if (ret > 0 && !cms_content_append(b, in, ret))
+        return -1;
+    return ret;
+}
+
+static long cms_content_ctrl(BIO *b, int cmd, long num, void *ptr)
+{
+    BIO *next = BIO_next(b);
+    long ret;
+
+    switch (cmd) {
+    case BIO_CTRL_DUP:
+        /* Copying the content is not supported */
+        return 0;
+    case BIO_CTRL_EOF:
+        return next == NULL ? 1 : BIO_ctrl(next, cmd, num, ptr);
+    case BIO_CTRL_RESET:
+        ((BUF_MEM *)BIO_get_data(b))->length = 0;
+        BIO_set_init(b, 1);
+        break;
+    }
+    if (next == NULL)
+        return 0;
+    BIO_clear_retry_flags(b);
+    ret = BIO_ctrl(next, cmd, num, ptr);
+    BIO_copy_next_retry(b);
+    return ret;
+}
+
+static const BIO_METHOD cms_content_method = {
+    BIO_TYPE_FILTER,
+    cms_content_name,
+    bwrite_conv,
+    cms_content_write,
+    bread_conv,
+    cms_content_read,
+    NULL, /* cms_content_puts */
+    NULL, /* cms_content_gets */
+    cms_content_ctrl,
+    cms_content_new,
+    cms_content_free,
+    NULL, /* cms_content_callback_ctrl */
+};
+
+/*
+ * Get the content that passed through |chain|.  Returns 1 on success, 0 if the
+ * content is to be read from |data| instead and -1 on error.
+ *
+ * |data| is used only if |chain| does not have any content, which is the case
+ * if the caller did not process the content using |chain|, or if it was not
+ * known when |chain| was made that the content has to be kept.
+ */
+static int cms_get0_chain_content(BIO *chain, const BIO *data,
+    const unsigned char **content, size_t *content_len)
+{
+    const BUF_MEM *buf;
+
+    for (; chain != NULL; chain = BIO_next(chain)) {
+        /* The address of the name identifies the BIO method */
+        if (BIO_method_name(chain) != cms_content_name)
+            continue;
+        if (!BIO_get_init(chain)) {
+            ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
+            return -1;
+        }
+        buf = BIO_get_data(chain);
+        if (buf->length == 0 && data != NULL)
+            return 0;
+        /* Empty content has no buffer, but it can be signed like any other */
+        *content = buf->length == 0 ? (const unsigned char *)""
+                                    : (const unsigned char *)buf->data;
+        *content_len = buf->length;
+        return 1;
+    }
+    if (data != NULL)
+        return 0;
+    ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
+    return -1;
+}
+
+/* An implementation with message update may not support one-shot operation */
+static int cms_sign_content(EVP_PKEY_CTX *pctx,
+    const unsigned char *content, size_t content_len,
+    unsigned char *sig, size_t *sig_len, int has_msg_update)
+{
+    if (!has_msg_update)
+        return EVP_PKEY_sign(pctx, sig, sig_len, content, content_len);
+    if (EVP_PKEY_sign_message_update(pctx, content, content_len) != 1)
+        return 0;
+    return EVP_PKEY_sign_message_final(pctx, sig, sig_len);
+}
+
+static int cms_verify_content(EVP_PKEY_CTX *pctx,
+    const unsigned char *content, size_t content_len,
+    const unsigned char *sig, size_t sig_len, int has_msg_update)
+{
+    if (!has_msg_update)
+        return EVP_PKEY_verify(pctx, sig, sig_len, content, content_len);
+    if (EVP_PKEY_verify_message_update(pctx, content, content_len) != 1
+        || EVP_PKEY_CTX_set_signature(pctx, sig, sig_len) != 1)
+        return 0;
+    return EVP_PKEY_verify_message_final(pctx);
+}
+
 static int cms_bio_read(BIO *in,
     unsigned char **buffer, size_t *buffer_len)
 {
@@ -1162,12 +1339,13 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
             goto err;
 
         if ((algorithm = cms_mdless_signing(si->pkey)) != NULL) {
-            size_t sig_len;
+            const unsigned char *content = NULL;
+            size_t sig_len, content_len = 0;
+            int has_content = cms_get0_chain_content(chain, data,
+                &content, &content_len);
 
-            if (!data) {
-                ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
+            if (has_content < 0)
                 goto err;
-            }
 
             pctx = EVP_PKEY_CTX_new(si->pkey, NULL);
             if (!pctx)
@@ -1182,10 +1360,16 @@ static int cms_SignerInfo_content_sign(CMS_ContentInfo *cms,
 
             sig_len = siglen;
             has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
-            if (cms_EVP_PKEY_sign(pctx, data, sig, &sig_len,
-                    has_msg_update)
-                != 1)
+            if (has_content) {
+                if (cms_sign_content(pctx, content, content_len, sig, &sig_len,
+                        has_msg_update)
+                    != 1)
+                    goto err;
+            } else if (cms_EVP_PKEY_sign(pctx, data, sig, &sig_len,
+                           has_msg_update)
+                != 1) {
                 goto err;
+            }
             siglen = (unsigned int)sig_len;
         } else {
             if (!EVP_SignFinal_ex(mctx, sig, &siglen, si->pkey, libctx,
@@ -1393,7 +1577,25 @@ err:
     return r;
 }
 
-/* Create a chain of digest BIOs from a CMS ContentInfo */
+/* Does any signer sign the content itself rather than a digest of it? */
+static int cms_sd_needs_content(const CMS_SignedData *sd)
+{
+    int i;
+
+    for (i = 0; i < sk_CMS_SignerInfo_num(sd->signerInfos); i++) {
+        CMS_SignerInfo *si = sk_CMS_SignerInfo_value(sd->signerInfos, i);
+
+        if (si->pkey != NULL && CMS_signed_get_attr_count(si) < 0
+            && cms_mdless_signing(si->pkey) != NULL)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * Create a chain of digest BIOs from a CMS ContentInfo, plus a BIO that keeps
+ * the content if there are signers that need it.
+ */
 BIO *ossl_cms_SignedData_init_bio(CMS_ContentInfo *cms)
 {
     int i;
@@ -1418,6 +1620,17 @@ BIO *ossl_cms_SignedData_init_bio(CMS_ContentInfo *cms)
             BIO_push(chain, mdbio);
         else
             chain = mdbio;
+    }
+    if (chain != NULL && cms_sd_needs_content(sd)) {
+        BIO *contbio = BIO_new_ex(ossl_cms_ctx_get0_libctx(
+                                      ossl_cms_get0_cmsctx(cms)),
+            &cms_content_method);
+
+        if (contbio == NULL) {
+            ERR_raise(ERR_LIB_CMS, ERR_R_BIO_LIB);
+            goto err;
+        }
+        BIO_push(chain, contbio);
     }
     return chain;
 err:
@@ -1490,10 +1703,13 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
             goto err;
 
         if ((algorithm = cms_mdless_signing(si->pkey)) != NULL) {
-            if (!data) {
-                ERR_raise(ERR_LIB_CMS, CMS_R_NO_CONTENT);
+            const unsigned char *content = NULL;
+            size_t content_len = 0;
+            int has_content = cms_get0_chain_content(chain, data,
+                &content, &content_len);
+
+            if (has_content < 0)
                 goto err;
-            }
 
             sig_alg = EVP_SIGNATURE_fetch(libctx, algorithm, NULL);
             if (!sig_alg)
@@ -1502,8 +1718,13 @@ int CMS_SignerInfo_verify_ex(CMS_SignerInfo *si, BIO *chain, BIO *data)
                 goto err;
 
             has_msg_update = EVP_SIGNATURE_has_message_update(sig_alg);
-            r = cms_EVP_PKEY_verify(pkctx, data, si->signature->data,
-                si->signature->length, has_msg_update);
+            if (has_content)
+                r = cms_verify_content(pkctx, content, content_len,
+                    si->signature->data, si->signature->length,
+                    has_msg_update);
+            else
+                r = cms_EVP_PKEY_verify(pkctx, data, si->signature->data,
+                    si->signature->length, has_msg_update);
         } else {
             if (EVP_PKEY_verify_init(pkctx) <= 0)
                 goto err;
