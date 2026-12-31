@@ -1191,6 +1191,14 @@ trusted:
     return X509_TRUST_UNTRUSTED;
 }
 
+/* The certificate at depth is an unsigned trust anchor */
+static int is_unsigned_anchor(const X509_STORE_CTX *ctx, int depth)
+{
+    return depth == sk_X509_num(ctx->chain) - 1
+        && depth >= ctx->num_untrusted
+        && ossl_x509_is_unsigned(sk_X509_value(ctx->chain, depth));
+}
+
 /*
  * Return the last chain depth whose revocation status should be checked.
  * With X509_V_FLAG_*_CHECK_ALL and X509_V_FLAG_PARTIAL_CHAIN, revocation
@@ -1231,8 +1239,9 @@ static int check_revocation(X509_STORE_CTX *ctx)
             ctx->error_depth = i;
             ctx->current_cert = sk_X509_value(ctx->chain, i);
 
-            /* skip if cert is apparently self-signed */
-            if (ctx->current_cert->ex_flags & EXFLAG_SS)
+            /* skip if cert is apparently self-signed or an unsigned anchor */
+            if ((ctx->current_cert->ex_flags & EXFLAG_SS) != 0
+                || is_unsigned_anchor(ctx, i))
                 continue;
 
             /* the issuer certificate is the next in the chain */
@@ -1481,8 +1490,9 @@ static int check_cert_crl(X509_STORE_CTX *ctx)
     ctx->current_crl_score = 0;
     ctx->current_reasons = 0;
 
-    /* skip if cert is apparently self-signed */
-    if (ctx->current_cert->ex_flags & EXFLAG_SS)
+    /* skip if cert is apparently self-signed or an unsigned anchor */
+    if ((ctx->current_cert->ex_flags & EXFLAG_SS) != 0
+        || is_unsigned_anchor(ctx, cnum))
         return 1;
     if ((x->ex_flags & EXFLAG_PROXY) != 0)
         return 1;
@@ -2576,6 +2586,27 @@ int ossl_x509_check_cert_time(X509_STORE_CTX *ctx, X509 *x, int depth)
     return 1;
 }
 
+/* id-alg-unsigned with parameters omitted (RFC 9925, section 3.1) */
+static int is_alg_unsigned(const X509_ALGOR *alg)
+{
+    const ASN1_OBJECT *obj;
+    int ptype;
+
+    X509_ALGOR_get0(&obj, &ptype, NULL, alg);
+    return OBJ_obj2nid(obj) == NID_id_alg_unsigned && ptype == V_ASN1_UNDEF;
+}
+
+int ossl_x509_is_unsigned(const X509 *x)
+{
+    const ASN1_BIT_STRING *sig;
+    const X509_ALGOR *sig_alg;
+
+    X509_get0_signature(&sig, &sig_alg, x);
+    return is_alg_unsigned(sig_alg)
+        && is_alg_unsigned(X509_get0_tbs_sigalg(x))
+        && ASN1_STRING_get_length(sig) == 0;
+}
+
 /*
  * Verify the issuer signatures and cert times of ctx->chain.
  * Sadly, returns 0 also on internal error in ctx->verify_cb().
@@ -2605,6 +2636,7 @@ static int internal_verify(X509_STORE_CTX *ctx)
          */
         xi = NULL;
     } else if (ossl_x509_likely_issued(xi, xi) != X509_V_OK
+        && !is_unsigned_anchor(ctx, n)
         /* exceptional case: last cert in the chain is not self-issued */
         && ((ctx->param->flags & X509_V_FLAG_PARTIAL_CHAIN) == 0)) {
         if (n > 0) {
@@ -2641,7 +2673,8 @@ static int internal_verify(X509_STORE_CTX *ctx)
         if (xi != NULL
             && (xs != xi
                 || ((ctx->param->flags & X509_V_FLAG_CHECK_SS_SIGNATURE) != 0
-                    && (xi->ex_flags & EXFLAG_SS) != 0))) {
+                    && ((xi->ex_flags & EXFLAG_SS) != 0
+                        || ossl_x509_is_unsigned(xi))))) {
             EVP_PKEY *pkey;
             /*
              * If the issuer's public key is not available or its key usage
