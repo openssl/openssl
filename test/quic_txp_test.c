@@ -87,10 +87,11 @@ static void helper_cleanup(struct helper *h)
     ossl_qrx_pkt_release(h->qrx_pkt);
     h->qrx_pkt = NULL;
 
-    for (pn_space = QUIC_PN_SPACE_INITIAL;
-        pn_space < QUIC_PN_SPACE_NUM;
-        ++pn_space)
-        ossl_ackm_on_pkt_space_discarded(h->args.ackm, pn_space);
+    if (h->args.ackm != NULL)
+        for (pn_space = QUIC_PN_SPACE_INITIAL;
+            pn_space < QUIC_PN_SPACE_NUM;
+            ++pn_space)
+            ossl_ackm_on_pkt_space_discarded(h->args.ackm, pn_space);
 
     ossl_quic_tx_packetiser_free(h->txp);
     ossl_qtx_free(h->args.qtx);
@@ -117,8 +118,10 @@ static void demux_default_handler(QUIC_URXE *e, void *arg,
 {
     struct helper *h = arg;
 
-    if (dcid == NULL || !ossl_quic_conn_id_eq(dcid, &dcid_1))
+    if (dcid == NULL || !ossl_quic_conn_id_eq(dcid, &dcid_1)) {
+        ossl_quic_demux_release_urxe(h->demux, e);
         return;
+    }
 
     ossl_qrx_inject_urxe(h->qrx, e);
 }
@@ -175,9 +178,10 @@ static int helper_init(struct helper *h, int validated)
             100, 100,
             fake_now,
             NULL)))
+        goto err;
 
-        if (!TEST_true(ossl_statm_init(&h->statm)))
-            goto err;
+    if (!TEST_true(ossl_statm_init(&h->statm)))
+        goto err;
 
     h->have_statm = 1;
 
@@ -416,7 +420,6 @@ static const struct script_op script_3[] = {
     OP_RX_PKT(),
     /* Should not be long */
     OP_EXPECT_DGRAM_LEN(21, 40),
-    /* A PING frame should have been added */
     OP_NEXT_FRAME(),
     OP_EXPECT_FRAME(OSSL_QUIC_FRAME_TYPE_MAX_DATA),
     OP_EXPECT_NO_FRAME(),
@@ -1074,7 +1077,7 @@ static const unsigned char stream_13[] = {
     0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x7a, 0x7b
 };
 
-static ossl_unused int check_stream_13(struct helper *h)
+static int check_stream_13(struct helper *h)
 {
     if (!TEST_uint64_t_eq(h->frame.reset_stream.stream_id, 42)
         || !TEST_uint64_t_eq(h->frame.reset_stream.app_error_code, 4568)
@@ -1099,7 +1102,6 @@ static const struct script_op script_13[] = {
     OP_NEXT_FRAME(),
     OP_EXPECT_FRAME(OSSL_QUIC_FRAME_TYPE_RESET_STREAM),
     OP_CHECK(check_stream_13),
-    OP_NEXT_FRAME(),
     OP_EXPECT_NO_FRAME(),
     OP_RX_PKT_NONE(),
     OP_TXP_GENERATE_NONE(),
@@ -1510,18 +1512,19 @@ static int run_script(int script_idx, const struct script_op *script)
     if (!helper_init(&h, script->opcode != OPK_NO_VALIDATION))
         goto err;
 
+    have_helper = 1;
+
     if (!TEST_ptr(ch = OPENSSL_zalloc(sizeof(QUIC_CHANNEL))))
         goto err;
 
     if (!TEST_ptr(rsqp = ossl_quic_rstream_qparm_new(ch)))
         goto err;
 
-    have_helper = 1;
     for (op = script, opn = 0; op->opcode != OPK_END; ++op, ++opn) {
         switch (op->opcode) {
         case OPK_TXP_GENERATE:
             if (!TEST_true(ossl_quic_tx_packetiser_generate(h.txp, &status))
-                && !TEST_size_t_gt(status.sent_pkt, 0))
+                || !TEST_size_t_gt(status.sent_pkt, 0))
                 goto err;
 
             ossl_qtx_finish_dgram(h.args.qtx);
@@ -1529,7 +1532,7 @@ static int run_script(int script_idx, const struct script_op *script)
             break;
         case OPK_TXP_GENERATE_NONE:
             if (!TEST_true(ossl_quic_tx_packetiser_generate(h.txp, &status))
-                && !TEST_size_t_eq(status.sent_pkt, 0))
+                || !TEST_size_t_eq(status.sent_pkt, 0))
                 goto err;
 
             break;
@@ -1547,6 +1550,8 @@ static int run_script(int script_idx, const struct script_op *script)
             break;
         case OPK_RX_PKT_NONE:
             ossl_quic_demux_pump(h.demux);
+            ossl_qrx_pkt_release(h.qrx_pkt);
+            h.qrx_pkt = NULL;
             if (!TEST_false(ossl_qrx_read_pkt(h.qrx, &h.qrx_pkt)))
                 goto err;
             h.frame_type = UINT64_MAX;
@@ -1710,7 +1715,6 @@ static int run_script(int script_idx, const struct script_op *script)
                     fake_now, NULL))
                 || !TEST_ptr(s->rstream = ossl_quic_rstream_new(&s->rxfc,
                                  NULL, rsqp))) {
-                ossl_quic_sstream_free(s->sstream);
                 ossl_quic_stream_map_release(h.args.qsm, s);
                 goto err;
             }
