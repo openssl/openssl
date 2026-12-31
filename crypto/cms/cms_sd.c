@@ -1231,8 +1231,8 @@ int CMS_SignerInfo_sign(CMS_SignerInfo *si)
 {
     EVP_MD_CTX *mctx = si->mctx;
     EVP_PKEY_CTX *pctx = NULL;
-    unsigned char *abuf = NULL;
-    int alen;
+    unsigned char *abuf = NULL, *sig = NULL;
+    int alen, ret = 0;
     size_t siglen;
     const CMS_CTX *ctx = si->cms_ctx;
     char md_name_buf[OSSL_MAX_NAME_SIZE], *md_name;
@@ -1278,27 +1278,23 @@ int CMS_SignerInfo_sign(CMS_SignerInfo *si)
         ASN1_ITEM_rptr(CMS_Attributes_Sign));
     if (alen < 0 || abuf == NULL)
         goto err;
-    if (EVP_DigestSignUpdate(mctx, abuf, alen) <= 0)
+    if (EVP_DigestSign(mctx, NULL, &siglen, abuf, alen) <= 0)
         goto err;
-    if (EVP_DigestSignFinal(mctx, NULL, &siglen) <= 0)
+    sig = OPENSSL_malloc(siglen);
+    if (sig == NULL)
         goto err;
-    OPENSSL_free(abuf);
-    abuf = OPENSSL_malloc(siglen);
-    if (abuf == NULL)
-        goto err;
-    if (EVP_DigestSignFinal(mctx, abuf, &siglen) <= 0)
+    if (EVP_DigestSign(mctx, sig, &siglen, abuf, alen) <= 0)
         goto err;
 
-    EVP_MD_CTX_reset(mctx);
-
-    ASN1_STRING_set0(si->signature, abuf, (int)siglen);
-
-    return 1;
+    ASN1_STRING_set0(si->signature, sig, (int)siglen);
+    sig = NULL;
+    ret = 1;
 
 err:
+    OPENSSL_free(sig);
     OPENSSL_free(abuf);
     EVP_MD_CTX_reset(mctx);
-    return 0;
+    return ret;
 }
 
 int CMS_SignerInfo_verify(CMS_SignerInfo *si)
@@ -1377,14 +1373,9 @@ int CMS_SignerInfo_verify(CMS_SignerInfo *si)
         ASN1_ITEM_rptr(CMS_Attributes_Verify));
     if (abuf == NULL || alen < 0)
         goto err;
-    r = EVP_DigestVerifyUpdate(mctx, abuf, alen);
+    r = EVP_DigestVerify(mctx, ASN1_STRING_get0_data(si->signature),
+        ASN1_STRING_get_length(si->signature), abuf, alen);
     OPENSSL_free(abuf);
-    if (r <= 0) {
-        r = -1;
-        goto err;
-    }
-    r = EVP_DigestVerifyFinal(mctx,
-        si->signature->data, si->signature->length);
     if (r <= 0)
         ERR_raise(ERR_LIB_CMS, CMS_R_VERIFICATION_FAILURE);
 err:

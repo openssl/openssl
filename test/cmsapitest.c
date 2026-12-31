@@ -532,6 +532,46 @@ static int test_CMS_add1_cert(void)
     return ret;
 }
 
+/* A caller-supplied signing context must survive attribute encoding. */
+static int test_CMS_signed_attrs_pss(void)
+{
+    BIO *in = NULL, *der = NULL;
+    CMS_ContentInfo *cms = NULL, *decoded = NULL;
+    CMS_SignerInfo *si;
+    EVP_PKEY_CTX *pctx;
+    X509_ALGOR *digalg, *sigalg;
+    int ret = 0;
+
+    if (!TEST_ptr(in = BIO_new_mem_buf("test", 4))
+        || !TEST_ptr(der = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(cms = CMS_sign(NULL, NULL, NULL, NULL, CMS_PARTIAL))
+        || !TEST_ptr(si = CMS_add1_signer(cms, cert, privkey, EVP_sha384(),
+                         CMS_KEY_PARAM))
+        || !TEST_ptr(pctx = CMS_SignerInfo_get0_pkey_ctx(si))
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_pss_saltlen(pctx, 32), 0)
+        || !TEST_int_gt(EVP_PKEY_CTX_set_rsa_mgf1_md(pctx, EVP_sha256()), 0)
+        || !TEST_true(CMS_final(cms, in, NULL, CMS_BINARY)))
+        goto end;
+
+    CMS_SignerInfo_get0_algs(si, NULL, NULL, &digalg, &sigalg);
+    if (!TEST_int_eq(OBJ_obj2nid(digalg->algorithm), NID_sha384)
+        || !TEST_int_eq(OBJ_obj2nid(sigalg->algorithm), NID_rsassaPss)
+        || !TEST_true(i2d_CMS_bio(der, cms))
+        || !TEST_ptr(decoded = d2i_CMS_bio(der, NULL))
+        || !TEST_true(CMS_verify(decoded, NULL, NULL, NULL, NULL,
+            CMS_BINARY | CMS_NO_SIGNER_CERT_VERIFY)))
+        goto end;
+
+    ret = 1;
+end:
+    CMS_ContentInfo_free(decoded);
+    CMS_ContentInfo_free(cms);
+    BIO_free(der);
+    BIO_free(in);
+    return ret;
+}
+
 static int test_CMS_SignerInfo_verify_sigalg_oid(void)
 {
     static const char msg[] = "Hello World!\r\n";
@@ -2235,6 +2275,7 @@ int setup_tests(void)
     ADD_TEST(test_decrypt_with_wrong_key);
     ADD_ALL_TESTS(test_decrypt_key_length, 8);
     ADD_TEST(test_CMS_add1_cert);
+    ADD_TEST(test_CMS_signed_attrs_pss);
     ADD_TEST(test_CMS_SignerInfo_verify_sigalg_oid);
     ADD_TEST(test_CMS_verify_result_no_signer_cert);
     ADD_TEST(test_CMS_verify_result_partial_signer_cert);
