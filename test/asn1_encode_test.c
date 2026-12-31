@@ -65,6 +65,12 @@ static unsigned char t_8bytes_4_neg[] = {
 static unsigned char t_8bytes_5_negpad[] = {
     0xff, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
+static unsigned char t_9bytes_2_neg[] = {
+    0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+};
+static unsigned char t_9bytes_3_neg[] = {
+    0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+};
 
 /* 32-bit long */
 static unsigned char t_5bytes_1[] = {
@@ -111,6 +117,8 @@ static TEST_CUSTOM_DATA test_custom_data[] = {
     CUSTOM_DATA(t_8bytes_3_pad),
     CUSTOM_DATA(t_8bytes_4_neg),
     CUSTOM_DATA(t_8bytes_5_negpad),
+    CUSTOM_DATA(t_9bytes_2_neg),
+    CUSTOM_DATA(t_9bytes_3_neg),
     CUSTOM_DATA(t_5bytes_1),
     CUSTOM_DATA(t_4bytes_1),
     CUSTOM_DATA(t_4bytes_2),
@@ -216,6 +224,8 @@ static ASN1_LONG_DATA long_expected_32bit[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (too small negative) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (too small negative) */
     CUSTOM_EXPECTED_FAILURE, /* t_5bytes_1 */
     CUSTOM_EXPECTED_FAILURE, /* t_4bytes_1 (too large positive) */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -254,6 +264,8 @@ static ASN1_LONG_DATA long_expected_64bit[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad (illegal padding) */
     CUSTOM_EXPECTED_SUCCESS(LONG_MIN, LONG_MIN), /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad (illegal padding) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (too small negative) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (too small negative) */
     CUSTOM_EXPECTED_SUCCESS((long)0x1ffffffff, (long)0x1ffffffff), /* t_5bytes_1 */
     CUSTOM_EXPECTED_SUCCESS((long)0x80000000, (long)0x80000000), /* t_4bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -307,6 +319,8 @@ static ASN1_INT32_DATA int32_expected[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (too small negative) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (too small negative) */
     CUSTOM_EXPECTED_FAILURE, /* t_5bytes_1 */
     CUSTOM_EXPECTED_FAILURE, /* t_4bytes_1 (too large positive) */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -355,6 +369,8 @@ static ASN1_UINT32_DATA uint32_expected[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (illegal negative value) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (illegal negative value) */
     CUSTOM_EXPECTED_FAILURE, /* t_5bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(0x80000000, 0x80000000), /* t_4bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -403,6 +419,8 @@ static ASN1_INT64_DATA int64_expected[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad (illegal padding) */
     CUSTOM_EXPECTED_SUCCESS(INT64_MIN, INT64_MIN), /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad (illegal padding) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (too small negative) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (too small negative) */
     CUSTOM_EXPECTED_SUCCESS(0x1ffffffffULL, 0x1ffffffffULL), /* t_5bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(0x80000000, 0x80000000), /* t_4bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -453,6 +471,8 @@ static ASN1_UINT64_DATA uint64_expected[] = {
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_3_pad */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_4_neg */
     CUSTOM_EXPECTED_FAILURE, /* t_8bytes_5_negpad */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_2_neg (illegal negative value) */
+    CUSTOM_EXPECTED_FAILURE, /* t_9bytes_3_neg (illegal negative value) */
     CUSTOM_EXPECTED_SUCCESS(0x1ffffffffULL, 0x1ffffffffULL), /* t_5bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(0x80000000, 0x80000000), /* t_4bytes_1 */
     CUSTOM_EXPECTED_SUCCESS(INT32_MAX - 1, INT32_MAX - 1), /* t_4bytes_2 */
@@ -893,6 +913,50 @@ static int test_invalid_template(void)
     return ret < 0;
 }
 
+static int test_int64_neg_underflow_reason(void)
+{
+    static const unsigned char der_neg_underflow[] = {
+        0x02, 0x09, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+    static const unsigned char der_int32_one[] = {
+        0x02, 0x01, 0x01
+    };
+    const unsigned char *p = der_neg_underflow;
+    ASN1_VALUE *val64 = NULL, *val32 = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    val64 = ASN1_item_d2i(NULL, &p, sizeof(der_neg_underflow),
+        ASN1_ITEM_rptr(INT64));
+    if (!TEST_ptr_null(val64)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ASN1_R_TOO_SMALL))
+        goto err;
+    ERR_clear_error();
+
+    p = der_neg_underflow;
+    val64 = ASN1_item_d2i(NULL, &p, sizeof(der_neg_underflow),
+        ASN1_ITEM_rptr(ZINT64));
+    if (!TEST_ptr_null(val64)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), ASN1_R_TOO_SMALL))
+        goto err;
+    ERR_clear_error();
+
+    /* Exercise non-embedded INT32 allocation in uint32_c2i() */
+    p = der_int32_one;
+    val32 = ASN1_item_d2i(NULL, &p, sizeof(der_int32_one),
+        ASN1_ITEM_rptr(INT32));
+    if (!TEST_ptr(val32) || !TEST_int_eq(*(int32_t *)val32, 1))
+        goto err;
+
+    ret = 1;
+err:
+    if (val64 != NULL)
+        ASN1_item_free(val64, ASN1_ITEM_rptr(INT64));
+    if (val32 != NULL)
+        ASN1_item_free(val32, ASN1_ITEM_rptr(INT32));
+    return ret;
+}
+
 int setup_tests(void)
 {
 #ifndef OPENSSL_NO_DEPRECATED_3_0
@@ -904,5 +968,6 @@ int setup_tests(void)
     ADD_TEST(test_int64);
     ADD_TEST(test_uint64);
     ADD_TEST(test_invalid_template);
+    ADD_TEST(test_int64_neg_underflow_reason);
     return 1;
 }
