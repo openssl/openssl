@@ -77,7 +77,8 @@ The OpenSSL FIPS provider also supports the following parameters:
 
 A getter that returns 1 if the operation is FIPS approved, or 0 otherwise.
 This may be used after calling EVP_KDF_derive. It returns 0 if "key-check"
-is set to 0 and the check fails.
+is set to 0 and the check fails, or if "mac" is CMAC and "cipher" is a
+Triple-DES cipher.
 
 =item "key-check" (B<OSSL_KDF_PARAM_FIPS_KEY_CHECK>) <integer>
 

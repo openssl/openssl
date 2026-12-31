@@ -212,6 +212,33 @@ static int fips_kbkdf_key_check_passed(KBKDF *ctx)
     }
     return 1;
 }
+
+/*
+ * The CMAC PRF tracks its own approved status, e.g. it is unapproved when used
+ * with Triple-DES. This is only known once the MAC has been initialized. The
+ * CMAC has already checked the FIPS configuration and triggered the indicator
+ * callback, so all that is required here is to copy the unapproved status.
+ * Only CMAC is queried, since the key size check done by KBKDF covers the other
+ * PRFs, and an internal HMAC does not do indicator checks.
+ */
+static int fips_kbkdf_update_mac_indicator(KBKDF *ctx)
+{
+    int approved = 0;
+    OSSL_PARAM params[2] = { OSSL_PARAM_END, OSSL_PARAM_END };
+
+    if (!EVP_MAC_is_a(EVP_MAC_CTX_get0_mac(ctx->ctx_init), OSSL_MAC_NAME_CMAC))
+        return 1;
+
+    params[0] = OSSL_PARAM_construct_int(OSSL_MAC_PARAM_FIPS_APPROVED_INDICATOR,
+        &approved);
+    if (!EVP_MAC_CTX_get_params(ctx->ctx_init, params)
+        || !OSSL_PARAM_modified(params))
+        return 0;
+    /* Once unapproved, the context remains unapproved until it is reset */
+    if (!approved)
+        OSSL_FIPS_IND_GET(ctx)->approved = 0;
+    return 1;
+}
 #endif
 
 /* SP800-108 section 5.1 or section 5.2 depending on mode. */
@@ -467,6 +494,10 @@ static int kbkdf_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         if ((ctx->is_kmac && !kmac_init(ctx->ctx_init, ctx->label, ctx->label_len))
             || !EVP_MAC_init(ctx->ctx_init, ctx->ki, ctx->ki_len, NULL))
             return 0;
+#ifdef FIPS_MODULE
+        if (!fips_kbkdf_update_mac_indicator(ctx))
+            return 0;
+#endif
     }
     return 1;
 }
