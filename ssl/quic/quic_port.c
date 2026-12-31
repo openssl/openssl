@@ -697,8 +697,8 @@ QUIC_CHANNEL *ossl_quic_port_create_incoming(QUIC_PORT *port, SSL *tls)
     assert(port->tserver_ch == NULL);
 
     /*
-     * pass -1 for qrx to indicate port will create qrx
-     * later in port_default_packet_handler() when calling port_bind_channel().
+     * Pass NULL for qrx to indicate the port will create qrx later in
+     * port_default_packet_handler() when calling port_bind_channel().
      */
     ch = port_make_channel(port, tls, NULL, /* is_server= */ 1,
         /* is_tserver_ch */ 1);
