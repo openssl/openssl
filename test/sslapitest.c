@@ -144,6 +144,7 @@ static char *dhfile = NULL;
 static char *datadir = NULL;
 
 static int is_fips = 0;
+static int use_grease = 0;
 static int fips_ems_check = 0;
 
 #define LOG_BUFFER_SIZE 2048
@@ -1925,6 +1926,9 @@ static int test_client_hello_cb(void)
     SSL_CTX *cctx = NULL, *sctx = NULL;
     SSL *clientssl = NULL, *serverssl = NULL;
     int testctr = 0, testresult = 0;
+
+    if (use_grease)
+        return TEST_skip("The expected ClientHello has no GREASE values");
 
     if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
             TLS_client_method(), TLS1_VERSION, 0,
@@ -21010,6 +21014,9 @@ static int test_ssl_trace(void)
     char *grouplist = "MLKEM512:MLKEM768:MLKEM1024:X25519MLKEM768:SecP256r1MLKEM768"
                       ":MLKEM1024X448:SecP384r1MLKEM1024:secp521r1:secp384r1:secp256r1";
 
+    if (use_grease)
+        return TEST_skip("The reference trace has no GREASE values");
+
     if (!fips_provider_version_ge(libctx, 3, 5, 0))
         return TEST_skip("FIPS provider does not support MLKEM algorithms");
 
@@ -21546,12 +21553,13 @@ end:
     return testresult;
 }
 
-OPT_TEST_DECLARE_USAGE("certfile privkeyfile srpvfile tmpfile provider config dhfile\n")
+OPT_TEST_DECLARE_USAGE("certsdir srpvfile tmpfile provider config dhfile [datadir [grease]]\n")
 
 int setup_tests(void)
 {
     char *modulename;
     char *configfile;
+    char *variant;
 
     libctx = OSSL_LIB_CTX_new();
     if (!TEST_ptr(libctx))
@@ -21581,6 +21589,13 @@ int setup_tests(void)
         return 0;
 
     datadir = test_get_argument(6);
+
+    if ((variant = test_get_argument(7)) != NULL) {
+        if (!TEST_str_eq(variant, "grease"))
+            return 0;
+        use_grease = 1;
+        set_default_client_options(SSL_OP_GREASE);
+    }
 
     if (!TEST_true(OSSL_LIB_CTX_load_config(libctx, configfile)))
         return 0;

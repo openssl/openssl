@@ -1352,6 +1352,13 @@ static long no_retry_zero_ctrl(BIO *bio, int cmd, long num, void *ptr)
     }
 }
 
+static uint64_t default_client_options = 0;
+
+void set_default_client_options(uint64_t options)
+{
+    default_client_options = options;
+}
+
 int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
     const SSL_METHOD *cm, int min_proto_version,
     int max_proto_version, SSL_CTX **sctx, SSL_CTX **cctx,
@@ -1374,6 +1381,8 @@ int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
             clientctx = *cctx;
         else if (!TEST_ptr(clientctx = SSL_CTX_new_ex(libctx, NULL, cm)))
             goto err;
+        else
+            SSL_CTX_set_options(clientctx, default_client_options);
     }
 
 #if !defined(OPENSSL_NO_TLS1_3) \

@@ -20,6 +20,12 @@
 #define TLS13_SHA256_SHA256_BYTES ((const unsigned char *)"\xC0\xB4")
 #define TLS13_SHA384_SHA384_BYTES ((const unsigned char *)"\xC0\xB5")
 
+/**
+ * @brief Set options for every client SSL_CTX that create_ssl_ctx_pair() makes.
+ * A client SSL_CTX passed in to create_ssl_ctx_pair() is not affected.
+ * @param options the SSL_OP_* options to set, or 0 for none
+ */
+void set_default_client_options(uint64_t options);
 int create_ssl_ctx_pair(OSSL_LIB_CTX *libctx, const SSL_METHOD *sm,
     const SSL_METHOD *cm, int min_proto_version,
     int max_proto_version, SSL_CTX **sctx, SSL_CTX **cctx,
