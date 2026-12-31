@@ -2624,12 +2624,28 @@ int tls_parse_stoc_psk(SSL_CONNECTION *s, PACKET *pkt,
     }
 
     /*
-     * If we used the external PSK for sending early_data then s->early_secret
-     * is already set up, so don't overwrite it. Otherwise we copy the
-     * early_secret across that we generated earlier.
+     * The server selected our external PSK, so s->early_secret must now hold
+     * that PSK's early secret.  It is the start of the key schedule, and the
+     * handshake and master secrets derive from it.  If it were zero, the keys
+     * would not depend on the PSK and the server's Finished would not
+     * authenticate it.
+     *
+     * The binder of the external PSK stored the early secret in one of two
+     * places:
+     *
+     * - In s->early_secret, if the PSK was in slot 0 and was used to send
+     *   early_data.  It is already in place, so don't overwrite it.
+     *
+     * - In s->psksession->early_secret, otherwise.  That is when the PSK
+     *   was in slot 0 but early_data was not sent, or when a resumption PSK
+     *   was in slot 0 and the server picked our external PSK in slot 1.
+     *   Copy it to s->early_secret.
+     *
+     * The binder sets s->ext.early_secret_derived in the first case.  The
+     * early_data state is not a reliable signal, because the ServerHello can
+     * be processed in several of the client early_data states.
      */
-    if ((s->early_data_state != SSL_EARLY_DATA_WRITE_RETRY
-            && s->early_data_state != SSL_EARLY_DATA_FINISHED_WRITING)
+    if (!s->ext.early_secret_derived
         || s->ext.early_data_session != s->psksession)
         memcpy(s->early_secret, s->psksession->early_secret, EVP_MAX_MD_SIZE);
 
