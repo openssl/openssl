@@ -920,6 +920,113 @@ static int test_nc_empty_dirname_permitted(void)
         sizeof(nc_permitted_empty_dirname), X509_V_OK);
 }
 
+#define NC_DNS(str) str, sizeof(str) - 1
+
+static const struct {
+    int excluded;
+    const char *base;
+    int base_len;
+    const char *name;
+    int name_len;
+    int san_result;
+    int cn_result;
+} nc_dns_tests[] = {
+    /* Other spellings of a name must not escape an excluded subtree */
+    { 1, NC_DNS("evil.com"), NC_DNS("evil.com"),
+        X509_V_ERR_EXCLUDED_VIOLATION, X509_V_ERR_EXCLUDED_VIOLATION },
+    { 1, NC_DNS("evil.com"), NC_DNS("evil.com."),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_EXCLUDED_VIOLATION },
+    { 1, NC_DNS("evil.com"), NC_DNS("x.evil.com."),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_EXCLUDED_VIOLATION },
+    { 1, NC_DNS("evil.com"), NC_DNS("evil.com\0"),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_EXCLUDED_VIOLATION },
+    { 1, NC_DNS("evil.com"), NC_DNS("evil.com\0x"),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { 1, NC_DNS("evil.com"), NC_DNS("good.com"), X509_V_OK, X509_V_OK },
+    /* Or get into a permitted one */
+    { 0, NC_DNS("good.com"), NC_DNS("evil.com\0x.good.com"),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { 0, NC_DNS("good.com"), NC_DNS("evil.com."),
+        X509_V_ERR_UNSUPPORTED_NAME_SYNTAX, X509_V_ERR_PERMITTED_VIOLATION },
+    { 0, NC_DNS("good.com"), NC_DNS("x.good.com"), X509_V_OK, X509_V_OK },
+    /* The same for the constraint */
+    { 1, NC_DNS("evil.com."), NC_DNS("evil.com"),
+        X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX,
+        X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX },
+    { 1, NC_DNS("evil.com\0"), NC_DNS("evil.com"),
+        X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX,
+        X509_V_ERR_UNSUPPORTED_CONSTRAINT_SYNTAX },
+    /* An empty constraint matches every name */
+    { 1, NC_DNS(""), NC_DNS("evil.com."),
+        X509_V_ERR_EXCLUDED_VIOLATION, X509_V_ERR_EXCLUDED_VIOLATION },
+    { 0, NC_DNS(""), NC_DNS("evil.com."), X509_V_OK, X509_V_OK },
+};
+
+static int nc_set_dns(GENERAL_NAME *gen, const char *name, int len)
+{
+    ASN1_IA5STRING *dns = ASN1_IA5STRING_new();
+
+    if (!TEST_ptr(dns) || !TEST_true(ASN1_STRING_set(dns, name, len))) {
+        ASN1_IA5STRING_free(dns);
+        return 0;
+    }
+    GENERAL_NAME_set0_value(gen, GEN_DNS, dns);
+    return 1;
+}
+
+static int test_nc_dns_syntax(int idx)
+{
+    NAME_CONSTRAINTS *nc = NULL;
+    GENERAL_SUBTREE *sub = NULL;
+    GENERAL_NAME *gen = NULL;
+    X509 *san = NULL, *cn = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(nc = NAME_CONSTRAINTS_new())
+        || !TEST_ptr(sub = GENERAL_SUBTREE_new())
+        || !nc_set_dns(sub->base, nc_dns_tests[idx].base,
+            nc_dns_tests[idx].base_len))
+        goto end;
+    if (nc_dns_tests[idx].excluded) {
+        if (!TEST_ptr(nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null())
+            || !TEST_int_gt(sk_GENERAL_SUBTREE_push(nc->excludedSubtrees, sub), 0))
+            goto end;
+    } else {
+        if (!TEST_ptr(nc->permittedSubtrees = sk_GENERAL_SUBTREE_new_null())
+            || !TEST_int_gt(sk_GENERAL_SUBTREE_push(nc->permittedSubtrees, sub), 0))
+            goto end;
+    }
+    sub = NULL;
+
+    /* The name as a subject alternative name */
+    if (!TEST_ptr(san = X509_new())
+        || !TEST_ptr(san->altname = sk_GENERAL_NAME_new_null())
+        || !TEST_ptr(gen = GENERAL_NAME_new())
+        || !nc_set_dns(gen, nc_dns_tests[idx].name, nc_dns_tests[idx].name_len)
+        || !TEST_int_gt(sk_GENERAL_NAME_push(san->altname, gen), 0))
+        goto end;
+    gen = NULL;
+
+    /* The name as commonName */
+    if (!TEST_ptr(cn = X509_new())
+        || !TEST_true(X509_NAME_add_entry_by_txt(cn->cert_info.subject, "CN",
+            V_ASN1_UTF8STRING, (const unsigned char *)nc_dns_tests[idx].name,
+            nc_dns_tests[idx].name_len, -1, 0)))
+        goto end;
+
+    ret = TEST_int_eq(NAME_CONSTRAINTS_check(san, nc),
+              nc_dns_tests[idx].san_result)
+        && TEST_int_eq(NAME_CONSTRAINTS_check_CN(cn, nc),
+            nc_dns_tests[idx].cn_result);
+end:
+    X509_free(san);
+    X509_free(cn);
+    GENERAL_NAME_free(gen);
+    GENERAL_SUBTREE_free(sub);
+    NAME_CONSTRAINTS_free(nc);
+    return ret;
+}
+
 static int test_x509_name_canon_failure_cache(void)
 {
     static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
@@ -1301,6 +1408,7 @@ int setup_tests(void)
     ADD_TEST(test_x509_verify_with_new);
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);
+    ADD_ALL_TESTS(test_nc_dns_syntax, OSSL_NELEM(nc_dns_tests));
     ADD_TEST(test_x509_name_canon_failure_cache);
     ADD_TEST(test_x509_name_canon_hash);
     ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
