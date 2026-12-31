@@ -18,6 +18,7 @@
 #include <openssl/safestack.h>
 
 #include "internal/common.h"
+#include "internal/packet.h"
 
 /*
  * From RFC6962: opaque SerializedSCT<1..2^16-1>; struct { SerializedSCT
@@ -172,16 +173,13 @@ __owur int SCT_signature_is_complete(const SCT *sct);
  */
 __owur int i2o_SCT_signature(const SCT *sct, unsigned char **out);
 
-/*
- * Parses an SCT signature in TLS format and populates the |sct| with it.
- * |in| should be a pointer to a string containing the TLS-format signature.
- * |in| will be advanced to the end of the signature if parsing succeeds.
- * |len| should be the length of the signature in |in|.
- * Returns the number of bytes parsed, or a negative integer if an error occurs.
- * If an error occurs, the SCT's signature NID may be updated whilst the
- * signature field itself remains unset.
+/**
+ * @brief Read an SCT signature in TLS format.
+ * @param sct SCT to populate with the algorithm IDs and signature.
+ * @param pkt Input advanced past the signature on success.
+ * @returns 1 on success or 0 on failure.
  */
-__owur int o2i_SCT_signature(SCT *sct, const unsigned char **in, size_t len);
+__owur int ossl_sct_parse_signature(SCT *sct, PACKET *pkt);
 
 /*
  * Handlers for Certificate Transparency X509v3/OCSP extensions
