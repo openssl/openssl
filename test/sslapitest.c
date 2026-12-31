@@ -10000,8 +10000,35 @@ end:
     return testresult;
 }
 
-/* Resume a session through SSL_stateless(), which verifies the PSK binder */
-static int test_stateless_psk(void)
+static int create_stateless_connection(SSL *serverssl, SSL *clientssl)
+{
+    /* Send the first ClientHello */
+    return TEST_false(create_ssl_connection(serverssl, clientssl,
+               SSL_ERROR_WANT_READ))
+        /* A HelloRetryRequest with a cookie is sent */
+        && TEST_int_eq(SSL_stateless(serverssl), 0)
+        /* Send the second ClientHello */
+        && TEST_false(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_WANT_READ))
+        && TEST_int_eq(SSL_stateless(serverssl), 1)
+        && TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE));
+}
+
+static int clear_verify_servername_cb(SSL *s, int *al, void *arg)
+{
+    SSL_set_verify(s, SSL_VERIFY_NONE, NULL);
+    return SSL_TLSEXT_ERR_OK;
+}
+
+/*
+ * Test 0: Resume a session through SSL_stateless(), which verifies the PSK
+ *         binder
+ * Test 1: The servername callback clears SSL_VERIFY_PEER on the first
+ *         ClientHello, and there is no sid_ctx.  The server must not issue a
+ *         ticket, as resuming it on a new SSL fails the handshake.
+ */
+static int test_stateless_psk(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
     SSL *serverssl = NULL, *clientssl = NULL;
@@ -10017,12 +10044,16 @@ static int test_stateless_psk(void)
     SSL_CTX_clear_options(cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
     SSL_CTX_set_stateless_cookie_generate_cb(sctx, generate_stateless_cookie_callback);
     SSL_CTX_set_stateless_cookie_verify_cb(sctx, verify_stateless_cookie_callback);
+    if (idx == 1) {
+        SSL_CTX_set_verify(sctx, SSL_VERIFY_PEER, NULL);
+        SSL_CTX_set_tlsext_servername_callback(sctx, clear_verify_servername_cb);
+    }
 
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
             NULL, NULL))
-        || !TEST_true(create_ssl_connection(serverssl, clientssl,
-            SSL_ERROR_NONE))
-        || !TEST_ptr(sess = SSL_get1_session(clientssl)))
+        || !TEST_true(create_stateless_connection(serverssl, clientssl))
+        || !TEST_ptr(sess = SSL_get1_session(clientssl))
+        || !TEST_int_eq(SSL_SESSION_has_ticket(sess), idx == 0))
         goto end;
 
     shutdown_ssl_connection(serverssl, clientssl);
@@ -10031,19 +10062,9 @@ static int test_stateless_psk(void)
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
             NULL, NULL))
         || !TEST_true(SSL_set_session(clientssl, sess))
-        /* Send the first ClientHello */
-        || !TEST_false(create_ssl_connection(serverssl, clientssl,
-            SSL_ERROR_WANT_READ))
-        /* A HelloRetryRequest with a cookie is sent */
-        || !TEST_int_eq(SSL_stateless(serverssl), 0)
-        /* Send the second ClientHello */
-        || !TEST_false(create_ssl_connection(serverssl, clientssl,
-            SSL_ERROR_WANT_READ))
-        /* Its binder covers the first ClientHello and the HelloRetryRequest */
-        || !TEST_int_eq(SSL_stateless(serverssl), 1)
-        || !TEST_true(create_ssl_connection(serverssl, clientssl,
-            SSL_ERROR_NONE))
-        || !TEST_true(SSL_session_reused(clientssl)))
+        /* The PSK binder covers the first ClientHello and the HelloRetryRequest */
+        || !TEST_true(create_stateless_connection(serverssl, clientssl))
+        || !TEST_int_eq(SSL_session_reused(clientssl), idx == 0))
         goto end;
 
     testresult = 1;
@@ -21843,7 +21864,7 @@ int setup_tests(void)
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_stateless);
     ADD_TEST(test_stateless_cookie_ctx_switch);
-    ADD_TEST(test_stateless_psk);
+    ADD_ALL_TESTS(test_stateless_psk, 2);
     ADD_ALL_TESTS(test_anti_replay_ticket_kept, 2 * AR_MODES);
     ADD_ALL_TESTS(test_anti_replay_single_use, 4 * (AR_MODES - 1));
     ADD_ALL_TESTS(test_anti_replay_session_released, 2 * AR_MODES);
