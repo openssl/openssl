@@ -697,8 +697,33 @@ static OSSL_ACKM_TX_PKT *ackm_detect_and_remove_newly_acked_pkts(OSSL_ACKM *ackm
     h = get_tx_history(ackm, pkt_space);
 
     pkt = tx_pkt_history_by_pkt_num(h, ack->ack_ranges[0].end);
-    if (pkt == NULL)
-        pkt = ossl_list_tx_history_tail(&h->packets);
+    if (pkt == NULL) {
+        OSSL_ACKM_TX_PKT *pnext = ossl_list_tx_history_head(&h->packets);
+
+        /*
+         * The largest acknowledged packet is not in the history. There can
+         * be two reasons:
+         *    - the packet carried ACK frames only, such packets are never
+         *      kept in the history.
+         *
+         *    - the packet has already been removed from the history, because
+         *      it was acknowledged or declared lost earlier.
+         *
+         * The frame may still acknowledge older packets, so start from the
+         * closest older packet we have.
+         *
+         * Search from the head, not from the tail. Packets newer than the
+         * largest acknowledged one stay in the history until the peer
+         * acknowledges them or a later packet. Their number is limited only
+         * by the congestion window, which has no maximum, so a peer which
+         * withholds ACKs can leave tens of thousands of them there. Walking
+         * them for each ACK frame would waste a lot of CPU time.
+         */
+        while (pnext != NULL && pnext->pkt_num < ack->ack_ranges[0].end) {
+            pkt = pnext;
+            pnext = ossl_list_tx_history_next(pnext);
+        }
+    }
 
     for (; pkt != NULL; pkt = pprev) {
         /*
@@ -788,8 +813,12 @@ static OSSL_ACKM_TX_PKT *ackm_detect_and_remove_lost_pkts(OSSL_ACKM *ackm,
          */
         pnext = ossl_list_tx_history_next(pkt);
 
+        /*
+         * The list is in ascending order, so all the remaining packets are
+         * newer than the largest acknowledged one too.
+         */
         if (pkt->pkt_num > ackm->largest_acked_pkt[pkt_space])
-            continue;
+            break;
 
         /*
          * Mark packet as lost, or set time when it should be marked.
@@ -1243,7 +1272,20 @@ int ossl_ackm_on_rx_ack_frame(OSSL_ACKM *ackm, const OSSL_QUIC_FRAME_ACK *ack,
      */
     na_pkts = ackm_detect_and_remove_newly_acked_pkts(ackm, ack, pkt_space);
     if (na_pkts == NULL) {
-        if (must_set_timer)
+        /*
+         * Handle inferred loss. The largest acknowledged packet may have
+         * advanced even if no packet in the history was newly acknowledged.
+         */
+        lost_pkts = ackm_detect_and_remove_lost_pkts(ackm, pkt_space);
+        if (lost_pkts != NULL)
+            ackm_on_pkts_lost(ackm, pkt_space, lost_pkts, /*pseudo=*/0);
+
+        /*
+         * Loss detection may have removed packets the timer was set for, or
+         * found packets which are to be declared lost later.
+         */
+        if (must_set_timer || lost_pkts != NULL
+            || !ossl_time_is_zero(ackm->loss_time[pkt_space]))
             ackm_set_loss_detection_timer(ackm);
 
         return 1;
