@@ -2125,6 +2125,112 @@ end:
     return testresult;
 }
 #endif
+#ifndef OSSL_NO_USABLE_TLS1_3
+static int ccs_test_received;
+static int ccs_test_alert;
+
+static void ccs_test_msg_cb(int write_p, int version, int content_type,
+    const void *buf, size_t len, SSL *ssl, void *arg)
+{
+    if (!write_p && content_type == SSL3_RT_CHANGE_CIPHER_SPEC)
+        ccs_test_received++;
+}
+
+static void ccs_test_info_cb(const SSL *ssl, int where, int ret)
+{
+    if ((where & SSL_CB_WRITE_ALERT) == SSL_CB_WRITE_ALERT)
+        ccs_test_alert = ret;
+}
+
+/*
+ * RFC 8446 section 5: a plaintext change_cipher_spec received after the peer's
+ * Finished message must be treated as an unexpected record type. A TLS 1.3
+ * client used to keep accepting (and dropping) such records after the
+ * handshake, because the record layer's first-handshake flag was never
+ * cleared on the client.
+ *
+ * Test 0: CCS injected at the client after the handshake and NewSessionTickets
+ * Test 1: as test 0, followed by application data
+ * Test 2: as test 0, with middlebox compatibility mode disabled on both sides
+ * Test 3: CCS injected at the server after the handshake, followed by
+ *         application data
+ * Test 4: as test 0, but middlebox compatibility mode disabled only on the
+ *         client; the server's compatibility CCS before Finished is still
+ *         accepted
+ */
+static int test_tls13_ccs_after_finished(int tst)
+{
+    static const unsigned char ccs[] = {
+        SSL3_RT_CHANGE_CIPHER_SPEC, 0x03, 0x03, 0x00, 0x01, 0x01
+    };
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL, *receiver, *sender;
+    unsigned char buf[16];
+    size_t readbytes = 0;
+    int ret, testresult = 0;
+
+    ccs_test_received = 0;
+    ccs_test_alert = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION,
+            TLS1_3_VERSION, &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (tst == 2)
+        SSL_CTX_clear_options(sctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    if (tst == 2 || tst == 4)
+        SSL_CTX_clear_options(cctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL)))
+        goto end;
+
+    receiver = tst == 3 ? serverssl : clientssl;
+    sender = tst == 3 ? clientssl : serverssl;
+    SSL_set_msg_callback(receiver, ccs_test_msg_cb);
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
+        goto end;
+
+    /* Compatibility CCS records during the handshake must have been accepted */
+    if (tst == 2) {
+        if (!TEST_int_eq(ccs_test_received, 0))
+            goto end;
+    } else {
+        if (!TEST_int_gt(ccs_test_received, 0))
+            goto end;
+    }
+
+    SSL_set_info_callback(receiver, ccs_test_info_cb);
+
+    /* Inject a plaintext CCS record into the receiver's read stream */
+    if (!TEST_int_eq(BIO_write(SSL_get_rbio(receiver), ccs, sizeof(ccs)),
+            (int)sizeof(ccs)))
+        goto end;
+
+    if ((tst == 1 || tst == 3)
+        && !TEST_int_eq(SSL_write(sender, "AFTER", 5), 5))
+        goto end;
+
+    ret = SSL_read_ex(receiver, buf, sizeof(buf), &readbytes);
+    if (!TEST_int_le(ret, 0)
+        || !TEST_int_eq(SSL_get_error(receiver, ret), SSL_ERROR_SSL)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+            SSL_R_BAD_RECORD_TYPE)
+        || !TEST_int_eq(ccs_test_alert,
+            (SSL3_AL_FATAL << 8) | SSL_AD_UNEXPECTED_MESSAGE))
+        goto end;
+
+    testresult = 1;
+ end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+#endif
 
 static int execute_test_large_message(const SSL_METHOD *smeth,
     const SSL_METHOD *cmeth,
@@ -21765,6 +21871,9 @@ int setup_tests(void)
     ADD_TEST(test_client_hello_cb);
     ADD_TEST(test_no_ems);
     ADD_TEST(test_ccs_change_cipher);
+#endif
+#ifndef OSSL_NO_USABLE_TLS1_3
+    ADD_ALL_TESTS(test_tls13_ccs_after_finished, 5);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
     ADD_ALL_TESTS(test_early_data_read_write, 12);

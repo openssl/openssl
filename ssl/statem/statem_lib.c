@@ -981,6 +981,21 @@ MSG_PROCESS_RETURN tls_process_finished(SSL_CONNECTION *s, PACKET *pkt)
         && s->rlayer.rrlmethod->set_first_handshake != NULL)
         s->rlayer.rrlmethod->set_first_handshake(s->rlayer.rrl, 0);
 
+    /*
+     * RFC 8446 section 5: a plaintext CCS is only acceptable before the peer's
+     * Finished message has been received. On a TLS 1.3 client the peer's
+     * Finished is the server Finished processed here, but finish_md_len is
+     * still 0 at this point, so the check above does not clear the flag. Clear
+     * it now, after the application read keys (and hence the read record
+     * layer) have been set up. The server's peer Finished is the client
+     * Finished, which is handled by the check above.
+     */
+    if (!s->server
+        && SSL_CONNECTION_IS_TLS13(s)
+        && was_first
+        && s->rlayer.rrlmethod->set_first_handshake != NULL)
+        s->rlayer.rrlmethod->set_first_handshake(s->rlayer.rrl, 0);
+
     return MSG_PROCESS_FINISHED_READING;
 }
 
