@@ -42,7 +42,7 @@ static int print_noop(const char *func, const char *file, int line,
     return 1;
 }
 
-static int allow_unprotected(const OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *rep,
+static int allow_unprotected(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *rep,
     int invalid_protection, int expected_type)
 {
     return 1;

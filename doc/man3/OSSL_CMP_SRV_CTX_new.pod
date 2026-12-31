@@ -101,6 +101,22 @@ I<req>. It does the typical generic checks on I<req>, calls
 the respective callback function (if present) for more specific processing,
 and then assembles a response message, which may be a CMP error message.
 
+The response is protected using the credentials in the B<OSSL_CMP_CTX> of
+I<srv_ctx> (see L<OSSL_CMP_CTX_new(3)>), following the protection of I<req>
+as far as possible: MAC-based protection is used if a secret value is available
+and I<req> is MAC-protected or no certificate and private key are available;
+otherwise signature-based protection is used if a certificate and private key
+are available.
+To avoid credential wear-out, a response to a request that is unprotected
+or whose invalid protection is accepted
+(see OSSL_CMP_SRV_CTX_set_accept_unprotected() below) is not MAC-protected;
+in this case, the response is sent unprotected
+if no certificate and private key are available.
+If I<req> is rejected before its protection has been verified,
+for instance because its protection is missing or invalid
+or its sender is not acceptable,
+the error response is sent unprotected, to avoid DoS and credential wear-out.
+
 Since OSSL_CMP_SRV_process_request() handles only a single CMP request message,
 it may need to be called multiple times until a CMP transaction has ended.
 If after return of the function the expression
@@ -207,6 +223,11 @@ The OpenSSL CMP support was added in OpenSSL 3.0.
 OSSL_CMP_SRV_CTX_init_trans()
 supporting delayed delivery of all types of response messages
 was added in OpenSSL 3.3.
+
+Since OpenSSL 4.2, OSSL_CMP_SRV_process_request() does not MAC-protect
+responses to requests that are unprotected or whose invalid protection
+is accepted, and it sends error responses unprotected
+when rejecting requests before their protection has been verified.
 
 =head1 COPYRIGHT
 

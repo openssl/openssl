@@ -23,7 +23,7 @@
  * handling negative responses without protection or with invalid protection.
  * Returns 1 on acceptance, 0 on rejection, or -1 on (internal) error.
  */
-static int unprotected_exception(const OSSL_CMP_CTX *ctx,
+static int unprotected_exception(OSSL_CMP_CTX *ctx,
     const OSSL_CMP_MSG *rep,
     int invalid_protection,
     ossl_unused int expected_type)

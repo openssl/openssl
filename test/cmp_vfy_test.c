@@ -415,7 +415,7 @@ static int execute_msg_check_test(CMP_VFY_TEST_FIXTURE *fixture)
                 fixture->cmp_ctx->transactionID));
 }
 
-static int allow_unprotected(const OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg,
+static int allow_unprotected(OSSL_CMP_CTX *ctx, const OSSL_CMP_MSG *msg,
     int invalid_protection, int allow)
 {
     return allow;

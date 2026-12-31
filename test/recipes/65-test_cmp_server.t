@@ -29,7 +29,9 @@ plan skip_all => "This test is not supported in a no-ec build"
 
 plan tests => 2 + ($no_fips ? 0 : 1); #fips test
 
-my @basic_cmd = ("cmp_server_test", data_file("CR_protected_PBM_1234.der"));
+my @basic_cmd = ("cmp_server_test", data_file("CR_protected_PBM_1234.der"),
+                 srctop_file("test", "recipes", "65-test_cmp_client_data", "server.key"),
+                 srctop_file("test", "recipes", "65-test_cmp_client_data", "server.crt"));
 
 ok(run(test([@basic_cmd, "none"])));
 
