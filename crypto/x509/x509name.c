@@ -338,6 +338,11 @@ int X509_NAME_ENTRY_set_data(X509_NAME_ENTRY *ne, int type,
             : 0;
     if (len < -1)
         return 0;
+    if ((type < 0 && type != V_ASN1_UNDEF && type != V_ASN1_APP_CHOOSE
+            && type != V_ASN1_OTHER)
+        || type == V_ASN1_BOOLEAN || type == V_ASN1_NULL
+        || type == V_ASN1_OBJECT)
+        return 0;
     if (len == -1)
         i = ossl_asn1_string_set1_string(ne->value, (const char *)bytes);
     else

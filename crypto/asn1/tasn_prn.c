@@ -437,7 +437,12 @@ static int asn1_primitive_print(BIO *out, const ASN1_VALUE **fld,
         return pf->prim_print(out, fld, it, indent, pctx);
     if (it->itype == ASN1_ITYPE_MSTRING) {
         str = (ASN1_STRING *)*fld;
+        if (str->type < 0 && str->type != V_ASN1_OTHER)
+            return 0;
         utype = str->type & ~V_ASN1_NEG;
+        if (utype == V_ASN1_BOOLEAN || utype == V_ASN1_NULL
+            || utype == V_ASN1_OBJECT)
+            return 0;
     } else {
         utype = it->utype;
         if (utype == V_ASN1_BOOLEAN)

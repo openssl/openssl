@@ -40,6 +40,8 @@ void ASN1_TYPE_set(ASN1_TYPE *a, int type, void *value)
 
 int ASN1_TYPE_set1(ASN1_TYPE *a, int type, const void *value)
 {
+    if (type < 0 && type != V_ASN1_OTHER)
+        return 0;
     if (!value || (type == V_ASN1_BOOLEAN)) {
         void *p = (void *)value;
         ASN1_TYPE_set(a, type, p);

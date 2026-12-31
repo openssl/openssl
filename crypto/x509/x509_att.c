@@ -358,6 +358,10 @@ int X509_ATTRIBUTE_set1_data(X509_ATTRIBUTE *attr, int attrtype,
         ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
     }
+    if (attrtype < 0 || len < -1) {
+        ERR_raise(ERR_LIB_X509, ERR_R_PASSED_INVALID_ARGUMENT);
+        return 0;
+    }
     if ((attrtype & MBSTRING_FLAG) != 0) {
         stmp = ASN1_STRING_set_by_NID(NULL, data, len, attrtype,
             OBJ_obj2nid(attr->object));
@@ -367,6 +371,11 @@ int X509_ATTRIBUTE_set1_data(X509_ATTRIBUTE *attr, int attrtype,
         }
         atype = stmp->type;
     } else if (len != -1) {
+        if (attrtype == V_ASN1_BOOLEAN || attrtype == V_ASN1_NULL
+            || attrtype == V_ASN1_OBJECT) {
+            ERR_raise(ERR_LIB_X509, ERR_R_PASSED_INVALID_ARGUMENT);
+            return 0;
+        }
         if ((stmp = ASN1_STRING_type_new(attrtype)) == NULL) {
             ERR_raise(ERR_LIB_X509, ERR_R_ASN1_LIB);
             goto err;
