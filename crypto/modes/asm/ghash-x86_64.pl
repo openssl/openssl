@@ -97,7 +97,24 @@ use File::Spec;
 $output = $#ARGV >= 0 && $ARGV[$#ARGV] =~ m|\.\w+$| ? pop : undef;
 $flavour = $#ARGV >= 0 && $ARGV[0] !~ m|\.| ? shift : undef;
 
+# Match aesni-gcm-x86_64.pl: its bulk kernels require our eight-power table.
+my @asmflags;
+for (my $i = 0; $i < @ARGV; ++$i) {
+    if ($ARGV[$i] =~ /^(?:-arch|--?target|-B|--?gcc-toolchain|-Xassembler)$/) {
+        push @asmflags, $ARGV[$i], $ARGV[++$i] if $i + 1 < @ARGV;
+    } elsif ($ARGV[$i] =~ /^(?:-m(?:32|64|x32)|-f?(?:no-)?integrated-as|(?:--?target|--?gcc-toolchain)=.+|-B.+|-Wa,.+)$/) {
+        push @asmflags, $ARGV[$i];
+    }
+}
+local $ENV{CC} = $^O eq "MSWin32" ? $ENV{CC} : join(" ", $ENV{CC}, map {
+    my $flag = $_;
+    $flag =~ s/'/'\\''/g;
+    "'$flag'";
+} @asmflags);
+
 $win64=0; $win64=1 if ($flavour =~ /[nm]asm|mingw64/ || $output =~ /\.asm$/);
+my $gas_detected = 0;
+my $nasm = $ENV{ASM} || "nasm";
 
 $0 =~ m/(.*[\/\\])[^\/\\]+$/; $dir=$1;
 ( $xlate="${dir}x86_64-xlate.pl" and -f $xlate ) or
@@ -105,13 +122,16 @@ $0 =~ m/(.*[\/\\])[^\/\\]+$/; $dir=$1;
 die "can't locate x86_64-xlate.pl";
 
 if (`$ENV{CC} -Wa,-v -c -o /dev/null -x assembler /dev/null 2>&1`
-		=~ /GNU assembler version ([2-9]\.[0-9]+)/) {
-	$avx = ($1>=2.20) + ($1>=2.22);
+		=~ /GNU assembler version ([0-9]+)\.([0-9]+)/) {
+	$gas_detected = 1;
+	my $ver = $1 + $2/100.0;
+	$avx = ($ver >= 2.20) + ($ver >= 2.22);
 }
 
 if (!$avx && $win64 && ($flavour =~ /nasm/ || $ENV{ASM} =~ /nasm/) &&
-	    `nasm -v 2>&1` =~ /NASM version ([2-9]\.[0-9]+)/) {
-	$avx = ($1>=2.09) + ($1>=2.10);
+	    `$nasm -v 2>&1` =~ /NASM version ([0-9]+)\.([0-9]+)/) {
+	my $ver = $1 + $2/100.0;
+	$avx = ($ver >= 2.09) + ($ver >= 2.10);
 }
 
 if (!$avx && $win64 && ($flavour =~ /masm/ || $ENV{ASM} =~ /ml64/) &&
@@ -119,12 +139,18 @@ if (!$avx && $win64 && ($flavour =~ /masm/ || $ENV{ASM} =~ /ml64/) &&
 	$avx = ($1>=10) + ($1>=11);
 }
 
-if (!$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*based on LLVM) ([0-9]+\.[0-9]+)/) {
+if (!$gas_detected && !$avx && `$ENV{CC} -v 2>&1` =~ /((?:clang|LLVM) version|.*based on LLVM) ([0-9]+\.[0-9]+)/) {
 	$avx = ($2>=3.0) + ($2>3.0);
 }
 
+if (!$gas_detected && !$avx && $^O ne "MSWin32"
+	&& !($win64 && ($flavour =~ /[nm]asm/ || $ENV{ASM} =~ /nasm|ml64/))) {
+	$avx = (`printf '%s\\n' 'vpshufb %xmm0,%xmm0,%xmm0' | $ENV{CC} -c -o /dev/null -x assembler - 2>/dev/null && echo ok`
+		=~ /ok/);
+}
+
 my $devnull = File::Spec->devnull();
-if (!$avx && $ENV{CC} && `$ENV{CC} -x c -dM -E - <$devnull 2>$devnull`
+if (!$gas_detected && !$avx && $ENV{CC} && `$ENV{CC} -x c -dM -E - <$devnull 2>$devnull`
 	=~ /^#define[ \t]+__clang_major__[ \t]+([0-9]+)\b/m) {
 	if ($1) {
 		$avx = ($1>=11); #icx started with clang 11
