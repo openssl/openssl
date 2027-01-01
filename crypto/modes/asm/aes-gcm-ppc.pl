@@ -56,6 +56,12 @@ my $code.=<<___;
 .machine        "any"
 .text
 
+.macro LOCALENTRY name
+	addis 2, 12, .TOC.-\\name\@ha
+	addi  2, 2, .TOC.-\\name\@l
+	.localentry \\name, .-\\name
+.endm
+
 .macro SAVE_REGS
 	mflr 0
 	std 0, 16(1)
@@ -561,7 +567,9 @@ __Encrypt_partial:
 ################################################################################
 .global ppc_aes_gcm_encrypt
 .align 5
+.type ppc_aes_gcm_encrypt, \@function
 ppc_aes_gcm_encrypt:
+	LOCALENTRY ppc_aes_gcm_encrypt
 
 	SAVE_REGS
 	LOAD_HASH_TABLE
@@ -748,7 +756,9 @@ __Process_more_enc:
 ################################################################################
 .global ppc_aes_gcm_decrypt
 .align 5
+.type ppc_aes_gcm_decrypt, \@function
 ppc_aes_gcm_decrypt:
+	LOCALENTRY ppc_aes_gcm_decrypt
 
 	SAVE_REGS
 	LOAD_HASH_TABLE

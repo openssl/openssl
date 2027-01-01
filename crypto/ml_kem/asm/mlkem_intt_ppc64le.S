@@ -29,6 +29,12 @@
 #define V_Z4  31
 #define V_ZETA  31
 
+.macro LOCALENTRY name
+        addis 2, 12, .TOC.-\name@ha
+        addi  2, 2, .TOC.-\name@l
+        .localentry \name, .-\name
+.endm
+
 .macro SAVE_REGS
         stdu    1, -336(1)
         mflr    0
@@ -442,7 +448,9 @@
  */
 .global mlkem_inverse_ntt_ppc
 .align 4
+.type mlkem_inverse_ntt_ppc, @function
 mlkem_inverse_ntt_ppc:
+        LOCALENTRY mlkem_inverse_ntt_ppc
 
         SAVE_REGS
 

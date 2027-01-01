@@ -31,6 +31,12 @@
 .machine "any"
 .text
 
+.macro LOCALENTRY name
+        addis 2, 12, .TOC.-\name@ha
+        addi  2, 2, .TOC.-\name@l
+        .localentry \name, .-\name
+.endm
+
 .macro SAVE_REGS
         stdu    1, -352(1)
         mflr    0
@@ -328,7 +334,9 @@
  */
 .global mldsa_poly_ntt_inverse_ppc
 .align 4
+.type mldsa_poly_ntt_inverse_ppc, @function
 mldsa_poly_ntt_inverse_ppc:
+        LOCALENTRY mldsa_poly_ntt_inverse_ppc
 
         SAVE_REGS
 
