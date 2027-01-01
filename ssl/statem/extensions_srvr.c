@@ -2249,6 +2249,7 @@ EXT_RETURN tls_construct_stoc_key_share(SSL_CONNECTION *s, WPACKET *pkt,
         /* KEM mode */
         unsigned char *ct = NULL;
         size_t ctlen = 0;
+        int rv;
 
         /*
          * This does not update the crypto state.
@@ -2278,7 +2279,17 @@ EXT_RETURN tls_construct_stoc_key_share(SSL_CONNECTION *s, WPACKET *pkt,
         /*
          * This causes the crypto state to be updated based on the generated pms
          */
-        if (ssl_gensecret(s, s->s3.tmp.pms, s->s3.tmp.pmslen) == 0) {
+        rv = ssl_gensecret(s, s->s3.tmp.pms, s->s3.tmp.pmslen);
+
+        /*
+         * The pms is only an input to the handshake secret. Whether or not that
+         * was derived, don't keep the pms for the lifetime of the connection.
+         */
+        OPENSSL_clear_free(s->s3.tmp.pms, s->s3.tmp.pmslen);
+        s->s3.tmp.pms = NULL;
+        s->s3.tmp.pmslen = 0;
+
+        if (rv == 0) {
             /* SSLfatal() already called */
             return EXT_RETURN_FAIL;
         }
