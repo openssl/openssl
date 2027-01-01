@@ -20,6 +20,7 @@
 #include "internal/numbers.h"
 #include "testutil.h"
 #include "bn_prime.h"
+#include "bn_local.h"
 #include "crypto/bn.h"
 
 static BN_CTX *ctx;
@@ -86,6 +87,39 @@ err:
     return ret;
 }
 
+/*
+ * BN_bn2mpi() must not write beyond the length it reports for a zero value,
+ * even when the sign flag is set. The public API never produces a negative
+ * zero, so construct one directly to exercise the encoder.
+ */
+static int test_bn2mpi_negative_zero(void)
+{
+    static const unsigned char zero_mpi[] = { 0x00, 0x00, 0x00, 0x00 };
+    unsigned char buf[sizeof(zero_mpi) + 1];
+    BIGNUM *z = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(z = BN_new()))
+        goto err;
+    BN_zero(z);
+    z->neg = 1;
+
+    if (!TEST_int_eq(BN_bn2mpi(z, NULL), (int)sizeof(zero_mpi)))
+        goto err;
+
+    /* Canary with the top bit clear, just past the reported length */
+    memset(buf, 0x5a, sizeof(buf));
+    if (!TEST_int_eq(BN_bn2mpi(z, buf), (int)sizeof(zero_mpi))
+        || !TEST_mem_eq(buf, sizeof(zero_mpi), zero_mpi, sizeof(zero_mpi))
+        || !TEST_uchar_eq(buf[sizeof(zero_mpi)], 0x5a))
+        goto err;
+
+    ret = 1;
+err:
+    BN_free(z);
+    return ret;
+}
+
 int setup_tests(void)
 {
     if (!TEST_ptr(ctx = BN_CTX_new()))
@@ -94,6 +128,7 @@ int setup_tests(void)
     ADD_TEST(test_is_prime_enhanced);
     ADD_ALL_TESTS(test_is_composite_enhanced, (int)OSSL_NELEM(composites));
     ADD_TEST(test_bn_small_factors);
+    ADD_TEST(test_bn2mpi_negative_zero);
 
     return 1;
 }
