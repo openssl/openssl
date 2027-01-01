@@ -64,6 +64,15 @@ void ossl_rio_poll_builder_cleanup(RIO_POLL_BUILDER *rpb);
 int ossl_rio_poll_builder_add_fd(RIO_POLL_BUILDER *rpb, int fd,
     int want_read, int want_write);
 
+/**
+ * @brief Test whether a poll builder has no file descriptors.
+ *
+ * @param rpb the poll builder
+ * @returns 1 if no file descriptors have been added to the poll builder,
+ *          0 otherwise
+ */
+int ossl_rio_poll_builder_is_empty(const RIO_POLL_BUILDER *rpb);
+
 /*
  * Polls the set of file descriptors added to a poll builder. deadline is a
  * deadline time based on the ossl_time_now() clock or ossl_time_infinite() for
