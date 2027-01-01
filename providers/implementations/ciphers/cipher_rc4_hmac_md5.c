@@ -176,6 +176,17 @@ static int rc4_hmac_md5_set_ctx_params(void *vctx, const OSSL_PARAM params[])
         }
     }
 
+    /* Set the MAC key first: processing the AAD starts the MAC computation */
+    if (p.mackey != NULL) {
+        if (p.mackey->data_type != OSSL_PARAM_OCTET_STRING) {
+            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
+            return 0;
+        }
+        GET_HW(ctx)->init_mackey(&ctx->base, p.mackey->data,
+            p.mackey->data_size);
+        ctx->mac_key_set = 1;
+    }
+
     if (p.aad != NULL) {
         if (p.aad->data_type != OSSL_PARAM_OCTET_STRING) {
             ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
@@ -187,15 +198,6 @@ static int rc4_hmac_md5_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             return 0;
         }
         ctx->tls_aad_pad_sz = sz;
-    }
-
-    if (p.mackey != NULL) {
-        if (p.mackey->data_type != OSSL_PARAM_OCTET_STRING) {
-            ERR_raise(ERR_LIB_PROV, PROV_R_FAILED_TO_GET_PARAMETER);
-            return 0;
-        }
-        GET_HW(ctx)->init_mackey(&ctx->base, p.mackey->data,
-            p.mackey->data_size);
     }
 
     if (p.tlsver != NULL

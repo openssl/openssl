@@ -56,8 +56,11 @@ static int aesni_cbc_hmac_sha256_init_key(PROV_CIPHER_CTX *vctx,
     else
         ret = aesni_set_decrypt_key(key, (int)(ctx->base.keylen * 8), &ctx->ks);
 
-    SHA256_Init(&sctx->head); /* handy when benchmarking */
-    sctx->tail = sctx->head;
+    /* A MAC key that was set earlier stays in effect */
+    if (!ctx->mac_key_set) {
+        SHA256_Init(&sctx->head); /* handy when benchmarking */
+        sctx->tail = sctx->head;
+    }
     sctx->md = sctx->head;
 
     ctx->payload_length = NO_PAYLOAD_LENGTH;

@@ -38,8 +38,11 @@ static int cipher_hw_rc4_hmac_md5_initkey(PROV_CIPHER_CTX *bctx,
     PROV_RC4_HMAC_MD5_CTX *ctx = (PROV_RC4_HMAC_MD5_CTX *)bctx;
 
     RC4_set_key(&ctx->ks.ks, (int)keylen, key);
-    MD5_Init(&ctx->head); /* handy when benchmarking */
-    ctx->tail = ctx->head;
+    /* A MAC key that was set earlier stays in effect */
+    if (!ctx->mac_key_set) {
+        MD5_Init(&ctx->head); /* handy when benchmarking */
+        ctx->tail = ctx->head;
+    }
     ctx->md = ctx->head;
     ctx->payload_length = NO_PAYLOAD_LENGTH;
     bctx->removetlsfixed = MD5_DIGEST_LENGTH;

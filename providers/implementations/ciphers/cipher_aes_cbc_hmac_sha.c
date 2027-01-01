@@ -108,6 +108,7 @@ static int aes_set_ctx_params(void *vctx, const OSSL_PARAM params[])
             return 0;
         }
         hw->init_mac_key(ctx, p.key->data, p.key->data_size);
+        ctx->mac_key_set = 1;
     }
 
 #if !defined(OPENSSL_NO_MULTIBLOCK)

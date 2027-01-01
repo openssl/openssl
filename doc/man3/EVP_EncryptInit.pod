@@ -1042,6 +1042,10 @@ The following L<OSSL_PARAM(3)> keys can be used with EVP_CIPHER_CTX_set_params()
 =item "mackey" (B<OSSL_CIPHER_PARAM_AEAD_MAC_KEY>) <octet string>
 
 Sets the MAC key used by composite AEAD ciphers such as AES-CBC-HMAC-SHA256.
+The MAC key can be set before or after the cipher key, and it stays in effect
+when a new cipher key is set.
+It is cleared when the context is reset, which includes passing a non-NULL
+cipher to an initialization function.
 
 =item "speed" (B<OSSL_CIPHER_PARAM_SPEED>) <unsigned integer>
 

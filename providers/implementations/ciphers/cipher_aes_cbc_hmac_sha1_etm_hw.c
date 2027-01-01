@@ -50,8 +50,11 @@ static int aes_cbc_hmac_sha1_init_key(PROV_CIPHER_CTX *vctx,
     else
         ret = aes_v8_set_decrypt_key(key, keylen * 8, &ctx->ks);
 
-    SHA1_Init(&sctx->head); /* handy when benchmarking */
-    sctx->tail = sctx->head;
+    /* A MAC key that was set earlier stays in effect */
+    if (!ctx->mac_key_set) {
+        SHA1_Init(&sctx->head); /* handy when benchmarking */
+        sctx->tail = sctx->head;
+    }
 
     return ret < 0 ? 0 : 1;
 }
