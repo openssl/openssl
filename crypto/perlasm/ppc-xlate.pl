@@ -414,7 +414,9 @@ while($line=<>) {
 	    print "$xlated:";
 	    if ($flavour =~ /linux.*64(le|v2)/) {
 		if ($TYPES{$label} =~ /function/) {
-		    printf "\n.localentry	%s,0\n",$xlated;
+		    printf "\naddis 2, 12, .TOC.-%s\@ha\n",$xlated;
+		    printf "addi  2,  2, .TOC.-%s\@l\n",$xlated;
+		    printf ".localentry	%s, .-%s\n",$xlated,$xlated;
 		}
 	    }
 	}
