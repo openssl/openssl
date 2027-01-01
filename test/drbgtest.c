@@ -702,7 +702,11 @@ typedef HANDLE thread_t;
 
 static DWORD WINAPI thread_run(LPVOID arg)
 {
-    run_multi_thread_test();
+    void (*f)(void);
+
+    *(void **)(&f) = arg;
+
+    f();
     /*
      * Because we're linking with a static library, we must stop each
      * thread explicitly, or so says OPENSSL_thread_stop(3)
@@ -711,9 +715,9 @@ static DWORD WINAPI thread_run(LPVOID arg)
     return 0;
 }
 
-static int run_thread(thread_t *t)
+static int run_thread(thread_t *t, void (*f)(void))
 {
-    *t = CreateThread(NULL, 0, thread_run, NULL, 0, NULL);
+    *t = CreateThread(NULL, 0, thread_run, *(void **)&f, 0, NULL);
     return *t != NULL;
 }
 
@@ -728,7 +732,11 @@ typedef pthread_t thread_t;
 
 static void *thread_run(void *arg)
 {
-    run_multi_thread_test();
+    void (*f)(void);
+
+    *(void **)(&f) = arg;
+
+    f();
     /*
      * Because we're linking with a static library, we must stop each
      * thread explicitly, or so says OPENSSL_thread_stop(3)
@@ -737,9 +745,9 @@ static void *thread_run(void *arg)
     return NULL;
 }
 
-static int run_thread(thread_t *t)
+static int run_thread(thread_t *t, void (*f)(void))
 {
-    return pthread_create(t, NULL, thread_run, NULL) == 0;
+    return pthread_create(t, NULL, thread_run, *(void **)&f) == 0;
 }
 
 static int wait_for_thread(thread_t thread)
@@ -761,7 +769,7 @@ static int test_multi_thread(void)
     int i;
 
     for (i = 0; i < THREADS; i++)
-        run_thread(&t[i]);
+        run_thread(&t[i], run_multi_thread_test);
     run_multi_thread_test();
     for (i = 0; i < THREADS; i++)
         wait_for_thread(t[i]);
@@ -882,6 +890,72 @@ err:
     return ret;
 }
 
+#if defined(OPENSSL_THREADS)
+static EVP_RAND_CTX *stale_clock_drbg = NULL;
+static int stale_clock_generate_succeeded = 0;
+
+static void run_stale_clock_generate(void)
+{
+    unsigned char buf[16];
+
+    stale_clock_generate_succeeded = EVP_RAND_generate(stale_clock_drbg, buf,
+        sizeof(buf), 0, 0, NULL, 0);
+}
+
+/*
+ * Test that a thread doesn't reseed a DRBG again if another thread reseeded it
+ * while the first one was waiting for the lock.
+ */
+static int test_rand_no_reseed_after_lock_wait(void)
+{
+    PROV_DRBG *drbg;
+    thread_t t;
+    unsigned int reseeds;
+    int started, ret = 0;
+
+    if (using_fips_rng())
+        return TEST_skip("CRNGT cannot be disabled");
+
+    if (!TEST_ptr(stale_clock_drbg = new_drbg(NULL))
+        || !TEST_true(EVP_RAND_enable_locking(stale_clock_drbg))
+        || !TEST_true(EVP_RAND_instantiate(stale_clock_drbg, 0, 0, NULL, 0,
+            NULL)))
+        goto err;
+    drbg = prov_rand(stale_clock_drbg);
+    reseeds = reseed_counter(stale_clock_drbg);
+
+    /*
+     * Hold the lock until the clock has moved on from the time that the other
+     * thread read, then do what a reseed at this point does to |reseed_time|.
+     */
+    if (!TEST_true(CRYPTO_THREAD_write_lock(drbg->lock)))
+        goto err;
+    started = run_thread(&t, run_stale_clock_generate);
+    OSSL_sleep(2100);
+    drbg->reseed_time = time(NULL);
+    CRYPTO_THREAD_unlock(drbg->lock);
+
+    if (!TEST_true(started)
+        || !TEST_true(wait_for_thread(t))
+        || !TEST_true(stale_clock_generate_succeeded)
+        || !TEST_uint_eq(reseed_counter(stale_clock_drbg), reseeds))
+        goto err;
+
+    /* A clock that did go backwards must still cause a reseed */
+    drbg->reseed_time = time(NULL) + 1000;
+    run_stale_clock_generate();
+    if (!TEST_true(stale_clock_generate_succeeded)
+        || !TEST_uint_gt(reseed_counter(stale_clock_drbg), reseeds))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_RAND_CTX_free(stale_clock_drbg);
+    stale_clock_drbg = NULL;
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     ADD_TEST(test_rand_reseed);
@@ -891,6 +965,7 @@ int setup_tests(void)
     ADD_TEST(test_rand_prediction_resistance);
 #if defined(OPENSSL_THREADS)
     ADD_TEST(test_multi_thread);
+    ADD_TEST(test_rand_no_reseed_after_lock_wait);
 #endif
     return 1;
 }
