@@ -486,6 +486,88 @@ err:
     return ret;
 }
 
+/*
+ * The version field of DSAPrivateKey must be 0: check that both the legacy
+ * d2i_DSAPrivateKey() and the EVP/decoder path reject any other value.
+ */
+static int test_dsa_privkey_version(int tst)
+{
+    static const int versions[] = { 0, 1, 17 };
+    int ret = 0, setpqg = 0;
+    int version = versions[tst];
+    DSA *dsa = NULL, *dsa2 = NULL;
+    EVP_PKEY *pkey = NULL;
+    BIGNUM *p = NULL, *q = NULL, *g = NULL, *priv = NULL, *pub = NULL;
+    unsigned char *der = NULL;
+    const unsigned char *tmp;
+    int derlen, off;
+
+    static unsigned char out_priv[] = {
+        0x17, 0x00, 0xb2, 0x8d, 0xcb, 0x24, 0xc9, 0x98,
+        0xd0, 0x7f, 0x1f, 0x83, 0x1a, 0xa1, 0xc4, 0xa4,
+        0xf8, 0x0f, 0x7f, 0x12
+    };
+    static unsigned char out_pub[] = {
+        0x04, 0x72, 0xee, 0x8d, 0xaa, 0x4d, 0x89, 0x60,
+        0x0e, 0xb2, 0xd4, 0x38, 0x84, 0xa2, 0x2a, 0x60,
+        0x5f, 0x67, 0xd7, 0x9e, 0x24, 0xdd, 0xe8, 0x50,
+        0xf2, 0x23, 0x71, 0x55, 0x53, 0x94, 0x0d, 0x6b,
+        0x2e, 0xcd, 0x30, 0xda, 0x6f, 0x1e, 0x2c, 0xcf,
+        0x59, 0xbe, 0x05, 0x6c, 0x07, 0x0e, 0xc6, 0x38,
+        0x05, 0xcb, 0x0c, 0x44, 0x0a, 0x08, 0x13, 0xb6,
+        0x0f, 0x14, 0xde, 0x4a, 0xf6, 0xed, 0x4e, 0xc3
+    };
+
+    if (!TEST_ptr(p = BN_bin2bn(out_p, sizeof(out_p), NULL))
+        || !TEST_ptr(q = BN_bin2bn(out_q, sizeof(out_q), NULL))
+        || !TEST_ptr(g = BN_bin2bn(out_g, sizeof(out_g), NULL))
+        || !TEST_ptr(pub = BN_bin2bn(out_pub, sizeof(out_pub), NULL))
+        || !TEST_ptr(priv = BN_bin2bn(out_priv, sizeof(out_priv), NULL))
+        || !TEST_ptr(dsa = DSA_new())
+        || !TEST_true(DSA_set0_pqg(dsa, p, q, g)))
+        goto err;
+    setpqg = 1;
+    if (!TEST_true(DSA_set0_key(dsa, pub, priv)))
+        goto err;
+    pub = priv = NULL;
+
+    /* The SEQUENCE header is followed by the version: INTEGER 0 */
+    if (!TEST_int_gt(derlen = i2d_DSAPrivateKey(dsa, &der), 8))
+        goto err;
+    off = (der[1] & 0x80) != 0 ? 2 + (der[1] & 0x7f) : 2;
+    if (!TEST_int_lt(off + 3, derlen)
+        || !TEST_mem_eq(der + off, 3, "\x02\x01\x00", 3))
+        goto err;
+    der[off + 2] = (unsigned char)version;
+
+    tmp = der;
+    dsa2 = d2i_DSAPrivateKey(NULL, &tmp, derlen);
+    tmp = der;
+    pkey = d2i_PrivateKey(EVP_PKEY_DSA, NULL, &tmp, derlen);
+    if (version == 0) {
+        if (!TEST_ptr(dsa2) || !TEST_ptr(pkey))
+            goto err;
+    } else {
+        if (!TEST_ptr_null(dsa2) || !TEST_ptr_null(pkey))
+            goto err;
+    }
+
+    ret = 1;
+err:
+    BN_free(pub);
+    BN_free(priv);
+    if (setpqg == 0) {
+        BN_free(g);
+        BN_free(q);
+        BN_free(p);
+    }
+    OPENSSL_free(der);
+    DSA_free(dsa);
+    DSA_free(dsa2);
+    EVP_PKEY_free(pkey);
+    return ret;
+}
+
 #endif /* OPENSSL_NO_DSA */
 
 int setup_tests(void)
@@ -496,6 +578,7 @@ int setup_tests(void)
     ADD_TEST(test_dsa_sig_infinite_loop);
     ADD_TEST(test_dsa_sig_neg_param);
     ADD_ALL_TESTS(test_dsa_default_paramgen_validate, 2);
+    ADD_ALL_TESTS(test_dsa_privkey_version, 3);
 #endif
     return 1;
 }

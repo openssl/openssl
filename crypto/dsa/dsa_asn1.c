@@ -38,7 +38,24 @@ static int dsa_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
     return 1;
 }
 
-ASN1_SEQUENCE_cb(DSAPrivateKey, dsa_cb) = {
+/*
+ * The DSAPrivateKey structure only defines version 0, so reject anything
+ * else once it has been decoded.
+ */
+static int dsa_priv_cb(int operation, ASN1_VALUE **pval, const ASN1_ITEM *it,
+    void *exarg)
+{
+    if (operation == ASN1_OP_D2I_POST) {
+        if (((DSA *)*pval)->version != 0) {
+            ERR_raise(ERR_LIB_DSA, DSA_R_DECODE_ERROR);
+            return 0;
+        }
+        return 1;
+    }
+    return dsa_cb(operation, pval, it, exarg);
+}
+
+ASN1_SEQUENCE_cb(DSAPrivateKey, dsa_priv_cb) = {
     ASN1_EMBED(DSA, version, INT32),
     ASN1_SIMPLE(DSA, params.p, BIGNUM),
     ASN1_SIMPLE(DSA, params.q, BIGNUM),
