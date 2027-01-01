@@ -138,6 +138,7 @@ foreach my $sctp ("No", "Yes")
         {
             name => "renegotiate-aead-to-non-aead".$suffix,
             server => {
+                "CipherString" => "AES128-GCM-SHA256:AES128-SHA",
                 "Options" => "NoResumptionOnRenegotiation"
             },
             client => {
@@ -158,6 +159,7 @@ foreach my $sctp ("No", "Yes")
         {
             name => "renegotiate-non-aead-to-aead".$suffix,
             server => {
+                "CipherString" => "AES128-SHA:AES128-GCM-SHA256",
                 "Options" => "NoResumptionOnRenegotiation"
             },
             client => {
@@ -178,6 +180,7 @@ foreach my $sctp ("No", "Yes")
         {
             name => "renegotiate-non-aead-to-non-aead".$suffix,
             server => {
+                "CipherString" => "AES128-SHA:AES256-SHA",
                 "Options" => "NoResumptionOnRenegotiation"
             },
             client => {
@@ -198,6 +201,7 @@ foreach my $sctp ("No", "Yes")
         {
             name => "renegotiate-aead-to-aead".$suffix,
             server => {
+                "CipherString" => "AES128-GCM-SHA256:AES256-GCM-SHA384",
                 "Options" => "NoResumptionOnRenegotiation"
             },
             client => {

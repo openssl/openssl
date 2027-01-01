@@ -232,11 +232,19 @@ When in doubt, include B<!aNULL> in your cipherlist.
 
 Cipher suites using RSA key exchange, RSA authentication, or both of them
 respectively.
+RSA key exchange has no forward secrecy, and RFC 10015 forbids it in TLS 1.2
+and DTLS 1.2.
+The cipher suites with RSA key exchange are excluded from the B<DEFAULT>
+ciphers, unless OpenSSL was built without elliptic curves (B<no-ec>).
 
 =item B<kDHE>, B<kEDH>, B<DH>
 
 Cipher suites using ephemeral DH key agreement, including anonymous cipher
 suites.
+RFC 10015 forbids them in TLS 1.2 and DTLS 1.2, because the client can't
+influence which DH parameters the server uses.
+They are excluded from the B<DEFAULT> ciphers, unless OpenSSL was built without
+elliptic curves (B<no-ec>).
 
 =item B<DHE>, B<EDH>
 
@@ -923,6 +931,9 @@ The support for TLS v1.3 integrity-only cipher suites was added in OpenSSL 3.4.
 
 The list of TLS 1.3 ciphersuites I<val> and TLS 1.2 ciphers
 I<cipherlist> were case-sensitive prior to OpenSSL 4.0.
+
+The cipher suites with RSA or DHE key exchange were removed from the B<DEFAULT>
+ciphers in OpenSSL 4.2.
 
 =head1 COPYRIGHT
 

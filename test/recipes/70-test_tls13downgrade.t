@@ -118,7 +118,7 @@ sub run_tests
     $proxy->start();
     ok(is_illegal_parameter_client_alert(), "Fallback from ".$proto1_3);
 
-    $client_flags = "-min_protocol ".$proto1_1." -cipher DEFAULT:\@SECLEVEL=0";
+    $client_flags = "-min_protocol ".$proto1_1." -cipher HIGH:!aNULL:\@SECLEVEL=0";
     if ($run_test_as_dtls == 1) {
         # TLSProxy does not handle partial messages for DTLS.
         if (disabled("ec")) {

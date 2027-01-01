@@ -132,7 +132,7 @@ sub init
         execute => $execute,
         cert => $cert,
         debug => $debug,
-        cipherc => "",
+        cipherc => "HIGH:!aNULL",
         ciphersuitesc => "",
         ciphers => "AES128-SHA",
         ciphersuitess => "TLS_AES_128_GCM_SHA256",
@@ -158,7 +158,7 @@ sub clearClient
 {
     my $self = shift;
 
-    $self->{cipherc} = "";
+    $self->{cipherc} = "HIGH:!aNULL";
     $self->{ciphersuitec} = "";
     $self->{flight} = -1;
     $self->{direction} = -1;

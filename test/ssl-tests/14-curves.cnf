@@ -141,7 +141,7 @@ client = 0-curve-prime256v1-client
 
 [0-curve-prime256v1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = prime256v1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -170,7 +170,7 @@ client = 1-curve-secp384r1-client
 
 [1-curve-secp384r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp384r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -199,7 +199,7 @@ client = 2-curve-secp521r1-client
 
 [2-curve-secp521r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp521r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -228,7 +228,7 @@ client = 3-curve-X25519-client
 
 [3-curve-X25519-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = X25519
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -257,7 +257,7 @@ client = 4-curve-X448-client
 
 [4-curve-X448-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = X448
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -286,7 +286,7 @@ client = 5-curve-ffdhe2048-client
 
 [5-curve-ffdhe2048-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe2048
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -315,7 +315,7 @@ client = 6-curve-ffdhe3072-client
 
 [6-curve-ffdhe3072-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe3072
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -344,7 +344,7 @@ client = 7-curve-ffdhe4096-client
 
 [7-curve-ffdhe4096-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe4096
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -373,7 +373,7 @@ client = 8-curve-ffdhe6144-client
 
 [8-curve-ffdhe6144-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe6144
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -402,7 +402,7 @@ client = 9-curve-ffdhe8192-client
 
 [9-curve-ffdhe8192-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe8192
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -431,7 +431,7 @@ client = 10-curve-brainpoolP256r1tls13-client
 
 [10-curve-brainpoolP256r1tls13-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP256r1tls13
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -460,7 +460,7 @@ client = 11-curve-brainpoolP384r1tls13-client
 
 [11-curve-brainpoolP384r1tls13-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP384r1tls13
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -489,7 +489,7 @@ client = 12-curve-brainpoolP512r1tls13-client
 
 [12-curve-brainpoolP512r1tls13-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP512r1tls13
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -518,7 +518,7 @@ client = 13-curve-X25519MLKEM768-client
 
 [13-curve-X25519MLKEM768-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = X25519MLKEM768
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -547,7 +547,7 @@ client = 14-curve-SecP256r1MLKEM768-client
 
 [14-curve-SecP256r1MLKEM768-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = SecP256r1MLKEM768
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -576,7 +576,7 @@ client = 15-curve-SecP384r1MLKEM1024-client
 
 [15-curve-SecP384r1MLKEM1024-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = SecP384r1MLKEM1024
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -605,7 +605,7 @@ client = 16-curve-curveSM2-client
 
 [16-curve-curveSM2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = curveSM2
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -634,7 +634,7 @@ client = 17-curve-curveSM2MLKEM768-client
 
 [17-curve-curveSM2MLKEM768-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = curveSM2MLKEM768
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -663,7 +663,7 @@ client = 18-curve-MLKEM512X25519-client
 
 [18-curve-MLKEM512X25519-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = MLKEM512X25519
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -692,7 +692,7 @@ client = 19-curve-SecP256r1MLKEM512-client
 
 [19-curve-SecP256r1MLKEM512-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = SecP256r1MLKEM512
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -721,7 +721,7 @@ client = 20-curve-MLKEM1024X448-client
 
 [20-curve-MLKEM1024X448-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = MLKEM1024X448
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -750,7 +750,7 @@ client = 21-curve-ffdhe2048-client
 
 [21-curve-ffdhe2048-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe2048
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -779,7 +779,7 @@ client = 22-curve-ffdhe3072-client
 
 [22-curve-ffdhe3072-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe3072
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -808,7 +808,7 @@ client = 23-curve-ffdhe4096-client
 
 [23-curve-ffdhe4096-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe4096
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -837,7 +837,7 @@ client = 24-curve-ffdhe6144-client
 
 [24-curve-ffdhe6144-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe6144
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -866,7 +866,7 @@ client = 25-curve-ffdhe8192-client
 
 [25-curve-ffdhe8192-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = DHE@SECLEVEL=1
 Curves = ffdhe8192
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -895,7 +895,7 @@ client = 26-curve-sect233k1-client
 
 [26-curve-sect233k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect233k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -924,7 +924,7 @@ client = 27-curve-sect233r1-client
 
 [27-curve-sect233r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect233r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -953,7 +953,7 @@ client = 28-curve-sect283k1-client
 
 [28-curve-sect283k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect283k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -982,7 +982,7 @@ client = 29-curve-sect283r1-client
 
 [29-curve-sect283r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect283r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1011,7 +1011,7 @@ client = 30-curve-sect409k1-client
 
 [30-curve-sect409k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect409k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1040,7 +1040,7 @@ client = 31-curve-sect409r1-client
 
 [31-curve-sect409r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect409r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1069,7 +1069,7 @@ client = 32-curve-sect571k1-client
 
 [32-curve-sect571k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect571k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1098,7 +1098,7 @@ client = 33-curve-sect571r1-client
 
 [33-curve-sect571r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect571r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1127,7 +1127,7 @@ client = 34-curve-secp224r1-client
 
 [34-curve-secp224r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp224r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1156,7 +1156,7 @@ client = 35-curve-sect163k1-client
 
 [35-curve-sect163k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect163k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1185,7 +1185,7 @@ client = 36-curve-sect163r2-client
 
 [36-curve-sect163r2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect163r2
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1214,7 +1214,7 @@ client = 37-curve-prime192v1-client
 
 [37-curve-prime192v1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = prime192v1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1243,7 +1243,7 @@ client = 38-curve-sect163r1-client
 
 [38-curve-sect163r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect163r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1272,7 +1272,7 @@ client = 39-curve-sect193r1-client
 
 [39-curve-sect193r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect193r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1301,7 +1301,7 @@ client = 40-curve-sect193r2-client
 
 [40-curve-sect193r2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect193r2
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1330,7 +1330,7 @@ client = 41-curve-sect239k1-client
 
 [41-curve-sect239k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = sect239k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1359,7 +1359,7 @@ client = 42-curve-secp160k1-client
 
 [42-curve-secp160k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp160k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1388,7 +1388,7 @@ client = 43-curve-secp160r1-client
 
 [43-curve-secp160r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp160r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1417,7 +1417,7 @@ client = 44-curve-secp160r2-client
 
 [44-curve-secp160r2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp160r2
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1446,7 +1446,7 @@ client = 45-curve-secp192k1-client
 
 [45-curve-secp192k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp192k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1475,7 +1475,7 @@ client = 46-curve-secp224k1-client
 
 [46-curve-secp224k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp224k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1504,7 +1504,7 @@ client = 47-curve-secp256k1-client
 
 [47-curve-secp256k1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = secp256k1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1533,7 +1533,7 @@ client = 48-curve-brainpoolP256r1-client
 
 [48-curve-brainpoolP256r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP256r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1562,7 +1562,7 @@ client = 49-curve-brainpoolP384r1-client
 
 [49-curve-brainpoolP384r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP384r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1591,7 +1591,7 @@ client = 50-curve-brainpoolP512r1-client
 
 [50-curve-brainpoolP512r1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = ECDHE@SECLEVEL=1
 Curves = brainpoolP512r1
 MaxProtocol = TLSv1.3
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -3045,13 +3045,13 @@ client = 101-curve-ffdhe2048-tls13-in-tls12-2-client
 
 [101-curve-ffdhe2048-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe2048
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [101-curve-ffdhe2048-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe2048
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3072,13 +3072,13 @@ client = 102-curve-ffdhe3072-tls13-in-tls12-2-client
 
 [102-curve-ffdhe3072-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe3072
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [102-curve-ffdhe3072-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe3072
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3099,13 +3099,13 @@ client = 103-curve-ffdhe4096-tls13-in-tls12-2-client
 
 [103-curve-ffdhe4096-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe4096
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [103-curve-ffdhe4096-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe4096
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3126,13 +3126,13 @@ client = 104-curve-ffdhe6144-tls13-in-tls12-2-client
 
 [104-curve-ffdhe6144-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe6144
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [104-curve-ffdhe6144-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe6144
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3153,13 +3153,13 @@ client = 105-curve-ffdhe8192-tls13-in-tls12-2-client
 
 [105-curve-ffdhe8192-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe8192
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [105-curve-ffdhe8192-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = ffdhe8192
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3207,13 +3207,13 @@ client = 107-curve-brainpoolP256r1tls13-tls13-in-tls12-2-client
 
 [107-curve-brainpoolP256r1tls13-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP256r1tls13
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [107-curve-brainpoolP256r1tls13-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP256r1tls13
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3261,13 +3261,13 @@ client = 109-curve-brainpoolP384r1tls13-tls13-in-tls12-2-client
 
 [109-curve-brainpoolP384r1tls13-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP384r1tls13
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [109-curve-brainpoolP384r1tls13-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP384r1tls13
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3315,13 +3315,13 @@ client = 111-curve-brainpoolP512r1tls13-tls13-in-tls12-2-client
 
 [111-curve-brainpoolP512r1tls13-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP512r1tls13
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [111-curve-brainpoolP512r1tls13-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = brainpoolP512r1tls13
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3369,13 +3369,13 @@ client = 113-curve-X25519MLKEM768-tls13-in-tls12-2-client
 
 [113-curve-X25519MLKEM768-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = X25519MLKEM768
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [113-curve-X25519MLKEM768-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = X25519MLKEM768
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3423,13 +3423,13 @@ client = 115-curve-SecP256r1MLKEM768-tls13-in-tls12-2-client
 
 [115-curve-SecP256r1MLKEM768-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP256r1MLKEM768
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [115-curve-SecP256r1MLKEM768-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP256r1MLKEM768
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3477,13 +3477,13 @@ client = 117-curve-SecP384r1MLKEM1024-tls13-in-tls12-2-client
 
 [117-curve-SecP384r1MLKEM1024-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP384r1MLKEM1024
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [117-curve-SecP384r1MLKEM1024-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP384r1MLKEM1024
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3531,13 +3531,13 @@ client = 119-curve-curveSM2-tls13-in-tls12-2-client
 
 [119-curve-curveSM2-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = curveSM2
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [119-curve-curveSM2-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = curveSM2
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3585,13 +3585,13 @@ client = 121-curve-curveSM2MLKEM768-tls13-in-tls12-2-client
 
 [121-curve-curveSM2MLKEM768-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = curveSM2MLKEM768
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [121-curve-curveSM2MLKEM768-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = curveSM2MLKEM768
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3639,13 +3639,13 @@ client = 123-curve-MLKEM512X25519-tls13-in-tls12-2-client
 
 [123-curve-MLKEM512X25519-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = MLKEM512X25519
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [123-curve-MLKEM512X25519-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = MLKEM512X25519
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3693,13 +3693,13 @@ client = 125-curve-SecP256r1MLKEM512-tls13-in-tls12-2-client
 
 [125-curve-SecP256r1MLKEM512-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP256r1MLKEM512
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [125-curve-SecP256r1MLKEM512-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = SecP256r1MLKEM512
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem
@@ -3747,13 +3747,13 @@ client = 127-curve-MLKEM1024X448-tls13-in-tls12-2-client
 
 [127-curve-MLKEM1024X448-tls13-in-tls12-2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = MLKEM1024X448
 MaxProtocol = TLSv1.2
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [127-curve-MLKEM1024X448-tls13-in-tls12-2-client]
-CipherString = DEFAULT@SECLEVEL=1
+CipherString = HIGH:!aNULL:@SECLEVEL=1
 Curves = MLKEM1024X448
 MaxProtocol = TLSv1.3
 VerifyCAFile = ${ENV::TEST_CERTS_DIR}/rootcert.pem

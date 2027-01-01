@@ -100,7 +100,7 @@ ok(TLSProxy::Message->success()
 #Test 6: no TLSv1.3 or TLSv1.2 version in supported versions extension, but
 #TLSv1.1 and TLSv1.0 are present. Should just use TLSv1.1 and succeed
 $proxy->clear();
-$proxy->clientflags("-cipher DEFAULT:\@SECLEVEL=0");
+$proxy->clientflags("-cipher HIGH:!aNULL:\@SECLEVEL=0");
 $proxy->ciphers("AES128-SHA:\@SECLEVEL=0");
 $testtype = TLS1_1_AND_1_0_ONLY;
 $proxy->start();

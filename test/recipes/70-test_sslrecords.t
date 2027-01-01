@@ -167,9 +167,9 @@ sub run_tests
         $fatal_alert = 0;
         $proxy->clear();
         if ($run_test_as_dtls == 1) {
-            $proxy->clientflags("-min_protocol DTLSv1 -max_protocol DTLSv1 -msg -cipher DEFAULT:\@SECLEVEL=0");
+            $proxy->clientflags("-min_protocol DTLSv1 -max_protocol DTLSv1 -msg -cipher HIGH:!aNULL:\@SECLEVEL=0");
         } else {
-            $proxy->clientflags("-tls1_1 -cipher DEFAULT:\@SECLEVEL=0");
+            $proxy->clientflags("-tls1_1 -cipher HIGH:!aNULL:\@SECLEVEL=0");
         }
         $proxy->ciphers("AES128-SHA:\@SECLEVEL=0");
         $proxy_start_success = $proxy->start();

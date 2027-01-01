@@ -268,7 +268,7 @@ sub run_tests
 
     #Test 1: Check we get all the right messages for a default handshake
     $proxy->serverconnects(2);
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -sess_out " . $session);
     $proxy->sessionfile($session);
     $proxy_start_success = $proxy->start();
@@ -279,7 +279,7 @@ sub run_tests
 
     #Test 2: Resumption handshake
     $proxy->clearClient();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -sess_in " . $session);
     $proxy->clientstart();
     checkhandshake($proxy, checkhandshake::RESUME_HANDSHAKE,
@@ -294,7 +294,7 @@ sub run_tests
             if disabled("ct") || disabled("ec") || disabled("ocsp");
         #Test 3: A status_request handshake (client request only)
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         $proxy->clientflags("-no_rx_cert_comp -status");
         $proxy_start_success = $proxy->start();
         skip "TLSProxy did not start correctly", 4 if $proxy_start_success == 0;
@@ -305,7 +305,7 @@ sub run_tests
 
         #Test 4: A status_request handshake (server support only)
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         $proxy->clientflags("-no_rx_cert_comp");
         $proxy->serverflags("-no_rx_cert_comp -status_file "
             . srctop_file("test", "recipes", "ocsp-response.der"));
@@ -316,7 +316,7 @@ sub run_tests
 
         #Test 5: A status_request handshake (client and server)
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         $proxy->clientflags("-no_rx_cert_comp -status");
         $proxy->serverflags("-no_rx_cert_comp -status_file "
             . srctop_file("test", "recipes", "ocsp-response.der"));
@@ -329,7 +329,7 @@ sub run_tests
 
         #Test 6: A status_request handshake (client and server) with client auth
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         $proxy->clientflags("-no_rx_cert_comp -status -enable_pha -cert "
             . srctop_file("apps", "server.pem"));
         $proxy->serverflags("-no_rx_cert_comp -Verify 5 -status_file "
@@ -345,7 +345,7 @@ sub run_tests
 
     #Test 7: A client auth handshake
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -enable_pha"
                         ." -cert ".srctop_file("apps", "server.pem"));
     $proxy->serverflags("-no_rx_cert_comp -Verify 5");
@@ -358,7 +358,7 @@ sub run_tests
 
     #Test 8: Server name handshake (no client request)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -noservername");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::DEFAULT_HANDSHAKE,
@@ -368,7 +368,7 @@ sub run_tests
 
     #Test 9: Server name handshake (server support only)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -noservername");
     $proxy->serverflags("-no_rx_cert_comp -servername testhost");
     $proxy->start();
@@ -379,7 +379,7 @@ sub run_tests
 
     #Test 10: Server name handshake (client and server)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -servername testhost");
     $proxy->serverflags("-no_rx_cert_comp -servername testhost");
     $proxy->start();
@@ -390,7 +390,7 @@ sub run_tests
 
     #Test 11: ALPN handshake (client request only)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -alpn test");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::DEFAULT_HANDSHAKE,
@@ -400,7 +400,7 @@ sub run_tests
 
     #Test 12: ALPN handshake (server support only)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp");
     $proxy->serverflags("-no_rx_cert_comp -alpn test");
     $proxy->start();
@@ -410,7 +410,7 @@ sub run_tests
 
     #Test 13: ALPN handshake (client and server)
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -alpn test");
     $proxy->serverflags("-no_rx_cert_comp -alpn test");
     $proxy->start();
@@ -426,7 +426,7 @@ sub run_tests
 
         #Test 14: SCT handshake (client request only)
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         #Note: -ct also sends status_request
         $proxy->clientflags("-no_rx_cert_comp -ct");
         $proxy->serverflags("-no_rx_cert_comp -status_file "
@@ -444,7 +444,7 @@ sub run_tests
 
     #Test 15: HRR Handshake
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp");
     $proxy->serverflags("-no_rx_cert_comp -curves P-384");
     $proxy->start();
@@ -456,7 +456,7 @@ sub run_tests
 
     #Test 16: Resumption handshake with HRR
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -sess_in " . $session);
     $proxy->serverflags("-no_rx_cert_comp -curves P-384");
     $proxy->start();
@@ -469,7 +469,7 @@ sub run_tests
 
     #Test 17: Acceptable but non preferred key_share
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->clientflags("-no_rx_cert_comp -curves P-384");
     $proxy->start();
     checkhandshake($proxy, checkhandshake::DEFAULT_HANDSHAKE,
@@ -485,7 +485,7 @@ sub run_tests
     $hello_request_record_epoch = -1;
     $hello_request_record_seq = -1;
     $proxy->filter(\&inject_hello_request);
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     if ($run_test_as_dtls) {
         $proxy->clientflags("-no_rx_cert_comp -mtu 16384");
         $proxy->serverflags("-timeout -mtu 16384");
@@ -514,7 +514,7 @@ sub run_tests
         $hello_request_record_epoch = -1;
         $hello_request_record_seq = -1;
         $proxy->filter(\&inject_hello_request);
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         if ($run_test_as_dtls) {
             $proxy->clientflags("-no_rx_cert_comp -mtu 16384");
             $proxy->serverflags("-max_protocol DTLSv1.2 -mtu 16384");
@@ -539,7 +539,7 @@ sub run_tests
         skip "$legacy_version disabled", 1 if $legacy_version_disabled;
 
         $proxy->clear();
-        $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+        $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
         $proxy->clientflags("-no_rx_cert_comp -max_protocol $legacy_version"
                             ." -servername testhost");
         $proxy->serverflags("-no_rx_cert_comp -servername testhost");

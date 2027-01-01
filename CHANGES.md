@@ -33,6 +33,15 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The cipher suites with RSA or DHE key exchange, including `RSA-PSK` and
+   `DHE-PSK`, are no longer in the default cipher list for TLS 1.2 and DTLS 1.2
+   and earlier versions.  RFC 10015 forbids them for clients and servers.  If a
+   peer supports neither ECDHE nor TLS 1.3, set a cipher list that contains
+   them, for example `HIGH:!aNULL`.  Builds without elliptic curves (`no-ec`)
+   keep the previous default.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

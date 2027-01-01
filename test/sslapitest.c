@@ -429,7 +429,8 @@ static int test_keylog(void)
     SSL_CTX_set_options(sctx, SSL_OP_NO_TLSv1_3);
 
     /* We also want to ensure that we use RSA-based key exchange. */
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "RSA")))
+    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "RSA"))
+        || !TEST_true(SSL_CTX_set_cipher_list(sctx, "RSA")))
         goto end;
 
     if (!TEST_true(SSL_CTX_get_keylog_callback(cctx) == NULL)
@@ -1938,6 +1939,7 @@ static int test_client_hello_cb(void)
     SSL_CTX_set_security_level(cctx, 2);
     if (!TEST_true(SSL_CTX_set_cipher_list(cctx,
             "aes256-gcm-sha384:ecdhe-ecdsa-aes256-gcm-sha384"))
+        || !TEST_true(SSL_CTX_set_cipher_list(sctx, "aes256-gcm-sha384"))
         || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
             &clientssl, NULL, NULL))
         || !TEST_false(create_ssl_connection(serverssl, clientssl,
@@ -2039,6 +2041,7 @@ static int test_ccs_change_cipher(void)
             TLS1_VERSION, TLS1_2_VERSION,
             &sctx, &cctx, cert, privkey))
         || !TEST_true(SSL_CTX_set_options(sctx, SSL_OP_NO_TICKET))
+        || !TEST_true(SSL_CTX_set_cipher_list(sctx, "RSA"))
         || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
             NULL, NULL))
         || !TEST_true(SSL_set_cipher_list(clientssl, "aes128-gcm-sha256"))
@@ -15426,7 +15429,8 @@ static int test_multiblock_write(int test_index)
 
     /* settings to force it to use AES-CBC-HMAC_SHA */
     SSL_set_options(serverssl, SSL_OP_NO_ENCRYPT_THEN_MAC);
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, cipherlist)))
+    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, cipherlist))
+        || !TEST_true(SSL_CTX_set_cipher_list(sctx, cipherlist)))
         goto end;
 
     if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
@@ -18014,6 +18018,7 @@ static int test_set_tmp_dh(int idx)
     if (!TEST_true(SSL_set_min_proto_version(serverssl, TLS1_2_VERSION))
         || !TEST_true(SSL_set_max_proto_version(serverssl, TLS1_2_VERSION))
         || !TEST_true(SSL_set_cipher_list(serverssl, "DHE-RSA-AES128-SHA"))
+        || !TEST_true(SSL_set_cipher_list(clientssl, "DHE-RSA-AES128-SHA"))
         /* This is required so the server does not use RFC7919 groups */
         || !TEST_true(SSL_set1_groups_list(clientssl, "xorgroup")))
         goto end;

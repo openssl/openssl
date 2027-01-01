@@ -460,7 +460,7 @@ client = 12-RSA key exchange with all RSA certificate types-client
 
 [12-RSA key exchange with all RSA certificate types-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = kRSA
 PSS.Certificate = ${ENV::TEST_CERTS_DIR}/server-pss-cert.pem
 PSS.PrivateKey = ${ENV::TEST_CERTS_DIR}/server-pss-key.pem
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
@@ -1239,7 +1239,7 @@ client = 37-RSA key exchange with only RSA-PSS certificate-client
 
 [37-RSA key exchange with only RSA-PSS certificate-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/server-pss-cert.pem
-CipherString = DEFAULT
+CipherString = kRSA
 PrivateKey = ${ENV::TEST_CERTS_DIR}/server-pss-key.pem
 
 [37-RSA key exchange with only RSA-PSS certificate-client]

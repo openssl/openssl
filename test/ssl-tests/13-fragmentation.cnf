@@ -436,7 +436,7 @@ client = 16-large-app-data-aes-sha1-multibuffer-client
 
 [16-large-app-data-aes-sha1-multibuffer-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [16-large-app-data-aes-sha1-multibuffer-client]
@@ -461,7 +461,7 @@ client = 17-large-app-data-aes-sha2-multibuffer-client
 
 [17-large-app-data-aes-sha2-multibuffer-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [17-large-app-data-aes-sha2-multibuffer-client]
@@ -486,7 +486,7 @@ client = 18-large-app-data-aes-sha1-multibuffer-odd-fragment-client
 
 [18-large-app-data-aes-sha1-multibuffer-odd-fragment-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [18-large-app-data-aes-sha1-multibuffer-odd-fragment-client]
@@ -511,7 +511,7 @@ client = 19-large-app-data-aes-sha2-multibuffer-odd-fragment-client
 
 [19-large-app-data-aes-sha2-multibuffer-odd-fragment-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [19-large-app-data-aes-sha2-multibuffer-odd-fragment-client]
@@ -536,7 +536,7 @@ client = 20-small-app-data-aes-sha1-multibuffer-client
 
 [20-small-app-data-aes-sha1-multibuffer-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [20-small-app-data-aes-sha1-multibuffer-client]
@@ -561,7 +561,7 @@ client = 21-small-app-data-aes-sha2-multibuffer-client
 
 [21-small-app-data-aes-sha2-multibuffer-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [21-small-app-data-aes-sha2-multibuffer-client]

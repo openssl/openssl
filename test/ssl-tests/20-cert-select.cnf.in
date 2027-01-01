@@ -261,7 +261,7 @@ our @tests = (
     },
     {
         name => "RSA key exchange with all RSA certificate types",
-        server => $server_rsa_all,
+        server => { %$server_rsa_all, "CipherString" => "kRSA" },
         client => {
             "CipherString" => "kRSA",
             "MaxProtocol" => "TLSv1.2",
@@ -660,7 +660,7 @@ my @tests_pss = (
     },
     {
         name => "RSA key exchange with only RSA-PSS certificate",
-        server => $server_pss_only,
+        server => { %$server_pss_only, "CipherString" => "kRSA" },
         client => {
             "CipherString" => "kRSA",
             "MaxProtocol" => "TLSv1.2",

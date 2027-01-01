@@ -22,7 +22,7 @@ client = 0-disable-encrypt-then-mac-server-sha-client
 
 [0-disable-encrypt-then-mac-server-sha-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -47,7 +47,7 @@ client = 1-disable-encrypt-then-mac-client-sha-client
 
 [1-disable-encrypt-then-mac-client-sha-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [1-disable-encrypt-then-mac-client-sha-client]
@@ -72,7 +72,7 @@ client = 2-disable-encrypt-then-mac-both-sha-client
 
 [2-disable-encrypt-then-mac-both-sha-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -98,7 +98,7 @@ client = 3-disable-encrypt-then-mac-server-sha2-client
 
 [3-disable-encrypt-then-mac-server-sha2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -123,7 +123,7 @@ client = 4-disable-encrypt-then-mac-client-sha2-client
 
 [4-disable-encrypt-then-mac-client-sha2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [4-disable-encrypt-then-mac-client-sha2-client]
@@ -148,7 +148,7 @@ client = 5-disable-encrypt-then-mac-both-sha2-client
 
 [5-disable-encrypt-then-mac-both-sha2-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA256
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -174,7 +174,7 @@ client = 6-disable-encrypt-then-mac-server-sha-tls1-client
 
 [6-disable-encrypt-then-mac-server-sha-tls1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT:@SECLEVEL=0
+CipherString = AES128-SHA@SECLEVEL=0
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -200,7 +200,7 @@ client = 7-disable-encrypt-then-mac-client-sha-tls1-client
 
 [7-disable-encrypt-then-mac-client-sha-tls1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT:@SECLEVEL=0
+CipherString = AES128-SHA@SECLEVEL=0
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
 [7-disable-encrypt-then-mac-client-sha-tls1-client]
@@ -226,7 +226,7 @@ client = 8-disable-encrypt-then-mac-both-sha-tls1-client
 
 [8-disable-encrypt-then-mac-both-sha-tls1-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT:@SECLEVEL=0
+CipherString = AES128-SHA@SECLEVEL=0
 Options = -EncryptThenMac
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
