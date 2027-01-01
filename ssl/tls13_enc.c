@@ -429,6 +429,11 @@ static int derive_secret_key_and_iv(SSL_CONNECTION *s, const EVP_MD *md,
         return 0;
     }
 
+    if (SSL_IS_QUIC_HANDSHAKE(s)) {
+        *keylen = *ivlen = *taglen = 0;
+        return 1;
+    }
+
     /* if ciph is NULL cipher, then use new_hash to calculate keylen */
     if (EVP_CIPHER_is_a(ciph, "NULL")
         && mac_md != NULL
