@@ -1437,7 +1437,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s,
     sess = s->session;
     if (sess == NULL
         || !ssl_version_supported(s, sess->ssl_version, NULL)
-        || !SSL_SESSION_is_resumable(sess)) {
+        || !SSL_SESSION_is_resumable(sess)
+        || !ssl_resumption_identity_ok(s)) {
         if (s->hello_retry_request == SSL_HRR_NONE
             && !ssl_get_new_session(s, 0))
             return 0; /* SSLfatal() already called */
@@ -1593,7 +1594,8 @@ __owur CON_FUNC_RETURN tls_construct_client_hello(SSL_CONNECTION *s, WPACKET *pk
 #endif
         if (sess == NULL
             || !ssl_version_supported(s, sess->ssl_version, NULL)
-            || !SSL_SESSION_is_resumable(sess)) {
+            || !SSL_SESSION_is_resumable(sess)
+            || !ssl_resumption_identity_ok(s)) {
             if (s->hello_retry_request == SSL_HRR_NONE
                 && !ssl_get_new_session(s, 0)) {
                 /* SSLfatal() already called */

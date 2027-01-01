@@ -15755,14 +15755,24 @@ end:
 /*
  * Test 0: Client sets servername and server acknowledges it (TLSv1.2)
  * Test 1: Client sets servername and server does not acknowledge it (TLSv1.2)
- * Test 2: Client sets inconsistent servername on resumption (TLSv1.2)
+ * Test 2: Client sets inconsistent servername on resumption (TLSv1.2).
+ *         The new name is not valid for the original certificate, so the
+ *         session is not resumed and a full handshake takes place instead.
  * Test 3: Client does not set servername on initial handshake (TLSv1.2)
  * Test 4: Client does not set servername on resumption handshake (TLSv1.2)
  * Test 5: Client sets servername and server acknowledges it (TLSv1.3)
  * Test 6: Client sets servername and server does not acknowledge it (TLSv1.3)
- * Test 7: Client sets inconsistent servername on resumption (TLSv1.3)
+ * Test 7: Client sets inconsistent servername on resumption (TLSv1.3).
+ *         As test 2, the session is not resumed.
  * Test 8: Client does not set servername on initial handshake(TLSv1.3)
  * Test 9: Client does not set servername on resumption handshake (TLSv1.3)
+ *
+ * The servername used here, "goodhost", is not valid for the server
+ * certificate (server.example). Resumption still happens where the
+ * name is unchanged, dropped, or was not recorded in the session
+ * because the server did not acknowledge it; only a known change to
+ * another name that is not valid for the certificate (tests 2 and 7)
+ * falls back to a full handshake.
  */
 static int test_servername(int tst)
 {
@@ -15771,6 +15781,7 @@ static int test_servername(int tst)
     int testresult = 0;
     SSL_SESSION *sess = NULL;
     const char *sexpectedhost = NULL, *cexpectedhost = NULL;
+    int expect_reused = 1;
 
 #ifdef OPENSSL_NO_TLS1_2
     if (tst <= 4)
@@ -15838,11 +15849,13 @@ static int test_servername(int tst)
         if (!TEST_true(SSL_set_tlsext_host_name(clientssl, "altgoodhost")))
             goto end;
         /*
-         * In TLSv1.2 we expect the hostname from the original handshake, in
-         * TLSv1.3 we expect the hostname from this handshake
+         * The new name is not valid for the certificate from the original
+         * session (server.example), so the session must not be resumed.
+         * The full handshake that takes place instead uses the new name
+         * on both sides.
          */
-        if (tst == 7)
-            sexpectedhost = cexpectedhost = "altgoodhost";
+        expect_reused = 0;
+        sexpectedhost = cexpectedhost = "altgoodhost";
 
         if (!TEST_str_eq(SSL_get_servername(clientssl,
                              TLSEXT_NAMETYPE_host_name),
@@ -15884,8 +15897,8 @@ static int test_servername(int tst)
     if (!TEST_true(create_ssl_connection(serverssl, clientssl, SSL_ERROR_NONE)))
         goto end;
 
-    if (!TEST_true(SSL_session_reused(clientssl))
-        || !TEST_true(SSL_session_reused(serverssl))
+    if (!TEST_int_eq(SSL_session_reused(clientssl), expect_reused)
+        || !TEST_int_eq(SSL_session_reused(serverssl), expect_reused)
         || !TEST_str_eq(SSL_get_servername(clientssl,
                             TLSEXT_NAMETYPE_host_name),
             cexpectedhost)
@@ -15897,6 +15910,133 @@ static int test_servername(int tst)
     testresult = 1;
 
 end:
+    SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+
+/*
+ * Resuming a session must not bypass hostname verification for a name
+ * that the certificate from the original session is not valid for. The
+ * server certificate here is valid only for server.example. The SNI
+ * used on the original handshake is "goodhost", which the server
+ * acknowledges (see hostname_cb), so it is recorded in the session.
+ *
+ * Test 0: TLSv1.3, same SNI and verify hostname: session is resumed
+ * Test 1: TLSv1.3, changed SNI and verify hostname: full handshake,
+ *         hostname verification fails
+ * Test 2: TLSv1.3, changed SNI only: full handshake succeeds, session
+ *         is not resumed
+ * Test 3: TLSv1.3, same SNI, changed verify hostname: full handshake,
+ *         hostname verification fails
+ * Test 4: TLSv1.2, changed SNI and verify hostname: full handshake,
+ *         hostname verification fails
+ * Test 5: TLSv1.2, same SNI and verify hostname: session is resumed
+ */
+static int test_resumption_hostname_identity(int tst)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    char *cacert = NULL;
+    int testresult = 0;
+    int maxver = (tst >= 4) ? TLS1_2_VERSION : TLS1_3_VERSION;
+    const char *sni = "goodhost";
+    const char *verifyname = "server.example";
+    int expect_reused = 0;
+    int expect_failure = 0;
+
+#ifdef OPENSSL_NO_TLS1_2
+    if (tst >= 4)
+        return 1;
+#endif
+#ifdef OSSL_NO_USABLE_TLS1_3
+    if (tst < 4)
+        return 1;
+#endif
+
+    switch (tst) {
+    case 0:
+    case 5:
+        expect_reused = 1;
+        break;
+    case 1:
+    case 4:
+        sni = "altgoodhost";
+        verifyname = "other.example";
+        expect_failure = 1;
+        break;
+    case 2:
+        sni = "altgoodhost";
+        break;
+    case 3:
+        verifyname = "other.example";
+        expect_failure = 1;
+        break;
+    default:
+        return 0;
+    }
+
+    if (!TEST_ptr(cacert = test_mk_file_path(certsdir, "rootcert.pem"))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_2_VERSION, maxver,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_load_verify_locations(cctx, cacert, NULL))
+        || !TEST_true(SSL_CTX_set_tlsext_servername_callback(sctx,
+            hostname_cb)))
+        goto end;
+    SSL_CTX_set_verify(cctx, SSL_VERIFY_PEER, NULL);
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, "goodhost"))
+        || !TEST_true(SSL_set1_dnsname(clientssl, "server.example"))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_long_eq(SSL_get_verify_result(clientssl), X509_V_OK))
+        goto end;
+
+    if (!TEST_int_eq(SSL_shutdown(clientssl), 0)
+        || !TEST_ptr_ne(sess = SSL_get1_session(clientssl), NULL)
+        || !TEST_true(SSL_SESSION_is_resumable(sess))
+        || !TEST_int_eq(SSL_shutdown(serverssl), 0))
+        goto end;
+
+    SSL_free(clientssl);
+    SSL_free(serverssl);
+    clientssl = serverssl = NULL;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(SSL_set_session(clientssl, sess))
+        || !TEST_true(SSL_set_tlsext_host_name(clientssl, sni))
+        || !TEST_true(SSL_set1_dnsname(clientssl, verifyname)))
+        goto end;
+
+    if (expect_failure) {
+        if (!TEST_false(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_SSL))
+            || !TEST_long_eq(SSL_get_verify_result(clientssl),
+                X509_V_ERR_HOSTNAME_MISMATCH)
+            || !TEST_false(SSL_session_reused(clientssl)))
+            goto end;
+    } else {
+        if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+                SSL_ERROR_NONE))
+            || !TEST_long_eq(SSL_get_verify_result(clientssl), X509_V_OK)
+            || !TEST_int_eq(SSL_session_reused(clientssl), expect_reused)
+            || !TEST_int_eq(SSL_session_reused(serverssl), expect_reused))
+            goto end;
+    }
+
+    testresult = 1;
+
+end:
+    OPENSSL_free(cacert);
     SSL_SESSION_free(sess);
     SSL_free(serverssl);
     SSL_free(clientssl);
@@ -21900,6 +22040,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_multiblock_write, OSSL_NELEM(multiblock_cipherlist_data));
 #endif
     ADD_ALL_TESTS(test_servername, 10);
+    ADD_ALL_TESTS(test_resumption_hostname_identity, 6);
     ADD_TEST(test_unknown_sigalgs_groups);
 #if (!defined(OPENSSL_NO_EC) || !defined(OPENSSL_NO_DH)) || !defined(OPENSSL_NO_ML_KEM)
     ADD_TEST(test_configuration_of_groups);
