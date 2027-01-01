@@ -197,7 +197,9 @@ my @tests_rsa = (
     #  on some of them.)
     {
         name => "large-app-data-aes-sha1-multibuffer",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA",
+        },
         client => {
             CipherString => "AES128-SHA",
             MaxProtocol => "TLSv1.2"
@@ -209,7 +211,9 @@ my @tests_rsa = (
     },
     {
         name => "large-app-data-aes-sha2-multibuffer",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA256",
+        },
         client => {
             CipherString => "AES128-SHA256",
             MaxProtocol => "TLSv1.2"
@@ -221,7 +225,9 @@ my @tests_rsa = (
     },
         {
         name => "large-app-data-aes-sha1-multibuffer-odd-fragment",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA",
+        },
         client => {
             CipherString => "AES128-SHA",
             MaxProtocol => "TLSv1.2"
@@ -233,7 +239,9 @@ my @tests_rsa = (
     },
     {
         name => "large-app-data-aes-sha2-multibuffer-odd-fragment",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA256",
+        },
         client => {
             CipherString => "AES128-SHA256",
             MaxProtocol => "TLSv1.2"
@@ -248,7 +256,9 @@ my @tests_rsa = (
     # so no multibuffering should happen.
     {
         name => "small-app-data-aes-sha1-multibuffer",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA",
+        },
         client => {
             CipherString => "AES128-SHA",
             MaxProtocol => "TLSv1.2"
@@ -260,7 +270,9 @@ my @tests_rsa = (
     },
     {
         name => "small-app-data-aes-sha2-multibuffer",
-        server => { },
+        server => {
+            CipherString => "AES128-SHA256",
+        },
         client => {
             CipherString => "AES128-SHA256",
             MaxProtocol => "TLSv1.2"

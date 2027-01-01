@@ -171,7 +171,7 @@ client = 5-renegotiate-aead-to-non-aead-client
 
 [5-renegotiate-aead-to-non-aead-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-GCM-SHA256:AES128-SHA
 Options = NoResumptionOnRenegotiation
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -204,7 +204,7 @@ client = 6-renegotiate-non-aead-to-aead-client
 
 [6-renegotiate-non-aead-to-aead-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA:AES128-GCM-SHA256
 Options = NoResumptionOnRenegotiation
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -237,7 +237,7 @@ client = 7-renegotiate-non-aead-to-non-aead-client
 
 [7-renegotiate-non-aead-to-non-aead-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-SHA:AES256-SHA
 Options = NoResumptionOnRenegotiation
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 
@@ -270,7 +270,7 @@ client = 8-renegotiate-aead-to-aead-client
 
 [8-renegotiate-aead-to-aead-server]
 Certificate = ${ENV::TEST_CERTS_DIR}/servercert.pem
-CipherString = DEFAULT
+CipherString = AES128-GCM-SHA256:AES256-GCM-SHA384
 Options = NoResumptionOnRenegotiation
 PrivateKey = ${ENV::TEST_CERTS_DIR}/serverkey.pem
 

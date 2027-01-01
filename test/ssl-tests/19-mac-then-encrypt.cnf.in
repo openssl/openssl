@@ -23,6 +23,7 @@ our @tests = (
     {
         name => "disable-encrypt-then-mac-server-sha",
         server => {
+          "CipherString" => "AES128-SHA",
           "Options" => "-EncryptThenMac",
         },
         client => {
@@ -36,6 +37,7 @@ our @tests = (
     {
         name => "disable-encrypt-then-mac-client-sha",
         server => {
+          "CipherString" => "AES128-SHA",
         },
         client => {
           "CipherString" => "AES128-SHA",
@@ -49,6 +51,7 @@ our @tests = (
     {
         name => "disable-encrypt-then-mac-both-sha",
         server => {
+          "CipherString" => "AES128-SHA",
           "Options" => "-EncryptThenMac",
         },
         client => {
@@ -66,6 +69,7 @@ my @tests_tls1_2 = (
     {
         name => "disable-encrypt-then-mac-server-sha2",
         server => {
+          "CipherString" => "AES128-SHA256",
           "Options" => "-EncryptThenMac",
         },
         client => {
@@ -79,6 +83,7 @@ my @tests_tls1_2 = (
     {
         name => "disable-encrypt-then-mac-client-sha2",
         server => {
+          "CipherString" => "AES128-SHA256",
         },
         client => {
           "CipherString" => "AES128-SHA256",
@@ -92,6 +97,7 @@ my @tests_tls1_2 = (
     {
         name => "disable-encrypt-then-mac-both-sha2",
         server => {
+          "CipherString" => "AES128-SHA256",
           "Options" => "-EncryptThenMac",
         },
         client => {
@@ -109,7 +115,7 @@ our @tests_tls1 = (
     {
         name => "disable-encrypt-then-mac-server-sha-tls1",
         server => {
-          "CipherString" => 'DEFAULT:@SECLEVEL=0',
+          "CipherString" => 'AES128-SHA@SECLEVEL=0',
           "Options" => "-EncryptThenMac",
         },
         client => {
@@ -124,7 +130,7 @@ our @tests_tls1 = (
     {
         name => "disable-encrypt-then-mac-client-sha-tls1",
         server => {
-          "CipherString" => 'DEFAULT:@SECLEVEL=0',
+          "CipherString" => 'AES128-SHA@SECLEVEL=0',
         },
         client => {
           "CipherString" => 'AES128-SHA@SECLEVEL=0',
@@ -139,7 +145,7 @@ our @tests_tls1 = (
     {
         name => "disable-encrypt-then-mac-both-sha-tls1",
         server => {
-          "CipherString" => 'DEFAULT:@SECLEVEL=0',
+          "CipherString" => 'AES128-SHA@SECLEVEL=0',
           "Options" => "-EncryptThenMac",
         },
         client => {

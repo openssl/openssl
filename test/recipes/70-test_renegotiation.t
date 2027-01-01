@@ -61,7 +61,7 @@ ok(success_or_closenotify(), "Basic renegotiation");
 #Test 2: Seclevel 0 client does not send the Reneg SCSV. Reneg should fail
 $proxy->clear();
 $proxy->filter(\&reneg_scsv_filter);
-$proxy->cipherc("DEFAULT:\@SECLEVEL=0");
+$proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=0");
 $proxy->clientflags("-no_tls1_3");
 $proxy->serverflags("-client_renegotiation");
 $proxy->reneg(1);
@@ -75,7 +75,7 @@ SKIP: {
     #Test 3: TLS 1.2 client does not send the Reneg extension. Reneg should fail
 
     $proxy->clear();
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=2");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=2");
     $proxy->filter(\&reneg_ext_filter);
     $proxy->clientflags("-no_tls1_3");
     $proxy->serverflags("-client_renegotiation");
@@ -91,7 +91,7 @@ SKIP: {
     #        handshake
     $proxy->clear();
     $proxy->filter(undef);
-    $proxy->ciphers("DEFAULT:\@SECLEVEL=0");
+    $proxy->ciphers("HIGH:!aNULL:\@SECLEVEL=0");
     $proxy->clientflags("-no_tls1_3 -cipher AES128-SHA:\@SECLEVEL=0");
     $proxy->serverflags("-no_tls1_3 -no_tls1_2 -client_renegotiation");
     $proxy->reneg(1);
@@ -149,7 +149,7 @@ SKIP: {
     #Test 7: Check that SECLEVEL 0 sends SCSV not RI extension
     $proxy->clear();
     $proxy->filter(undef);
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=0");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=0");
     $proxy->start();
 
     my $clientHello = first { $_->mt == TLSProxy::Message::MT_CLIENT_HELLO } @{$proxy->message_list};
@@ -166,7 +166,7 @@ SKIP: {
     #Test 8: Check that SECLEVEL0 + TLS 1.2 sends RI extension not SCSV
     $proxy->clear();
     $proxy->filter(undef);
-    $proxy->cipherc("DEFAULT:\@SECLEVEL=0");
+    $proxy->cipherc("HIGH:!aNULL:\@SECLEVEL=0");
     $proxy->clientflags("-tls1_2");
     $proxy->start();
 

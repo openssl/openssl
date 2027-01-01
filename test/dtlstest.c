@@ -92,7 +92,8 @@ static int test_dtls_unprocessed(int testidx)
         return 0;
 
 #ifndef OPENSSL_NO_DTLS1_2
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
+    if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA"))
+        || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
         goto end;
 #else
     /* Default sigalgs are SHA1 based in <DTLS1.2 which is in security level 0 */
@@ -1794,7 +1795,8 @@ static int test_swap_records_dtls1(int idx)
         return 0;
 
 #ifndef OPENSSL_NO_DTLS1_2
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
+    if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA"))
+        || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
         goto end;
 #else
     /* Default sigalgs are SHA1 based in <DTLS1.2 which is in security level 0 */
@@ -2058,7 +2060,8 @@ static int test_duplicate_app_data(int minversion, int maxversion)
         return 0;
 
 #ifndef OPENSSL_NO_DTLS1_2
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
+    if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA"))
+        || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
         goto end;
 #else
     /* Default sigalgs are SHA1 based in <DTLS1.2 which is in security level 0 */
@@ -3291,7 +3294,8 @@ static int test_dtls_server_retransmit(void)
         return 0;
 
     /* Static RSA cipher: no ServerKeyExchange, keeps the flight simple. */
-    if (!TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
+    if (!TEST_true(SSL_CTX_set_cipher_list(sctx, "AES128-SHA"))
+        || !TEST_true(SSL_CTX_set_cipher_list(cctx, "AES128-SHA")))
         goto end;
 
     if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,

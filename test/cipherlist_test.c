@@ -74,7 +74,7 @@ static const uint32_t default_ciphers_in_order[] = {
     TLS1_CK_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     TLS1_CK_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_256_GCM_SHA384,
 #endif
 
@@ -83,7 +83,7 @@ static const uint32_t default_ciphers_in_order[] = {
     TLS1_CK_ECDHE_ECDSA_WITH_CHACHA20_POLY1305,
     TLS1_CK_ECDHE_RSA_WITH_CHACHA20_POLY1305,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_CHACHA20_POLY1305,
 #endif
 #endif /* !OPENSSL_NO_CHACHA && !OPENSSL_NO_POLY1305 */
@@ -92,21 +92,21 @@ static const uint32_t default_ciphers_in_order[] = {
     TLS1_CK_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
     TLS1_CK_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_128_GCM_SHA256,
 #endif
 #ifndef OPENSSL_NO_EC
     TLS1_CK_ECDHE_ECDSA_WITH_AES_256_SHA384,
     TLS1_CK_ECDHE_RSA_WITH_AES_256_SHA384,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_256_SHA256,
 #endif
 #ifndef OPENSSL_NO_EC
     TLS1_CK_ECDHE_ECDSA_WITH_AES_128_SHA256,
     TLS1_CK_ECDHE_RSA_WITH_AES_128_SHA256,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_128_SHA256,
 #endif
 #endif /* !OPENSSL_NO_TLS1_2 */
@@ -117,18 +117,19 @@ static const uint32_t default_ciphers_in_order[] = {
     TLS1_CK_ECDHE_ECDSA_WITH_AES_256_CBC_SHA,
     TLS1_CK_ECDHE_RSA_WITH_AES_256_CBC_SHA,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_256_SHA,
 #endif
 #ifndef OPENSSL_NO_EC
     TLS1_CK_ECDHE_ECDSA_WITH_AES_128_CBC_SHA,
     TLS1_CK_ECDHE_RSA_WITH_AES_128_CBC_SHA,
 #endif
-#ifndef OPENSSL_NO_DH
+#if defined(OPENSSL_NO_EC) && !defined(OPENSSL_NO_DH)
     TLS1_CK_DHE_RSA_WITH_AES_128_SHA,
 #endif
 #endif /* !defined(OPENSSL_NO_TLS1_2) || defined(OPENSSL_NO_TLS1_3) */
 
+#ifdef OPENSSL_NO_EC
 #ifndef OPENSSL_NO_TLS1_2
     TLS1_CK_RSA_WITH_AES_256_GCM_SHA384,
     TLS1_CK_RSA_WITH_AES_128_GCM_SHA256,
@@ -142,6 +143,7 @@ static const uint32_t default_ciphers_in_order[] = {
     TLS1_CK_RSA_WITH_AES_256_SHA,
     TLS1_CK_RSA_WITH_AES_128_SHA,
 #endif
+#endif /* OPENSSL_NO_EC */
 };
 
 static int test_default_cipherlist(SSL_CTX *ctx)

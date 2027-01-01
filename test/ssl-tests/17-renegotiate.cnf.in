@@ -132,6 +132,7 @@ our @tests_tls1_2_rsa = (
     {
         name => "renegotiate-aead-to-non-aead",
         server => {
+            "CipherString" => "AES128-GCM-SHA256:AES128-SHA",
             "Options" => "NoResumptionOnRenegotiation",
         },
         client => {
@@ -151,6 +152,7 @@ our @tests_tls1_2_rsa = (
     {
         name => "renegotiate-non-aead-to-aead",
         server => {
+            "CipherString" => "AES128-SHA:AES128-GCM-SHA256",
             "Options" => "NoResumptionOnRenegotiation",
         },
         client => {
@@ -170,6 +172,7 @@ our @tests_tls1_2_rsa = (
     {
         name => "renegotiate-non-aead-to-non-aead",
         server => {
+            "CipherString" => "AES128-SHA:AES256-SHA",
             "Options" => "NoResumptionOnRenegotiation",
         },
         client => {
@@ -189,6 +192,7 @@ our @tests_tls1_2_rsa = (
     {
         name => "renegotiate-aead-to-aead",
         server => {
+            "CipherString" => "AES128-GCM-SHA256:AES256-GCM-SHA384",
             "Options" => "NoResumptionOnRenegotiation",
         },
         client => {
