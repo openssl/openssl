@@ -1284,6 +1284,8 @@ end:
 #define OSSL_ECH_TEST_V12 6 /* test TLSv1.2 */
 #define OSSL_ECH_TEST_NO_INNER 7 /* test no inner SNI */
 #define OSSL_ECH_TEST_CUSTOM_HRR 8 /* custom CH ext + HRR */
+#define OSSL_ECH_TEST_TLS_GREASE 9 /* RFC 8701 GREASE */
+#define OSSL_ECH_TEST_TLS_GREASE_HRR 10 /* RFC 8701 GREASE + HRR */
 /* note: early-data is prohibited after HRR so no tests for that */
 
 /*
@@ -1376,6 +1378,9 @@ static int test_ech_roundtrip_helper(int idx, int combo)
                 &server, NULL, &server)))
             goto end;
     }
+    if (combo == OSSL_ECH_TEST_TLS_GREASE
+        || combo == OSSL_ECH_TEST_TLS_GREASE_HRR)
+        SSL_CTX_set_options(cctx, SSL_OP_GREASE);
     if (combo == OSSL_ECH_TEST_CBS) {
         SSL_CTX_ech_set_callback(sctx, ech_test_cb);
         SSL_CTX_set_client_hello_cb(sctx, ch_test_cb, NULL);
@@ -1389,7 +1394,8 @@ static int test_ech_roundtrip_helper(int idx, int combo)
         || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
             &clientssl, NULL, NULL)))
         goto end;
-    if ((combo == OSSL_ECH_TEST_HRR || combo == OSSL_ECH_TEST_CUSTOM_HRR)
+    if ((combo == OSSL_ECH_TEST_HRR || combo == OSSL_ECH_TEST_CUSTOM_HRR
+            || combo == OSSL_ECH_TEST_TLS_GREASE_HRR)
         && !TEST_true(SSL_set1_groups_list(serverssl, "P-384")))
         goto end;
     if (combo != OSSL_ECH_TEST_NO_INNER
@@ -1436,7 +1442,9 @@ static int test_ech_roundtrip_helper(int idx, int combo)
     if (combo == OSSL_ECH_TEST_BASIC || combo == OSSL_ECH_TEST_HRR
         || combo == OSSL_ECH_TEST_CUSTOM || combo == OSSL_ECH_TEST_CBS
         || combo == OSSL_ECH_TEST_NO_INNER
-        || combo == OSSL_ECH_TEST_CUSTOM_HRR) {
+        || combo == OSSL_ECH_TEST_CUSTOM_HRR
+        || combo == OSSL_ECH_TEST_TLS_GREASE
+        || combo == OSSL_ECH_TEST_TLS_GREASE_HRR) {
         res = 1;
         goto end;
     }
@@ -1560,6 +1568,15 @@ static int ech_custom_hrr_test(int idx)
     if (verbose)
         TEST_info("Doing: ech_custom_hrr_test");
     return test_ech_roundtrip_helper(idx, OSSL_ECH_TEST_CUSTOM_HRR);
+}
+
+/* Test a roundtrip with ECH and RFC 8701 GREASE, without and with HRR */
+static int ech_tls_grease_test(int idx)
+{
+    if (verbose)
+        TEST_info("Doing: ech_tls_grease_test");
+    return test_ech_roundtrip_helper(0,
+        idx == 0 ? OSSL_ECH_TEST_TLS_GREASE : OSSL_ECH_TEST_TLS_GREASE_HRR);
 }
 
 /* Test a roundtrip with No ECH, and early data */
@@ -3168,6 +3185,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_ech_early, suite_combos);
     ADD_ALL_TESTS(ech_custom_test, suite_combos);
     ADD_ALL_TESTS(ech_custom_hrr_test, suite_combos);
+    ADD_ALL_TESTS(ech_tls_grease_test, 2);
     ADD_ALL_TESTS(ech_enoe_test, suite_combos);
     ADD_ALL_TESTS(ech_cb_test, suite_combos);
     ADD_ALL_TESTS(ech_v12_test, suite_combos);
