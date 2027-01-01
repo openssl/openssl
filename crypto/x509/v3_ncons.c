@@ -776,6 +776,60 @@ static int nc_email(ASN1_IA5STRING *eml, ASN1_IA5STRING *base)
     return X509_V_OK;
 }
 
+/*
+ * Check that a URI host is a well-formed DNS hostname or IP literal, as
+ * required by RFC 5280 section 4.2.1.6.  In particular, wildcard hosts
+ * such as "*.example.com" are not fully qualified domain names and must
+ * not slip past name constraints.  An empty host is left to the caller's
+ * existing handling.
+ */
+static int nc_uri_host_valid(const char *host)
+{
+    const unsigned char *p = (const unsigned char *)host;
+    int label_len = 0;
+
+    if (*p == '\0')
+        return 1;
+
+    /* IP literal (IPv6, possibly with a zone identifier) */
+    if (strchr(host, ':') != NULL) {
+        for (; *p != '\0'; p++) {
+            if (!((*p >= '0' && *p <= '9')
+                    || (*p >= 'a' && *p <= 'f')
+                    || (*p >= 'A' && *p <= 'F')
+                    || *p == ':' || *p == '.' || *p == '%'))
+                return 0;
+        }
+        return 1;
+    }
+
+    for (; *p != '\0'; p++) {
+        if ((*p >= 'a' && *p <= 'z')
+            || (*p >= 'A' && *p <= 'Z')
+            || (*p >= '0' && *p <= '9')
+            || *p == '_') {
+            label_len++;
+            continue;
+        }
+        if (*p == '-') {
+            /* Hyphen must not start or end a label */
+            if (label_len == 0 || p[1] == '.' || p[1] == '\0')
+                return 0;
+            label_len++;
+            continue;
+        }
+        if (*p == '.') {
+            /* No empty labels */
+            if (label_len == 0)
+                return 0;
+            label_len = 0;
+            continue;
+        }
+        return 0;
+    }
+    return label_len > 0;
+}
+
 static int nc_uri(ASN1_IA5STRING *uri, ASN1_IA5STRING *base)
 {
     const char *baseptr = (char *)base->data;
@@ -812,6 +866,15 @@ static int nc_uri(ASN1_IA5STRING *uri, ASN1_IA5STRING *base)
     OPENSSL_free(uri_copy);
 
     hostlen = (int)strlen(host);
+
+    /* A single trailing dot denotes the DNS root: strip it before matching */
+    if (hostlen > 1 && host[hostlen - 1] == '.')
+        host[--hostlen] = '\0';
+
+    if (!nc_uri_host_valid(host)) {
+        ret = X509_V_ERR_UNSUPPORTED_NAME_SYNTAX;
+        goto end;
+    }
 
     /* Special case: initial '.' is RHS match */
     if (base->length > 0 && *baseptr == '.') {

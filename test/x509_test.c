@@ -920,6 +920,56 @@ static int test_nc_empty_dirname_permitted(void)
         sizeof(nc_permitted_empty_dirname), X509_V_OK);
 }
 
+/*
+ * A URI SAN whose host is a wildcard or otherwise not a well-formed
+ * hostname must not slip past an excluded URI subtree, while a URI
+ * outside the excluded domain is still accepted.
+ */
+static int test_nc_uri_wildcard_host(int idx)
+{
+    static const struct {
+        const char *uri;
+        int expected;
+    } cases[] = {
+        { "URI:https://*.forbidden.example/path",
+            X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+        { "URI:https://forbidden.example./path",
+            X509_V_ERR_EXCLUDED_VIOLATION },
+        { "URI:https://forbidden.example/path",
+            X509_V_ERR_EXCLUDED_VIOLATION },
+        { "URI:https://allowed.example/path", X509_V_OK },
+    };
+    int ok = 0;
+    X509 *x = NULL;
+    X509_EXTENSION *ext = NULL;
+    NAME_CONSTRAINTS *nc = NULL;
+
+    if (!TEST_ptr(x = nc_empty_dirname_subject("leaf.example")))
+        goto end;
+    ext = X509V3_EXT_conf_nid(NULL, NULL, NID_subject_alt_name,
+        cases[idx].uri);
+    if (!TEST_ptr(ext) || !TEST_true(X509_add_ext(x, ext, -1)))
+        goto end;
+    X509_EXTENSION_free(ext);
+    /* NAME_CONSTRAINTS_check() reads the cached altname stack */
+    x->altname = X509_get_ext_d2i(x, NID_subject_alt_name, NULL, NULL);
+    if (!TEST_ptr(x->altname))
+        goto end;
+    ext = X509V3_EXT_conf_nid(NULL, NULL, NID_name_constraints,
+        "critical,excluded;URI:forbidden.example");
+    if (!TEST_ptr(ext) || !TEST_ptr(nc = X509V3_EXT_d2i(ext)))
+        goto end;
+    if (!TEST_int_eq(NAME_CONSTRAINTS_check(x, nc), cases[idx].expected))
+        goto end;
+    ok = 1;
+
+end:
+    X509_EXTENSION_free(ext);
+    NAME_CONSTRAINTS_free(nc);
+    X509_free(x);
+    return ok;
+}
+
 static int test_x509_name_canon_failure_cache(void)
 {
     static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
@@ -1301,6 +1351,7 @@ int setup_tests(void)
     ADD_TEST(test_x509_verify_with_new);
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);
+    ADD_ALL_TESTS(test_nc_uri_wildcard_host, 4);
     ADD_TEST(test_x509_name_canon_failure_cache);
     ADD_TEST(test_x509_name_canon_hash);
     ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
