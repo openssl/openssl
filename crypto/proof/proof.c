@@ -324,45 +324,6 @@ static int proof_verify_cb(int ok, X509_STORE_CTX *ctx)
 }
 
 /*
- * Verify an MTC proof: the section 7.2 proof plus the X.509 leaf checks,
- * against a transient X509_STORE_CTX carrying the trust store and parameters.
- * The outcome is recorded on output, which must be of the MTC form.
- */
-static int proof_verify_mtc(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
-    const OSSL_PROOF_PARAMS *params, OSSL_PROOF_OUTPUT *output)
-{
-    OSSL_LIB_CTX *libctx = trust != NULL ? trust->libctx : NULL;
-    const char *propq = trust != NULL ? trust->propq : NULL;
-    X509_STORE *store = trust != NULL ? trust->store : NULL;
-    X509_STORE_CTX *ctx = NULL;
-    int ret = 0;
-
-    if ((ctx = X509_STORE_CTX_new_ex(libctx, propq)) == NULL) {
-        output->x509_error = X509_V_ERR_OUT_OF_MEM;
-        return 0;
-    }
-    output->x509_error = X509_V_ERR_UNSPECIFIED;
-    /* A missing store is the verifier's X509_V_ERR_MTC_UNTRUSTED_CA. */
-    /* XXX casts away const */
-    if (!X509_STORE_CTX_init(ctx, store, (X509 *)proof->cert, NULL))
-        goto err;
-    if (params != NULL
-        && !X509_VERIFY_PARAM_set1(X509_STORE_CTX_get0_param(ctx),
-            params->x509_param))
-        goto err;
-    X509_STORE_CTX_set_verify_cb(ctx, proof_verify_cb);
-    ret = ossl_x509_verify_mtc(ctx,
-        params != NULL ? params->mtc_cosigner_quorum : 0);
-    if (!proof_output_set_x509(output, ctx, ret)) {
-        output->x509_error = X509_V_ERR_OUT_OF_MEM;
-        ret = 0;
-    }
-err:
-    X509_STORE_CTX_free(ctx);
-    return ret;
-}
-
-/*
  * The X.509 verification flags that request a check an X.509-based proof
  * verification does not perform: OCSP, CRLs beyond the complete CRL of the
  * issuer, certificate policy processing, and the Suite B checks.
@@ -372,9 +333,70 @@ err:
         | X509_V_FLAG_EXTENDED_CRL_SUPPORT | X509_V_FLAG_POLICY_MASK \
         | X509_V_FLAG_SUITEB_128_LOS)
 
+static X509_STORE_CTX *proof_X509_STORE_CTX_new(OSSL_PROOF_TRUST *trust,
+    OSSL_PROOF *proof, const OSSL_PROOF_PARAMS *params)
+{
+    OSSL_LIB_CTX *libctx = trust != NULL ? trust->libctx : NULL;
+    const char *propq = trust != NULL ? trust->propq : NULL;
+    X509_STORE *store = trust != NULL ? trust->store : NULL;
+    X509_STORE_CTX *return_ctx = NULL, *ctx;
+    unsigned long v_flags;
+
+    if ((ctx = X509_STORE_CTX_new_ex(libctx, propq)) == NULL)
+        return NULL;
+
+    /* A missing store is the verifier's X509_V_ERR_MTC_UNTRUSTED_CA. */
+    /* XXX casts away const */
+    if (!X509_STORE_CTX_init(ctx, store, (X509 *)proof->cert, NULL))
+        goto err;
+
+    if (params != NULL
+        && !X509_VERIFY_PARAM_set1(X509_STORE_CTX_get0_param(ctx),
+            params->x509_param))
+        goto err;
+
+    v_flags = X509_VERIFY_PARAM_get_flags(X509_STORE_CTX_get0_param(ctx));
+    if ((v_flags & PROOF_X509_FLAGS_UNSUPPORTED) != 0) {
+        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
+        goto err;
+    }
+
+    X509_STORE_CTX_set_verify_cb(ctx, proof_verify_cb);
+
+    return_ctx = ctx;
+    ctx = NULL;
+err:
+    X509_STORE_CTX_free(ctx);
+
+    return return_ctx;
+}
+
+/*
+ * Verify an MTC proof: the section 7.2 proof plus the X.509 leaf checks,
+ * against a transient X509_STORE_CTX carrying the trust store and parameters.
+ * The outcome is recorded on output, which must be of the MTC form.
+ */
+static int proof_verify_mtc(X509_STORE_CTX *ctx,
+    const OSSL_PROOF_PARAMS *params, OSSL_PROOF_OUTPUT *output)
+{
+    int ret = 0;
+
+    output->x509_error = X509_V_ERR_UNSPECIFIED;
+
+    ret = ossl_x509_verify_mtc(ctx,
+        params != NULL ? params->mtc_cosigner_quorum : 0);
+    if (!proof_output_set_x509(output, ctx, ret)) {
+        output->x509_error = X509_V_ERR_OUT_OF_MEM;
+        ret = 0;
+    }
+
+    return ret;
+}
+
 int OSSL_PROOF_verify(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
     const OSSL_PROOF_PARAMS *params, OSSL_PROOF_OUTPUT **out_output)
 {
+    X509_STORE_CTX *ctx = NULL;
     OSSL_PROOF_OUTPUT *output;
     int ret = 0;
 
@@ -384,23 +406,26 @@ int OSSL_PROOF_verify(OSSL_PROOF_TRUST *trust, OSSL_PROOF *proof,
         ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_NULL_PARAMETER);
         return 0;
     }
-    if (params != NULL && proof_type_is_x509(proof->type)
-        && (X509_VERIFY_PARAM_get_flags(params->x509_param)
-               & PROOF_X509_FLAGS_UNSUPPORTED)
-            != 0) {
-        ERR_raise(ERR_LIB_CRYPTO, ERR_R_PASSED_INVALID_ARGUMENT);
+
+    if (proof_type_is_x509(proof->type)
+        && (ctx = proof_X509_STORE_CTX_new(trust, proof, params)) == NULL)
         return 0;
-    }
+
     if ((output = proof_output_new(proof->type)) == NULL)
-        return 0;
+        goto done;
+
     switch (proof->type) {
     case OSSL_PROOF_TYPE_MTC:
-        ret = proof_verify_mtc(trust, proof, params, output);
+        ret = proof_verify_mtc(ctx, params, output);
         break;
     }
     if (out_output != NULL)
         *out_output = output;
     else
         OSSL_PROOF_OUTPUT_free(output);
+
+done:
+    X509_STORE_CTX_free(ctx);
+
     return ret;
 }

@@ -139,6 +139,11 @@ B<X509_V_FLAG_SUITEB_128_LOS_ONLY>, B<X509_V_FLAG_SUITEB_192_LOS> or
 B<X509_V_FLAG_SUITEB_128_LOS> set are an invalid argument to
 OSSL_PROOF_verify().
 
+Verification runs with the parameters of the trust store (see
+L<X509_STORE_set_flags(3)>) combined with those of I<params>, so the flags
+above are an invalid argument whether they are set on I<params> or on the
+trust store, and also when I<params> is NULL.
+
 =head2 Merkle Tree Certificate proofs
 
 OSSL_PROOF_PARAMS_set_mtc_cosigner_quorum() sets to I<quorum> the number of
