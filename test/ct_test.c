@@ -656,6 +656,333 @@ end:
     CTLOG_free(log);
     return result;
 }
+
+static SCT *make_test_v1_sct(size_t ext_len, size_t sig_len)
+{
+    SCT *sct = SCT_new();
+    unsigned char log_id[CT_V1_HASHLEN];
+    unsigned char *ext = NULL;
+    unsigned char *sig = NULL;
+
+    if (sct == NULL)
+        return NULL;
+    memset(log_id, 0xAB, sizeof(log_id));
+    if (!SCT_set_version(sct, SCT_VERSION_V1)
+        || !SCT_set1_log_id(sct, log_id, sizeof(log_id))
+        || !SCT_set_signature_nid(sct, NID_ecdsa_with_SHA256))
+        goto err;
+    SCT_set_timestamp(sct, (uint64_t)1700000000 * 1000);
+    if (ext_len > 0) {
+        ext = OPENSSL_zalloc(ext_len);
+        if (ext == NULL || !SCT_set1_extensions(sct, ext, ext_len))
+            goto err;
+        OPENSSL_free(ext);
+        ext = NULL;
+    }
+    if (sig_len > 0) {
+        sig = OPENSSL_malloc(sig_len);
+        if (sig == NULL)
+            goto err;
+        memset(sig, 0x55, sig_len);
+        if (!SCT_set1_signature(sct, sig, sig_len))
+            goto err;
+        OPENSSL_free(sig);
+        sig = NULL;
+    }
+    return sct;
+err:
+    OPENSSL_free(ext);
+    OPENSSL_free(sig);
+    SCT_free(sct);
+    return NULL;
+}
+
+static int test_i2o_sct_list_oversized_buffer(void)
+{
+    STACK_OF(SCT) *sk = NULL, *decoded = NULL;
+    SCT *sct1 = NULL, *sct2 = NULL;
+    unsigned char *buf = NULL, *expected = NULL, *p = NULL, *out = NULL;
+    const unsigned char *cp = NULL;
+    int len, result = 0;
+
+    if (!TEST_ptr(buf = OPENSSL_malloc(65535))
+        || !TEST_ptr(expected = OPENSSL_malloc(65535)))
+        goto end;
+    memset(expected, 0xCC, 65535);
+
+    /* Exact limit: 2 (list len) + 2 (sct len) + (43 + 65420 + 4 + 64) = 65535 */
+    if (!TEST_ptr(sk = sk_SCT_new_null())
+        || !TEST_ptr(sct1 = make_test_v1_sct(65420, 64))
+        || !TEST_true(sk_SCT_push(sk, sct1)))
+        goto end;
+    sct1 = NULL;
+
+    if (!TEST_int_eq(i2o_SCT_LIST(sk, NULL), 65535))
+        goto end;
+    len = i2o_SCT_LIST(sk, &out);
+    if (!TEST_int_eq(len, 65535) || !TEST_ptr(out))
+        goto end;
+    cp = out;
+    if (!TEST_ptr(decoded = o2i_SCT_LIST(NULL, &cp, (size_t)len))
+        || !TEST_int_eq(sk_SCT_num(decoded), 1)
+        || !TEST_ptr_eq(cp, out + len))
+        goto end;
+    SCT_LIST_free(decoded);
+    decoded = NULL;
+
+    p = buf;
+    len = i2o_SCT_LIST(sk, &p);
+    if (!TEST_int_eq(len, 65535)
+        || !TEST_ptr_eq(p, buf + len)
+        || !TEST_mem_eq(buf, (size_t)len, out, (size_t)len))
+        goto end;
+    OPENSSL_free(out);
+    out = NULL;
+    SCT_LIST_free(sk);
+    sk = NULL;
+
+    /* Immediately over limit: 65536 bytes (MAX_SCT_LIST_SIZE + 1) */
+    if (!TEST_ptr(sk = sk_SCT_new_null())
+        || !TEST_ptr(sct1 = make_test_v1_sct(65421, 64))
+        || !TEST_true(sk_SCT_push(sk, sct1)))
+        goto end;
+    sct1 = NULL;
+
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT_LIST(sk, NULL), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_LIST_INVALID))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT_LIST(sk, &out), -1)
+        || !TEST_ptr_null(out)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_LIST_INVALID))
+        goto end;
+    memset(buf, 0xCC, 65535);
+    p = buf;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT_LIST(sk, &p), -1)
+        || !TEST_ptr_eq(p, buf)
+        || !TEST_mem_eq(buf, 65535, expected, 65535)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_LIST_INVALID))
+        goto end;
+    SCT_LIST_free(sk);
+    sk = NULL;
+
+    /* Multi-SCT overflow: two SCTs with 40000-byte extensions exceed 65535 bytes */
+    if (!TEST_ptr(sk = sk_SCT_new_null())
+        || !TEST_ptr(sct1 = make_test_v1_sct(40000, 64))
+        || !TEST_true(sk_SCT_push(sk, sct1)))
+        goto end;
+    sct1 = NULL;
+    if (!TEST_ptr(sct2 = make_test_v1_sct(40000, 64))
+        || !TEST_true(sk_SCT_push(sk, sct2)))
+        goto end;
+    sct2 = NULL;
+
+    memset(buf, 0xCC, 65535);
+    p = buf;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT_LIST(sk, &p), -1)
+        || !TEST_ptr_eq(p, buf)
+        || !TEST_mem_eq(buf, 65535, expected, 65535)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_LIST_INVALID))
+        goto end;
+
+    result = 1;
+end:
+    OPENSSL_free(out);
+    OPENSSL_free(expected);
+    OPENSSL_free(buf);
+    SCT_free(sct1);
+    SCT_free(sct2);
+    SCT_LIST_free(decoded);
+    SCT_LIST_free(sk);
+    return result;
+}
+
+static int test_i2o_sct_bounds_and_null_ext(void)
+{
+    SCT *sct = NULL, *decoded = NULL;
+    unsigned char *out = NULL, *buf = NULL, *bp = NULL;
+    const unsigned char *p = NULL;
+    int len, result = 0;
+
+    /* NULL extension pointer with non-zero ext_len must fail without crashing */
+    if (!TEST_ptr(sct = make_test_v1_sct(0, 64)))
+        goto end;
+    SCT_set0_extensions(sct, NULL, 16);
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT(sct, NULL), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID)
+        || !TEST_int_eq(i2o_SCT(sct, &out), -1)
+        || !TEST_ptr_null(out))
+        goto end;
+    SCT_free(sct);
+    sct = NULL;
+
+    /* ext_len > 0xFFFF must be rejected rather than truncated by s2n() */
+    if (!TEST_ptr(sct = make_test_v1_sct(65536, 64)))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT(sct, NULL), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID)
+        || !TEST_int_eq(i2o_SCT(sct, &out), -1)
+        || !TEST_ptr_null(out))
+        goto end;
+    SCT_free(sct);
+    sct = NULL;
+
+    /* sig_len > 0xFFFF must be rejected rather than truncated by s2n() */
+    if (!TEST_ptr(sct = make_test_v1_sct(0, 65536)))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT(sct, NULL), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID)
+        || !TEST_int_eq(i2o_SCT(sct, &out), -1)
+        || !TEST_ptr_null(out))
+        goto end;
+    SCT_free(sct);
+    sct = NULL;
+
+    /* Total V1 SCT length > 65535 must be rejected */
+    if (!TEST_ptr(sct = make_test_v1_sct(65500, 64)))
+        goto end;
+    ERR_clear_error();
+    if (!TEST_int_eq(i2o_SCT(sct, NULL), -1)
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID)
+        || !TEST_int_eq(i2o_SCT(sct, &out), -1)
+        || !TEST_ptr_null(out))
+        goto end;
+    SCT_free(sct);
+    sct = NULL;
+
+    /* Boundary positive control: exact 65535 (43 + 65424 + 4 + 64 = 65535) */
+    if (!TEST_ptr(sct = make_test_v1_sct(65424, 64)))
+        goto end;
+    len = i2o_SCT(sct, &out);
+    if (!TEST_int_eq(len, 65535) || !TEST_ptr(out))
+        goto end;
+    if (!TEST_ptr(buf = OPENSSL_malloc(65535)))
+        goto end;
+    bp = buf;
+    if (!TEST_int_eq(i2o_SCT(sct, &bp), 65535)
+        || !TEST_ptr_eq(bp, buf + 65535)
+        || !TEST_mem_eq(buf, 65535, out, 65535))
+        goto end;
+    p = out;
+    if (!TEST_ptr(decoded = o2i_SCT(NULL, &p, (size_t)len))
+        || !TEST_ptr_eq(p, out + len))
+        goto end;
+
+    result = 1;
+end:
+    OPENSSL_free(buf);
+    OPENSSL_free(out);
+    SCT_free(decoded);
+    SCT_free(sct);
+    return result;
+}
+
+static int test_o2i_sct_empty_sig_and_trailing(void)
+{
+    const char log_id[] = "3xwuwRUAlFJHqWFoMl3cXHlZ6PfG04j8AC4LvT9012Q=";
+    unsigned char wire[52];
+    const unsigned char *p;
+    SCT *sct = NULL;
+    int result = 0;
+
+    /*
+     * Independent check for o2i_SCT_signature(): base64 "BAMAAJk=" decodes to
+     * {0x04, 0x03, 0x00, 0x00, 0x99} (SHA256, ECDSA, siglen == 0, len == 5).
+     * Must be rejected specifically with CT_R_SCT_INVALID_SIGNATURE.
+     */
+    ERR_clear_error();
+    if (!TEST_ptr_null(sct = SCT_new_from_base64(SCT_VERSION_V1, log_id,
+            CT_LOG_ENTRY_TYPE_X509, 1, "", "BAMAAJk="))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            CT_R_SCT_INVALID_SIGNATURE))
+        goto end;
+
+    /* Empty signature (siglen == 0) via o2i_SCT() must also be rejected */
+    memset(wire, 0, sizeof(wire));
+    wire[0] = SCT_VERSION_V1;
+    wire[43] = 4; /* SHA-256 */
+    wire[44] = 3; /* ECDSA */
+    wire[45] = 0;
+    wire[46] = 0;
+    wire[47] = 0x99;
+    p = wire;
+    ERR_clear_error();
+    if (!TEST_ptr_null(sct = o2i_SCT(NULL, &p, 48)))
+        goto end;
+
+    /* Independent check for trailing bytes after a valid non-empty signature */
+    wire[45] = 0;
+    wire[46] = 4;
+    wire[47] = 0x11;
+    wire[48] = 0x22;
+    wire[49] = 0x33;
+    wire[50] = 0x44;
+    wire[51] = 0x99;
+    p = wire;
+    ERR_clear_error();
+    if (!TEST_ptr_null(sct = o2i_SCT(NULL, &p, 52))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()), CT_R_SCT_INVALID))
+        goto end;
+
+    /* Exact 51-byte V1 SCT (no trailing bytes) must succeed */
+    p = wire;
+    if (!TEST_ptr(sct = o2i_SCT(NULL, &p, 51))
+        || !TEST_ptr_eq(p, wire + 51))
+        goto end;
+
+    result = 1;
+end:
+    SCT_free(sct);
+    return result;
+}
+
+static int test_d2i_sct_list_trailing_bytes(void)
+{
+    STACK_OF(SCT) *sk = NULL, *decoded = NULL;
+    SCT *sct = NULL;
+    unsigned char *der = NULL, *buf = NULL;
+    const unsigned char *p;
+    int der_len, result = 0;
+
+    if (!TEST_ptr(sk = sk_SCT_new_null())
+        || !TEST_ptr(sct = make_test_v1_sct(4, 32))
+        || !TEST_true(sk_SCT_push(sk, sct)))
+        goto end;
+    sct = NULL;
+
+    der_len = i2d_SCT_LIST(sk, &der);
+    if (!TEST_int_gt(der_len, 0) || !TEST_ptr(der))
+        goto end;
+
+    if (!TEST_ptr(buf = OPENSSL_malloc((size_t)der_len + 4)))
+        goto end;
+    memcpy(buf, der, (size_t)der_len);
+    buf[der_len] = 0xDE;
+    buf[der_len + 1] = 0xAD;
+    buf[der_len + 2] = 0xBE;
+    buf[der_len + 3] = 0xEF;
+
+    p = buf;
+    if (!TEST_ptr(decoded = d2i_SCT_LIST(NULL, &p, (long)der_len + 4))
+        || !TEST_int_eq(sk_SCT_num(decoded), 1)
+        || !TEST_ptr_eq(p, buf + der_len))
+        goto end;
+
+    result = 1;
+end:
+    OPENSSL_free(buf);
+    OPENSSL_free(der);
+    SCT_free(sct);
+    SCT_LIST_free(decoded);
+    SCT_LIST_free(sk);
+    return result;
+}
 #endif
 
 int setup_tests(void)
@@ -680,6 +1007,10 @@ int setup_tests(void)
     ADD_TEST(test_ctlog_store_add0_log);
     ADD_TEST(test_ctlog_store_add0_log_validates_sct);
     ADD_TEST(test_ctlog_store_add0_log_null);
+    ADD_TEST(test_i2o_sct_list_oversized_buffer);
+    ADD_TEST(test_i2o_sct_bounds_and_null_ext);
+    ADD_TEST(test_o2i_sct_empty_sig_and_trailing);
+    ADD_TEST(test_d2i_sct_list_trailing_bytes);
 #else
     printf("No CT support\n");
 #endif

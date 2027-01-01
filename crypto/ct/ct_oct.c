@@ -54,7 +54,7 @@ int o2i_SCT_signature(SCT *sct, const unsigned char **in, size_t len)
     /* Retrieve signature and check it is consistent with the buffer length */
     n2s(p, siglen);
     len_remaining -= (p - *in);
-    if (siglen > len_remaining) {
+    if (siglen == 0 || siglen > len_remaining) {
         ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
         return -1;
     }
@@ -124,12 +124,11 @@ SCT *o2i_SCT(SCT **psct, const unsigned char **in, size_t len)
         len -= len2;
 
         sig_len = o2i_SCT_signature(sct, &p, len);
-        if (sig_len <= 0) {
+        if (sig_len <= 0 || (size_t)sig_len != len) {
             ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
             goto err;
         }
-        len -= sig_len;
-        *in = p + len;
+        *in = p;
     } else {
         /* If not V1 just cache encoding */
         sct->sct = OPENSSL_memdup(p, len);
@@ -162,6 +161,11 @@ int i2o_SCT_signature(const SCT *sct, unsigned char **out)
 
     if (sct->version != SCT_VERSION_V1) {
         ERR_raise(ERR_LIB_CT, CT_R_UNSUPPORTED_VERSION);
+        goto err;
+    }
+
+    if (sct->sig_len > 0xFFFF) {
+        ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID_SIGNATURE);
         goto err;
     }
 
@@ -210,24 +214,32 @@ int i2o_SCT(const SCT *sct, unsigned char **out)
      * extensions; (1 byte) Hash algorithm (1 byte) Signature algorithm (2
      * bytes + ?) Signature
      */
-    if (sct->version == SCT_VERSION_V1)
+    if (sct->version == SCT_VERSION_V1) {
+        if ((sct->ext_len > 0 && sct->ext == NULL)
+            || sct->ext_len > MAX_SCT_SIZE
+            || sct->sig_len > MAX_SCT_SIZE
+            || 43 + sct->ext_len + 4 + sct->sig_len > MAX_SCT_SIZE) {
+            ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
+            goto err;
+        }
         len = 43 + sct->ext_len + 4 + sct->sig_len;
-    else
+    } else {
+        if (sct->sct_len == 0 || sct->sct_len > MAX_SCT_SIZE) {
+            ERR_raise(ERR_LIB_CT, CT_R_SCT_INVALID);
+            goto err;
+        }
         len = sct->sct_len;
+    }
 
-    if (len > INT_MAX)
-        return -1;
     if (out == NULL)
         return (int)len;
 
     if (*out != NULL) {
         p = *out;
-        *out += len;
     } else {
         pstart = p = OPENSSL_malloc(len);
         if (p == NULL)
             goto err;
-        *out = p;
     }
 
     if (sct->version == SCT_VERSION_V1) {
@@ -245,6 +257,11 @@ int i2o_SCT(const SCT *sct, unsigned char **out)
     } else {
         memcpy(p, sct->sct, len);
     }
+
+    if (pstart != NULL)
+        *out = pstart;
+    else
+        *out += len;
 
     return (int)len;
 err:
@@ -323,11 +340,9 @@ int i2o_SCT_LIST(const STACK_OF(SCT) *a, unsigned char **pp)
     unsigned char *p = NULL, *p2;
 
     if (pp != NULL) {
+        if ((len = i2o_SCT_LIST(a, NULL)) == -1)
+            return -1;
         if (*pp == NULL) {
-            if ((len = i2o_SCT_LIST(a, NULL)) == -1) {
-                ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
-                return -1;
-            }
             if ((*pp = OPENSSL_malloc(len)) == NULL)
                 return -1;
             is_pp_new = 1;
@@ -347,11 +362,13 @@ int i2o_SCT_LIST(const STACK_OF(SCT) *a, unsigned char **pp)
             if ((sct_len = i2o_SCT(sk_SCT_value(a, i), NULL)) == -1)
                 goto err;
         }
+        if (sct_len <= 0 || sct_len > MAX_SCT_SIZE
+            || (size_t)sct_len + 2 > MAX_SCT_LIST_SIZE - len2) {
+            ERR_raise(ERR_LIB_CT, CT_R_SCT_LIST_INVALID);
+            goto err;
+        }
         len2 += (size_t)sct_len + 2;
     }
-
-    if (len2 > MAX_SCT_LIST_SIZE)
-        goto err;
 
     if (pp != NULL) {
         p = *pp;
@@ -374,15 +391,15 @@ STACK_OF(SCT) *d2i_SCT_LIST(STACK_OF(SCT) **a, const unsigned char **pp,
 {
     ASN1_OCTET_STRING *oct = NULL;
     STACK_OF(SCT) *sk = NULL;
-    const unsigned char *p;
+    const unsigned char *p, *q;
 
     p = *pp;
     if (d2i_ASN1_OCTET_STRING(&oct, &p, len) == NULL)
         return NULL;
 
-    p = ASN1_STRING_get0_data(oct);
-    if ((sk = o2i_SCT_LIST(a, &p, ASN1_STRING_get_length(oct))) != NULL)
-        *pp += len;
+    q = ASN1_STRING_get0_data(oct);
+    if ((sk = o2i_SCT_LIST(a, &q, ASN1_STRING_get_length(oct))) != NULL)
+        *pp = p;
 
     ASN1_OCTET_STRING_free(oct);
     return sk;
