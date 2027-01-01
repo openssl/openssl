@@ -9,11 +9,6 @@
  * https://www.openssl.org/source/license.html
  */
 
-/*
- * Because of *asn1_*
- */
-#define OPENSSL_SUPPRESS_DEPRECATED
-
 #include <stdio.h>
 #include <ctype.h>
 #include <openssl/objects.h>
