@@ -892,6 +892,22 @@ err:
     OPENSSL_free(encoded_pubkey);
     return 0;
 }
+
+static int tls13_group_usable(SSL_CONNECTION *s, uint16_t group)
+{
+    const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
+                                                     : TLS1_3_VERSION;
+    const uint16_t *groups;
+    size_t groups_count, i;
+
+    tls1_get_supported_groups(s, &groups, &groups_count);
+    for (i = 0; i < groups_count; i++) {
+        if (groups[i] == group)
+            return tls_group_allowed(s, group, SSL_SECOP_CURVE_SUPPORTED)
+                && tls_valid_group(s, group, version1_3, version1_3, NULL, NULL);
+    }
+    return 0;
+}
 #endif
 
 EXT_RETURN tls_construct_ctos_key_share(SSL_CONNECTION *s, WPACKET *pkt,
@@ -961,7 +977,16 @@ EXT_RETURN tls_construct_ctos_key_share(SSL_CONNECTION *s, WPACKET *pkt,
             return EXT_RETURN_FAIL;
         }
         valid_keyshare++;
+    } else if (s->s3.key_share_hint != 0
+        && (s->hello_retry_request == SSL_HRR_PENDING
+            || ((s->options & SSL_OP_KEYSHARE_LEARNING) != 0
+                && tls13_group_usable(s, s->s3.key_share_hint)))) {
+        /* If the HRR does not request a new share, resend the original key share bytes. */
+        if (!add_key_share(s, pkt, s->s3.key_share_hint, 0))
+            return EXT_RETURN_FAIL;
+        valid_keyshare++;
     } else {
+        s->s3.key_share_hint = 0;
         if (s->ext.supportedgroups == NULL) /* use default */
             add_only_one = 1;
 
@@ -2366,11 +2391,6 @@ int tls_parse_stoc_key_share(SSL_CONNECTION *s, PACKET *pkt,
     }
 
     if ((context & SSL_EXT_TLS1_3_HELLO_RETRY_REQUEST) != 0) {
-        const uint16_t *pgroups = NULL;
-        size_t num_groups;
-        const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
-                                                         : TLS1_3_VERSION;
-
         if (PACKET_remaining(pkt) != 0) {
             SSLfatal(s, SSL_AD_DECODE_ERROR, SSL_R_LENGTH_MISMATCH);
             return 0;
@@ -2388,15 +2408,7 @@ int tls_parse_stoc_key_share(SSL_CONNECTION *s, PACKET *pkt,
         }
 
         /* Validate the selected group is one we support */
-        tls1_get_supported_groups(s, &pgroups, &num_groups);
-        for (i = 0; i < num_groups; i++) {
-            if (group_id == pgroups[i])
-                break;
-        }
-
-        if (i >= num_groups
-            || !tls_group_allowed(s, group_id, SSL_SECOP_CURVE_SUPPORTED)
-            || !tls_valid_group(s, group_id, version1_3, version1_3, NULL, NULL)) {
+        if (!tls13_group_usable(s, group_id)) {
             SSLfatal(s, SSL_AD_ILLEGAL_PARAMETER, SSL_R_BAD_KEY_SHARE);
             return 0;
         }
