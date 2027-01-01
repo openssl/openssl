@@ -183,13 +183,18 @@ CMS_RecipientInfo *CMS_add0_recipient_password(CMS_ContentInfo *cms,
     if (pwri->keyDerivationAlgorithm == NULL)
         goto err;
 
-    CMS_RecipientInfo_set0_password(ri, pass, passlen);
     pwri->version = 0;
 
     if (!sk_CMS_RecipientInfo_push(ris, ri)) {
         ERR_raise(ERR_LIB_CMS, ERR_R_CRYPTO_LIB);
         goto err;
     }
+
+    /*
+     * Only take ownership of |pass| once nothing can fail anymore, so that
+     * the caller still owns it on error.
+     */
+    CMS_RecipientInfo_set0_password(ri, pass, passlen);
 
     return ri;
 
