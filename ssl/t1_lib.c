@@ -864,13 +864,21 @@ void tls1_get_supported_groups(SSL_CONNECTION *s, const uint16_t **pgroups,
  * The 'flag' is checked right at the beginning in tls_construct_ctos_key_share and either
  * the "list of requested key share groups" is used, or the "list of supported groups" in
  * combination with setting add_only_one = 1 is applied.
+ *
+ * The same flag is returned in Suite B mode, where tls1_get_supported_groups() returns a
+ * fixed list instead of the configured one. The configured key share groups might not be in
+ * that list.
  */
 void tls1_get_requested_keyshare_groups(SSL_CONNECTION *s, const uint16_t **pgroups,
     size_t *pgroupslen)
 {
+    static const uint16_t no_keyshare_requested[] = { 0 };
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
-    if (s->ext.supportedgroups == NULL) {
+    if (tls1_suiteb(s)) {
+        *pgroups = no_keyshare_requested;
+        *pgroupslen = OSSL_NELEM(no_keyshare_requested);
+    } else if (s->ext.supportedgroups == NULL) {
         *pgroups = sctx->ext.supportedgroups;
         *pgroupslen = sctx->ext.supportedgroups_len;
     } else {

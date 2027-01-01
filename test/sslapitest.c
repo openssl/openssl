@@ -8768,6 +8768,75 @@ end:
     OPENSSL_free(skey);
     return test;
 }
+
+/*
+ * Test that a TLSv1.3 client in Suite B mode sends a key share for a group in
+ * its fixed supported groups list, and not for the configured groups.
+ *
+ * Test 0: SUITEB_128_LOS, default groups
+ * Test 1: SUITEB_128_LOS_ONLY, default groups
+ * Test 2: SUITEB_192_LOS, default groups
+ * Tests 3 - 5: The same, with key shares requested for other groups
+ */
+static int test_suiteb_tls13_client_keyshare(int idx)
+{
+    static const struct {
+        unsigned long cert_flags;
+        const char *certfile;
+        const char *keyfile;
+        int expectednid;
+    } tests[] = {
+        { SSL_CERT_FLAG_SUITEB_128_LOS, "p256-server-cert.pem",
+            "p256-server-key.pem", NID_X9_62_prime256v1 },
+        { SSL_CERT_FLAG_SUITEB_128_LOS_ONLY, "p256-server-cert.pem",
+            "p256-server-key.pem", NID_X9_62_prime256v1 },
+        { SSL_CERT_FLAG_SUITEB_192_LOS, "p384-server-cert.pem",
+            "p384-server-key.pem", NID_secp384r1 },
+    };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL;
+    char *scert = NULL, *skey = NULL;
+    int set_groups = idx >= (int)OSSL_NELEM(tests);
+    int testresult = 0;
+
+    idx %= OSSL_NELEM(tests);
+
+    if (!TEST_ptr(scert = test_mk_file_path(certsdir, tests[idx].certfile))
+        || !TEST_ptr(skey = test_mk_file_path(certsdir, tests[idx].keyfile))
+        || !TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, TLS1_3_VERSION,
+            &sctx, &cctx, scert, skey)))
+        goto end;
+
+    if (set_groups
+        && !TEST_true(SSL_CTX_set1_groups_list(cctx, "*P-521:?*X25519:P-256")))
+        goto end;
+    SSL_CTX_set_cert_flags(cctx, tests[idx].cert_flags);
+
+    /*
+     * The server rejects a key share for a group that isn't in the
+     * supported_groups extension.
+     */
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_int_eq(SSL_get_negotiated_group(clientssl),
+            tests[idx].expectednid)
+        || !TEST_int_eq(SSL_get_negotiated_group(serverssl),
+            tests[idx].expectednid))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(scert);
+    OPENSSL_free(skey);
+    return testresult;
+}
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) && !defined(OPENSSL_NO_EC) */
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
@@ -21833,6 +21902,7 @@ int setup_tests(void)
 #endif
 #ifndef OPENSSL_NO_EC
     ADD_ALL_TESTS(test_suiteb_tls13_groups, 24);
+    ADD_ALL_TESTS(test_suiteb_tls13_client_keyshare, 6);
 #endif
     ADD_ALL_TESTS(test_custom_exts, 6);
     ADD_TEST(test_pha_key_update);
