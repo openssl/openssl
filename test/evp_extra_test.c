@@ -33,6 +33,7 @@
 #include <openssl/rsa.h>
 #include <openssl/proverr.h>
 #include <openssl/rand.h>
+#include <openssl/prov_ssl.h>
 #include <crypto/ml_kem.h>
 #include "testutil.h"
 #include "internal/nelem.h"
@@ -9530,6 +9531,254 @@ err:
     return ret;
 }
 
+/*
+ * The stitched cipher and HMAC implementations take a MAC key in addition to
+ * the cipher key.  The MAC key must be used no matter when it was set.
+ */
+static const struct {
+    const char *name;
+    const char *md; /* Encrypt-then-MAC ciphers only, NULL for TLS records */
+} stitched_ciphers[] = {
+    { "AES-128-CBC-HMAC-SHA1", NULL },
+    { "AES-256-CBC-HMAC-SHA1", NULL },
+    { "AES-128-CBC-HMAC-SHA256", NULL },
+    { "AES-256-CBC-HMAC-SHA256", NULL },
+    { "RC4-HMAC-MD5", NULL },
+    { "AES-128-CBC-HMAC-SHA1-ETM", "SHA1" },
+    { "AES-192-CBC-HMAC-SHA1-ETM", "SHA1" },
+    { "AES-256-CBC-HMAC-SHA1-ETM", "SHA1" },
+    { "AES-128-CBC-HMAC-SHA256-ETM", "SHA256" },
+    { "AES-192-CBC-HMAC-SHA256-ETM", "SHA256" },
+    { "AES-256-CBC-HMAC-SHA256-ETM", "SHA256" },
+    { "AES-128-CBC-HMAC-SHA512-ETM", "SHA512" },
+    { "AES-192-CBC-HMAC-SHA512-ETM", "SHA512" },
+    { "AES-256-CBC-HMAC-SHA512-ETM", "SHA512" },
+};
+
+enum stitched_order {
+    STITCHED_CIPHER_KEY_FIRST, /* The order used by libssl */
+    STITCHED_MAC_KEY_FIRST,
+    STITCHED_MAC_KEY_IN_INIT, /* As above, in the parameters of an init call */
+    STITCHED_NEW_CIPHER_KEY, /* The MAC key is kept when rekeying */
+    STITCHED_COPY, /* The MAC key is kept when copying the context */
+    STITCHED_MAC_KEY_WITH_AAD, /* Both in one call, TLS records only */
+    STITCHED_NUM_ORDERS
+};
+
+#define STITCHED_LEN 64
+#define STITCHED_MAX (STITCHED_LEN + EVP_MAX_MD_SIZE + EVP_MAX_BLOCK_LENGTH)
+
+static EVP_CIPHER_CTX *stitched_new_ctx(const EVP_CIPHER *cipher, int enc,
+    enum stitched_order order, unsigned char *mackey, size_t mackeylen)
+{
+    static const unsigned char key[EVP_MAX_KEY_LENGTH] = { 1, 2, 3 };
+    static const unsigned char otherkey[EVP_MAX_KEY_LENGTH] = { 4, 5, 6 };
+    static const unsigned char iv[EVP_MAX_IV_LENGTH] = { 7, 8, 9 };
+    EVP_CIPHER_CTX *ctx = NULL, *copy = NULL;
+    OSSL_PARAM params[2];
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_MAC_KEY,
+        mackey, mackeylen);
+    params[1] = OSSL_PARAM_construct_end();
+
+    if (!TEST_ptr(ctx = EVP_CIPHER_CTX_new())
+        || !TEST_true(EVP_CipherInit_ex2(ctx, cipher, NULL, NULL, enc, NULL)))
+        goto err;
+
+    switch (order) {
+    case STITCHED_CIPHER_KEY_FIRST:
+        if (!TEST_true(EVP_CipherInit_ex2(ctx, NULL, key, iv, enc, NULL))
+            || !TEST_true(EVP_CIPHER_CTX_set_params(ctx, params)))
+            goto err;
+        return ctx;
+    case STITCHED_MAC_KEY_WITH_AAD:
+        break; /* See stitched_set_aad() */
+    case STITCHED_MAC_KEY_FIRST:
+        if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_MAC_KEY,
+                             (int)mackeylen, mackey),
+                0))
+            goto err;
+        break;
+    case STITCHED_MAC_KEY_IN_INIT:
+        if (!TEST_true(EVP_CipherInit_ex2(ctx, NULL, NULL, NULL, enc, params)))
+            goto err;
+        break;
+    case STITCHED_NEW_CIPHER_KEY:
+        if (!TEST_true(EVP_CipherInit_ex2(ctx, NULL, otherkey, iv, enc, params)))
+            goto err;
+        break;
+    case STITCHED_COPY:
+        if (!TEST_true(EVP_CIPHER_CTX_set_params(ctx, params))
+            || !TEST_ptr(copy = EVP_CIPHER_CTX_dup(ctx)))
+            goto err;
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = copy;
+        break;
+    default:
+        goto err;
+    }
+    if (TEST_true(EVP_CipherInit_ex2(ctx, NULL, key, iv, enc, NULL)))
+        return ctx;
+err:
+    EVP_CIPHER_CTX_free(ctx);
+    return NULL;
+}
+
+/*
+ * Tell the cipher about the TLS 1.2 record that comes next, and set the MAC key
+ * in the same call if there is one.  Returns the size of the MAC and padding.
+ */
+static int stitched_set_aad(EVP_CIPHER_CTX *ctx, size_t len,
+    unsigned char *mackey, size_t mackeylen)
+{
+    unsigned char aad[EVP_AEAD_TLS1_AAD_LEN] = { 0 };
+    OSSL_PARAM params[3], *p = params;
+    size_t pad = 0;
+
+    aad[8] = 23; /* application data */
+    aad[9] = TLS1_2_VERSION >> 8;
+    aad[10] = TLS1_2_VERSION & 0xff;
+    aad[11] = (unsigned char)(len >> 8);
+    aad[12] = (unsigned char)len;
+
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD,
+        aad, sizeof(aad));
+    if (mackey != NULL)
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_CIPHER_PARAM_AEAD_MAC_KEY,
+            mackey, mackeylen);
+    *p = OSSL_PARAM_construct_end();
+    if (!EVP_CIPHER_CTX_set_params(ctx, params))
+        return 0;
+
+    params[0] = OSSL_PARAM_construct_size_t(OSSL_CIPHER_PARAM_AEAD_TLS1_AAD_PAD,
+        &pad);
+    params[1] = OSSL_PARAM_construct_end();
+    return EVP_CIPHER_CTX_get_params(ctx, params) ? (int)pad : 0;
+}
+
+/* Encrypt a message, out gets the ciphertext followed by the separate tag */
+static int stitched_seal(EVP_CIPHER_CTX *ctx, size_t taglen,
+    unsigned char *mackey, size_t mackeylen,
+    unsigned char *out, size_t *outlen)
+{
+    unsigned char in[STITCHED_MAX] = { 0 };
+    int pad = 0, len;
+
+    if (taglen == 0
+        && !TEST_int_gt(pad = stitched_set_aad(ctx, STITCHED_LEN, mackey,
+                            mackeylen),
+            0))
+        return 0;
+    if (!TEST_int_le(STITCHED_LEN + pad, (int)sizeof(in))
+        || !TEST_true(EVP_CipherUpdate(ctx, out, &len, in, STITCHED_LEN + pad)))
+        return 0;
+    *outlen = len + taglen;
+    return taglen == 0
+        || TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_GET_TAG,
+                           (int)taglen, out + len),
+            0);
+}
+
+/* Returns 1 if the message is accepted */
+static int stitched_open(EVP_CIPHER_CTX *ctx, size_t taglen,
+    unsigned char *mackey, size_t mackeylen,
+    unsigned char *in, size_t inlen)
+{
+    unsigned char out[STITCHED_MAX];
+    int len;
+
+    inlen -= taglen;
+    if (taglen == 0) {
+        if (!TEST_int_gt(stitched_set_aad(ctx, inlen, mackey, mackeylen), 0))
+            return -1;
+    } else if (!TEST_int_gt(EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG,
+                                (int)taglen, in + inlen),
+                   0)) {
+        return -1;
+    }
+    return EVP_CipherUpdate(ctx, out, &len, in, (int)inlen);
+}
+
+static int test_stitched_mac_key(int idx)
+{
+    const char *name = stitched_ciphers[idx].name;
+    const char *mdname = stitched_ciphers[idx].md;
+    unsigned char mackey[] = "the MAC key, 20 byte";
+    unsigned char badkey[] = "another key, 20 byte";
+    unsigned char expected[STITCHED_MAX], out[STITCHED_MAX];
+    unsigned char tag[EVP_MAX_MD_SIZE];
+    size_t expectedlen = 0, outlen = 0, taglen = 0;
+    EVP_CIPHER *cipher = NULL;
+    EVP_CIPHER_CTX *ctx = NULL;
+    EVP_MD *md = NULL;
+    int order = 0, testresult = 0;
+
+    ERR_set_mark();
+    cipher = EVP_CIPHER_fetch(testctx, name, testpropq);
+    ERR_pop_to_mark();
+    if (cipher == NULL)
+        return TEST_skip("%s is not available", name);
+
+    if (mdname != NULL) {
+        if (!TEST_ptr(md = EVP_MD_fetch(testctx, mdname, testpropq)))
+            goto err;
+        taglen = EVP_MD_get_size(md);
+    }
+
+    for (order = 0; order < STITCHED_NUM_ORDERS; order++) {
+        int with_aad = order == STITCHED_MAC_KEY_WITH_AAD;
+
+        if (with_aad && mdname != NULL)
+            continue;
+
+        if (!TEST_ptr(ctx = stitched_new_ctx(cipher, 1, order, mackey,
+                          sizeof(mackey)))
+            || !TEST_true(stitched_seal(ctx, taglen, with_aad ? mackey : NULL,
+                sizeof(mackey), out, &outlen)))
+            goto err;
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = NULL;
+
+        if (order == STITCHED_CIPHER_KEY_FIRST) {
+            memcpy(expected, out, outlen);
+            expectedlen = outlen;
+            if (md != NULL
+                && (!TEST_ptr(EVP_Q_mac(testctx, "HMAC", testpropq, mdname,
+                        NULL, mackey, sizeof(mackey), out, outlen - taglen,
+                        tag, sizeof(tag), NULL))
+                    || !TEST_mem_eq(out + outlen - taglen, taglen, tag, taglen)))
+                goto err;
+        } else if (!TEST_mem_eq(out, outlen, expected, expectedlen)) {
+            goto err;
+        }
+
+        /* A receiver accepts the message with the right MAC key only */
+        if (!TEST_ptr(ctx = stitched_new_ctx(cipher, 0, order, mackey,
+                          sizeof(mackey)))
+            || !TEST_int_eq(stitched_open(ctx, taglen, with_aad ? mackey : NULL,
+                                sizeof(mackey), expected, expectedlen),
+                1))
+            goto err;
+        EVP_CIPHER_CTX_free(ctx);
+        if (!TEST_ptr(ctx = stitched_new_ctx(cipher, 0, order, badkey,
+                          sizeof(badkey)))
+            || !TEST_int_eq(stitched_open(ctx, taglen, with_aad ? badkey : NULL,
+                                sizeof(badkey), expected, expectedlen),
+                0))
+            goto err;
+        EVP_CIPHER_CTX_free(ctx);
+        ctx = NULL;
+    }
+    testresult = 1;
+err:
+    if (!testresult)
+        TEST_info("%s, order %d", name, order);
+    EVP_CIPHER_CTX_free(ctx);
+    EVP_CIPHER_free(cipher);
+    EVP_MD_free(md);
+    return testresult;
+}
+
 int setup_tests(void)
 {
     char *config_file = NULL;
@@ -9736,6 +9985,7 @@ int setup_tests(void)
     ADD_ALL_TESTS(test_rsasve_degenerate_exponent, 2);
     ADD_ALL_TESTS(test_rsasve_degenerate_ciphertext, 3);
     ADD_ALL_TESTS(test_aes_ctr_vaes, OSSL_NELEM(ctr_vaes_cases));
+    ADD_ALL_TESTS(test_stitched_mac_key, OSSL_NELEM(stitched_ciphers));
 
 #ifndef OPENSSL_NO_ML_KEM
     ADD_ALL_TESTS(test_ml_kem_seed_only, 2);

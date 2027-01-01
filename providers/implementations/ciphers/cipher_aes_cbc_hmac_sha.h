@@ -51,6 +51,7 @@ typedef struct prov_aes_hmac_sha_ctx_st {
     size_t multiblock_max_send_fragment;
     size_t multiblock_encrypt_len;
     size_t tls_aad_pad;
+    unsigned int mac_key_set : 1; /* Set once a MAC key has been supplied */
 } PROV_AES_HMAC_SHA_CTX;
 
 typedef struct prov_aes_hmac_sha1_ctx_st {

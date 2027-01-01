@@ -40,6 +40,7 @@ typedef struct prov_aes_hmac_sha_etm_ctx_st {
     unsigned char tag[AES_CBC_MAX_HMAC_SIZE];
     unsigned char exp_tag[AES_CBC_MAX_HMAC_SIZE];
     size_t taglen;
+    unsigned int mac_key_set : 1; /* Set once a MAC key has been supplied */
 } PROV_AES_HMAC_SHA_ETM_CTX;
 
 typedef struct prov_aes_hmac_sha1_etm_ctx_st {

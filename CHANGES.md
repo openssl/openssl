@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The composite ciphers AES-CBC-HMAC-SHA1, AES-CBC-HMAC-SHA256, RC4-HMAC-MD5
+   and the Encrypt-then-MAC variants of AES-CBC-HMAC no longer lose a MAC key
+   that was set before the cipher key.  Previously they silently computed the
+   MAC without a key in this case.
+
+   *Ahmed Mohamed Sabri*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

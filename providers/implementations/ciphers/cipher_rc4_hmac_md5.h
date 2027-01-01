@@ -23,6 +23,7 @@ typedef struct prov_rc4_hmac_md5_ctx_st {
     MD5_CTX head, tail, md;
     size_t payload_length;
     size_t tls_aad_pad_sz;
+    unsigned int mac_key_set : 1; /* Set once a MAC key has been supplied */
 } PROV_RC4_HMAC_MD5_CTX;
 
 typedef struct prov_cipher_hw_rc4_hmac_md5_st {
