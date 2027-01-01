@@ -1168,9 +1168,18 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
 {
     SSL_CONNECTION *s = cbarg;
     DGRAM_URXE *urxe;
+    unsigned long error;
 
     if (s == NULL || s->d1 == NULL || s->d1->rx == NULL)
         return 0;
+
+    /* A shared transport failure also applies to already-queued datagrams. */
+    error = ossl_dgram_demux_get_error(s->d1->rx->demux);
+    if (error != 0) {
+        ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+        ossl_dtls_restore_shared_errno(error);
+        return -1;
+    }
 
     urxe = ossl_dtls_read_datagram(s->d1->rx);
 
@@ -1183,7 +1192,14 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
      * callback can acquire the mutex when needed.
      */
     if (urxe == NULL && s->d1->listener != NULL) {
-        ossl_dgram_demux_pump(s->d1->rx->demux);
+        if (ossl_dgram_demux_pump(s->d1->rx->demux)
+            == DGRAM_DEMUX_PUMP_RES_PERMANENT_FAIL) {
+            ossl_dtls_listener_set_fatal((DTLS_LISTENER *)s->d1->listener);
+            ossl_dtls_restore_shared_errno(
+                ossl_dgram_demux_get_error(s->d1->rx->demux));
+            return -1;
+        }
+
         urxe = ossl_dtls_read_datagram(s->d1->rx);
     }
 
@@ -1194,9 +1210,21 @@ static int rlayer_dtls_get_urxe_packet(void *cbarg, unsigned char **data,
      * BIO.
      */
     if (urxe == NULL && s->d1->listener != NULL
-        && ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s))
-        && ossl_dtls_conn_wait_for_datagram(SSL_CONNECTION_GET_SSL(s)))
-        urxe = ossl_dtls_read_datagram(s->d1->rx);
+        && ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s))) {
+        int ready = ossl_dtls_conn_wait_for_datagram(SSL_CONNECTION_GET_SSL(s));
+
+        /* The wait may itself have encountered the shared transport failure. */
+        error = ossl_dgram_demux_get_error(s->d1->rx->demux);
+        if (error != 0) {
+            if (ERR_peek_last_error() != error)
+                ERR_raise(ERR_GET_LIB(error), ERR_GET_REASON(error));
+            ossl_dtls_restore_shared_errno(error);
+            return -1;
+        }
+
+        if (ready)
+            urxe = ossl_dtls_read_datagram(s->d1->rx);
+    }
 
     if (urxe == NULL)
         return 0;
@@ -1221,20 +1249,32 @@ static OSSL_FUNC_rlayer_block_for_write_fn rlayer_dtls_block_for_write;
 static int rlayer_dtls_block_for_write(void *cbarg)
 {
     SSL_CONNECTION *s = cbarg;
+    int ret;
 
     if (s == NULL || s->d1 == NULL || s->d1->listener == NULL
         || !ossl_dtls_blocking(SSL_CONNECTION_GET_SSL(s)))
         return 0;
 
-    if (ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s)))
+    ret = ossl_dtls_conn_wait_for_write(SSL_CONNECTION_GET_SSL(s));
+    if (ret > 0)
         return 1;
 
     /*
-     * The wait could not be performed, so the listener has failed and a retry
-     * would never succeed. Report a permanent error, as statem_flush() does.
-     * SSL_get_error() looks at error_state before the retry flags of the BIO,
-     * so they are left alone: the write BIO is shared by every connection of
-     * the listener.
+     * A failed listener, reported as -1, fails this connection with the
+     * listener's error, which also decides the category SSL_get_error() reports.
+     * The record layer takes the negative value as a fatal failure, and not as
+     * a retry.
+     */
+    if (ret < 0) {
+        ossl_dtls_conn_apply_shared_failure(s);
+        return ret;
+    }
+
+    /*
+     * The wait could not be performed, so a retry would never succeed. Report a
+     * permanent error, as statem_flush() does. SSL_get_error() looks at
+     * error_state before the retry flags of the BIO, so they are left alone:
+     * the write BIO is shared by every connection of the listener.
      */
     s->statem.error_state = ERROR_STATE_SYSCALL;
     return 0;

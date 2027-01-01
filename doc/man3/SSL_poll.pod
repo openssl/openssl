@@ -152,6 +152,12 @@ at least one of the specified resources is ready, whichever comes first.
 
 =back
 
+A wait for ever with nothing to wait on has no possible wakeup. If I<timeout> is
+NULL and none of the items contributes anything to wait on, such as an array of
+NULL items, or of failed objects for which no exception event is requested,
+SSL_poll() fails with B<SSL_R_POLL_REQUEST_NOT_SUPPORTED> on the ERR stack
+instead of blocking.
+
 The present implementation of SSL_poll() is a subset of the functionality which
 will eventually be available. For more information, see L</LIMITATIONS>.
 
@@ -336,6 +342,15 @@ stream SSL objects, are supported.
 =back
 
 This limitation may be revised in a future release of OpenSSL.
+
+=head1 CALLS FROM CALLBACKS
+
+SSL_poll() must not be called from inside any callback that libssl invokes, such
+as the callback set by SSL_CTX_set_new_pending_conn_cb().
+
+A callback can run while an outer SSL_poll() call is still in progress. The
+inner call can then wait for state held by the outer call, which cannot be
+released until the callback returns, so the inner call can never return.
 
 =head1 THREAD CANCELLATION
 

@@ -63,6 +63,12 @@ The application should call SSL_send_fatal_alert() again, with the same
 I<alert>, once the write BIO is writable, to finish sending the alert.
 Such a retry is the only call that is accepted on a connection that has already
 failed; calling it with a different I<alert> at that point fails.
+A connection created by a DTLS listener also counts as failed once receiving
+from the listener's shared network socket has failed permanently; see
+L<SSL_new_listener(3)>. On such a connection SSL_send_fatal_alert() sends no
+alert, not even to finish one that an earlier call could not write completely.
+It fails, and the diagnostic retained by the listener is the newest entry on
+the error queue.
 
 The alert description must be valid for the protocol version in use.
 The closure alerts B<SSL_AD_CLOSE_NOTIFY> and B<SSL_AD_USER_CANCELLED> are not
@@ -70,7 +76,8 @@ error alerts and are rejected; use L<SSL_shutdown(3)> to close a connection
 cleanly.
 The function fails if a fatal alert has already been sent, if the connection
 has already failed, or if a close_notify alert has already been sent, and the
-state of the connection is then left unchanged.
+state of the connection is then left unchanged, unless the connection is only
+now found to have failed because of its listener, as described above.
 This includes a connection on which libssl itself detected a fatal error but
 could not yet write its own alert because the write BIO blocked: that alert is
 not sent by SSL_send_fatal_alert(), and no other alert is sent in its place.
