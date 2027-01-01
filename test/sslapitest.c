@@ -19042,6 +19042,59 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+
+/*
+ * The TLS 1.3 Finished secrets are single use. Check that both endpoints
+ * erase them once the Finished MAC has been computed and verified.
+ */
+static int test_tls13_finished_secrets_erased(void)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_CONNECTION *clientsc = NULL, *serversc = NULL;
+    static const unsigned char zeroes[EVP_MAX_MD_SIZE] = { 0 };
+    int testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), TLS1_3_VERSION, 0,
+            &sctx, &cctx, cert, privkey)))
+        goto end;
+
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &serverssl,
+            &clientssl, NULL, NULL)))
+        goto end;
+
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    if (!TEST_ptr(serversc = SSL_CONNECTION_FROM_SSL(serverssl))
+        || !TEST_ptr(clientsc = SSL_CONNECTION_FROM_SSL(clientssl)))
+        goto end;
+
+    if (!TEST_mem_eq(clientsc->client_finished_secret,
+            sizeof(clientsc->client_finished_secret),
+            zeroes, sizeof(zeroes))
+        || !TEST_mem_eq(clientsc->server_finished_secret,
+            sizeof(clientsc->server_finished_secret),
+            zeroes, sizeof(zeroes))
+        || !TEST_mem_eq(serversc->client_finished_secret,
+            sizeof(serversc->client_finished_secret),
+            zeroes, sizeof(zeroes))
+        || !TEST_mem_eq(serversc->server_finished_secret,
+            sizeof(serversc->server_finished_secret),
+            zeroes, sizeof(zeroes)))
+        goto end;
+
+    testresult = 1;
+
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
 #endif
 
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
@@ -21966,6 +22019,7 @@ int setup_tests(void)
 #ifndef OSSL_NO_USABLE_TLS1_3
     ADD_TEST(test_tls13_unknown_extension);
     ADD_TEST(test_read_ahead_key_change);
+    ADD_TEST(test_tls13_finished_secrets_erased);
 #endif
 #if (!defined(OPENSSL_NO_TLS1_2) && !defined(OSSL_NO_USABLE_TLS1_3)) \
     || (!defined(OPENSSL_NO_DTLS1_2) && !defined(OSSL_NO_USABLE_DTLS1_3))
