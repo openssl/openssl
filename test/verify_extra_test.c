@@ -28,6 +28,7 @@ static char *req_f = NULL;
 static char *sroot_cert = NULL;
 static char *ca_cert = NULL;
 static char *ee_cert = NULL;
+static char *ee_ss_cert = NULL;
 
 #define load_cert_from_file(file) load_cert_pem(file, NULL)
 
@@ -202,6 +203,131 @@ static int test_self_signed(const char *filename, int use_trusted, int expected)
     sk_X509_free(trusted);
     X509_free(cert);
     return ret;
+}
+
+static int seen_rejected, seen_chain_err_after_rejected;
+
+/* record reported errors of interest, ignoring all errors */
+static int ignore_rejection_cb(int ok, X509_STORE_CTX *ctx)
+{
+    int err = X509_STORE_CTX_get_error(ctx);
+
+    if (!ok) {
+        if (err == X509_V_ERR_CERT_REJECTED)
+            seen_rejected = 1;
+        else if (seen_rejected && err == X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN)
+            seen_chain_err_after_rejected = 1;
+    }
+    return 1;
+}
+
+/*
+ * A rejection of the trust anchor ignored by the verify callback must not
+ * hide the subsequent chain building error (here: self-signed cert in chain).
+ */
+static int test_ignored_rejection_then_chain_error(void)
+{
+    X509 *eecert = load_cert_from_file(ee_cert);
+    X509 *untrcert = load_cert_from_file(ca_cert);
+    X509 *trcert = load_cert_from_file(sroot_cert);
+    STACK_OF(X509) *trusted = sk_X509_new_null();
+    STACK_OF(X509) *untrusted = sk_X509_new_null();
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    int testresult = 0;
+
+    if (!TEST_ptr(eecert) || !TEST_ptr(untrcert) || !TEST_ptr(trcert)
+        || !TEST_ptr(trusted) || !TEST_ptr(untrusted) || !TEST_ptr(ctx)
+        || !TEST_true(X509_add1_reject_object(trcert,
+            OBJ_nid2obj(NID_anyExtendedKeyUsage)))
+        || !TEST_true(sk_X509_push(trusted, trcert)))
+        goto err;
+    trcert = NULL;
+    if (!TEST_true(sk_X509_push(untrusted, untrcert)))
+        goto err;
+    untrcert = NULL;
+    if (!TEST_true(X509_STORE_CTX_init(ctx, NULL, eecert, untrusted)))
+        goto err;
+    X509_STORE_CTX_set0_trusted_stack(ctx, trusted);
+    X509_STORE_CTX_set_verify_cb(ctx, ignore_rejection_cb);
+
+    seen_rejected = seen_chain_err_after_rejected = 0;
+    (void)X509_verify_cert(ctx);
+    if (!TEST_true(seen_rejected) || !TEST_true(seen_chain_err_after_rejected))
+        goto err;
+
+    testresult = 1;
+err:
+    OSSL_STACK_OF_X509_free(trusted);
+    OSSL_STACK_OF_X509_free(untrusted);
+    X509_STORE_CTX_free(ctx);
+    X509_free(eecert);
+    X509_free(untrcert);
+    X509_free(trcert);
+    return testresult;
+}
+
+static int num_waived;
+
+/* tolerate weak keys (e.g., of legacy devices) but reject any other error */
+static int waive_weak_key_cb(int ok, X509_STORE_CTX *ctx)
+{
+    int err = X509_STORE_CTX_get_error(ctx);
+
+    if (ok)
+        return 1;
+    if (err != X509_V_ERR_EE_KEY_TOO_SMALL && err != X509_V_ERR_CA_KEY_TOO_SMALL)
+        return 0;
+    num_waived++;
+    return 1;
+}
+
+/*
+ * Waiving X509_V_ERR_EE_KEY_TOO_SMALL (and X509_V_ERR_CA_KEY_TOO_SMALL) must
+ * not lead to accepting an EE cert for which no trust anchor is available,
+ * as happened in OpenSSL 3.0 to 4.1.
+ * idx 0: self-signed EE cert; idx 1: EE cert with intermediate CA cert.
+ */
+static int test_waived_weak_key_no_trust_anchor(int idx)
+{
+    X509 *eecert = load_cert_from_file(idx == 0 ? ee_ss_cert : ee_cert);
+    X509 *untrcert = NULL;
+    STACK_OF(X509) *untrusted = NULL;
+    X509_STORE *store = X509_STORE_new(); /* contains no trust anchor */
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    X509_VERIFY_PARAM *vpm;
+    int chain_err = idx == 0 ? X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT
+                             : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+    int testresult = 0;
+
+    if (!TEST_ptr(eecert) || !TEST_ptr(store) || !TEST_ptr(ctx))
+        goto err;
+    if (idx == 1
+        && (!TEST_ptr(untrusted = sk_X509_new_null())
+            || !TEST_ptr(untrcert = load_cert_from_file(ca_cert))
+            || !TEST_true(sk_X509_push(untrusted, untrcert))))
+        goto err;
+    untrcert = NULL;
+    if (!TEST_true(X509_STORE_CTX_init(ctx, store, eecert, untrusted)))
+        goto err;
+    X509_STORE_CTX_set_verify_cb(ctx, waive_weak_key_cb);
+    vpm = X509_STORE_CTX_get0_param(ctx);
+    X509_VERIFY_PARAM_set_auth_level(vpm, 3); /* requires >= 3072-bit RSA */
+    X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_NO_CHECK_TIME);
+
+    num_waived = 0;
+    if (!TEST_int_eq(X509_verify_cert(ctx), 0)
+        || !TEST_int_gt(num_waived, 0) /* weak key was actually detected */
+        || !TEST_int_eq(X509_STORE_CTX_get_error(ctx), chain_err))
+        goto err;
+
+    testresult = 1;
+err:
+    OSSL_STACK_OF_X509_free(untrusted);
+    X509_STORE_CTX_free(ctx);
+    X509_STORE_free(store);
+    X509_free(eecert);
+    X509_free(untrcert);
+    return testresult;
 }
 
 static const char *multiname_cert[] = {
@@ -1096,13 +1222,16 @@ int setup_tests(void)
         || !TEST_ptr(req_f = test_mk_file_path(certs_dir, "sm2-csr.pem"))
         || !TEST_ptr(sroot_cert = test_mk_file_path(certs_dir, "sroot-cert.pem"))
         || !TEST_ptr(ca_cert = test_mk_file_path(certs_dir, "ca-cert.pem"))
-        || !TEST_ptr(ee_cert = test_mk_file_path(certs_dir, "ee-cert.pem")))
+        || !TEST_ptr(ee_cert = test_mk_file_path(certs_dir, "ee-cert.pem"))
+        || !TEST_ptr(ee_ss_cert = test_mk_file_path(certs_dir, "ee-self-signed.pem")))
         goto err;
 
     ADD_TEST(test_alt_chains_cert_forgery);
     ADD_TEST(test_store_ctx);
     ADD_TEST(test_distinguishing_id);
     ADD_TEST(test_req_distinguishing_id);
+    ADD_TEST(test_ignored_rejection_then_chain_error);
+    ADD_ALL_TESTS(test_waived_weak_key_no_trust_anchor, 2);
     ADD_TEST(test_self_signed_good);
     ADD_TEST(test_self_signed_bad);
     ADD_TEST(test_self_signed_error);
@@ -1131,4 +1260,5 @@ void cleanup_tests(void)
     OPENSSL_free(sroot_cert);
     OPENSSL_free(ca_cert);
     OPENSSL_free(ee_cert);
+    OPENSSL_free(ee_ss_cert);
 }
