@@ -1,0 +1,61 @@
+=pod
+
+=head1 NAME
+
+X509_get1_uris, X509_uris_free - extract URI subject alternative names from a certificate
+
+=head1 SYNOPSIS
+
+ #include <openssl/x509v3.h>
+
+ int X509_get1_uris(const X509 *x, STACK_OF(OPENSSL_STRING) **uris);
+ void X509_uris_free(STACK_OF(OPENSSL_STRING) *uris);
+
+=head1 DESCRIPTION
+
+X509_get1_uris() copies the uniformResourceIdentifier entries from the
+subjectAltName extension of certificate I<x> into a newly allocated stack
+of NUL-terminated strings. It stores the stack in I<*uris>, preserving
+the order of the entries and any duplicates. If the extension is absent
+or contains no URI entries, the stack is empty.
+
+Both I<x> and I<uris> must be non-NULL. The caller must free the returned
+stack with X509_uris_free(), even when the stack is empty.
+
+The function fails if the extension occurs more than once or cannot be
+decoded. Each URI must contain at least one byte and all bytes must be
+printable ASCII (0x20 through 0x7e, including spaces). A single invalid
+entry causes the entire call to fail.
+
+X509_get1_uris() does not parse or normalize URIs. Applications must verify
+the certificate chain and check that the URIs meet their identity requirements.
+
+X509_uris_free() frees the stack and all its strings. If I<uris> is NULL,
+it does nothing.
+
+=head1 RETURN VALUES
+
+X509_get1_uris() returns 1 on success. On failure it returns 0, sets
+I<*uris> to NULL if I<uris> is non-NULL, and places an error on the error
+queue.
+
+X509_uris_free() returns no value.
+
+=head1 SEE ALSO
+
+L<X509_get_ext_d2i(3)>, L<X509_verify_cert(3)>, L<ERR_get_error(3)>
+
+=head1 HISTORY
+
+X509_get1_uris() and X509_uris_free() were added in OpenSSL 4.2.
+
+=head1 COPYRIGHT
+
+Copyright 2026 The OpenSSL Project Authors. All Rights Reserved.
+
+Licensed under the Apache License 2.0 (the "License").  You may not use
+this file except in compliance with the License.  You can obtain a copy
+in the file LICENSE in the source distribution or at
+L<https://www.openssl.org/source/license.html>.
+
+=cut

@@ -446,6 +446,95 @@ STACK_OF(OPENSSL_STRING) *X509_get1_email(const X509 *x)
     return ret;
 }
 
+/**
+ * @brief Check a URI entry for printable ASCII without parsing its syntax.
+ * @param data The bytes of the URI entry.
+ * @param len The length of the entry in bytes.
+ * @returns 1 if the entry is nonempty and contains only printable ASCII
+ *          (including spaces), or 0 otherwise.
+ */
+static int uri_bytes_valid(const unsigned char *data, size_t len)
+{
+    size_t i;
+
+    if (len == 0)
+        return 0;
+    for (i = 0; i < len; i++) {
+        if (data[i] < 0x20 || data[i] > 0x7e)
+            return 0;
+    }
+    return 1;
+}
+
+/*
+ * Preserve the order and multiplicity of URI entries so callers can enforce
+ * their own identity rules. Publish the stack only after every URI passes.
+ */
+int X509_get1_uris(const X509 *x, STACK_OF(OPENSSL_STRING) **uris)
+{
+    GENERAL_NAMES *gens;
+    STACK_OF(OPENSSL_STRING) *ret;
+    int crit, i;
+
+    if (uris != NULL)
+        *uris = NULL;
+    if (x == NULL || uris == NULL) {
+        ERR_raise(ERR_LIB_X509, ERR_R_PASSED_NULL_PARAMETER);
+        return 0;
+    }
+
+    gens = X509_get_ext_d2i(x, NID_subject_alt_name, &crit, NULL);
+    /*
+     * If decoding returns NULL, crit distinguishes an absent extension (-1)
+     * from a duplicate (-2) or a decoding error (0 or 1).
+     */
+    if (gens == NULL && crit != -1) {
+        ERR_raise_data(ERR_LIB_X509, X509_R_INVALID_EXTENSION,
+            "%s subjectAltName", crit == -2 ? "duplicate" : "undecodable");
+        return 0;
+    }
+
+    if ((ret = sk_OPENSSL_STRING_new_null()) == NULL)
+        goto err;
+    /* A missing subjectAltName leaves gens NULL and the result empty. */
+    for (i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
+        const GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
+        const ASN1_IA5STRING *uri;
+        const unsigned char *data;
+        size_t len;
+        char *copy;
+
+        if (gen->type != GEN_URI)
+            continue;
+        uri = gen->d.uniformResourceIdentifier;
+        data = ASN1_STRING_get0_data(uri);
+        len = ASN1_STRING_get_length(uri);
+        if (!uri_bytes_valid(data, len)) {
+            ERR_raise_data(ERR_LIB_X509, X509_R_INVALID_EXTENSION,
+                "invalid URI at subjectAltName index %d", i);
+            goto err;
+        }
+        copy = OPENSSL_strndup((const char *)data, len);
+        if (copy == NULL || !sk_OPENSSL_STRING_push(ret, copy)) {
+            OPENSSL_free(copy);
+            goto err;
+        }
+    }
+    GENERAL_NAMES_free(gens);
+    *uris = ret;
+    return 1;
+
+err:
+    GENERAL_NAMES_free(gens);
+    X509_uris_free(ret);
+    return 0;
+}
+
+void X509_uris_free(STACK_OF(OPENSSL_STRING) *uris)
+{
+    sk_OPENSSL_STRING_pop_free(uris, str_free);
+}
+
 STACK_OF(OPENSSL_STRING) *X509_get1_ocsp(const X509 *x)
 {
     AUTHORITY_INFO_ACCESS *info;
