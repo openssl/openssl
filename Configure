@@ -575,6 +575,7 @@ my @disablables_features = (
     "ssl-trace",
     "static-vcruntime",
     "stdio",
+    "suiteb",
     "sslkeylog",
     "tests",
     "tfo",
