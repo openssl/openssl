@@ -316,6 +316,15 @@ int ossl_qtx_set_mdpl(OSSL_QTX *qtx, size_t mdpl);
 size_t ossl_qtx_get_mdpl(OSSL_QTX *qtx);
 
 /*
+ * Sets a callback for when the network BIO refuses to send a datagram larger
+ * than QUIC_MIN_INITIAL_DGRAM_LEN as too large for the path MTU (EMSGSIZE).
+ * The QTX drops such a datagram and goes on; dgram_len is its size.
+ */
+void ossl_qtx_set_too_large_callback(OSSL_QTX *qtx,
+    void (*cb)(size_t dgram_len, void *arg),
+    void *arg);
+
+/*
  * Key Update
  * ----------
  *

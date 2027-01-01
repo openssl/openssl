@@ -11,6 +11,7 @@
 #include <openssl/ssl.h>
 #include "helpers/quictestlib.h"
 #include "internal/quic_error.h"
+#include "internal/quic_pmtud.h"
 #include "testutil.h"
 
 static char *cert = NULL;
@@ -366,6 +367,154 @@ err:
     return testresult;
 }
 
+/*
+ * Path MTU discovery. The datagrams of the server take a path which drops
+ * those larger than limit bytes, or none for 0, to a client which takes
+ * datagrams of up to client_max bytes (max_udp_payload_size), or 0 for the
+ * default of 1200. Once the server has sent much data, its datagrams are as
+ * large as the path and the client allow, less at most QUIC_PMTUD_SEARCH_STEP
+ * and the overhead of the frames, and the data arrives whole.
+ */
+static const struct {
+    size_t limit, client_max;
+} pmtud_paths[] = {
+    /* A datagram BIO pair carries 1472 bytes, more than the largest probe. */
+    { 0, 1472 },
+    { 1350, 1472 },
+    { 1250, 1472 },
+    { 0, 1300 },
+    { 0, 0 },
+};
+static size_t pmtud_limit, pmtud_largest, pmtud_full, pmtud_full_count;
+
+static int on_datagram_pmtud_cb(QTEST_FAULT *fault, BIO_MSG *m, size_t stride,
+    void *cbarg)
+{
+    if (pmtud_limit != 0 && m->data_len > pmtud_limit)
+        /* Too short to hold a packet, so the client drops it. */
+        return qtest_fault_resize_datagram(fault, 1);
+
+    if (m->data_len > pmtud_largest)
+        pmtud_largest = m->data_len;
+    if (m->data_len >= pmtud_full)
+        ++pmtud_full_count;
+
+    return 1;
+}
+
+/* Sends len bytes of msg from the server to the client, which must get them whole. */
+static int pmtud_transfer(SSL *sconn, SSL *sstream, SSL *cssl,
+    const unsigned char *msg, unsigned char *buf, size_t len)
+{
+    size_t sent = 0, received = 0, n, i;
+
+    for (i = 0; i < 100000 && received < len; ++i) {
+        if (sent < len) {
+            if (SSL_write_ex(sstream, msg + sent, len - sent, &n))
+                sent += n;
+            else if (!TEST_int_eq(SSL_get_error(sstream, 0),
+                         SSL_ERROR_WANT_WRITE))
+                return 0;
+        }
+
+        if (!TEST_true(SSL_handle_events(sconn)))
+            return 0;
+        qtest_add_time(1);
+
+        if (SSL_read_ex(cssl, buf + received, len - received, &n))
+            received += n;
+        else if (!TEST_int_eq(SSL_get_error(cssl, 0), SSL_ERROR_WANT_READ))
+            return 0;
+    }
+
+    return TEST_mem_eq(msg, len, buf, received);
+}
+
+/* Lets the connection run with no data for a second. */
+static int pmtud_idle(SSL *sconn, SSL *sstream, SSL *cssl)
+{
+    size_t i;
+
+    for (i = 0; i < 1000; ++i) {
+        if (!TEST_true(SSL_handle_events(sconn)))
+            return 0;
+        qtest_add_time(1);
+        if (!TEST_true(SSL_handle_events(cssl)))
+            return 0;
+    }
+
+    return 1;
+}
+
+static int test_pmtud(int idx)
+{
+    QTEST_FAULT *fault = NULL;
+    SSL_CTX *cctx = SSL_CTX_new(OSSL_QUIC_client_method());
+    SSL *cssl = NULL, *listener = NULL, *sconn = NULL, *sstream = NULL;
+    unsigned char *msg = NULL, *buf = NULL;
+    size_t msglen = 1024 * 1024, i, max;
+    int testresult = 0;
+
+    pmtud_limit = pmtud_paths[idx].limit;
+    max = QUIC_PMTUD_DEFAULT_MAX;
+    if (pmtud_limit != 0 && pmtud_limit < max)
+        max = pmtud_limit;
+    if (pmtud_paths[idx].client_max == 0)
+        max = QUIC_MIN_INITIAL_DGRAM_LEN;
+    else if (pmtud_paths[idx].client_max < max)
+        max = pmtud_paths[idx].client_max;
+    pmtud_full = max - QUIC_PMTUD_SEARCH_STEP - 16;
+
+    if (!TEST_ptr(cctx)
+        || !TEST_ptr(msg = OPENSSL_malloc(msglen))
+        || !TEST_ptr(buf = OPENSSL_malloc(msglen)))
+        goto err;
+
+    for (i = 0; i < msglen; ++i)
+        msg[i] = (unsigned char)(i * 7 + i / 251);
+
+    if (!TEST_true(qtest_create_quic_objects_ex(NULL, cctx, NULL, cert, privkey,
+            QTEST_FLAG_FAKE_TIME, &listener,
+            &cssl, &fault, NULL))
+        || (pmtud_paths[idx].client_max != 0
+            && !TEST_true(SSL_set_value_uint(cssl, SSL_VALUE_CLASS_FEATURE_REQUEST,
+                SSL_VALUE_QUIC_UDP_PAYLOAD_SIZE_MAX,
+                pmtud_paths[idx].client_max)))
+        || !TEST_true(qtest_fault_set_datagram_listener(fault,
+            on_datagram_pmtud_cb, NULL))
+        || !TEST_true(qtest_create_quic_connection_ssl(listener, cssl, &sconn))
+        || !TEST_ptr(sstream = SSL_new_stream(sconn, 0)))
+        goto err;
+
+    /*
+     * The search takes a round trip for each probe, and the data in flight
+     * doubles with each one in slow start: send much data, then let the last
+     * probes finish with none, then look at the datagrams of more data.
+     */
+    if (!pmtud_transfer(sconn, sstream, cssl, msg, buf, msglen)
+        || !pmtud_idle(sconn, sstream, cssl))
+        goto err;
+
+    pmtud_largest = 0;
+    pmtud_full_count = 0;
+    if (!pmtud_transfer(sconn, sstream, cssl, msg, buf, msglen / 4)
+        || !TEST_size_t_le(pmtud_largest, max)
+        || !TEST_size_t_ge(pmtud_full_count, 50))
+        goto err;
+
+    testresult = 1;
+err:
+    qtest_fault_free(fault);
+    SSL_free(cssl);
+    SSL_free(sstream);
+    SSL_free(sconn);
+    SSL_free(listener);
+    SSL_CTX_free(cctx);
+    OPENSSL_free(msg);
+    OPENSSL_free(buf);
+    return testresult;
+}
+
 OPT_TEST_DECLARE_USAGE("certsdir\n")
 
 int setup_tests(void)
@@ -392,6 +541,7 @@ int setup_tests(void)
     ADD_TEST(test_unknown_frame);
     ADD_ALL_TESTS(test_drop_extensions, 2);
     ADD_ALL_TESTS(test_corrupted_data, 2);
+    ADD_ALL_TESTS(test_pmtud, OSSL_NELEM(pmtud_paths));
 
     return 1;
 

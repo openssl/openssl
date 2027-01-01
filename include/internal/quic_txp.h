@@ -109,6 +109,17 @@ int ossl_quic_tx_packetiser_generate(OSSL_QUIC_TX_PACKETISER *txp,
     QUIC_TXP_STATUS *status);
 
 /*
+ * Generates an MTU probe (RFC 9000 s. 14.4): a datagram of exactly dgram_len
+ * bytes holding one 1-RTT packet with a PING frame and PADDING frames. The
+ * ACKM learns of it as an MTU probe. Returns 1 and writes the packet number of
+ * the probe to *pn if the probe went to the QTX, or 0 if no probe can be sent
+ * now, for example as the congestion controller does not allow it or the
+ * 1-RTT keys are not there yet.
+ */
+int ossl_quic_tx_packetiser_generate_mtu_probe(OSSL_QUIC_TX_PACKETISER *txp,
+    size_t dgram_len, QUIC_PN *pn);
+
+/*
  * Returns a deadline after which a call to ossl_quic_tx_packetiser_generate()
  * might succeed even if it did not previously. This may return
  * ossl_time_infinite() if there is no such deadline currently applicable. It

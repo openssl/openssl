@@ -906,7 +906,16 @@ static long dgram_ctrl(BIO *b, int cmd, long num, void *ptr)
         break;
 #endif
     case BIO_CTRL_DGRAM_SET_DONT_FRAG:
-        switch (data->peer.sa.sa_family) {
+        /*
+         * The options depend on the family of the peer, or of the socket
+         * itself when it has no peer, as a socket that serves many peers.
+         */
+        if (data->peer.sa.sa_family != AF_UNSPEC)
+            ss.ss_family = data->peer.sa.sa_family;
+        else if (getsockname(b->num, (struct sockaddr *)&ss, &ss_len) != 0)
+            ss.ss_family = AF_UNSPEC;
+
+        switch (ss.ss_family) {
         case AF_INET:
 #if defined(IP_DONTFRAG)
             sockopt_val = num ? 1 : 0;

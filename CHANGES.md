@@ -33,6 +33,19 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * QUIC connections now discover the path MTU (DPLPMTUD, RFC 8899 and
+   RFC 9000 section 14.3). Once the handshake is confirmed, probes of a PING
+   frame and PADDING test larger datagrams, up to 1452 bytes and the peer's
+   `max_udp_payload_size` transport parameter. Before, every datagram was
+   1200 bytes. The search falls back to 1200 bytes when larger datagrams stop
+   getting through. Probing needs the DF bit: OpenSSL sets it on the network
+   BIO and keeps to 1200 bytes if that fails. A datagram that the system
+   refuses as too large (`EMSGSIZE`) no longer ends the connection.
+   `BIO_CTRL_DGRAM_SET_DONT_FRAG` now also works on a socket with no peer
+   address.
+
+   *Aditya Kumar*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

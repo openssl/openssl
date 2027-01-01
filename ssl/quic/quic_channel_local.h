@@ -20,6 +20,7 @@
 #include "internal/quic_fc.h"
 #include "internal/quic_stream_map.h"
 #include "internal/quic_tls.h"
+#include "internal/quic_pmtud.h"
 
 /*
  * This is a part of PATH_CHALLENGE flood [1] mitigation. This limits the
@@ -126,6 +127,9 @@ struct quic_channel_st {
     /* Record layers in the TX and RX directions. */
     OSSL_QTX *qtx;
     OSSL_QRX *qrx;
+
+    /* Path MTU discovery, which sets the MDPL of the QTX. */
+    QUIC_PMTUD pmtud;
 
     /* Message callback related arguments */
     ossl_msg_cb msg_callback;

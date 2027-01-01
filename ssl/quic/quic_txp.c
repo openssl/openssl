@@ -1067,6 +1067,86 @@ out:
     return res;
 }
 
+int ossl_quic_tx_packetiser_generate_mtu_probe(OSSL_QUIC_TX_PACKETISER *txp,
+    size_t dgram_len, QUIC_PN *pn)
+{
+    const uint32_t enc_level = QUIC_ENC_LEVEL_1RTT;
+    const uint32_t pn_space = QUIC_PN_SPACE_APP;
+    OSSL_QTX *qtx = txp->args.qtx;
+    size_t old_mdpl = ossl_qtx_get_mdpl(qtx), len;
+    struct txp_pkt pkt;
+    QUIC_TXPIM_PKT *tpkt;
+    WPACKET *wpkt;
+    int ok = 0, txpim_pkt_reffed = 0;
+
+    pkt.h_valid = 0;
+
+    if (!txp->handshake_complete
+        || txp->want_conn_close
+        || !ossl_qtx_is_enc_level_provisioned(qtx, enc_level)
+        || !ossl_quic_pn_valid(txp->next_pn[pn_space])
+        || txp->args.cc_method->get_tx_allowance(txp->args.cc_data) < dgram_len
+        || !ossl_quic_tx_packetiser_check_unvalidated_credit(txp, dgram_len))
+        return 0;
+
+    /* The probe is a datagram of its own, of exactly dgram_len bytes. */
+    ossl_qtx_finish_dgram(qtx);
+    if (!ossl_qtx_set_mdpl(qtx, dgram_len)
+        || ossl_qtx_get_mdpl(qtx) != dgram_len)
+        goto out;
+
+    if (!txp_pkt_init(&pkt, txp, enc_level, TX_PACKETISER_ARCHETYPE_NORMAL, 0))
+        goto out;
+
+    if ((pkt.tpkt = tpkt = ossl_quic_txpim_pkt_alloc(txp->args.txpim)) == NULL)
+        goto out;
+
+    /* A PING frame makes the probe ACK-eliciting. */
+    if ((wpkt = tx_helper_begin(&pkt.h)) == NULL)
+        goto out;
+
+    if (!ossl_quic_wire_encode_frame_ping(wpkt)) {
+        tx_helper_rollback(&pkt.h);
+        goto out;
+    }
+
+    if (!tx_helper_commit(&pkt.h))
+        goto out;
+
+    /* A 1-RTT packet has no Length field, so its overhead is as planned. */
+    len = pkt.h.bytes_appended + pkt.geom.pkt_overhead;
+    if (len > dgram_len)
+        goto out;
+
+    tpkt->ackm_pkt.num_bytes = len;
+    tpkt->ackm_pkt.pkt_num = txp->next_pn[pn_space];
+    tpkt->ackm_pkt.largest_acked = QUIC_PN_INVALID;
+    tpkt->ackm_pkt.pkt_space = pn_space;
+    tpkt->ackm_pkt.is_inflight = 1;
+    tpkt->ackm_pkt.is_ack_eliciting = 1;
+    tpkt->ackm_pkt.is_pto_probe = 0;
+    tpkt->ackm_pkt.is_mtu_probe = 1;
+    tpkt->ackm_pkt.time = txp->args.now(txp->args.now_arg);
+    tpkt->pkt_type = pkt.phdr.type;
+
+    /* PADDING frames fill the rest of the datagram. */
+    if (!txp_pkt_append_padding(&pkt, txp, dgram_len - len))
+        goto out;
+
+    *pn = txp->next_pn[pn_space];
+    ossl_quic_tx_packetiser_consume_unvalidated_credit(txp, dgram_len);
+    ok = txp_pkt_commit(txp, &pkt, TX_PACKETISER_ARCHETYPE_NORMAL,
+        &txpim_pkt_reffed);
+    if (txpim_pkt_reffed)
+        pkt.tpkt = NULL; /* don't free */
+
+out:
+    ossl_qtx_finish_dgram(qtx);
+    txp_pkt_cleanup(&pkt, txp);
+    ossl_qtx_set_mdpl(qtx, old_mdpl);
+    return ok;
+}
+
 static const struct archetype_data archetypes[QUIC_ENC_LEVEL_NUM][TX_PACKETISER_ARCHETYPE_NUM] = {
     /* EL 0(INITIAL) */
     {
@@ -3223,8 +3303,12 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
             ossl_quic_stream_map_notify_all_data_sent(txp->args.qsm, stream);
     }
 
-    /* We have now sent the packet, so update state accordingly. */
-    if (tpkt->ackm_pkt.is_ack_eliciting)
+    /*
+     * We have now sent the packet, so update state accordingly. An MTU probe
+     * may be lost for its size alone, so it does not count as the
+     * ACK-eliciting packet or the probe that is wanted.
+     */
+    if (tpkt->ackm_pkt.is_ack_eliciting && !tpkt->ackm_pkt.is_mtu_probe)
         txp->force_ack_eliciting &= ~(1UL << pn_space);
 
     if (tpkt->had_handshake_done_frame)
@@ -3255,7 +3339,7 @@ static int txp_pkt_commit(OSSL_QUIC_TX_PACKETISER *txp,
      * Decrement probe request counts if we have sent a packet that meets
      * the requirement of a probe, namely being ACK-eliciting.
      */
-    if (tpkt->ackm_pkt.is_ack_eliciting) {
+    if (tpkt->ackm_pkt.is_ack_eliciting && !tpkt->ackm_pkt.is_mtu_probe) {
         OSSL_ACKM_PROBE_INFO *probe_info
             = ossl_ackm_get0_probe_request(txp->args.ackm);
 
