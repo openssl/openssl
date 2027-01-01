@@ -80,7 +80,7 @@ EOF
              "-out", $crl]));
 }
 
-plan tests => 231;
+plan tests => 235;
 
 # Canonical success
 ok(verify("ee-cert", "sslserver", ["root-cert"], ["ca-cert"]),
@@ -778,6 +778,74 @@ ok(run(app(["openssl", "req", "-new",
    && verify("ian-cert", "", [qw(root-cert)], [qw(ca-cert)],
              "-crl_check", "-CRLfile", "idp-uri.crl"),
    "accept CRL whose IDP matches an issuerAltName of a certificate without CDP");
+
+# The certificate of a CRL issuer that is not the CA must have a key usage with
+# cRLSign, also if the key usage extension is missing (RFC 10007).
+sub make_cert {
+    my ($prefix, $subject, $serial, $exts) = @_;
+
+    open(my $fh, '>', "$prefix.cnf") or return 0;
+    print $fh $exts;
+    close($fh);
+    return run(app(["openssl", "req", "-new",
+                    "-key", srctop_file(@certspath, "ee-key.pem"),
+                    "-subj", $subject, "-out", "$prefix.csr"]))
+        && run(app(["openssl", "x509", "-req", "-in", "$prefix.csr",
+                    "-CA", $ca_cert, "-CAkey", $ca_key, "-set_serial", $serial,
+                    "-days", "3650", "-extfile", "$prefix.cnf",
+                    "-extensions", "ext", "-out", "$prefix.pem"]));
+}
+
+sub verify_with_crl_issuer {
+    my ($prefix, $serial, $exts) = @_;
+
+    return make_cert($prefix, "/CN=CRL issuer", $serial, $exts)
+        && make_empty_crl("$prefix-crl", "$prefix.pem",
+                          srctop_file(@certspath, "ee-key.pem"),
+                          "$prefix.crl", <<"EOF")
+[ crl_ext ]
+issuingDistributionPoint = critical, \@idp_section
+
+[ idp_section ]
+fullname = URI:$idp_uri
+indirectCRL = TRUE
+EOF
+        && verify("crl-issuer-leaf", "", [], [],
+                  "-partial_chain", "-CAfile", $ca_cert,
+                  "-crl_check", "-extended_crl", "-untrusted", "$prefix.pem",
+                  "-CRLfile", "$prefix.crl", { stderr => "$prefix.err" });
+}
+
+sub no_crl_sign {
+    my ($prefix) = @_;
+
+    open(my $fh, '<', "$prefix.err") or return 0;
+    return grep(/key usage does not include CRL signing/, <$fh>);
+}
+
+ok(make_cert("crl-issuer-leaf", "/CN=CRL issuer test", "100", <<"EOF"),
+[ ext ]
+crlDistributionPoints = dp_section
+
+[ dp_section ]
+fullname = URI:$idp_uri
+CRLissuer = dirName:crl_issuer_dn
+
+[ crl_issuer_dn ]
+CN = CRL issuer
+EOF
+   "create a certificate with a separate CRL issuer");
+ok(verify_with_crl_issuer("crl-issuer", "101",
+                          "[ ext ]\nkeyUsage = critical, cRLSign\n"),
+   "accept CRL of an issuer with cRLSign");
+ok(!verify_with_crl_issuer("crl-issuer-other-ku", "102",
+                           "[ ext ]\nkeyUsage = critical, digitalSignature\n")
+   && no_crl_sign("crl-issuer-other-ku"),
+   "reject CRL of an issuer without cRLSign");
+ok(!verify_with_crl_issuer("crl-issuer-no-ku", "103",
+                           "[ ext ]\nextendedKeyUsage = emailProtection\n")
+   && no_crl_sign("crl-issuer-no-ku"),
+   "reject CRL of an issuer without key usage");
 
 # Delta CRLs must not be accepted as complete CRLs
 my $delta_crl_as_complete_stderr = "delta-crl-as-complete.err";

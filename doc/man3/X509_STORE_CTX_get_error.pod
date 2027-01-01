@@ -292,7 +292,8 @@ Unhandled critical extension.
 
 =item B<X509_V_ERR_KEYUSAGE_NO_CRL_SIGN: key usage does not include CRL signing>
 
-Key usage does not include CRL signing.
+The key usage extension of the CRL issuer certificate does not include CRL
+signing, or the certificate has no such extension and is not a CA certificate.
 
 =item B<X509_V_ERR_UNHANDLED_CRITICAL_CRL_EXTENSION: unhandled critical CRL extension>
 

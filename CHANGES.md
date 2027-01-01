@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * A CRL is no longer accepted if the certificate of its issuer is neither a CA
+   certificate nor has a key usage extension.  RFC 10007 requires a key usage
+   with `cRLSign`.  This only affects CRLs that are not issued by the CA itself,
+   which need `X509_V_FLAG_EXTENDED_CRL_SUPPORT`.
+
+   *Ievgen Bondarenko*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
