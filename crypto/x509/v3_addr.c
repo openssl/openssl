@@ -784,8 +784,11 @@ int X509v3_addr_is_canonical(IPAddrBlocks *addr)
         /*
          * Inheritance is canonical.  Anything other than inheritance or
          * a SEQUENCE OF IPAddressOrRange is an ASN.1 error or something.
+         * The addressFamily SIZE(2..3) constraint applies to every family,
+         * including inherited ones.
          */
-        if (f == NULL || f->ipAddressChoice == NULL)
+        if (f == NULL || f->ipAddressChoice == NULL
+            || !IPAddressFamily_check_len(f))
             return 0;
         switch (f->ipAddressChoice->type) {
         case IPAddressChoice_inherit:
@@ -795,9 +798,6 @@ int X509v3_addr_is_canonical(IPAddrBlocks *addr)
         default:
             return 0;
         }
-
-        if (!IPAddressFamily_check_len(f))
-            return 0;
 
         /*
          * It's an IPAddressOrRanges sequence, check it.
