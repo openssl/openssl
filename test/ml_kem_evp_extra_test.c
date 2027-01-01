@@ -213,6 +213,58 @@ err:
     return res;
 }
 
+/*
+ * A fixed import PCT must not request entropy, even though random is the
+ * default mode.  Use TEST-RAND without supplying entropy so this also checks
+ * that the fixed setting clears the default random-mode flag.
+ */
+static int test_ml_kem_fixed_import_pct(void)
+{
+    EVP_PKEY *key = NULL, *imported = NULL;
+    EVP_PKEY_CTX *ctx = NULL;
+    OSSL_LIB_CTX *libctx = NULL;
+    OSSL_PROVIDER *prov = NULL;
+    unsigned char *privkey = NULL;
+    size_t privkeylen = 0;
+    OSSL_PARAM params[2];
+    int ret = 0;
+
+    if (!TEST_ptr(key = EVP_PKEY_Q_keygen(testctx, NULL, "ML-KEM-512"))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(
+               key, OSSL_PKEY_PARAM_PRIV_KEY, NULL, 0, &privkeylen))
+        || !TEST_ptr(privkey = OPENSSL_malloc(privkeylen))
+        || !TEST_true(EVP_PKEY_get_octet_string_param(
+               key, OSSL_PKEY_PARAM_PRIV_KEY, privkey, privkeylen,
+               &privkeylen))
+        || !TEST_ptr(libctx = OSSL_LIB_CTX_new())
+        || !TEST_ptr(prov = OSSL_PROVIDER_load(libctx, "default"))
+        || !TEST_true(OSSL_PROVIDER_add_conf_parameter(prov,
+               OSSL_PKEY_PARAM_ml_kem_import_pct_type, "fixed"))
+        || !TEST_true(RAND_set_DRBG_type(libctx, "TEST-RAND", "fips=no",
+               NULL, NULL))
+        || !TEST_ptr(ctx = EVP_PKEY_CTX_new_from_name(libctx, "ML-KEM-512",
+               NULL))
+        || !TEST_int_eq(EVP_PKEY_fromdata_init(ctx), 1))
+        goto err;
+
+    params[0] = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY,
+        privkey, privkeylen);
+    params[1] = OSSL_PARAM_construct_end();
+    if (!TEST_int_eq(EVP_PKEY_fromdata(ctx, &imported,
+            EVP_PKEY_PRIVATE_KEY, params), 1))
+        goto err;
+
+    ret = 1;
+err:
+    EVP_PKEY_free(imported);
+    EVP_PKEY_CTX_free(ctx);
+    OSSL_PROVIDER_unload(prov);
+    OSSL_LIB_CTX_free(libctx);
+    EVP_PKEY_free(key);
+    OPENSSL_clear_free(privkey, privkeylen);
+    return ret;
+}
+
 static int test_non_derandomised_ml_kem(void)
 {
     static const int alg[3] = {
@@ -734,6 +786,7 @@ int setup_tests(void)
     }
 
     ADD_TEST(test_ml_kem);
+    ADD_TEST(test_ml_kem_fixed_import_pct);
     ADD_TEST(test_ml_kem_from_data_propq);
     ADD_TEST(test_ml_kem_key_immutable);
 #ifndef OPENSSL_NO_EC
