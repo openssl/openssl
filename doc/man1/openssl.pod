@@ -285,6 +285,10 @@ Command to list and display certificates, keys, CRLs, etc.
 
 Time Stamping Authority command.
 
+=item B<turducken>
+
+Embed an alternate issuer certificate in a certificate.
+
 =item B<verify>
 
 X.509 Certificate Verification.
@@ -728,6 +732,7 @@ L<openssl-spkac(1)>,
 L<openssl-srp(1)>,
 L<openssl-storeutl(1)>,
 L<openssl-ts(1)>,
+L<openssl-turducken(1)>,
 L<openssl-verify(1)>,
 L<openssl-version(1)>,
 L<openssl-x509(1)>,

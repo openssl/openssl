@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Added the `openssl turducken` command, which re-signs a certificate under
+   one issuer and embeds in it an alternate certificate signed by a second
+   issuer.  The format is specified by the IETF Internet-Draft on embedded
+   alternate issuers, [draft-davidben-lamps-turducken-certs-02].
+
+   *Bob Beck*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
@@ -24876,3 +24883,4 @@ ndif
 [TCG Credential Profiles specification Version 1.2, Section 3.2.7]: https://trustedcomputinggroup.org/wp-content/uploads/Credential_Profiles_V1.2_Level2_Revision8.pdf#page=35
 [tls-hybrid-sm2-mlkem]: https://datatracker.ietf.org/doc/html/draft-yang-tls-hybrid-sm2-mlkem-03#name-iana-considerations
 [draft-rosomakho-tls-ecdhe-mlkem512-00]: https://datatracker.ietf.org/doc/html/draft-rosomakho-tls-ecdhe-mlkem512-00.html
+[draft-davidben-lamps-turducken-certs-02]: https://datatracker.ietf.org/doc/html/draft-davidben-lamps-turducken-certs-02
