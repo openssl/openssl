@@ -2287,6 +2287,26 @@ done:
     return 0;
 }
 
+/*
+ * Check that the key usage of a CRL issuer certificate includes cRLSign.
+ *
+ * According to RFC 10007 a version 3 certificate without the key usage
+ * extension is not enough. Otherwise a CRL could be signed with the key of any
+ * other certificate that the CA has issued to the same subject name. For CA
+ * certificates the extension is still optional: many older ones don't have it,
+ * and a CA is allowed to sign CRLs.
+ */
+static int may_sign_crl(X509 *issuer)
+{
+    /* The flags of a certificate that is not in the chain may not be set yet */
+    (void)ossl_x509v3_cache_extensions(issuer);
+
+    if ((issuer->ex_flags & EXFLAG_KUSAGE) != 0)
+        return (issuer->ex_kusage & KU_CRL_SIGN) != 0;
+    return (issuer->ex_flags & EXFLAG_CA) != 0
+        || X509_get_version(issuer) != X509_VERSION_3;
+}
+
 /* Check CRL validity */
 static int check_crl(X509_STORE_CTX *ctx, X509_CRL *crl)
 {
@@ -2322,8 +2342,7 @@ static int check_crl(X509_STORE_CTX *ctx, X509_CRL *crl)
      * Skip most tests for deltas because they have already been done
      */
     if (crl->base_crl_number == NULL) {
-        /* Check for cRLSign bit if keyUsage present */
-        if ((issuer->ex_flags & EXFLAG_KUSAGE) != 0 && (issuer->ex_kusage & KU_CRL_SIGN) == 0 && !verify_cb_crl(ctx, X509_V_ERR_KEYUSAGE_NO_CRL_SIGN))
+        if (!may_sign_crl(issuer) && !verify_cb_crl(ctx, X509_V_ERR_KEYUSAGE_NO_CRL_SIGN))
             return 0;
 
         if ((ctx->current_crl_score & CRL_SCORE_SCOPE) == 0 && !verify_cb_crl(ctx, X509_V_ERR_DIFFERENT_CRL_SCOPE))
