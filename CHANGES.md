@@ -33,6 +33,13 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Early data offered with an external PSK is now rejected while anti-replay
+   protection is enabled, since external PSKs are not covered by the stateful
+   replay protection. Set `SSL_OP_NO_ANTI_REPLAY` to accept such early data
+   as before.
+
+   *yiyunyao1102*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

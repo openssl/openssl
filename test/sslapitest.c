@@ -5799,7 +5799,12 @@ static int setupearly_data_test(SSL_CTX **cctx, SSL_CTX **sctx, SSL **clientssl,
         SSL_CTX_set_read_ahead(*cctx, 1);
         SSL_CTX_set_read_ahead(*sctx, 1);
     } else if (idx == 2) {
-        /* When idx == 2 we are doing early_data with a PSK. Set up callbacks */
+        /*
+         * When idx == 2 we are doing early_data with an external PSK.  Such
+         * PSKs are not covered by anti-replay protection, so the server only
+         * accepts early data for them with SSL_OP_NO_ANTI_REPLAY set.
+         */
+        SSL_CTX_set_options(*sctx, SSL_OP_NO_ANTI_REPLAY);
         SSL_CTX_set_psk_use_session_callback(*cctx, use_session_cb);
         SSL_CTX_set_psk_find_session_callback(*sctx, find_session_cb);
         use_session_cb_cnt = 0;
@@ -6013,6 +6018,88 @@ static int test_early_data_ticket_age(int idx)
     testresult = 1;
 end:
     SSL_SESSION_free(sess);
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
+
+/*
+ * External PSKs are not covered by the stateful anti-replay protection, so
+ * early data offered with one must be rejected while anti-replay is enabled
+ * (idx == 0, the default).  With SSL_OP_NO_ANTI_REPLAY (idx == 1) the
+ * application has taken responsibility for replay mitigation and the early
+ * data is accepted as before.
+ */
+static int test_early_data_external_psk_anti_replay(int idx)
+{
+    SSL_CTX *cctx = NULL, *sctx = NULL;
+    SSL *clientssl = NULL, *serverssl = NULL;
+    SSL_SESSION *sess = NULL;
+    unsigned char buf[20];
+    size_t readbytes, written;
+    int testresult = 0;
+
+#if defined(OSSL_NO_USABLE_TLS1_3)
+    return TEST_skip("No usable TLSv1.3");
+#endif
+
+    if (!TEST_true(setupearly_data_test(&cctx, &sctx, &clientssl, &serverssl,
+            &sess, 2, SHA384_DIGEST_LENGTH, 0)))
+        goto end;
+
+    /*
+     * setupearly_data_test() sets SSL_OP_NO_ANTI_REPLAY for the external PSK
+     * case; clear it again for the anti-replay enabled run.
+     */
+    if (idx == 0) {
+        SSL_CTX_clear_options(sctx, SSL_OP_NO_ANTI_REPLAY);
+        SSL_clear_options(serverssl, SSL_OP_NO_ANTI_REPLAY);
+    }
+
+    if (!TEST_true(SSL_write_early_data(clientssl, MSG1, strlen(MSG1),
+            &written))
+        || !TEST_size_t_eq(written, strlen(MSG1)))
+        goto end;
+
+    if (idx == 0) {
+        if (!TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
+                             &readbytes),
+                SSL_READ_EARLY_DATA_FINISH)
+            || !TEST_size_t_eq(readbytes, 0)
+            || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+                SSL_EARLY_DATA_REJECTED))
+            goto end;
+    } else {
+        if (!TEST_int_eq(SSL_read_early_data(serverssl, buf, sizeof(buf),
+                             &readbytes),
+                SSL_READ_EARLY_DATA_SUCCESS)
+            || !TEST_mem_eq(buf, readbytes, MSG1, strlen(MSG1))
+            || !TEST_int_eq(SSL_get_early_data_status(serverssl),
+                SSL_EARLY_DATA_ACCEPTED))
+            goto end;
+    }
+
+    /* Rejecting the early data must not prevent the PSK handshake. */
+    if (!TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE))
+        || !TEST_true(SSL_session_reused(clientssl))
+        || !TEST_true(SSL_session_reused(serverssl))
+        || !TEST_int_eq(SSL_get_early_data_status(clientssl),
+            idx == 0 ? SSL_EARLY_DATA_REJECTED : SSL_EARLY_DATA_ACCEPTED)
+        || !TEST_true(SSL_write_ex(clientssl, MSG2, strlen(MSG2), &written))
+        || !TEST_size_t_eq(written, strlen(MSG2))
+        || !TEST_true(SSL_read_ex(serverssl, buf, sizeof(buf), &readbytes))
+        || !TEST_mem_eq(buf, readbytes, MSG2, strlen(MSG2)))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_SESSION_free(sess);
+    SSL_SESSION_free(clientpsk);
+    SSL_SESSION_free(serverpsk);
+    clientpsk = serverpsk = NULL;
     SSL_free(serverssl);
     SSL_free(clientssl);
     SSL_CTX_free(sctx);
@@ -21767,6 +21854,7 @@ int setup_tests(void)
     ADD_TEST(test_ccs_change_cipher);
 #endif
 #if !defined(OSSL_NO_USABLE_TLS1_3) || !defined(OSSL_NO_USABLE_DTLS1_3)
+    ADD_ALL_TESTS(test_early_data_external_psk_anti_replay, 2);
     ADD_ALL_TESTS(test_early_data_read_write, 12);
     ADD_ALL_TESTS(test_early_data_ticket_age, 16);
     /*

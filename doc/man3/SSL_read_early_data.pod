@@ -364,8 +364,13 @@ cache. Applications should be designed with this in mind in order to minimise
 the possibility of replay attacks.
 
 The OpenSSL replay protection does not apply to external Pre Shared Keys (PSKs)
-(e.g. see SSL_CTX_set_psk_find_session_callback(3)). Therefore, extreme caution
-should be applied when combining external PSKs with early data.
+(e.g. see SSL_CTX_set_psk_find_session_callback(3)). Therefore, while replay
+protection is enabled, early data offered with an external PSK is rejected
+(the PSK itself can still be used for the handshake). Applications that
+mitigate the replay risks in other ways can accept such early data by turning
+the built-in replay protection off with the B<SSL_OP_NO_ANTI_REPLAY> option,
+in which case extreme caution should be applied when combining external PSKs
+with early data.
 
 Some applications may mitigate the replay risks in other ways. For those
 applications it is possible to turn off the built-in replay protection feature
