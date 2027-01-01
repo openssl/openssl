@@ -920,6 +920,74 @@ static int test_nc_empty_dirname_permitted(void)
         sizeof(nc_permitted_empty_dirname), X509_V_OK);
 }
 
+/*
+ * nameConstraints extnValue contents with one excluded rfc822Name
+ * subtree "example.com".
+ *
+ *   SEQUENCE { [1] { SEQUENCE { [1] "example.com" } } }
+ */
+static const unsigned char nc_excluded_email[] = {
+    0x30, 0x11, 0xa1, 0x0f, 0x30, 0x0d, 0x81, 0x0b,
+    'e', 'x', 'a', 'm', 'p', 'l', 'e', '.', 'c', 'o', 'm'
+};
+
+static const struct {
+    const char *email;
+    int expected;
+} nc_email_cases[] = {
+    /* Valid Mailbox in the excluded domain */
+    { "alice@example.com", X509_V_ERR_EXCLUDED_VIOLATION },
+    /* Display-name / angle-addr form is not a valid rfc822Name */
+    { "Alice <alice@example.com>", X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { "alice@example.com>", X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { "alice @example.com", X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { "alice@@example.com", X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    { "alice@example.com.", X509_V_ERR_UNSUPPORTED_NAME_SYNTAX },
+    /* Valid Mailboxes outside the excluded domain */
+    { "alice@other.example", X509_V_OK },
+    { "alice+tag@sub.other-example.com", X509_V_OK },
+    { "\"alice smith\"@other.example", X509_V_OK },
+};
+
+/*
+ * An rfc822Name that is not a valid Mailbox (RFC 5280 section 4.2.1.6)
+ * must be rejected with X509_V_ERR_UNSUPPORTED_NAME_SYNTAX instead of
+ * slipping past an excluded subtree for its real domain.
+ */
+static int test_nc_email_mailbox_syntax(int idx)
+{
+    int ok = 0;
+    NAME_CONSTRAINTS *nc = NULL;
+    X509 *x = NULL;
+    GENERAL_NAME *gen = NULL;
+
+    if (!TEST_ptr(nc = nc_empty_dirname_from_der(nc_excluded_email,
+                      sizeof(nc_excluded_email)))
+        || !TEST_ptr(x = nc_empty_dirname_subject("leaf.example"))
+        || !TEST_ptr(gen = GENERAL_NAME_new()))
+        goto end;
+    gen->type = GEN_EMAIL;
+    gen->d.rfc822Name = ASN1_IA5STRING_new();
+    if (!TEST_ptr(gen->d.rfc822Name)
+        || !TEST_true(ASN1_STRING_set(gen->d.rfc822Name,
+            nc_email_cases[idx].email, -1))
+        || !TEST_ptr(x->altname = sk_GENERAL_NAME_new_null())
+        || !TEST_true(sk_GENERAL_NAME_push(x->altname, gen)))
+        goto end;
+    gen = NULL;
+
+    if (!TEST_int_eq(NAME_CONSTRAINTS_check(x, nc),
+            nc_email_cases[idx].expected))
+        goto end;
+
+    ok = 1;
+end:
+    GENERAL_NAME_free(gen);
+    X509_free(x);
+    NAME_CONSTRAINTS_free(nc);
+    return ok;
+}
+
 static int test_x509_name_canon_failure_cache(void)
 {
     static const unsigned char invalid_utf8[] = { 0xc0, 0xaf };
@@ -1301,6 +1369,8 @@ int setup_tests(void)
     ADD_TEST(test_x509_verify_with_new);
     ADD_TEST(test_nc_empty_dirname_excluded);
     ADD_TEST(test_nc_empty_dirname_permitted);
+    ADD_ALL_TESTS(test_nc_email_mailbox_syntax,
+        (int)OSSL_NELEM(nc_email_cases));
     ADD_TEST(test_x509_name_canon_failure_cache);
     ADD_TEST(test_x509_name_canon_hash);
     ADD_MFAIL_TEST(test_x509_name_multivalued_rdn_mfail);
