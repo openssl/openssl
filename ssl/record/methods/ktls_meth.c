@@ -323,7 +323,7 @@ static int ktls_set_crypto_state(OSSL_RECORD_LAYER *rl, int level,
             return OSSL_RECORD_RETURN_NON_FATAL_ERR;
 
         /* KTLS does not support record padding */
-        if (rl->padding != NULL || rl->block_padding > 0)
+        if (rl->padding != NULL || rl->block_padding > 0 || rl->hs_padding > 0)
             return OSSL_RECORD_RETURN_NON_FATAL_ERR;
     }
 
