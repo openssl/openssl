@@ -147,6 +147,9 @@ EC_KEY *ossl_ec_key_param_from_x509_algor(const X509_ALGOR *palg,
 EC_KEY *ossl_ec_key_from_pkcs8(const PKCS8_PRIV_KEY_INFO *p8inf,
     OSSL_LIB_CTX *libctx, const char *propq);
 
+int ossl_ec_key_i2d_private(const EC_KEY *a, unsigned int enc_flags,
+    unsigned char **out);
+
 int ossl_ec_set_ecdh_cofactor_mode(EC_KEY *ec, int mode);
 int ossl_ec_encoding_name2id(const char *name);
 int ossl_ec_encoding_param2id(const OSSL_PARAM *p, int *id);

@@ -29,6 +29,7 @@
 #include <openssl/proverr.h>
 #include "internal/passphrase.h"
 #include "internal/cryptlib.h"
+#include "crypto/ec.h"
 #include "crypto/ecx.h"
 #include "crypto/ml_kem.h"
 #include "crypto/rsa.h"
@@ -733,22 +734,19 @@ static int ec_spki_pub_to_der(const void *eckey, unsigned char **pder,
 static int ec_pki_priv_to_der(const void *veckey, unsigned char **pder,
     ossl_unused void *ctx)
 {
-    EC_KEY *eckey = (EC_KEY *)veckey;
-    unsigned int old_flags;
-    int ret = 0;
+    const EC_KEY *eckey = veckey;
 
     /*
      * For PKCS8 the curve name appears in the PKCS8_PRIV_KEY_INFO object
      * as the pkeyalg->parameter field. (For a named curve this is an OID)
      * The pkey field is an octet string that holds the encoded
      * ECPrivateKey SEQUENCE with the optional parameters field omitted.
-     * We omit this by setting the EC_PKEY_NO_PARAMETERS flag.
+     * We omit this with the EC_PKEY_NO_PARAMETERS flag.  The flag is passed
+     * to the encoder rather than set on the key, which other threads may be
+     * using at the same time.
      */
-    old_flags = EC_KEY_get_enc_flags(eckey); /* save old flags */
-    EC_KEY_set_enc_flags(eckey, old_flags | EC_PKEY_NO_PARAMETERS);
-    ret = i2d_ECPrivateKey(eckey, pder);
-    EC_KEY_set_enc_flags(eckey, old_flags); /* restore old flags */
-    return ret; /* return the length of the der encoded data */
+    return ossl_ec_key_i2d_private(eckey,
+        EC_KEY_get_enc_flags(eckey) | EC_PKEY_NO_PARAMETERS, pder);
 }
 
 k2d_NOCTX(ec_param, i2d_ECParameters)

@@ -1023,7 +1023,12 @@ err:
     return NULL;
 }
 
-int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
+/*
+ * Encode |a| as an ECPrivateKey, using |enc_flags| instead of the encoding
+ * flags of |a|, which callers that share the key must not change.
+ */
+int ossl_ec_key_i2d_private(const EC_KEY *a, unsigned int enc_flags,
+    unsigned char **out)
 {
     int ret = 0, ok = 0;
     unsigned char *priv = NULL, *pub = NULL;
@@ -1031,7 +1036,7 @@ int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
 
     EC_PRIVATEKEY *priv_key = NULL;
 
-    if (a == NULL || a->group == NULL || (!(a->enc_flag & EC_PKEY_NO_PUBKEY) && a->pub_key == NULL)) {
+    if (a == NULL || a->group == NULL || (!(enc_flags & EC_PKEY_NO_PUBKEY) && a->pub_key == NULL)) {
         ERR_raise(ERR_LIB_EC, ERR_R_PASSED_NULL_PARAMETER);
         goto err;
     }
@@ -1053,7 +1058,7 @@ int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
     ASN1_STRING_set0(priv_key->privateKey, priv, (int)privlen);
     priv = NULL;
 
-    if (!(a->enc_flag & EC_PKEY_NO_PARAMETERS)) {
+    if (!(enc_flags & EC_PKEY_NO_PARAMETERS)) {
         if ((priv_key->parameters = EC_GROUP_get_ecpkparameters(a->group,
                  priv_key->parameters))
             == NULL) {
@@ -1062,7 +1067,7 @@ int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
         }
     }
 
-    if (!(a->enc_flag & EC_PKEY_NO_PUBKEY)) {
+    if (!(enc_flags & EC_PKEY_NO_PUBKEY)) {
         priv_key->publicKey = ASN1_BIT_STRING_new();
         if (priv_key->publicKey == NULL) {
             ERR_raise(ERR_LIB_EC, ERR_R_ASN1_LIB);
@@ -1091,6 +1096,11 @@ err:
     OPENSSL_free(pub);
     EC_PRIVATEKEY_free(priv_key);
     return ok ? ret : 0;
+}
+
+int i2d_ECPrivateKey(const EC_KEY *a, unsigned char **out)
+{
+    return ossl_ec_key_i2d_private(a, a != NULL ? a->enc_flag : 0, out);
 }
 
 int i2d_ECParameters(const EC_KEY *a, unsigned char **out)
