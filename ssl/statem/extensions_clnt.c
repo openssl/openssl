@@ -401,20 +401,27 @@ EXT_RETURN tls_construct_ctos_session_ticket(SSL_CONNECTION *s, WPACKET *pkt,
     unsigned int context, X509 *x,
     size_t chainidx)
 {
-    size_t ticklen;
+    size_t ticklen = 0;
     const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION : TLS1_3_VERSION;
+    const int have_tick = !s->new_session && s->session != NULL
+        && s->session->ext.tick != NULL
+        && s->session->ssl_version != version1_3;
 
     if (!tls_use_ticket(s))
         return EXT_RETURN_NOT_SENT;
+
+    if (have_tick)
+        ticklen = s->session->ext.ticklen;
+
+    /* SSL_set_session_ticket_ext() with no data suppresses the extension */
+    if (ticklen == 0 && s->ext.session_ticket != NULL && s->ext.session_ticket->data == NULL)
+        return EXT_RETURN_NOT_SENT;
+
 #ifndef OPENSSL_NO_ECH
     ECH_SAME_EXT(s, context, pkt)
 #endif
 
-    if (!s->new_session && s->session != NULL
-        && s->session->ext.tick != NULL
-        && s->session->ssl_version != version1_3) {
-        ticklen = s->session->ext.ticklen;
-    } else if (s->session && s->ext.session_ticket != NULL
+    if (!have_tick && s->session != NULL && s->ext.session_ticket != NULL
         && s->ext.session_ticket->data != NULL) {
         ticklen = s->ext.session_ticket->length;
         s->session->ext.tick = OPENSSL_malloc(ticklen);
@@ -425,12 +432,7 @@ EXT_RETURN tls_construct_ctos_session_ticket(SSL_CONNECTION *s, WPACKET *pkt,
         memcpy(s->session->ext.tick,
             s->ext.session_ticket->data, ticklen);
         s->session->ext.ticklen = ticklen;
-    } else {
-        ticklen = 0;
     }
-
-    if (ticklen == 0 && s->ext.session_ticket != NULL && s->ext.session_ticket->data == NULL)
-        return EXT_RETURN_NOT_SENT;
 
     if (!WPACKET_put_bytes_u16(pkt, TLSEXT_TYPE_session_ticket)
         || !WPACKET_sub_memcpy_u16(pkt, s->session->ext.tick, ticklen)) {
