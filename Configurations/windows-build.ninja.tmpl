@@ -118,7 +118,7 @@
          defined($ENV{$win_commonenv}) ? $ENV{$win_commonenv}
                                       : $ENV{CommonProgramFiles};
 
-     our $perl = (fixup_cmd_elements($config{PERL}))[0];
+     our $perl = $config{PERL};
      our $cc = $config{CC};
      our $cpp = $config{CPP};
      our $ld = $config{LD};
