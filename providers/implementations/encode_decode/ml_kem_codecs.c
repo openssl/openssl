@@ -435,7 +435,7 @@ int ossl_ml_kem_key_to_text(BIO *out, const ML_KEM_KEY *key, int selection)
     uint8_t seed[ML_KEM_SEED_BYTES], *prvenc = NULL, *pubenc = NULL;
     size_t publen, prvlen;
     const char *type_label = NULL;
-    int ret = 0;
+    int ret = 0, printed_priv = 0;
 
     if (out == NULL || key == NULL) {
         ERR_raise(ERR_LIB_OSSL_ENCODER, ERR_R_PASSED_NULL_PARAMETER);
@@ -459,25 +459,27 @@ int ossl_ml_kem_key_to_text(BIO *out, const ML_KEM_KEY *key, int selection)
         }
         if (ossl_ml_kem_have_prvkey(key)) {
             if ((prvenc = OPENSSL_malloc(prvlen)) == NULL)
-                return 0;
+                goto end;
             if (!ossl_ml_kem_encode_private_key(prvenc, prvlen, key))
                 goto end;
             if (!ossl_bio_print_labeled_buf(out, "dk:", prvenc, prvlen))
                 goto end;
         }
-        ret = 1;
+        printed_priv = 1;
     }
 
     /* The public key is output regardless of the selection */
     if (ossl_ml_kem_have_pubkey(key)) {
         /* If we did not output private key bits, this is a public key */
-        if (ret == 0 && BIO_printf(out, "%s Public-Key:\n", type_label) <= 0)
+        if (!printed_priv && BIO_printf(out, "%s Public-Key:\n", type_label) <= 0)
             goto end;
 
         if ((pubenc = OPENSSL_malloc(key->vinfo->pubkey_bytes)) == NULL
             || !ossl_ml_kem_encode_public_key(pubenc, publen, key)
             || !ossl_bio_print_labeled_buf(out, "ek:", pubenc, publen))
             goto end;
+        ret = 1;
+    } else if (printed_priv) {
         ret = 1;
     }
 
@@ -488,7 +490,8 @@ int ossl_ml_kem_key_to_text(BIO *out, const ML_KEM_KEY *key, int selection)
             type_label);
 
 end:
+    OPENSSL_cleanse(seed, sizeof(seed));
     OPENSSL_free(pubenc);
-    OPENSSL_free(prvenc);
+    OPENSSL_clear_free(prvenc, prvlen);
     return ret;
 }
