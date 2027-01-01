@@ -88,6 +88,20 @@ static RAND_GLOBAL *rand_get_global(OSSL_LIB_CTX *libctx)
     return ossl_lib_ctx_get_data(libctx, OSSL_LIB_CTX_DRBG_INDEX);
 }
 
+#if !defined(FIPS_MODULE) && !defined(OPENSSL_NO_AUTOLOAD_CONFIG)
+/*
+ * The [random] section of the configuration file selects the seed source
+ * and the random provider. Make sure the configuration has been loaded
+ * before they are used.
+ */
+static int rand_load_config(OSSL_LIB_CTX *ctx)
+{
+    if (ossl_lib_ctx_is_default(ctx))
+        return OPENSSL_init_crypto(OPENSSL_INIT_LOAD_CONFIG, NULL);
+    return 1;
+}
+#endif /* !FIPS_MODULE && !OPENSSL_NO_AUTOLOAD_CONFIG */
+
 #ifndef FIPS_MODULE
 #include <stdio.h>
 #include <time.h>
@@ -383,6 +397,10 @@ int RAND_priv_bytes_ex(OSSL_LIB_CTX *ctx, unsigned char *buf, size_t num,
     }
 #endif
 
+#if !defined(FIPS_MODULE) && !defined(OPENSSL_NO_AUTOLOAD_CONFIG)
+    if (!rand_load_config(ctx))
+        return 0;
+#endif /* !FIPS_MODULE && !OPENSSL_NO_AUTOLOAD_CONFIG */
     dgbl = rand_get_global(ctx);
     if (dgbl == NULL)
         return 0;
@@ -426,6 +444,10 @@ int RAND_bytes_ex(OSSL_LIB_CTX *ctx, unsigned char *buf, size_t num,
     }
 #endif
 
+#if !defined(FIPS_MODULE) && !defined(OPENSSL_NO_AUTOLOAD_CONFIG)
+    if (!rand_load_config(ctx))
+        return 0;
+#endif /* !FIPS_MODULE && !OPENSSL_NO_AUTOLOAD_CONFIG */
     dgbl = rand_get_global(ctx);
     if (dgbl == NULL)
         return 0;
@@ -859,6 +881,10 @@ static EVP_RAND_CTX *rand_get0_primary(OSSL_LIB_CTX *ctx, RAND_GLOBAL *dgbl)
     if (ret != NULL)
         return ret;
 
+#if !defined(FIPS_MODULE) && !defined(OPENSSL_NO_AUTOLOAD_CONFIG)
+    if (!rand_load_config(ctx))
+        return NULL;
+#endif /* !FIPS_MODULE && !OPENSSL_NO_AUTOLOAD_CONFIG */
 #if !defined(FIPS_MODULE) || !defined(OPENSSL_NO_FIPS_JITTER)
     /* Create a seed source for libcrypto or jitter enabled FIPS provider */
     ERR_HANDLE_set_mark(&hdl);

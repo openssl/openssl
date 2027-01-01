@@ -10,7 +10,7 @@
 use strict;
 use warnings;
 
-use OpenSSL::Test qw/:DEFAULT result_dir with/;
+use OpenSSL::Test qw/:DEFAULT result_dir srctop_file with/;
 use OpenSSL::Test::Utils;
 
 setup("test_rand_config");
@@ -90,7 +90,7 @@ if (disabled("fips-jitter")) {
           desc => 'recursive strict seed source fails cleanly' };
 }
 
-plan tests => scalar @rand_tests * 2 + scalar @seed_tests
+plan tests => scalar @rand_tests * 2 + scalar @seed_tests + (!disabled("autoload-config") && disabled("fips-jitter") ? 4 : 0)
     + scalar grep { defined $_->{stderr_re} } @seed_tests;
 
 my $contents =<<'CONFIGEND';
@@ -158,6 +158,52 @@ foreach (@seed_tests) {
         my $ok = run(app(["openssl", "rand", @args]));
         ok(!$ok == !$_->{expected_ok}, $_->{desc});
     }
+}
+
+
+# Ensure [random] seed/seed_strict are honoured when RAND_status(),
+# RAND_bytes(), or RAND_priv_bytes() is the first libcrypto call
+# (without an explicit OPENSSL_INIT_LOAD_CONFIG call), and that a
+# config load failure is propagated instead of falling back to defaults.
+if (!disabled("autoload-config") && disabled("fips-jitter")) {
+    {
+        local $ENV{OPENSSL_CONF} = srctop_file("test", "rand_strict.cnf");
+        foreach my $mode (qw(status bytes priv_bytes)) {
+            local $ENV{OPENSSL_TEST_RAND_FIRST} = $mode;
+            with({ exit_checker => sub { return shift != 0; } },
+                sub {
+                    ok(run(test(["rand_status_test"])),
+                       "$mode as first libcrypto call honours seed_strict");
+                });
+        }
+    }
+
+    my $bad_cfg = "rand_broken_config.cfg";
+    open(my $cfg, ">", $bad_cfg) or die "Could not open $bad_cfg: $!";
+    print $cfg <<"BADCFGEND";
+openssl_conf = openssl_init
+config_diagnostics = 1
+
+[openssl_init]
+providers = missing_sect
+random = random_sect
+
+[random_sect]
+seed = TEST-RAND
+seed_strict = yes
+BADCFGEND
+    close $cfg;
+
+    {
+        local $ENV{OPENSSL_CONF} = $bad_cfg;
+        local $ENV{OPENSSL_TEST_RAND_FIRST} = "bytes";
+        with({ exit_checker => sub { return shift != 0; } },
+            sub {
+                ok(run(test(["rand_status_test"])),
+                   "RAND_bytes() fails when autoloaded config has errors");
+            });
+    }
+    unlink $bad_cfg;
 }
 
 # Check that the stdout output contains the expected values.
