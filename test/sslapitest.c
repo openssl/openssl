@@ -20923,6 +20923,80 @@ end:
 }
 #endif /* !defined(OSSL_NO_USABLE_TLS1_3) */
 
+#ifndef OPENSSL_NO_TLS1_2
+/*
+ * Test that an SSL object left with an unfinished renegotiation can't exchange
+ * unprotected application data if it is reused for a new connection.
+ * Test 0: Client
+ * Test 1: Server
+ */
+static int test_reuse_after_stalled_reneg(int idx)
+{
+    /* A plaintext TLSv1.2 application data record */
+    static const unsigned char plainrec[] = {
+        SSL3_RT_APPLICATION_DATA, 0x03, 0x03, 0x00, 0x04, 't', 'e', 's', 't'
+    };
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *serverssl = NULL, *clientssl = NULL, *ssl;
+    BIO *rbio = NULL, *wbio = NULL;
+    unsigned char buf[20];
+    int testresult = 0, i, ret = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(libctx, TLS_server_method(),
+            TLS_client_method(), 0, TLS1_2_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(create_ssl_objects(sctx, cctx, &serverssl, &clientssl,
+            NULL, NULL))
+        || !TEST_true(create_ssl_connection(serverssl, clientssl,
+            SSL_ERROR_NONE)))
+        goto end;
+
+    /* Start a renegotiation that the peer never answers */
+    ssl = idx == 0 ? clientssl : serverssl;
+    if (!TEST_true(SSL_renegotiate(ssl)))
+        goto end;
+    /* The server only sends a HelloRequest here, which completes at once */
+    ret = SSL_do_handshake(ssl);
+    if (!TEST_int_eq(SSL_get_error(ssl, ret),
+            idx == 0 ? SSL_ERROR_WANT_READ : SSL_ERROR_NONE)
+        || !TEST_true(SSL_renegotiate_pending(ssl)))
+        goto end;
+
+    /* Reuse the object for a new connection */
+    if (!TEST_ptr(rbio = BIO_new(BIO_s_mem()))
+        || !TEST_ptr(wbio = BIO_new(BIO_s_mem()))
+        || !TEST_int_eq(BIO_write(rbio, plainrec, sizeof(plainrec)),
+            (int)sizeof(plainrec)))
+        goto end;
+    SSL_set_bio(ssl, rbio, wbio);
+    /* SSL_set_bio() took ownership, but the pointers stay valid */
+    if (idx == 0)
+        SSL_set_connect_state(ssl);
+    else
+        SSL_set_accept_state(ssl);
+
+    /* The implicit handshake must fail every time, not just the first time */
+    for (i = 0; i < 2; i++) {
+        if (!TEST_int_le(SSL_write(ssl, "test", 4), 0)
+            || !TEST_int_le(ret = SSL_read(ssl, buf, sizeof(buf)), 0))
+            goto end;
+    }
+    if (!TEST_int_eq(SSL_get_error(ssl, ret), SSL_ERROR_SSL))
+        goto end;
+    if (!TEST_size_t_eq(BIO_ctrl_pending(wbio), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(serverssl);
+    SSL_free(clientssl);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+
+    return testresult;
+}
+#endif
+
 static int test_no_renegotiation(int idx)
 {
     SSL_CTX *sctx = NULL, *cctx = NULL;
@@ -21986,6 +22060,9 @@ int setup_tests(void)
 #if !defined(OSSL_NO_USABLE_TLS1_3)
     ADD_ALL_TESTS(test_quic_tls, 6);
     ADD_TEST(test_quic_tls_early_data);
+#endif
+#ifndef OPENSSL_NO_TLS1_2
+    ADD_ALL_TESTS(test_reuse_after_stalled_reneg, 2);
 #endif
     ADD_ALL_TESTS(test_no_renegotiation, 2);
 #if defined(DO_SSL_TRACE_TEST)
