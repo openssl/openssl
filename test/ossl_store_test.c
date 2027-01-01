@@ -77,6 +77,79 @@ static int test_store_open(void)
     return ret;
 }
 
+/* Running out of objects must not be flagged as a load error */
+static int load_until_eof(OSSL_STORE_CTX *sctx, int expected)
+{
+    OSSL_STORE_INFO *info;
+    int count = 0;
+
+    while ((info = OSSL_STORE_load(sctx)) != NULL) {
+        count++;
+        OSSL_STORE_INFO_free(info);
+    }
+    return TEST_int_eq(count, expected)
+        && TEST_true(OSSL_STORE_eof(sctx))
+        && TEST_false(OSSL_STORE_error(sctx));
+}
+
+static int test_store_load_file_eof(void)
+{
+    OSSL_STORE_CTX *sctx = NULL;
+    char *input = test_mk_file_path(inputdir, infile);
+    int ret;
+
+    ret = TEST_ptr(input)
+        && TEST_ptr(sctx = OSSL_STORE_open(input, NULL, NULL, NULL, NULL))
+        && load_until_eof(sctx, 1);
+    OSSL_STORE_close(sctx);
+    OPENSSL_free(input);
+    return ret;
+}
+
+static int test_store_load_dir_eof(void)
+{
+    OSSL_STORE_CTX *sctx = NULL;
+    OSSL_STORE_SEARCH *search = NULL;
+    X509_NAME *name = NULL;
+    int ret;
+
+    /* No entry of the directory matches the name, so nothing is loaded */
+    ret = TEST_ptr(name = X509_NAME_new())
+        && TEST_true(X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
+            (const unsigned char *)"nothing", -1, -1, 0))
+        && TEST_ptr(search = OSSL_STORE_SEARCH_by_name(name))
+        && TEST_ptr(sctx = OSSL_STORE_open(datadir, NULL, NULL, NULL, NULL))
+        && TEST_true(OSSL_STORE_find(sctx, search))
+        && load_until_eof(sctx, 0);
+    OSSL_STORE_close(sctx);
+    OSSL_STORE_SEARCH_free(search);
+    X509_NAME_free(name);
+    return ret;
+}
+
+/* An object that cannot be loaded is an error even at the end of the data */
+static int test_store_load_bad_object_eof(void)
+{
+    static const char input[] = "-----BEGIN CERTIFICATE-----\nAAAA\n"
+                                "-----END CERTIFICATE-----";
+    OSSL_STORE_CTX *sctx = NULL;
+    BIO *bio = NULL;
+    int ret;
+
+    ERR_clear_error();
+    ret = TEST_ptr(bio = BIO_new_mem_buf(input, sizeof(input) - 1))
+        && TEST_ptr(sctx = OSSL_STORE_attach(bio, "file", NULL, NULL, NULL,
+                        NULL, NULL, NULL, NULL))
+        && TEST_ptr_null(OSSL_STORE_load(sctx))
+        && TEST_true(OSSL_STORE_eof(sctx))
+        && TEST_true(OSSL_STORE_error(sctx))
+        && TEST_ulong_ne(ERR_peek_error(), 0);
+    ERR_clear_error();
+    OSSL_STORE_close(sctx);
+    BIO_free(bio);
+    return ret;
+}
+
 #ifndef OPENSSL_NO_WINSTORE
 /*
  * This is the one of the root certificate authorities from the
@@ -777,8 +850,12 @@ int setup_tests(void)
         || !TEST_ptr(fake_prov = fake_store_start(fake_libctx)))
         return 0;
 
-    if (infile != NULL)
+    if (infile != NULL) {
         ADD_TEST(test_store_open);
+        ADD_TEST(test_store_load_file_eof);
+    }
+    ADD_TEST(test_store_load_dir_eof);
+    ADD_TEST(test_store_load_bad_object_eof);
 #ifndef OPENSSL_NO_WINSTORE
     ADD_TEST(test_store_open_winstore);
 #endif
