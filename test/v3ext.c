@@ -1428,6 +1428,33 @@ end:
     return ret;
 }
 
+/*
+ * A single IPAddressFamily using inheritance must still satisfy the
+ * addressFamily OCTET STRING SIZE(2..3) constraint.
+ */
+static int test_addr_inherit_family_len(void)
+{
+    /* SEQUENCE { SEQUENCE { OCTET STRING '02'H, NULL } } */
+    static const unsigned char der[] = {
+        0x30, 0x07, 0x30, 0x05, 0x04, 0x01, 0x02, 0x05, 0x00
+    };
+    const unsigned char *p = der;
+    IPAddrBlocks *addr = NULL;
+    int testresult = 0;
+
+    if (!TEST_ptr(addr = d2i_IPAddrBlocks(NULL, &p, (long)sizeof(der))))
+        goto end;
+    if (!TEST_int_eq(X509v3_addr_is_canonical(addr), 0))
+        goto end;
+    if (!TEST_int_eq(X509v3_addr_canonize(addr), 0))
+        goto end;
+
+    testresult = 1;
+end:
+    IPAddrBlocks_free(addr);
+    return testresult;
+}
+
 #endif /* OPENSSL_NO_RFC3779 */
 
 OPT_TEST_DECLARE_USAGE("cert.pem\n")
@@ -1466,6 +1493,7 @@ int setup_tests(void)
     ADD_TEST(test_asid_range_merge_canonize);
     ADD_TEST(test_asid_canonize_inverted_midsweep);
     ADD_TEST(test_ipaddrblocks_api);
+    ADD_TEST(test_addr_inherit_family_len);
 #endif /* OPENSSL_NO_RFC3779 */
     return 1;
 }
