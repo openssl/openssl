@@ -17,6 +17,7 @@
 #include "crypto/asn1.h"
 #include "crypto/x509.h"
 #include "crypto/evp.h"
+#include "x509_local.h"
 
 void OSSL_STACK_OF_X509_free(STACK_OF(X509) *certs)
 {
@@ -361,8 +362,12 @@ int X509_aux_print(BIO *out, const X509 *x, int indent)
     } else
         BIO_printf(out, "%*sNo Rejected Uses.\n", indent, "");
     alias = X509_alias_get0(x, &i);
-    if (alias)
-        BIO_printf(out, "%*sAlias: %.*s\n", indent, "", i, alias);
+    if (alias) {
+        BIO_printf(out, "%*sAlias: ", indent, "");
+        if (!ossl_x509_aux_print_alias(out, alias, i))
+            return 0;
+        BIO_write(out, "\n", 1);
+    }
     keyid = X509_keyid_get0(x, &keyidlen);
     if (keyid) {
         BIO_printf(out, "%*sKey Id: ", indent, "");
