@@ -83,6 +83,10 @@ Note: the cipher name is used directly as the option (e.g., B<-aes-256-cbc>),
 not as an argument to a C<-cipher> flag.
 
 Use C<openssl list -cipher-algorithms> to see the available ciphers.
+Some listed ciphers cannot be used to encrypt private keys.
+B<genpkey> rejects XTS, AEAD and encrypt-then-MAC ciphers.
+For B<PKCS#8> output, the cipher must also have an object identifier
+and OpenSSL must be able to encode its parameters in ASN.1.
 
 =item B<-algorithm> I<alg>
 
