@@ -100,6 +100,7 @@ Verification options:
 [B<-content> I<filename>]
 [B<-no_content_verify>]
 [B<-no_attr_verify>]
+[B<-expected_econtent_type> I<type>]
 [B<-nosigs>]
 [B<-noverify>]
 [B<-nointern>]
@@ -577,6 +578,15 @@ S/MIME input, such as the B<-verify> command. This is only usable if the CMS
 structure is using the detached signature form where the content is
 not included. This option will override any content if the input format
 is S/MIME and it uses the multipart/signed MIME content type.
+
+=item B<-expected_econtent_type> I<type>
+
+Require the encapsulated content type and every signer's signed content-type
+attribute to match I<type>, a recognized OID name or a numeric OID. The check
+fails before any content is written if a matching signed attribute is missing
+or if a type differs. This option is only valid with B<-verify> and requires
+verification of the signed attributes and content. It cannot be combined with
+B<-no_attr_verify>, B<-no_content_verify>, or B<-nosigs>.
 
 =item B<-no_content_verify>
 

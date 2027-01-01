@@ -56,7 +56,7 @@ my ($no_des, $no_dh, $no_dsa, $no_ec, $no_ec2m, $no_rc2, $no_zlib)
 
 $no_rc2 = 1 if disabled("legacy");
 
-plan tests => 44;
+plan tests => 45;
 
 subtest "CMS operation option validation" => sub {
     plan tests => 5;
@@ -99,6 +99,56 @@ my @prov = ("-provider-path", $provpath,
 my $smrsa1024 = catfile($smdir, "smrsa1024.pem");
 my $smrsa1 = catfile($smdir, "smrsa1.pem");
 my $smroot = catfile($smdir, "smroot.pem");
+
+subtest "CMS verification requires the expected content type" => sub {
+    plan tests => 18;
+
+    my $signed = "expected-content-type.der";
+    my $type = "1.3.6.1.4.1.32473.1";
+    my $output = "expected-content-type.txt";
+    my @verify = (@prov, "-verify", "-inform", "DER", "-in", $signed,
+                  "-CAfile", $smroot);
+
+    ok(run(app(["openssl", "cms", @prov, "-sign", "-binary", "-nodetach",
+                "-in", $smcont, "-outform", "DER", "-out", $signed,
+                "-signer", $smrsa1, "-econtent_type", $type])),
+       "sign a message with an application-specific content type");
+
+    ok(run(app(["openssl", "cms", @verify, "-binary", "-out", $output])),
+       "verify without a content-type assertion");
+    ok(run(app(["openssl", "cms", @verify, "-binary", "-out", $output,
+                "-expected_econtent_type", $type])),
+       "verify with the matching content type");
+    is(compare($output, $smcont), 0, "recover the original content");
+
+    app_fails("cms", "reject a valid signature for an unexpected content type",
+        qr/unexpected encapsulated content type/, @verify,
+        "-expected_econtent_type", "pkcs7-data", "-out", $output);
+
+    is(compare($output, $smcont), 0, "leave existing output untouched on mismatch");
+
+    app_fails("cms", "reject an expected content type outside verification",
+        qr/Can only use -expected_econtent_type with -verify/,
+        "-data_create", "-expected_econtent_type", $type);
+    app_fails("cms", "reject duplicate expected content types",
+        qr/Specify -expected_econtent_type only once/, @verify,
+        "-expected_econtent_type", $type, "-expected_econtent_type", "pkcs7-data");
+    for my $option ("-no_attr_verify", "-no_content_verify") {
+        app_fails("cms", "reject $option with expected content type",
+            qr/requires signed attributes and content verification/, @verify,
+            "-expected_econtent_type", $type, $option);
+    }
+
+    my $without_attrs = "data-without-signed-attributes.der";
+    ok(run(app(["openssl", "cms", @prov, "-sign", "-binary", "-nodetach",
+                "-in", $smcont, "-outform", "DER", "-out", $without_attrs,
+                "-signer", $smrsa1, "-noattr"])),
+       "sign id-data without signed attributes");
+    app_fails("cms", "require a signed content-type attribute",
+        qr/missing matching signed content type/, @prov, "-verify",
+        "-inform", "DER", "-in", $without_attrs, "-CAfile", $smroot,
+        "-expected_econtent_type", "pkcs7-data", "-out", $output);
+};
 
 my @smime_pkcs7_tests = (
 
