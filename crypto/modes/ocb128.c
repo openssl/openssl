@@ -337,7 +337,7 @@ int CRYPTO_ocb128_encrypt(OCB128_CONTEXT *ctx,
 
     if (num_blocks && all_num_blocks == (size_t)all_num_blocks
         && ctx->stream != NULL) {
-        size_t max_idx = 0, top = (size_t)all_num_blocks, processed_bytes = 0;
+        size_t max_idx = 0, top = (size_t)all_num_blocks + 2, processed_bytes = 0;
 
         /*
          * See how many L_{i} entries we need to process data at hand
@@ -432,7 +432,7 @@ int CRYPTO_ocb128_decrypt(OCB128_CONTEXT *ctx,
 
     if (num_blocks && all_num_blocks == (size_t)all_num_blocks
         && ctx->stream != NULL) {
-        size_t max_idx = 0, top = (size_t)all_num_blocks, processed_bytes = 0;
+        size_t max_idx = 0, top = (size_t)all_num_blocks + 2, processed_bytes = 0;
 
         /*
          * See how many L_{i} entries we need to process data at hand
