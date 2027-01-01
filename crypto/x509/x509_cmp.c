@@ -13,6 +13,7 @@
 #include <openssl/asn1.h>
 #include <openssl/lhash.h>
 #include <openssl/objects.h>
+#include <openssl/err.h>
 #include <openssl/x509.h>
 #include <openssl/x509v3.h>
 #include <openssl/core_names.h>
@@ -193,8 +194,10 @@ int X509_cmp(const X509 *a, const X509 *b)
         return a->cert_info.enc.modified ? 1 : -1;
 
     /* attempt to compute cert hash */
+    ERR_set_mark();
     (void)X509_check_purpose((X509 *)a, -1, 0);
     (void)X509_check_purpose((X509 *)b, -1, 0);
+    ERR_pop_to_mark();
 
     if ((a->ex_flags & EXFLAG_NO_FINGERPRINT) == 0
         && (b->ex_flags & EXFLAG_NO_FINGERPRINT) == 0)

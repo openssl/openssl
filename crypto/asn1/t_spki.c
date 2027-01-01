@@ -9,6 +9,7 @@
 
 #include <stdio.h>
 #include "internal/cryptlib.h"
+#include <openssl/err.h>
 #include <openssl/x509.h>
 #include <openssl/asn1.h>
 #include <openssl/rsa.h>
@@ -31,10 +32,13 @@ int NETSCAPE_SPKI_print(BIO *out, const NETSCAPE_SPKI *spki)
     i = OBJ_obj2nid(spkioid);
     BIO_printf(out, "  Public Key Algorithm: %s\n",
         (i == NID_undef) ? "UNKNOWN" : OBJ_nid2ln(i));
+    ERR_set_mark();
     pkey = X509_PUBKEY_get(spki->spkac->pubkey);
-    if (pkey == NULL)
+    if (pkey == NULL) {
+        ERR_pop_to_mark();
         BIO_printf(out, "  Unable to load public key\n");
-    else {
+    } else {
+        ERR_clear_last_mark();
         EVP_PKEY_print_public(out, pkey, 4, NULL);
         EVP_PKEY_free(pkey);
     }
