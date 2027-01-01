@@ -353,7 +353,7 @@ static int ossl_pkey_todata_cb(const OSSL_PARAM params[], void *arg)
     OSSL_PARAM **ret = arg;
 
     *ret = OSSL_PARAM_dup(params);
-    return 1;
+    return *ret != NULL;
 }
 
 int EVP_PKEY_todata(const EVP_PKEY *pkey, int selection, OSSL_PARAM **params)
