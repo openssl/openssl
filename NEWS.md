@@ -29,6 +29,14 @@ OpenSSL 4.2
 
 ### Major changes between OpenSSL 4.1 and OpenSSL 4.2 [under development]
 
+This release incorporates the following potentially significant or incompatible
+changes:
+
+  * RSA private keys whose RSAPrivateKey version field does not match their
+    structure (version 0 with otherPrimeInfos, version 1 without it, or any
+    other version) are now rejected during parsing, as required by
+    RFC 8017 Appendix A.1.2.  Such malformed keys were previously accepted.
+
   * TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
   * Added support for Java keytool PKCS#12 files with symmetric keys.

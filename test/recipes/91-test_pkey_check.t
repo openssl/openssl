@@ -64,11 +64,24 @@ push(@negative_tests, (
     "sm2_bad_1.pem", # `k` set to `n+1` (equivalent to `1 mod n`, invalid)
     )) unless disabled("sm2");
 
+push(@negative_tests, (
+    # The RSAPrivateKey version must be 0 without otherPrimeInfos, or 1
+    # with otherPrimeInfos (RFC 8017 Appendix A.1.2)
+    "rsa_version_17_bad.pem", # version 17, no otherPrimeInfos
+    "rsa_version_0_other_prime_infos_bad.pem", # version 0, otherPrimeInfos present
+    "rsa_version_1_no_other_prime_infos_bad.pem", # version 1, otherPrimeInfos absent
+    )) unless disabled("rsa");
+
 my @positive_tests = ();
 
 push(@positive_tests, (
     "dhpkey.pem"
     )) unless disabled("dh");
+
+push(@positive_tests, (
+    "rsa_version_0.pem", # two-prime key, version 0
+    "rsa_multi_prime_version_1.pem", # multi-prime key, version 1
+    )) unless disabled("rsa");
 
 my @negative_pubtests = ("rsapub_17k.pem");  # Too big RSA public key
 
