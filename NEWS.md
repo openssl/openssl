@@ -38,6 +38,9 @@ OpenSSL 4.2
     single KDF operation, as TLS requires. New API `EVP_KDF_derive_SKEYs()`,
     `EVP_KDF_CTX_get1_SKEY()` and `EVP_KDF_CTX_get0_IV()` have been added.
 
+  * Added `SSL_client_hello_get0_extensions()` for zero-copy access to the
+    raw ClientHello extensions block during the ClientHello callback.
+
 OpenSSL 4.1
 -----------
 
