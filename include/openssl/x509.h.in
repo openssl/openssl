@@ -791,7 +791,7 @@ X509_CRL *X509_CRL_diff(X509_CRL *base, X509_CRL *newer,
 int X509_REQ_check_private_key(const X509_REQ *req, EVP_PKEY *pkey);
 
 int X509_check_private_key(const X509 *cert, const EVP_PKEY *pkey);
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
 int X509_chain_check_suiteb(int *perror_depth,
     const X509 *x, STACK_OF(X509) *chain,
     unsigned long flags);

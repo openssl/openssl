@@ -215,7 +215,7 @@ static const unsigned char ecformats_all[] = {
     "?curveSM2 / "                                             \
     "?ffdhe2048:?ffdhe3072"
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
 static const uint16_t suiteb_curves[] = {
     OSSL_TLS_GROUP_ID_secp256r1,
     OSSL_TLS_GROUP_ID_secp384r1,
@@ -825,7 +825,7 @@ void tls1_get_supported_groups(SSL_CONNECTION *s, const uint16_t **pgroups,
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     /* For Suite B mode only include P-256, P-384 */
     switch (tls1_suiteb(s)) {
     case SSL_CERT_FLAG_SUITEB_128_LOS:
@@ -891,7 +891,7 @@ void tls1_get_group_tuples(SSL_CONNECTION *s, const size_t **ptuples,
 {
     SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     if (tls1_suiteb(s)) {
         const uint16_t *groups;
         size_t groupslen;
@@ -1084,7 +1084,7 @@ uint16_t tls1_shared_group(SSL_CONNECTION *s, int nmatch, int groups)
     if (s->server == 0)
         return 0;
     if (nmatch == TLS1_GROUPS_RETURN_TMP_ID) {
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
         if (groups != TLS1_GROUPS_FFDHE_GROUPS && tls1_suiteb(s)) {
             /*
              * For Suite B ciphersuite determines curve: we already know
@@ -1233,7 +1233,7 @@ typedef struct {
 static const default_group_string_st default_group_strings[] = {
     { DEFAULT_GROUP_NAME, sizeof DEFAULT_GROUP_NAME - 1,
         TLS_DEFAULT_GROUP_LIST },
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     { SUITE_B_GROUP_NAME, sizeof SUITE_B_GROUP_NAME - 1,
         SUITE_B_GROUP_LIST }
 #endif
@@ -1901,7 +1901,7 @@ int tls1_check_group_id(SSL_CONNECTION *s, uint16_t group_id,
     if (group_id == 0)
         return 0;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     /* Check for Suite B compliance */
     if (tls1_suiteb(s) && s->s3.tmp.new_cipher != NULL) {
         unsigned long cid = s->s3.tmp.new_cipher->id;
@@ -1952,7 +1952,7 @@ void tls1_get_formatlist(SSL_CONNECTION *s, const unsigned char **pformats,
 {
     if ((s->options & SSL_OP_LEGACY_EC_POINT_FORMATS) != 0) {
         *pformats = ecformats_all;
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
         /* For Suite B we don't support char2 fields */
         if (tls1_suiteb(s))
             *num_formats = sizeof(ecformats_all) - 1;
@@ -1997,7 +1997,7 @@ static int tls1_check_cert_param(SSL_CONNECTION *s, X509 *x, int check_ee_md)
     if (!tls1_check_group_id(s, group_id, !s->server))
         return 0;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     /*
      * Special case for suite B. We *MUST* sign using SHA256+P-256 or
      * SHA384+P-384.
@@ -2076,7 +2076,7 @@ int tls1_check_ffdhe_tmp_key(SSL_CONNECTION *s, unsigned long cid)
 int tls1_check_ec_tmp_key(SSL_CONNECTION *s, unsigned long cid)
 {
     /* If not Suite B just need a shared group */
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     return tls1_shared_group(s, 0, TLS1_GROUPS_NON_FFDHE_GROUPS) != 0;
 #else
     if (!tls1_suiteb(s))
@@ -4280,7 +4280,7 @@ int tls1_check_chain(SSL_CONNECTION *s, X509 *x, EVP_PKEY *pk,
         strict_mode = 1;
     }
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     unsigned int suiteb_flags = tls1_suiteb(s);
     if (suiteb_flags) {
         int ok;
@@ -4878,7 +4878,7 @@ int tls_choose_sigalg(SSL_CONNECTION *s, int fatalerrs)
                 int curve = -1;
                 SSL_CTX *sctx = SSL_CONNECTION_GET_CTX(s);
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
                 /* For Suite B need to match signature algorithm to curve */
                 if (tls1_suiteb(s))
                     curve = ssl_get_EC_curve_nid(s->cert->pkeys[SSL_PKEY_ECC]

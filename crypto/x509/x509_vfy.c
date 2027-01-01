@@ -276,7 +276,7 @@ static int verify_chain(X509_STORE_CTX *ctx)
         || (ok = ctx->check_revocation(ctx)) <= 0)
         return ok;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     int err = X509_chain_check_suiteb(&ctx->error_depth, NULL, ctx->chain,
         ctx->param->flags);
     CB_FAIL_IF(err != X509_V_OK, ctx, NULL, ctx->error_depth, err);
@@ -2348,7 +2348,7 @@ static int check_crl(X509_STORE_CTX *ctx, X509_CRL *crl)
     if (ikey != NULL) {
         int rv = X509_V_OK;
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
         rv = X509_CRL_check_suiteb(crl, ikey, ctx->param->flags);
 #endif
         if (rv != X509_V_OK && !verify_cb_crl(ctx, rv))
@@ -3850,7 +3850,7 @@ static void dane_reset(SSL_DANE *dane)
     dane->pdpth = -1;
 }
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
 /* Sadly, returns 0 also on internal error in ctx->verify_cb(). */
 static int check_leaf_suiteb(X509_STORE_CTX *ctx, X509 *cert)
 {
@@ -3920,7 +3920,7 @@ static int dane_verify(X509_STORE_CTX *ctx)
         return -1;
 
     if (matched > 0) {
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
         /* Callback invoked as needed */
         if (!check_leaf_suiteb(ctx, cert))
             return 0;
@@ -3943,7 +3943,7 @@ static int dane_verify(X509_STORE_CTX *ctx)
 
     if (done) {
         /* Fail early, TA-based success is not possible */
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
         if (!check_leaf_suiteb(ctx, cert))
             return 0;
 #endif

@@ -34,6 +34,7 @@ OpenSSL 4.2
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
  * Deprecate Suite B support.
+   It can also be removed by configuring with `-no-suiteb`
 
    *Rich Salz*
 

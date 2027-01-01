@@ -42,7 +42,7 @@ int X509_CRL_check_suiteb(X509_CRL *, EVP_PKEY *, unsigned long);
 
 #ifndef OPENSSL_NO_EC
 
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
 
 /*
  * Check a suite B algorithm is permitted: pass in a public key and the NID

@@ -840,7 +840,7 @@ int opt_verify(int opt, X509_VERIFY_PARAM *vpm)
     case OPT_V_TRUSTED_FIRST:
         X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_TRUSTED_FIRST);
         break;
-#ifndef OPENSSL_NO_DEPRECATED_4_2
+#if !defined(OPENSSL_NO_SUITEB) && !defined(OPENSSL_NO_DEPRECATED_4_2)
     case OPT_V_SUITEB_128_ONLY:
         X509_VERIFY_PARAM_set_flags(vpm, X509_V_FLAG_SUITEB_128_LOS_ONLY);
         break;
