@@ -33,6 +33,12 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Ed25519 public keys are now decoded as required by RFC 8032 section 5.1.3.
+   Signature verification fails if the y coordinate of the public key is not
+   fully reduced, or if x is zero and its sign bit is set.
+
+   *Owolabi Adeyemi*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

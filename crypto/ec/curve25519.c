@@ -2127,6 +2127,27 @@ static const fe sqrtm1 = {
 };
 #endif
 
+/*
+ * Returns 1 if the y coordinate encoded in |s| is less than the field prime
+ * p = 2^255 - 19, ignoring the sign bit of x, and 0 otherwise.
+ */
+static int y_is_canonical_vartime(const uint8_t *s)
+{
+    int i;
+
+    if ((s[31] & 0x7f) != 0x7f)
+        return 1;
+    for (i = 30; i > 0; i--) {
+        if (s[i] != 0xff)
+            return 1;
+    }
+    return s[0] < 0xed;
+}
+
+/*
+ * Decodes a point as described in RFC 8032 section 5.1.3. Returns 0 on success
+ * and -1 if |s| is not the canonical encoding of a point on the curve.
+ */
 static int ge_frombytes_vartime(ge_p3 *h, const uint8_t *s)
 {
     fe u;
@@ -2134,6 +2155,9 @@ static int ge_frombytes_vartime(ge_p3 *h, const uint8_t *s)
     fe w;
     fe vxx;
     fe check;
+
+    if (!y_is_canonical_vartime(s))
+        return -1;
 
     fe_frombytes(h->Y, s);
     fe_1(h->Z);
@@ -2161,6 +2185,10 @@ static int ge_frombytes_vartime(ge_p3 *h, const uint8_t *s)
         }
         fe_mul(h->X, h->X, sqrtm1);
     }
+
+    /* x = 0 has no negative counterpart, so its sign bit must be clear */
+    if (!fe_isnonzero(h->X) && (s[31] >> 7) != 0)
+        return -1;
 
     if (fe_isnegative(h->X) != (s[31] >> 7)) {
         fe_neg(h->X, h->X);
