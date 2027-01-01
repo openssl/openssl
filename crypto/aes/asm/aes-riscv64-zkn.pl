@@ -122,12 +122,91 @@ my ($T0,$T1) = use_regs(13..14);
 # Loop counter
 my ($loopcntr) = use_regs(30);
 
+# Pure RV64I bytewise helpers (no Zbb or Zicclsm requirement; no out-of-bounds reads).
+sub ld64_u {
+    my ($dst, $base, $off, $tmp) = @_;
+    my $ret = "    lbu     $dst,$off($base)\n";
+    for (my $b = 1; $b < 8; $b++) {
+        my $o = $off + $b;
+        my $s = $b * 8;
+        $ret .= "    lbu     $tmp,$o($base)\n";
+        $ret .= "    slli    $tmp,$tmp,$s\n";
+        $ret .= "    or      $dst,$dst,$tmp\n";
+    }
+    return $ret;
+}
+
+sub sd64_u {
+    my ($src, $base, $off, $tmp) = @_;
+    my $ret = "    sb      $src,$off($base)\n";
+    for (my $b = 1; $b < 8; $b++) {
+        my $o = $off + $b;
+        my $s = $b * 8;
+        $ret .= "    srli    $tmp,$src,$s\n";
+        $ret .= "    sb      $tmp,$o($base)\n";
+    }
+    return $ret;
+}
+
+sub lwu32_u {
+    my ($dst, $base, $off, $tmp) = @_;
+    my $ret = "    lbu     $dst,$off($base)\n";
+    for (my $b = 1; $b < 4; $b++) {
+        my $o = $off + $b;
+        my $s = $b * 8;
+        $ret .= "    lbu     $tmp,$o($base)\n";
+        $ret .= "    slli    $tmp,$tmp,$s\n";
+        $ret .= "    or      $dst,$dst,$tmp\n";
+    }
+    return $ret;
+}
+
+sub sw32_u {
+    my ($src, $base, $off, $tmp) = @_;
+    my $ret = "    sb      $src,$off($base)\n";
+    for (my $b = 1; $b < 4; $b++) {
+        my $o = $off + $b;
+        my $s = $b * 8;
+        $ret .= "    srli    $tmp,$src,$s\n";
+        $ret .= "    sb      $tmp,$o($base)\n";
+    }
+    return $ret;
+}
+
+sub ld_u64_key {
+    my ($aligned, $dst, $base, $off) = @_;
+    return "    ld      $dst,$off($base)\n" if $aligned;
+    my $addr = $off ? "    addi    x15,$base,$off\n" : "    mv      x15,$base\n";
+    return $addr
+         . "    jal     x31,.L_aes_zkn_ld64_u\n"
+         . "    mv      $dst,x16\n";
+}
+
+sub sd_u64_key {
+    my ($aligned, $src, $base, $off) = @_;
+    return "    sd      $src,$off($base)\n" if $aligned;
+    my $addr = $off ? "    addi    x15,$base,$off\n" : "    mv      x15,$base\n";
+    return $addr
+         . "    mv      x16,$src\n"
+         . "    jal     x31,.L_aes_zkn_sd64_u\n";
+}
+
 ################################################################################
 # void rv64i_zkne_encrypt(const unsigned char *in, unsigned char *out,
 #   const AES_KEY *key);
 ################################################################################
 my $code .= <<___;
 .text
+.balign 16
+.L_aes_zkn_ld64_u:
+@{[ld64_u("x16", "x15", 0, "x17")]}
+    jalr    zero,0(x31)
+
+.balign 16
+.L_aes_zkn_sd64_u:
+@{[sd64_u("x16", "x15", 0, "x17")]}
+    jalr    zero,0(x31)
+
 .balign 16
 .globl rv64i_zkne_encrypt
 .type   rv64i_zkne_encrypt,\@function
@@ -137,6 +216,10 @@ ___
 $code .= save_regs();
 
 $code .= <<___;
+    or      x5,$INP,$OUTP
+    or      x5,x5,$KEYP
+    andi    x5,x5,7
+    bnez    x5,.Lzkne_enc_u
 
     # Load input to block cipher
     ld      $Q0,0($INP)
@@ -185,7 +268,41 @@ $code .= <<___;
 
     sd      $Q0,0($OUTP)
     sd      $Q1,8($OUTP)
+    j       .Lzkne_enc_done
 
+.Lzkne_enc_u:
+    # Unaligned path: load full input before storing output to preserve overlap safety.
+@{[ld64_u($Q0, $INP, 0, "x5")]}
+@{[ld64_u($Q1, $INP, 8, "x5")]}
+@{[ld64_u($T0, $KEYP, 0, "x5")]}
+@{[ld64_u($T1, $KEYP, 8, "x5")]}
+@{[lwu32_u($loopcntr, $KEYP, 240, "x5")]}
+
+    xor     $Q0,$Q0,$T0
+    xor     $Q1,$Q1,$T1
+    add     $loopcntr,$loopcntr,-1
+
+2:
+    @{[aes64esm $Q2,$Q0,$Q1]}
+    @{[aes64esm $Q3,$Q1,$Q0]}
+    add     $KEYP,$KEYP,16
+@{[ld64_u($T0, $KEYP, 0, "x5")]}
+@{[ld64_u($T1, $KEYP, 8, "x5")]}
+    xor     $Q0,$Q2,$T0
+    xor     $Q1,$Q3,$T1
+    add     $loopcntr,$loopcntr,-1
+    bgtz    $loopcntr,2b
+
+    @{[aes64es $Q2,$Q0,$Q1]}
+    @{[aes64es $Q3,$Q1,$Q0]}
+@{[ld64_u($T0, $KEYP, 16, "x5")]}
+@{[ld64_u($T1, $KEYP, 24, "x5")]}
+    xor     $Q0,$Q2,$T0
+    xor     $Q1,$Q3,$T1
+@{[sd64_u($Q0, $OUTP, 0, "x5")]}
+@{[sd64_u($Q1, $OUTP, 8, "x5")]}
+
+.Lzkne_enc_done:
     # Pop registers and return
 ___
 
@@ -210,6 +327,10 @@ ___
 $code .= save_regs();
 
 $code .= <<___;
+    or      x5,$INP,$OUTP
+    or      x5,x5,$KEYP
+    andi    x5,x5,7
+    bnez    x5,.Lzknd_dec_u
 
     # Load input to block cipher
     ld      $Q0,0($INP)
@@ -259,6 +380,44 @@ $code .= <<___;
 
     sd      $Q0,0($OUTP)
     sd      $Q1,8($OUTP)
+    j       .Lzknd_dec_done
+
+.Lzknd_dec_u:
+    # Unaligned path: load full input before storing output to preserve overlap safety.
+@{[ld64_u($Q0, $INP, 0, "x5")]}
+@{[ld64_u($Q1, $INP, 8, "x5")]}
+@{[lwu32_u($loopcntr, $KEYP, 240, "x5")]}
+    slli    $T0,$loopcntr,4
+    add     $KEYP,$KEYP,$T0
+@{[ld64_u($T0, $KEYP, 0, "x5")]}
+@{[ld64_u($T1, $KEYP, 8, "x5")]}
+
+    xor     $Q0,$Q0,$T0
+    xor     $Q1,$Q1,$T1
+    add     $loopcntr,$loopcntr,-1
+
+2:
+    @{[aes64dsm $Q2,$Q0,$Q1]}
+    @{[aes64dsm $Q3,$Q1,$Q0]}
+    add     $KEYP,$KEYP,-16
+@{[ld64_u($T0, $KEYP, 0, "x5")]}
+@{[ld64_u($T1, $KEYP, 8, "x5")]}
+    xor     $Q0,$Q2,$T0
+    xor     $Q1,$Q3,$T1
+    add     $loopcntr,$loopcntr,-1
+    bgtz    $loopcntr,2b
+
+    @{[aes64ds $Q2,$Q0,$Q1]}
+    @{[aes64ds $Q3,$Q1,$Q0]}
+    add     $KEYP,$KEYP,-16
+@{[ld64_u($T0, $KEYP, 0, "x5")]}
+@{[ld64_u($T1, $KEYP, 8, "x5")]}
+    xor     $Q0,$Q2,$T0
+    xor     $Q1,$Q3,$T1
+@{[sd64_u($Q0, $OUTP, 0, "x5")]}
+@{[sd64_u($Q1, $OUTP, 8, "x5")]}
+
+.Lzknd_dec_done:
     # Pop registers and return
 ___
 
@@ -285,39 +444,37 @@ my ($T0,$T1,$T2,$T3,$T4) = use_regs(6..8,13..14);
 # utility functions for rv64i_zkne_set_encrypt_key
 ################################################################################
 sub ke128enc {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
-$ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
-___
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
     while($rnum < 10) {
 $ret .= <<___;
     @{[aes64ks1i   $T2,$T1,$rnum]}
     @{[aes64ks2    $T0,$T2,$T0]}
     @{[aes64ks2    $T1,$T0,$T1]}
     add         $KEYP,$KEYP,16
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
         $rnum++;
     }
     return $ret;
 }
 
 sub ke192enc {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
-$ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    ld      $T2,16($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
-    sd      $T2,16($KEYP)
-___
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= ld_u64_key($aligned, $T2, $UKEY, 16);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 16);
     while($rnum < 8) {
 $ret .= <<___;
     @{[aes64ks1i   $T3,$T2,$rnum]}
@@ -333,13 +490,11 @@ ___
         }
 $ret .= <<___;
     add         $KEYP,$KEYP,24
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
         if ($rnum != 7) {
-$ret .= <<___;
-    sd          $T2,16($KEYP)
-___
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 16);
         }
         $rnum++;
     }
@@ -347,27 +502,26 @@ ___
 }
 
 sub ke256enc {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
-$ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    ld      $T2,16($UKEY)
-    ld      $T3,24($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
-    sd      $T2,16($KEYP)
-    sd      $T3,24($KEYP)
-___
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= ld_u64_key($aligned, $T2, $UKEY, 16);
+$ret .= ld_u64_key($aligned, $T3, $UKEY, 24);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 16);
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 24);
     while($rnum < 7) {
 $ret .= <<___;
     @{[aes64ks1i   $T4,$T3,$rnum]}
     @{[aes64ks2    $T0,$T4,$T0]}
     @{[aes64ks2    $T1,$T0,$T1]}
     add         $KEYP,$KEYP,32
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
         if ($rnum != 6) {
         # note that (7+1)*32 = 256, (14+1)*16 = 240
         # thus the last 16 bytes can be dropped
@@ -375,9 +529,9 @@ $ret .= <<___;
     @{[aes64ks1i   $T4,$T1,0xA]}
     @{[aes64ks2    $T2,$T4,$T2]}
     @{[aes64ks2    $T3,$T2,$T3]}
-    sd          $T2,16($KEYP)
-    sd          $T3,24($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 16);
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 24);
         }
         $rnum++;
     }
@@ -389,35 +543,70 @@ ___
 #   AES_KEY *key)
 ################################################################################
 sub AES_set_common {
-    my ($ke128, $ke192, $ke256) = @_;
+    my ($tag, $ke128_fn, $ke192_fn, $ke256_fn) = @_;
+    my $ke128_a = $ke128_fn->(1);
+    my $ke192_a = $ke192_fn->(1);
+    my $ke256_a = $ke256_fn->(1);
+    my $ke128_u = $ke128_fn->(0);
+    my $ke192_u = $ke192_fn->(0);
+    my $ke256_u = $ke256_fn->(0);
     my $ret = '';
 $ret .= <<___;
+    or      x5,$UKEY,$KEYP
+    andi    x5,x5,7
+    bnez    x5,.L${tag}_u
     # Determine number of rounds from key size in bits
     li      $T0,128
     bne     $BITS,$T0,1f
     li      $T1,10          # key->rounds = 10 if bits == 128
     sw      $T1,240($KEYP)  # store key->rounds
-$ke128
-    j       4f
+$ke128_a
+    j       .L${tag}_ok
 1:
     li      $T0,192
     bne     $BITS,$T0,2f
     li      $T1,12          # key->rounds = 12 if bits == 192
     sw      $T1,240($KEYP)  # store key->rounds
-$ke192
-    j       4f
+$ke192_a
+    j       .L${tag}_ok
 2:
     li      $T1,14          # key->rounds = 14 if bits == 256
     li      $T0,256
     beq     $BITS,$T0,3f
     li      a0,-2           # If bits != 128, 192, or 256, return -2
-    j       5f
+    j       .L${tag}_ret
 3:
     sw      $T1,240($KEYP)  # store key->rounds
-$ke256
-4:  # return 0
+$ke256_a
+    j       .L${tag}_ok
+
+.L${tag}_u:
+    li      $T0,128
+    bne     $BITS,$T0,4f
+    li      $T1,10
+@{[sw32_u($T1, $KEYP, 240, "x5")]}
+$ke128_u
+    j       .L${tag}_ok
+4:
+    li      $T0,192
+    bne     $BITS,$T0,5f
+    li      $T1,12
+@{[sw32_u($T1, $KEYP, 240, "x5")]}
+$ke192_u
+    j       .L${tag}_ok
+5:
+    li      $T1,14
+    li      $T0,256
+    beq     $BITS,$T0,6f
+    li      a0,-2
+    j       .L${tag}_ret
+6:
+@{[sw32_u($T1, $KEYP, 240, "x5")]}
+$ke256_u
+
+.L${tag}_ok:
     li      a0,0
-5:  # return a0
+.L${tag}_ret:
 ___
     return $ret;
 }
@@ -429,7 +618,7 @@ $code .= <<___;
 rv64i_zkne_set_encrypt_key:
 ___
 $code .= save_regs();
-$code .= AES_set_common(ke128enc(), ke192enc(),ke256enc());
+$code .= AES_set_common("zkne_set", \&ke128enc, \&ke192enc, \&ke256enc);
 $code .= load_regs();
 $code .= <<___;
     ret
@@ -439,14 +628,13 @@ ___
 # utility functions for rv64i_zknd_set_decrypt_key
 ################################################################################
 sub ke128dec {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
-$ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
-___
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
     while($rnum < 10) {
 $ret .= <<___;
     @{[aes64ks1i   $T2,$T1,$rnum]}
@@ -463,15 +651,15 @@ ___
         if ($rnum < 9) {
 $ret .= <<___;
     @{[aes64im     $T2,$T0]}
-    sd          $T2,0($KEYP)
-    @{[aes64im     $T2,$T1]}
-    sd          $T2,8($KEYP)
 ___
-        } else {
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 0);
 $ret .= <<___;
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
+    @{[aes64im     $T2,$T1]}
 ___
+$ret .= sd_u64_key($aligned, $T2, $KEYP, 8);
+        } else {
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
         }
         $rnum++;
     }
@@ -479,17 +667,18 @@ ___
 }
 
 sub ke192dec {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= ld_u64_key($aligned, $T2, $UKEY, 16);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
 $ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    ld      $T2,16($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
     @{[aes64im $T3,$T2]}
-    sd      $T3,16($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 16);
     while($rnum < 8) {
 $ret .= <<___;
     @{[aes64ks1i   $T3,$T2,$rnum]}
@@ -500,19 +689,21 @@ ___
         if ($rnum < 7) {
 $ret .= <<___;
     @{[aes64im     $T3,$T0]}
-    sd          $T3,0($KEYP)
+___
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 0);
+$ret .= <<___;
     @{[aes64im     $T3,$T1]}
-    sd          $T3,8($KEYP)
+___
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 8);
+$ret .= <<___;
     # the reason is in ke192enc
     @{[aes64ks2    $T2,$T1,$T2]}
     @{[aes64im     $T3,$T2]}
-    sd          $T3,16($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T3, $KEYP, 16);
         } else { # rnum == 7
-$ret .= <<___;
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
-___
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
         }
         $rnum++;
     }
@@ -520,20 +711,23 @@ ___
 }
 
 sub ke256dec {
+    my $aligned = shift;
     my $rnum = 0;
     my $ret = '';
+$ret .= ld_u64_key($aligned, $T0, $UKEY, 0);
+$ret .= ld_u64_key($aligned, $T1, $UKEY, 8);
+$ret .= ld_u64_key($aligned, $T2, $UKEY, 16);
+$ret .= ld_u64_key($aligned, $T3, $UKEY, 24);
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
 $ret .= <<___;
-    ld      $T0,0($UKEY)
-    ld      $T1,8($UKEY)
-    ld      $T2,16($UKEY)
-    ld      $T3,24($UKEY)
-    sd      $T0,0($KEYP)
-    sd      $T1,8($KEYP)
     @{[aes64im $T4,$T2]}
-    sd      $T4,16($KEYP)
-    @{[aes64im $T4,$T3]}
-    sd      $T4,24($KEYP)
 ___
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 16);
+$ret .= <<___;
+    @{[aes64im $T4,$T3]}
+___
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 24);
     while($rnum < 7) {
 $ret .= <<___;
     @{[aes64ks1i   $T4,$T3,$rnum]}
@@ -547,20 +741,24 @@ $ret .= <<___;
     @{[aes64ks2    $T2,$T4,$T2]}
     @{[aes64ks2    $T3,$T2,$T3]}
     @{[aes64im     $T4,$T0]}
-    sd          $T4,0($KEYP)
-    @{[aes64im     $T4,$T1]}
-    sd          $T4,8($KEYP)
-    @{[aes64im     $T4,$T2]}
-    sd          $T4,16($KEYP)
-    @{[aes64im     $T4,$T3]}
-    sd          $T4,24($KEYP)
 ___
-        } else {
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 0);
 $ret .= <<___;
-    sd          $T0,0($KEYP)
-    sd          $T1,8($KEYP)
-    # last two one dropped
+    @{[aes64im     $T4,$T1]}
 ___
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 8);
+$ret .= <<___;
+    @{[aes64im     $T4,$T2]}
+___
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 16);
+$ret .= <<___;
+    @{[aes64im     $T4,$T3]}
+___
+$ret .= sd_u64_key($aligned, $T4, $KEYP, 24);
+        } else {
+$ret .= sd_u64_key($aligned, $T0, $KEYP, 0);
+$ret .= sd_u64_key($aligned, $T1, $KEYP, 8);
+    # last two one dropped
         }
         $rnum++;
     }
@@ -579,7 +777,7 @@ $code .= <<___;
 rv64i_zknd_set_decrypt_key:
 ___
 $code .= save_regs();
-$code .= AES_set_common(ke128dec(), ke192dec(),ke256dec());
+$code .= AES_set_common("zknd_set", \&ke128dec, \&ke192dec, \&ke256dec);
 $code .= load_regs();
 $code .= <<___;
     ret
