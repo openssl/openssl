@@ -524,14 +524,17 @@ static void InvMixColumns(uint64_t *state)
     }
 }
 
-static void AddRoundKey(uint64_t *state, const uint64_t *w)
+static void AddRoundKey(uint64_t *state, const unsigned char *w)
 {
-    state[0] ^= w[0];
-    state[1] ^= w[1];
+    uint64_t k[2];
+
+    memcpy(k, w, sizeof(k));
+    state[0] ^= k[0];
+    state[1] ^= k[1];
 }
 
 static void Cipher(const unsigned char *in, unsigned char *out,
-    const uint64_t *w, int nr)
+    const unsigned char *w, int nr)
 {
     uint64_t state[2];
     int i;
@@ -545,19 +548,19 @@ static void Cipher(const unsigned char *in, unsigned char *out,
         SubLong(&state[1]);
         ShiftRows(state);
         MixColumns(state);
-        AddRoundKey(state, w + i * 2);
+        AddRoundKey(state, w + i * 16);
     }
 
     SubLong(&state[0]);
     SubLong(&state[1]);
     ShiftRows(state);
-    AddRoundKey(state, w + nr * 2);
+    AddRoundKey(state, w + nr * 16);
 
     memcpy(out, state, 16);
 }
 
 static void InvCipher(const unsigned char *in, unsigned char *out,
-    const uint64_t *w, int nr)
+    const unsigned char *w, int nr)
 
 {
     uint64_t state[2];
@@ -565,13 +568,13 @@ static void InvCipher(const unsigned char *in, unsigned char *out,
 
     memcpy(state, in, 16);
 
-    AddRoundKey(state, w + nr * 2);
+    AddRoundKey(state, w + nr * 16);
 
     for (i = nr - 1; i > 0; i--) {
         InvShiftRows(state);
         InvSubLong(&state[0]);
         InvSubLong(&state[1]);
-        AddRoundKey(state, w + i * 2);
+        AddRoundKey(state, w + i * 16);
         InvMixColumns(state);
     }
 
@@ -596,7 +599,7 @@ static void RotWord(uint32_t *x)
     w0[3] = tmp;
 }
 
-static void KeyExpansion(const unsigned char *key, uint64_t *w,
+static void KeyExpansion(const unsigned char *key, unsigned char *w,
     int nr, int nk)
 {
     uint32_t rcon;
@@ -607,7 +610,7 @@ static void KeyExpansion(const unsigned char *key, uint64_t *w,
     memcpy(w, key, nk * 4);
     memcpy(&rcon, "\1\0\0\0", 4);
     n = nk / 2;
-    prev.d = w[n - 1];
+    memcpy(&prev.d, w + (n - 1) * 8, 8);
     for (i = n; i < (nr + 1) * 2; i++) {
         temp = prev.w[1];
         if (i % n == 0) {
@@ -618,10 +621,10 @@ static void KeyExpansion(const unsigned char *key, uint64_t *w,
         } else if (nk > 6 && i % n == 2) {
             SubWord(&temp);
         }
-        prev.d = w[i - n];
+        memcpy(&prev.d, w + (i - n) * 8, 8);
         prev.w[0] ^= temp;
         prev.w[1] ^= prev.w[0];
-        w[i] = prev.d;
+        memcpy(w + i * 8, &prev.d, 8);
     }
 }
 
@@ -631,14 +634,14 @@ static void KeyExpansion(const unsigned char *key, uint64_t *w,
 int AES_set_encrypt_key(const unsigned char *userKey, int bits,
     AES_KEY *key)
 {
-    uint64_t *rk;
+    unsigned char *rk;
 
     if (!userKey || !key)
         return -1;
     if (bits != 128 && bits != 192 && bits != 256)
         return -2;
 
-    rk = (uint64_t *)key->rd_key;
+    rk = (unsigned char *)key->rd_key;
 
     if (bits == 128)
         key->rounds = 10;
@@ -667,10 +670,10 @@ int AES_set_decrypt_key(const unsigned char *userKey, int bits,
 void AES_encrypt(const unsigned char *in, unsigned char *out,
     const AES_KEY *key)
 {
-    const uint64_t *rk;
+    const unsigned char *rk;
 
     assert(in && out && key);
-    rk = (uint64_t *)key->rd_key;
+    rk = (const unsigned char *)key->rd_key;
 
     Cipher(in, out, rk, key->rounds);
 }
@@ -682,10 +685,10 @@ void AES_encrypt(const unsigned char *in, unsigned char *out,
 void AES_decrypt(const unsigned char *in, unsigned char *out,
     const AES_KEY *key)
 {
-    const uint64_t *rk;
+    const unsigned char *rk;
 
     assert(in && out && key);
-    rk = (uint64_t *)key->rd_key;
+    rk = (const unsigned char *)key->rd_key;
 
     InvCipher(in, out, rk, key->rounds);
 }
