@@ -105,9 +105,8 @@ unsigned int X509v3_addr_get_safi(const IPAddressFamily *f)
     if (f == NULL
         || f->addressFamily == NULL
         || f->addressFamily->data == NULL
-        || f->addressFamily->length < 3) {
+        || f->addressFamily->length != 3)
         return 0;
-    }
 
     return f->addressFamily->data[2];
 }

@@ -16,8 +16,9 @@ X509v3_addr_get_safi() retrieves the SAFI from the IPAddressFamily data structur
 
 =head1 RETURN VALUES
 
-X509v3_addr_get_safi() returns the SAFI if it can find it. In the case that
-IPAddressFamily does not have it, it returns a value of 0.
+X509v3_addr_get_safi() returns the SAFI of the given IPAddressFamily, or 0 if the length
+of the addressFamily structure is not exactly 3, either because no SAFI is present, or
+because the field is malformed.
 
 =head1 HISTORY
 
