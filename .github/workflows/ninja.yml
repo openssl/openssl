@@ -45,10 +45,6 @@ jobs:
       env:
         HARNESS_JOBS: 4
       run: ninja -C _build test
-    - name: update generated sources
-      run: ninja -C _build update
-    - name: check generated sources
-      run: git diff --exit-code
     - name: check documentation
       run: ninja -C _build doc-nits
     - name: check markdown

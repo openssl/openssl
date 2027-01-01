@@ -61,14 +61,20 @@ for it, anywhere in the file, naming any features it depends on:
 
 The format is described in [doc/internal/man7/sym.pod].
 
-Updating OpenSSL's bookkeeping files
-------------------------------------
+If you are adding objects
+-------------------------
 
-OpenSSL generates files related to OIDs (in the `crypto/objects/` folder)
-and error messages.  To bring them up to date, please do the following:
+Each built-in ASN.1 object is a line in `crypto/objects/objects.txt`;
+see [crypto/objects/README.md].
 
-    ./Configure --strict-warnings [your-options]
-    make update
+If you are adding error reasons
+-------------------------------
+
+Each error reason is a line in `crypto/err/openssl.txt`; see
+[crypto/err/README.md].
+
+Checking documentation
+----------------------
 
 If you plan to submit the changes you made to OpenSSL (see
 [CONTRIBUTING.md]), it's also worth running the following, to ensure that
@@ -83,3 +89,5 @@ More details are at
 [doc/internal/man7/sym.pod]: ../internal/man7/sym.pod
 [Configurations/unix-Makefile.tmpl]: ../../Configurations/unix-Makefile.tmpl
 [CONTRIBUTING.md]: ../../CONTRIBUTING.md
+[crypto/objects/README.md]: ../../crypto/objects/README.md
+[crypto/err/README.md]: ../../crypto/err/README.md
