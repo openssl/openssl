@@ -37,8 +37,8 @@ uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx)
     return retval;
 }
 
-void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
-    void *data)
+static void *crypto_thread_start(OSSL_LIB_CTX *ctx,
+    CRYPTO_THREAD_ROUTINE start, void *data, int wait)
 {
     CRYPTO_THREAD *thread;
     OSSL_LIB_CTX_THREADS *tdata = OSSL_LIB_CTX_GET_THREADS(ctx);
@@ -47,13 +47,25 @@ void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
         return NULL;
 
     ossl_crypto_mutex_lock(tdata->lock);
-    if (tdata == NULL || tdata->max_threads == 0) {
+    if (tdata->max_threads == 0) {
         ossl_crypto_mutex_unlock(tdata->lock);
         return NULL;
     }
 
-    while (_ossl_get_avail_threads(tdata) == 0)
-        ossl_crypto_condvar_wait(tdata->cond_finished, tdata->lock);
+    if (wait) {
+        while (_ossl_get_avail_threads(tdata) == 0)
+            ossl_crypto_condvar_wait(tdata->cond_finished, tdata->lock);
+    } else if (tdata->active_threads >= tdata->max_threads) {
+        /*
+         * The pool is full.  Compare the counts directly rather than
+         * using _ossl_get_avail_threads(): if the configured maximum
+         * has been lowered below the number of outstanding workers,
+         * the unsigned availability count wraps around and would
+         * wrongly suggest that a slot is free.
+         */
+        ossl_crypto_mutex_unlock(tdata->lock);
+        return NULL;
+    }
     tdata->active_threads++;
     ossl_crypto_mutex_unlock(tdata->lock);
 
@@ -62,12 +74,23 @@ void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
         ossl_crypto_mutex_lock(tdata->lock);
         tdata->active_threads--;
         ossl_crypto_mutex_unlock(tdata->lock);
-        goto fail;
+        return NULL;
     }
     thread->ctx = ctx;
 
-fail:
     return (void *)thread;
+}
+
+void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
+    void *data)
+{
+    return crypto_thread_start(ctx, start, data, 1);
+}
+
+void *ossl_crypto_thread_try_start(OSSL_LIB_CTX *ctx,
+    CRYPTO_THREAD_ROUTINE start, void *data)
+{
+    return crypto_thread_start(ctx, start, data, 0);
 }
 
 int ossl_crypto_thread_join(void *vhandle, CRYPTO_THREAD_RETVAL *retval)
@@ -108,6 +131,12 @@ ossl_inline uint64_t ossl_get_avail_threads(OSSL_LIB_CTX *ctx)
 
 void *ossl_crypto_thread_start(OSSL_LIB_CTX *ctx, CRYPTO_THREAD_ROUTINE start,
     void *data)
+{
+    return NULL;
+}
+
+void *ossl_crypto_thread_try_start(OSSL_LIB_CTX *ctx,
+    CRYPTO_THREAD_ROUTINE start, void *data)
 {
     return NULL;
 }
