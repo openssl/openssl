@@ -33,6 +33,16 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * Application-defined BIOs can now support kernel TLS (KTLS). The BIO
+   controls the record layer uses for KTLS (`BIO_CTRL_SET_KTLS`,
+   `BIO_CTRL_SET_KTLS_TX_SEND_CTRL_MSG` and `BIO_CTRL_CLEAR_KTLS_TX_CTRL_MSG`)
+   are now public, and `BIO_ktls_start(3)` documents how a BIO implements
+   them. The new functions `BIO_ktls_start()`, `BIO_ktls_send_ctrl_message()`
+   and `BIO_ktls_read_record()` do the platform-specific socket work for such
+   a BIO.
+
+   *Eero Hänninen*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.

@@ -619,6 +619,10 @@ DEPEND[html/man3/BIO_get_rpoll_descriptor.html]=man3/BIO_get_rpoll_descriptor.po
 GENERATE[html/man3/BIO_get_rpoll_descriptor.html]=man3/BIO_get_rpoll_descriptor.pod
 DEPEND[man/man3/BIO_get_rpoll_descriptor.3]=man3/BIO_get_rpoll_descriptor.pod
 GENERATE[man/man3/BIO_get_rpoll_descriptor.3]=man3/BIO_get_rpoll_descriptor.pod
+DEPEND[html/man3/BIO_ktls_start.html]=man3/BIO_ktls_start.pod
+GENERATE[html/man3/BIO_ktls_start.html]=man3/BIO_ktls_start.pod
+DEPEND[man/man3/BIO_ktls_start.3]=man3/BIO_ktls_start.pod
+GENERATE[man/man3/BIO_ktls_start.3]=man3/BIO_ktls_start.pod
 DEPEND[html/man3/BIO_meth_new.html]=man3/BIO_meth_new.pod
 GENERATE[html/man3/BIO_meth_new.html]=man3/BIO_meth_new.pod
 DEPEND[man/man3/BIO_meth_new.3]=man3/BIO_meth_new.pod
@@ -3258,6 +3262,7 @@ html/man3/BIO_find_type.html \
 html/man3/BIO_get_data.html \
 html/man3/BIO_get_ex_new_index.html \
 html/man3/BIO_get_rpoll_descriptor.html \
+html/man3/BIO_ktls_start.html \
 html/man3/BIO_meth_new.html \
 html/man3/BIO_new.html \
 html/man3/BIO_new_CMS.html \
@@ -3946,6 +3951,7 @@ man/man3/BIO_find_type.3 \
 man/man3/BIO_get_data.3 \
 man/man3/BIO_get_ex_new_index.3 \
 man/man3/BIO_get_rpoll_descriptor.3 \
+man/man3/BIO_ktls_start.3 \
 man/man3/BIO_meth_new.3 \
 man/man3/BIO_new.3 \
 man/man3/BIO_new_CMS.3 \
