@@ -1800,6 +1800,45 @@ static int xof_fail_test(void)
     return ret;
 }
 
+static int cshake_customization_length_test(void)
+{
+    static const unsigned char in[] = { 0x00, 0x01, 0x02, 0x03 };
+    static const unsigned char custom[] = { 'A', 'B', 0x00, 'C', 'D' };
+    static const unsigned char expected[] = {
+        0xd6, 0x68, 0x45, 0xac, 0x0a, 0xb0, 0x19, 0x7c,
+        0x37, 0x9d, 0x4a, 0x21, 0x68, 0xa5, 0xf6, 0x18,
+        0x93, 0x25, 0xa4, 0x2b, 0xbb, 0xdc, 0x1b, 0x7c,
+        0x5b, 0x01, 0x31, 0x26, 0x33, 0x25, 0xa8, 0x60
+    };
+    unsigned char out[sizeof(expected)];
+    size_t xoflen = sizeof(out);
+    OSSL_PARAM params[3];
+    EVP_MD_CTX *ctx = NULL;
+    EVP_MD *md = NULL;
+    char *s = NULL;
+    int ret = 0;
+
+    if (!TEST_ptr(s = OPENSSL_memdup(custom, sizeof(custom)))
+        || !TEST_ptr(md = EVP_MD_fetch(NULL, "CSHAKE-128", NULL))
+        || !TEST_ptr(ctx = EVP_MD_CTX_new()))
+        goto err;
+
+    params[0] = OSSL_PARAM_construct_utf8_string(OSSL_DIGEST_PARAM_CUSTOMIZATION,
+        s, sizeof(custom));
+    params[1] = OSSL_PARAM_construct_size_t(OSSL_DIGEST_PARAM_XOFLEN, &xoflen);
+    params[2] = OSSL_PARAM_construct_end();
+
+    ret = TEST_true(EVP_DigestInit_ex2(ctx, md, params))
+        && TEST_true(EVP_DigestUpdate(ctx, in, sizeof(in)))
+        && TEST_true(EVP_DigestFinalXOF(ctx, out, sizeof(out)))
+        && TEST_mem_eq(out, sizeof(out), expected, sizeof(expected));
+err:
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(md);
+    OPENSSL_free(s);
+    return ret;
+}
+
 int setup_tests(void)
 {
     const char *fips_config_file;
@@ -1825,6 +1864,7 @@ int setup_tests(void)
     }
 
     ADD_ALL_TESTS(xof_kat_test, OSSL_NELEM(xof_test_data));
+    ADD_TEST(cshake_customization_length_test);
     ADD_ALL_TESTS(xof_kat_digestfinal_test, OSSL_NELEM(xof_test_data));
     ADD_ALL_TESTS(xof_kat_digestfinal_xoflen_test, OSSL_NELEM(xof_test_data));
     ADD_ALL_TESTS(xof_squeeze_no_absorb_test, OSSL_NELEM(xof_test_data));
