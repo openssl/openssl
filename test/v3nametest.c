@@ -779,6 +779,7 @@ static int test_x509v3_addr_get_safi(void)
     int ret = 0;
     unsigned char testdat[3] = { 0x00, 0x01, 0x07 };
     unsigned char testdat1[2] = { 0x00, 0x01 };
+    unsigned char testdat2[4] = { 0x00, 0x01, 0x07, 0x00};
 
     if (!TEST_ptr(f = IPAddressFamily_new()))
         goto err;
@@ -793,6 +794,12 @@ static int test_x509v3_addr_get_safi(void)
         goto err;
 
     if (!TEST_int_eq(X509v3_addr_get_safi(f), 0))
+        goto err;
+
+    if(!TEST_true(ASN1_OCTET_STRING_set(f->addressFamily, testdat2, sizeof(testdat2))))
+        goto err;
+
+    if(!TEST_int_eq(X509v3_addr_get_safi(f), 0))
         goto err;
 
     ret = 1;
