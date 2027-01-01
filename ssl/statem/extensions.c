@@ -2217,8 +2217,14 @@ static int final_early_data(SSL_CONNECTION *s, unsigned int context, int sent)
         return 1;
     }
 
+    /*
+     * The session we are resuming must allow early data too: a ticket issued
+     * while early data was disabled has a max_early_data of 0, and accepting
+     * early data under it would fail on the first early data record.
+     */
     if (s->max_early_data == 0
         || !s->hit
+        || s->session->ext.max_early_data == 0
         || s->early_data_state != SSL_EARLY_DATA_ACCEPTING
         || !s->ext.early_data_ok
         || s->hello_retry_request != SSL_HRR_NONE
