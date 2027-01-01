@@ -43,6 +43,7 @@
 #include <openssl/err.h>
 #include "ec_local.h"
 
+#include "internal/constant_time.h"
 #include "internal/numbers.h"
 
 #ifndef INT128_MAX
@@ -772,7 +773,7 @@ static void copy_conditional(felem out, const felem in, limb icopy)
     /*
      * icopy is a (64-bit) 0 or 1, so copy is either all-zero or all-one
      */
-    const limb copy = -icopy;
+    const limb copy = value_barrier_64(-icopy);
     for (i = 0; i < 4; ++i) {
         const limb tmp = copy & (in[i] ^ out[i]);
         out[i] ^= tmp;
@@ -981,7 +982,8 @@ static void point_add(felem x3, felem y3, felem z3,
      */
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero)) & 1;
 
-    if (points_equal) {
+    /* Only whether to double is public; see below for why that is safe */
+    if (constant_time_declassify_u32((uint32_t)points_equal)) {
         /*
          * This is obviously not constant-time but, as mentioned before, this
          * case never happens during single point multiplication, so there is no
@@ -1097,8 +1099,8 @@ static void select_point(const uint64_t idx, unsigned int size,
         mask |= mask >> 4;
         mask |= mask >> 2;
         mask |= mask >> 1;
-        mask &= 1;
-        mask--;
+        /* The barrier stops clang from making the select a branch */
+        mask = value_barrier_64(mask & 1) - 1;
         for (j = 0; j < 4 * 3; j++)
             outlimbs[j] |= inlimbs[j] & mask;
     }

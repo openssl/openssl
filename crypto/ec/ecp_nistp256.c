@@ -44,6 +44,7 @@
 #include <openssl/err.h>
 #include "ec_local.h"
 
+#include "internal/constant_time.h"
 #include "internal/numbers.h"
 
 #ifndef INT128_MAX
@@ -1191,10 +1192,20 @@ point_double_small(smallfelem x_out, smallfelem y_out, smallfelem z_out,
     felem_shrink(z_out, felem_z_out);
 }
 
+/* Hide from the compiler that mask, all zeros or all ones, has two values. */
+static limb limb_mask_barrier(limb mask)
+{
+    uint64_t m = value_barrier_64((uint64_t)mask);
+
+    return ((limb)m << 64) | m;
+}
+
 /* copy_conditional copies in to out iff mask is all ones. */
 static void copy_conditional(felem out, const felem in, limb mask)
 {
     unsigned i;
+
+    mask = limb_mask_barrier(mask);
     for (i = 0; i < NLIMBS; ++i) {
         const limb tmp = mask & (in[i] ^ out[i]);
         out[i] ^= tmp;
@@ -1207,7 +1218,8 @@ static void copy_small_conditional(felem out, const smallfelem in, limb mask)
     unsigned i;
     const uint64_t mask64 = mask;
     for (i = 0; i < NLIMBS; ++i) {
-        out[i] = ((limb)(in[i] & mask64)) | (out[i] & ~mask);
+        out[i] = ((limb)(in[i] & value_barrier_64(mask64)))
+            | (out[i] & ~limb_mask_barrier(mask));
     }
 }
 
@@ -1346,7 +1358,8 @@ static void point_add(felem x3, felem y3, felem z3,
      */
     points_equal = (x_equal & y_equal & (~z1_is_zero) & (~z2_is_zero));
 
-    if (points_equal) {
+    /* Only whether to double is public; see below for why that is safe */
+    if (constant_time_declassify_u32((uint32_t)points_equal)) {
         /*
          * This is obviously not constant-time but, as mentioned before, this
          * case never happens during single point multiplication, so there is no
@@ -1638,8 +1651,8 @@ static void select_point(const uint64_t idx, unsigned int size,
         mask |= mask >> 4;
         mask |= mask >> 2;
         mask |= mask >> 1;
-        mask &= 1;
-        mask--;
+        /* The barrier stops clang from making the select a branch */
+        mask = value_barrier_64(mask & 1) - 1;
         for (j = 0; j < NLIMBS * 3; j++)
             outlimbs[j] |= inlimbs[j] & mask;
     }
