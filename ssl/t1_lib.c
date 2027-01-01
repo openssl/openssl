@@ -239,6 +239,19 @@ struct provider_ctx_data_st {
 
 #define TLS_GROUP_LIST_MALLOC_BLOCK_SIZE 10
 static OSSL_CALLBACK add_provider_groups;
+static const struct tls_group_override {
+    unsigned int group_id;
+    int mintls;
+    int maxtls;
+    int mindtls;
+    int maxdtls;
+} tls_group_overrides[] = {
+#define OSSL_TLS_GROUP_DATA(id, bits, min_tls, max_tls, min_dtls, max_dtls, kem) \
+    { id, min_tls, max_tls, min_dtls, max_dtls },
+#include "internal/tlsgroupdata.inc"
+#undef OSSL_TLS_GROUP_DATA
+};
+
 static int add_provider_groups(const OSSL_PARAM params[], void *data)
 {
     ERR_HANDLE *hdl = ERR_HANDLE_INITIALIZER;
@@ -346,6 +359,19 @@ static int add_provider_groups(const OSSL_PARAM params[], void *data)
     if (p == NULL || !OSSL_PARAM_get_int(p, &ginf->maxdtls)) {
         ERR_raise(ERR_LIB_SSL, ERR_R_PASSED_INVALID_ARGUMENT);
         goto err;
+    }
+
+    /* Use the built-in limits for known groups and provider limits otherwise. */
+    for (size_t i = 0; i < OSSL_NELEM(tls_group_overrides); i++) {
+        const struct tls_group_override *group = &tls_group_overrides[i];
+
+        if (group->group_id != ginf->group_id)
+            continue;
+        ginf->mintls = group->mintls;
+        ginf->maxtls = group->maxtls;
+        ginf->mindtls = group->mindtls;
+        ginf->maxdtls = group->maxdtls;
+        break;
     }
 
     if (ginf->group_id >= OSSL_TLS_GROUP_ID_ffdhe2048

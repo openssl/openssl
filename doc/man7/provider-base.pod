@@ -759,6 +759,9 @@ of the various TLS versions. For example TLSv1.3 is 0x0304 (772 decimal), and
 TLSv1.2 is 0x0303 (771 decimal). A 0 indicates that there is no defined minimum
 or maximum. A -1 indicates that the group should not be used in that protocol.
 
+For known group IDs, libssl uses its built-in TLS and DTLS version limits.
+For unknown group IDs, libssl uses the version limits reported by the provider.
+
 =back
 
 =head3 "TLS-SIGALG" Capability
