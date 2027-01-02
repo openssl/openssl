@@ -1090,7 +1090,8 @@ int dtls_record_from_retained_epoch(SSL_CONNECTION *s)
 /*
  * Server read states where an ACK must not finish the client's flight.
  * The certificate states are also used during post-handshake authentication.
- * Callers admitting ACKs must exclude a pending HelloRetryRequest.
+ * TLS_ST_EARLY_DATA includes waiting for the second ClientHello after a
+ * HelloRetryRequest, which a client may acknowledge before sending it.
  */
 int dtls13_server_waiting_for_client_flight(OSSL_HANDSHAKE_STATE state)
 {
