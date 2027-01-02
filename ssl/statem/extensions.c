@@ -15,10 +15,12 @@
 #include <string.h>
 #include "internal/nelem.h"
 #include "internal/cryptlib.h"
+#include "internal/hashfunc.h"
 #include "internal/ssl_unwrap.h"
 #include "../ssl_local.h"
 #include "statem_local.h"
 #include <openssl/ocsp.h>
+#include <openssl/rand.h>
 #include <openssl/core_names.h>
 
 /*
@@ -34,22 +36,6 @@
  * and for debugging/tests/coverage so may disappear. Changes mostly
  * won't affect the outer CH size, due to padding, but might for some
  * larger extensions.
- *
- * Note there is a co-dependency with test/recipes/75-test_quicapi.t:
- * If you change an |ech_handling| value, that may well affect the order
- * of extensions in a ClientHello, which is reflected in the test data
- * in test/recipes/75-test_quicapi_data/\*.txt files. To fix, you need
- * to look in test-runs/test_quicapi for the "new" files and then edit
- * (replacing actual octets with "?" in relevant places), and copy the
- * result back over to test/recipes/75-test_quicapi_data/. The reason
- * this happens is the ECH COMPRESS'd extensions need to be contiguous
- * in the ClientHello, so changes to/from COMPRESS affect extension
- * order, in inner and outer CH. There doesn't seem to be an easy,
- * generic, way to reconcile these compile-time changes with having
- * fixed value test files. Likely the best option is to decide on the
- * disposition of ECH COMPRESS or not and consider that an at least
- * medium-term thing. (But still allow other builds to vary at
- * compile time if they need something different.)
  */
 #ifndef OPENSSL_NO_ECH
 static int init_ech(SSL_CONNECTION *s, unsigned int context);
@@ -180,7 +166,8 @@ typedef struct extensions_definition_st {
  * extension is relevant to a particular protocol or protocol version.
  *
  * NOTE: WebSphere Application Server 7+ cannot handle empty extensions at
- * the end, keep these extensions before signature_algorithm.
+ * the end, keep these extensions before signature_algorithm. For a permuted
+ * ClientHello, ossl_permute_extensions() keeps them from being last.
  */
 #define INVALID_EXTENSION { TLSEXT_TYPE_invalid, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL }
 
@@ -1145,6 +1132,218 @@ int should_add_extension(SSL_CONNECTION *s, unsigned int extctx,
     return 1;
 }
 
+/* Is the built-in extension at |ind| one that can be sent with no content? */
+static int may_be_empty(size_t ind)
+{
+    switch (ind) {
+    case TLSEXT_IDX_session_ticket:
+    case TLSEXT_IDX_next_proto_neg:
+    case TLSEXT_IDX_encrypt_then_mac:
+    case TLSEXT_IDX_signed_certificate_timestamp:
+    case TLSEXT_IDX_extended_master_secret:
+    case TLSEXT_IDX_post_handshake_auth:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/*
+ * Is the built-in extension at |ind| sent, with content, in every ClientHello
+ * that offers |max_version|?
+ */
+static int always_has_content(SSL_CONNECTION *s, size_t ind, int max_version)
+{
+    const int version1_3 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_3_VERSION
+                                                     : TLS1_3_VERSION;
+    const int version1_2 = SSL_CONNECTION_IS_DTLS(s) ? DTLS1_2_VERSION
+                                                     : TLS1_2_VERSION;
+
+    switch (ind) {
+    case TLSEXT_IDX_signature_algorithms:
+        return ssl_version_cmp(s, max_version, version1_2) >= 0;
+    case TLSEXT_IDX_supported_groups:
+    case TLSEXT_IDX_supported_versions:
+    case TLSEXT_IDX_key_share:
+        return ssl_version_cmp(s, max_version, version1_3) >= 0;
+    default:
+        return 0;
+    }
+}
+
+/* The splitmix64 generator. The output is predictable from |state|. */
+static uint64_t splitmix64(uint64_t *state)
+{
+    *state += 0x9e3779b97f4a7c15ULL;
+    return ossl_hash_mix64(*state);
+}
+
+int ossl_permute_extensions(SSL_CONNECTION *s, int max_version)
+{
+    size_t i, j, tmp, count = 0;
+    size_t custom_count = s->cert->custext.meths_count;
+    size_t last_empty = 0, last_content = 0;
+    int have_empty = 0, have_content = 0, ret = 0;
+    size_t *perm = NULL;
+    uint64_t state;
+
+    OPENSSL_free(s->ext.permutation);
+    s->ext.permutation = NULL;
+    s->ext.permutation_count = 0;
+
+    if (!s->permute_extensions)
+        return 1;
+
+    perm = OPENSSL_malloc_array(TLSEXT_IDX_num_builtins + custom_count,
+        sizeof(*perm));
+    if (perm == NULL)
+        goto err;
+
+    for (i = 0; i < TLSEXT_IDX_num_builtins + custom_count; i++) {
+        if (i != TLSEXT_IDX_grease1 && i != TLSEXT_IDX_grease2
+            && i != TLSEXT_IDX_psk)
+            perm[count++] = i;
+    }
+
+    if (!s->permute_seed_fixed
+        && RAND_bytes_ex(SSL_CONNECTION_GET_CTX(s)->libctx,
+               (unsigned char *)&s->permute_seed, sizeof(s->permute_seed), 0)
+            <= 0)
+        goto err;
+    state = s->permute_seed;
+    for (i = count - 1; i > 0; i--) {
+        j = (size_t)(splitmix64(&state) % (i + 1));
+        tmp = perm[i];
+        perm[i] = perm[j];
+        perm[j] = tmp;
+    }
+
+    /* See the note about WebSphere Application Server above ext_defs */
+    for (i = 0; i < count; i++) {
+        if (perm[i] >= TLSEXT_IDX_num_builtins || may_be_empty(perm[i])) {
+            last_empty = i;
+            have_empty = 1;
+        } else if (always_has_content(s, perm[i], max_version)) {
+            last_content = i;
+            have_content = 1;
+        }
+    }
+    if (have_empty && have_content && last_empty > last_content) {
+        tmp = perm[last_empty];
+        perm[last_empty] = perm[last_content];
+        perm[last_content] = tmp;
+    }
+
+    s->ext.permutation = perm;
+    s->ext.permutation_count = count;
+    perm = NULL;
+    ret = 1;
+err:
+    if (!ret)
+        SSLfatal(s, SSL_AD_INTERNAL_ERROR, ERR_R_INTERNAL_ERROR);
+    OPENSSL_free(perm);
+    return ret;
+}
+
+/* Construct the built-in extension at |ind| in ext_defs, if it is relevant */
+static int construct_builtin_extension(SSL_CONNECTION *s, WPACKET *pkt,
+    unsigned int context, X509 *x, size_t chainidx, int max_version,
+    size_t ind)
+{
+    const EXTENSION_DEFINITION *thisexd = &ext_defs[ind];
+    EXT_RETURN (*construct)(SSL_CONNECTION *s, WPACKET *pkt,
+        unsigned int context, X509 *x, size_t chainidx);
+    EXT_RETURN ret;
+
+#ifndef OPENSSL_NO_ECH
+    /* stash index - needed for COMPRESS ECH handling */
+    s->ext.ech.ext_ind = (int)ind;
+#endif
+    /* Skip if not relevant for our context */
+    if (!should_add_extension(s, thisexd->context, context, max_version))
+        return 1;
+
+    construct = s->server ? thisexd->construct_stoc : thisexd->construct_ctos;
+
+    if (construct == NULL)
+        return 1;
+
+    ret = construct(s, pkt, context, x, chainidx);
+    if (ret == EXT_RETURN_FAIL) {
+        /* SSLfatal() already called */
+        return 0;
+    }
+    if (ret == EXT_RETURN_SENT
+        && (context & (SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE_REQUEST | SSL_EXT_TLS1_3_NEW_SESSION_TICKET)) != 0)
+        s->ext.extflags[ind] |= SSL_EXT_FLAG_SENT;
+
+    return 1;
+}
+
+/*
+ * Construct the extensions, in the order in s->ext.permutation for a permuted
+ * ClientHello, and otherwise the custom extensions followed by the built-in
+ * ones in table order.
+ */
+static int construct_ordered_extensions(SSL_CONNECTION *s, WPACKET *pkt,
+    unsigned int context, X509 *x, size_t chainidx, int max_version)
+{
+    const size_t *perm = NULL;
+    size_t i, ind, count = TLSEXT_IDX_num_builtins;
+    int pass, last_pass = 0;
+
+    if ((context & SSL_EXT_CLIENT_HELLO) != 0) {
+        perm = s->ext.permutation;
+#ifndef OPENSSL_NO_ECH
+        /* The extensions to be ECH-compressed are contiguous in the inner */
+        if (s->ext.ech.es != NULL && s->ext.ech.ch_depth == 1)
+            last_pass = 1;
+#endif
+    }
+
+    if (perm != NULL) {
+        count = s->ext.permutation_count;
+        if (!construct_builtin_extension(s, pkt, context, x, chainidx,
+                max_version, TLSEXT_IDX_grease1))
+            return 0;
+    } else if (!custom_ext_add(s, context, pkt, x, chainidx, max_version)) {
+        /* SSLfatal() already called */
+        return 0;
+    }
+
+    for (pass = 0; pass <= last_pass; pass++) {
+        for (i = 0; i < count; i++) {
+            ind = perm != NULL ? perm[i] : i;
+#ifndef OPENSSL_NO_ECH
+            /* do compressed in pass 0, non-compressed in pass 1 */
+            if (last_pass == 1
+                && (ind >= TLSEXT_IDX_num_builtins
+                       || ossl_ech_2bcompressed(ind) == 1)
+                    == pass)
+                continue;
+#endif
+            if (ind < TLSEXT_IDX_num_builtins) {
+                if (!construct_builtin_extension(s, pkt, context, x, chainidx,
+                        max_version, ind))
+                    return 0;
+                continue;
+            }
+            /* The application can replace s->cert, and its custom extensions */
+            ind -= TLSEXT_IDX_num_builtins;
+            if (ind < s->cert->custext.meths_count
+                && !ossl_custom_ext_add_one(s, context, pkt, x, chainidx,
+                    max_version, ind))
+                return 0;
+        }
+    }
+
+    return perm == NULL
+        || (construct_builtin_extension(s, pkt, context, x, chainidx,
+                max_version, TLSEXT_IDX_grease2)
+            && construct_builtin_extension(s, pkt, context, x, chainidx,
+                max_version, TLSEXT_IDX_psk));
+}
+
 /*
  * Construct all the extensions relevant to the current |context| and write
  * them to |pkt|. If this is an extension for a Certificate in a Certificate
@@ -1157,13 +1356,8 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx)
 {
-    size_t i;
     int min_version, max_version = 0, reason;
-    const EXTENSION_DEFINITION *thisexd;
     int for_comp = (context & SSL_EXT_TLS1_3_CERTIFICATE_COMPRESSION) != 0;
-#ifndef OPENSSL_NO_ECH
-    int pass;
-#endif
 
     if (!WPACKET_start_sub_packet_u16(pkt)
         /*
@@ -1188,7 +1382,6 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
         }
     }
 
-    /* Add custom extensions first */
 #ifndef OPENSSL_NO_ECH
     /*
      * With ECH, the outer ClientHello reuses the custom extensions added
@@ -1205,56 +1398,9 @@ int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
         /* On the server side with initialise during ClientHello parsing */
         custom_ext_init(&s->cert->custext);
 #endif
-    if (!custom_ext_add(s, context, pkt, x, chainidx, max_version)) {
-        /* SSLfatal() already called */
+    if (!construct_ordered_extensions(s, pkt, context, x, chainidx,
+            max_version))
         return 0;
-    }
-
-#ifndef OPENSSL_NO_ECH
-    /*
-     * Two passes if doing real ECH - we first construct the
-     * to-be-ECH-compressed extensions, and then go around again
-     * constructing those that aren't to be ECH-compressed. We
-     * need to ensure this ordering so that all the ECH-compressed
-     * extensions are contiguous in the encoding. The actual
-     * compression happens later in ech_encode_inner().
-     */
-    for (pass = 0; pass <= 1; pass++)
-#endif
-
-        for (i = 0, thisexd = ext_defs; i < OSSL_NELEM(ext_defs);
-            i++, thisexd++) {
-            EXT_RETURN (*construct)(SSL_CONNECTION *s, WPACKET *pkt,
-                unsigned int context,
-                X509 *x, size_t chainidx);
-            EXT_RETURN ret;
-
-#ifndef OPENSSL_NO_ECH
-            /* do compressed in pass 0, non-compressed in pass 1 */
-            if (ossl_ech_2bcompressed((int)i) == pass)
-                continue;
-            /* stash index - needed for COMPRESS ECH handling */
-            s->ext.ech.ext_ind = (int)i;
-#endif
-            /* Skip if not relevant for our context */
-            if (!should_add_extension(s, thisexd->context, context, max_version))
-                continue;
-
-            construct = s->server ? thisexd->construct_stoc
-                                  : thisexd->construct_ctos;
-
-            if (construct == NULL)
-                continue;
-
-            ret = construct(s, pkt, context, x, chainidx);
-            if (ret == EXT_RETURN_FAIL) {
-                /* SSLfatal() already called */
-                return 0;
-            }
-            if (ret == EXT_RETURN_SENT
-                && (context & (SSL_EXT_CLIENT_HELLO | SSL_EXT_TLS1_3_CERTIFICATE_REQUEST | SSL_EXT_TLS1_3_NEW_SESSION_TICKET)) != 0)
-                s->ext.extflags[i] |= SSL_EXT_FLAG_SENT;
-        }
 
 #ifndef OPENSSL_NO_ECH
     /*

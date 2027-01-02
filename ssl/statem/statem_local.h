@@ -300,6 +300,15 @@ __owur int tls_parse_all_extensions(SSL_CONNECTION *s, int context,
     X509 *x, size_t chainidx, int fin);
 __owur int should_add_extension(SSL_CONNECTION *s, unsigned int extctx,
     unsigned int thisctx, int max_version);
+/**
+ * @brief Choose the order of the ClientHello extensions for a new handshake.
+ * Every ClientHello of the handshake uses the order chosen here, which is
+ * table order unless extension permutation is enabled.
+ * @param s the connection
+ * @param max_version the maximum protocol version that will be offered
+ * @returns 1 on success, 0 on error with SSLfatal() called
+ */
+__owur int ossl_permute_extensions(SSL_CONNECTION *s, int max_version);
 __owur int tls_construct_extensions(SSL_CONNECTION *s, WPACKET *pkt,
     unsigned int context,
     X509 *x, size_t chainidx);

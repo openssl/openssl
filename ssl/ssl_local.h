@@ -1236,6 +1236,9 @@ struct ssl_ctx_st {
     /* Do we advertise Post-handshake auth support? */
     int pha_enabled;
 
+    /* Do we permute the ClientHello extensions? */
+    int permute_extensions;
+
     /* Callback for SSL async handling */
     SSL_async_callback_fn async_cb;
     void *async_cb_arg;
@@ -1892,6 +1895,16 @@ struct ssl_connection_st {
         OSSL_ECH_CONN ech;
 #endif
 
+        /*
+         * The order of the ClientHello extensions for this handshake, or NULL
+         * if they are not permuted. An index is a TLSEXT_INDEX, or
+         * TLSEXT_IDX_num_builtins plus an index into cert->custext. The
+         * RFC 8701 GREASE extensions and pre_shared_key have fixed positions
+         * and are left out.
+         */
+        size_t *permutation;
+        size_t permutation_count;
+
         /* RFC 8701 GREASE */
         uint8_t grease_seed[OSSL_GREASE_LAST_INDEX + 1];
 
@@ -2025,6 +2038,12 @@ struct ssl_connection_st {
     size_t pha_context_len;
     int certreqs_sent;
     EVP_MD_CTX *pha_dgst; /* this is just the digest through ClientFinished */
+
+    /* Do we permute the ClientHello extensions? */
+    int permute_extensions;
+    /* Is permute_seed used for every handshake, or a new one chosen for each? */
+    int permute_seed_fixed;
+    uint64_t permute_seed;
 
 #ifndef OPENSSL_NO_SRP
     /* ctx for SRP authentication */
@@ -3650,6 +3669,19 @@ __owur int custom_ext_parse(SSL_CONNECTION *s, unsigned int context,
     unsigned int ext_type,
     const unsigned char *ext_data, size_t ext_size,
     X509 *x, size_t chainidx);
+/**
+ * @brief Add one custom extension to a message, if it belongs there.
+ * @param s the connection
+ * @param context the SSL_EXT_* flag for the message being constructed
+ * @param pkt the packet to add the extension to
+ * @param x the certificate for a Certificate message, or NULL
+ * @param chainidx the position of x in the certificate chain
+ * @param maxversion the maximum protocol version for a ClientHello
+ * @param ind the index of the extension in s->cert->custext
+ * @returns 1 if the extension was added or skipped, 0 on error
+ */
+__owur int ossl_custom_ext_add_one(SSL_CONNECTION *s, int context, WPACKET *pkt,
+    X509 *x, size_t chainidx, int maxversion, size_t ind);
 __owur int custom_ext_add(SSL_CONNECTION *s, int context, WPACKET *pkt, X509 *x,
     size_t chainidx, int maxversion);
 

@@ -604,6 +604,8 @@ typedef enum OPTION_choice {
     OPT_IGNORE_UNEXPECTED_EOF,
     OPT_FALLBACKSCSV,
     OPT_GREASE,
+    OPT_NO_PERMUTE_EXTENSIONS,
+    OPT_PERMUTE_SEED,
     OPT_NOCMDS,
     OPT_ADV,
     OPT_PROXY,
@@ -680,6 +682,10 @@ const OPTIONS s_client_options[] = {
         "Default read buffer size to be used for connections" },
     { "fallback_scsv", OPT_FALLBACKSCSV, '-', "Send the fallback SCSV" },
     { "grease", OPT_GREASE, '-', "Send GREASE values in ClientHello (RFC 8701)" },
+    { "no-permute-extensions", OPT_NO_PERMUTE_EXTENSIONS, '-',
+        "Do not send the ClientHello extensions in random order" },
+    { "permute-seed", OPT_PERMUTE_SEED, 'M',
+        "Seed for the random order of the ClientHello extensions" },
 
     OPT_SECTION("Identity"),
     { "cert", OPT_CERT, '<', "Client certificate file to use" },
@@ -1053,6 +1059,9 @@ int s_client_main(int argc, char **argv)
     int read_buf_len = 0;
     int fallback_scsv = 0;
     int grease = 0;
+    int permute_extensions = 1, have_permute_seed = 0;
+    ossl_uintmax_t permute_seed = 0;
+    uint64_t used_seed = 0;
     OPTION_CHOICE o;
 #ifndef OPENSSL_NO_DTLS
     int enable_timeouts = 0;
@@ -1562,6 +1571,14 @@ int s_client_main(int argc, char **argv)
             break;
         case OPT_GREASE:
             grease = 1;
+            break;
+        case OPT_NO_PERMUTE_EXTENSIONS:
+            permute_extensions = 0;
+            break;
+        case OPT_PERMUTE_SEED:
+            if (!opt_uintmax(opt_arg(), &permute_seed))
+                goto end;
+            have_permute_seed = 1;
             break;
         case OPT_KEYFORM:
             if (!opt_format(opt_arg(), OPT_FMT_ANY, &key_format))
@@ -2455,6 +2472,9 @@ int s_client_main(int argc, char **argv)
         SSL_set_mode(con, SSL_MODE_SEND_FALLBACK_SCSV);
     if (grease)
         SSL_set_options(con, SSL_OP_GREASE);
+    SSL_set_permute_extensions(con, permute_extensions);
+    if (have_permute_seed)
+        SSL_set_permute_extensions_seed(con, (uint64_t)permute_seed);
 
     if (!noservername && (servername != NULL || dane_tlsa_domain == NULL)) {
         if (servername == NULL) {
@@ -3654,8 +3674,13 @@ re_start:
 shut:
     if (ret > 0)
         ERR_print_errors(bio_err); /* show any errors accumulated so far */
-    if (in_init)
+    if (in_init) {
+        if (SSL_get_permute_extensions_seed(con, &used_seed))
+            BIO_printf(bio_err,
+                "ClientHello extension permutation seed: 0x%016llx\n",
+                (unsigned long long)used_seed);
         print_stuff(bio_c_out, con, full_log);
+    }
     do_ssl_shutdown(con);
 
     /* The following half-close/drain workaround is TCP-specific. */

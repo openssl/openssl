@@ -860,6 +860,7 @@ SSL *ossl_ssl_connection_new_int(SSL_CTX *ctx, SSL *user_ssl,
 
     s->num_tickets = ctx->num_tickets;
     s->pha_enabled = ctx->pha_enabled;
+    s->permute_extensions = ctx->permute_extensions;
 
     /* Shallow copy of the ciphersuites stack */
     s->tls13_ciphersuites = sk_SSL_CIPHER_dup(ctx->tls13_ciphersuites);
@@ -1659,6 +1660,7 @@ void ossl_ssl_connection_free(SSL *ssl)
     OPENSSL_free(s->ext.hostname);
     SSL_CTX_free(s->session_ctx);
     OPENSSL_free(s->ext.peer_ecpointformats);
+    OPENSSL_free(s->ext.permutation);
     OPENSSL_free(s->ext.supportedgroups);
     OPENSSL_free(s->ext.keyshares);
     OPENSSL_free(s->ext.tuples);
@@ -6005,6 +6007,7 @@ SSL *SSL_dup(SSL *s)
         goto err;
     retsc->version = sc->version;
     retsc->options = sc->options;
+    retsc->permute_extensions = sc->permute_extensions;
     retsc->min_proto_version = sc->min_proto_version;
     retsc->max_proto_version = sc->max_proto_version;
     retsc->mode = sc->mode;
@@ -8225,6 +8228,43 @@ void SSL_set_post_handshake_auth(SSL *ssl, int val)
         return;
 
     sc->pha_enabled = val;
+}
+
+void SSL_CTX_set_permute_extensions(SSL_CTX *ctx, int enabled)
+{
+    ctx->permute_extensions = enabled != 0;
+}
+
+void SSL_set_permute_extensions(SSL *ssl, int enabled)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+
+    if (sc == NULL)
+        return;
+
+    sc->permute_extensions = enabled != 0;
+}
+
+void SSL_set_permute_extensions_seed(SSL *ssl, uint64_t seed)
+{
+    SSL_CONNECTION *sc = SSL_CONNECTION_FROM_SSL(ssl);
+
+    if (sc == NULL)
+        return;
+
+    sc->permute_seed = seed;
+    sc->permute_seed_fixed = 1;
+}
+
+int SSL_get_permute_extensions_seed(const SSL *ssl, uint64_t *seed)
+{
+    const SSL_CONNECTION *sc = SSL_CONNECTION_FROM_CONST_SSL(ssl);
+
+    if (sc == NULL || sc->ext.permutation == NULL)
+        return 0;
+
+    *seed = sc->permute_seed;
+    return 1;
 }
 
 int SSL_verify_client_post_handshake(SSL *ssl)
