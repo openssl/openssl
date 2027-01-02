@@ -312,8 +312,40 @@ err:
     return res;
 }
 
+/*
+ * Index 0 can be used without registration. Its value is copied when the
+ * object is, whether or not the class has any registered index. The class is
+ * one that nothing else in this program registers an index for.
+ */
+static int test_exdata_dup_index_zero(void)
+{
+    CRYPTO_EX_DATA from, to;
+    int i, obj = 0, ok = 1;
+
+    for (i = 0; ok && i < 2; i++) {
+        if (i == 1
+            && !TEST_int_gt(CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_DH, 0,
+                                NULL, NULL, NULL, NULL),
+                0))
+            return 0;
+        if (!TEST_true(CRYPTO_new_ex_data(CRYPTO_EX_INDEX_DH, &obj, &from)))
+            return 0;
+        if (!TEST_true(CRYPTO_new_ex_data(CRYPTO_EX_INDEX_DH, &obj, &to))) {
+            CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DH, &obj, &from);
+            return 0;
+        }
+        ok = TEST_true(CRYPTO_set_ex_data(&from, 0, &obj))
+            && TEST_true(CRYPTO_dup_ex_data(CRYPTO_EX_INDEX_DH, &to, &from))
+            && TEST_ptr_eq(CRYPTO_get_ex_data(&to, 0), &obj);
+        CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DH, &obj, &from);
+        CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DH, &obj, &to);
+    }
+    return ok;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_exdata);
+    ADD_TEST(test_exdata_dup_index_zero);
     return 1;
 }

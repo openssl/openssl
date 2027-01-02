@@ -294,6 +294,13 @@ int CRYPTO_dup_ex_data(int class_index, CRYPTO_EX_DATA *to,
         return 0;
 
     mx = sk_EX_CALLBACK_num(ip->meth);
+    /*
+     * Index zero is there for "app_data" even if no index was ever registered
+     * and there is no |meth|, see ossl_crypto_get_ex_new_index_ex(). It has no
+     * callbacks, so its value is copied.
+     */
+    if (mx < 1)
+        mx = 1;
     j = sk_void_num(from->sk);
     if (j < mx)
         mx = j;
