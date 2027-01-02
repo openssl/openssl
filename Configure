@@ -1734,6 +1734,7 @@ unless ($disabled{"fuzz-libfuzzer"} && $disabled{"fuzz-afl"}
 # Package names for the required valgrind headers:
 #   Debian/Ubuntu  : valgrind          (headers bundled in the main package)
 #   Fedora/RHEL    : valgrind-devel
+#   SLES/openSUSE  : valgrind-devel
 #   Alpine         : valgrind-dev
 #   Arch Linux     : valgrind
 unless ($disabled{"ct-validation"}) {
@@ -1757,6 +1758,7 @@ unless ($disabled{"ct-validation"}) {
 ***** Install the appropriate package and re-run Configure:
 *****   Debian/Ubuntu : sudo apt-get install valgrind
 *****   Fedora/RHEL   : sudo dnf install valgrind-devel
+*****   SLES/openSUSE : sudo zypper install valgrind-devel
 *****   Alpine        : sudo apk add valgrind-dev
 *****   Arch Linux    : sudo pacman -S valgrind
 EOT

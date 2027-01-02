@@ -115,6 +115,7 @@ The demos found in this directory are:
 | [ddd-06-mem-uv](ddd-06-mem-uv.c) | A-BIOm | A non-blocking example based on use of a memory buffer to feed OpenSSL encrypted data; uses libuv, a real-world async I/O library |
 
 On Ubuntu, libuv can be obtained by installing the package "libuv1-dev".
+On openSUSE, libuv can be obtained by installing the package "libuv-devel".
 
 Availability of a default certificate store is assumed. `SSL_CERT_DIR` may be
 set when running the demos if necessary.
