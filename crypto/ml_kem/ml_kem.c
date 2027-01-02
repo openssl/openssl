@@ -228,7 +228,7 @@ static const uint16_t kInverseDegree = INVERSE_DEGREE;
  * First precomputed array from Appendix A of FIPS 203, or else Python:
  * kNTTRoots = [pow(17, bitreverse(i), p) for i in range(128)]
  */
-static const uint16_t kNTTRoots[128] = {
+ALIGN64_DATA static const uint16_t kNTTRoots[128] = {
     0x001, 0x6c1, 0xa14, 0xcd9, 0xa52, 0x276, 0x769, 0x350,
     0x426, 0x77f, 0x0c1, 0x31d, 0xae2, 0xcbc, 0x239, 0x6d2,
     0x128, 0x98f, 0x53b, 0x5c4, 0xbe6, 0x038, 0x8c0, 0x535,
@@ -253,7 +253,7 @@ static const uint16_t kNTTRoots[128] = {
  *
  *  0, 64, 65, ..., 127, 32, 33, ..., 63, 16, 17, ..., 31, 8, 9, ...
  */
-static const uint16_t kInverseNTTRoots[128] = {
+ALIGN64_DATA static const uint16_t kInverseNTTRoots[128] = {
     0x001, 0x497, 0x98c, 0x18a, 0x4c3, 0x8fc, 0x5af, 0x845,
     0x647, 0x98b, 0x22a, 0x49b, 0x88a, 0x8ff, 0xb6e, 0x8bd,
     0x20d, 0x2df, 0x35f, 0xad0, 0x4ce, 0xa0c, 0x22c, 0xbc2,
@@ -277,7 +277,7 @@ static const uint16_t kInverseNTTRoots[128] = {
  * or else Python:
  * ModRoots = [pow(17, 2*bitreverse(i) + 1, p) for i in range(128)]
  */
-static const uint16_t kModRoots[128] = {
+ALIGN64_DATA static const uint16_t kModRoots[128] = {
     0x011, 0xcf0, 0xac9, 0x238, 0x247, 0xaba, 0xa59, 0x2a8,
     0x665, 0x69c, 0x2d3, 0xa2e, 0x8f0, 0x411, 0x44c, 0x8b5,
     0x581, 0x780, 0xa66, 0x29b, 0xcd1, 0x030, 0x0e9, 0xc18,
@@ -1450,7 +1450,7 @@ static __owur int encrypt_cpa(uint8_t out[ML_KEM_SHARED_SECRET_BYTES],
     scalar *y = &tmp[0], *e1 = y, *e2 = y;
     /* We can use tmp[rank]..tmp[2*rank - 1] for |u| */
     scalar *u = &tmp[rank];
-    scalar v;
+    ALIGN64 scalar v;
     uint8_t input[ML_KEM_RANDOM_BYTES + 1];
     uint8_t counter = 0;
     int du = vinfo->du;
@@ -1500,7 +1500,7 @@ decrypt_cpa(uint8_t out[ML_KEM_SHARED_SECRET_BYTES],
     const uint8_t *ctext, scalar *u, const ML_KEM_KEY *key)
 {
     const ML_KEM_VINFO *vinfo = key->vinfo;
-    scalar v, mask;
+    ALIGN64 scalar v, mask;
     int rank = vinfo->rank;
     int du = vinfo->du;
     int dv = vinfo->dv;
@@ -1899,7 +1899,7 @@ static void free_prv_aligned(scalar *p, size_t prvalloc)
  * The caller should only store private data in `priv` *after* a successful
  * (non-zero) return from this function.
  */
-static __owur int add_storage(scalar *pub, scalar *priv,
+static __owur int add_storage(scalar *pub, void *pub_freeptr, scalar *priv,
     int private, int dup, ML_KEM_KEY *key)
 {
     int rank = key->vinfo->rank;
@@ -1913,7 +1913,7 @@ static __owur int add_storage(scalar *pub, scalar *priv,
         free_pub_aligned(pub);
         free_prv_aligned(priv, key->vinfo->prvalloc);
 #else
-        OPENSSL_free(pub);
+        OPENSSL_free(pub_freeptr);
         OPENSSL_secure_free(priv);
 #endif
         return 0;
@@ -1931,6 +1931,7 @@ static __owur int add_storage(scalar *pub, scalar *priv,
 
     /* A public key needs space for |t| and |m| */
     key->m = (key->t = pub) + rank;
+    key->pub_freeptr = pub_freeptr;
 
     /*
      * A private key also needs space for |s| and |z|.
@@ -1977,9 +1978,10 @@ void ossl_ml_kem_key_reset(ML_KEM_KEY *key)
 #if defined(VX_COMPILER_SUPPORT_VEC128)
         free_pub_aligned(key->t);
 #else
-        OPENSSL_free(key->t);
+        OPENSSL_free(key->pub_freeptr);
 #endif
     }
+    key->pub_freeptr = NULL;
     key->d = key->z = key->seedbuf = key->encoded_dk = (uint8_t *)(key->s = key->m = key->t = NULL);
 }
 
@@ -2077,6 +2079,7 @@ ML_KEM_KEY *ossl_ml_kem_key_dup(const ML_KEM_KEY *key, int selection)
 
     ret->d = ret->z = ret->rho = ret->pkhash = NULL;
     ret->s = ret->m = ret->t = NULL;
+    ret->pub_freeptr = NULL;
 
     /* Clear selection bits we can't fulfill */
     if (!ossl_ml_kem_have_pubkey(key))
@@ -2097,10 +2100,17 @@ ML_KEM_KEY *ossl_ml_kem_key_dup(const ML_KEM_KEY *key, int selection)
 
         if (pub != NULL)
             memcpy(pub, key->t, key->vinfo->puballoc);
-        ok = add_storage(pub, NULL, 0, 1, ret);
+        ok = add_storage(pub, NULL, NULL, 0, 1, ret);
     }
 #else
-        ok = add_storage(OPENSSL_memdup(key->t, key->vinfo->puballoc), NULL, 0, 1, ret);
+    {
+        void *pub_freeptr = NULL;
+        scalar *pub = OPENSSL_aligned_alloc(key->vinfo->puballoc, 64, &pub_freeptr);
+
+        if (pub != NULL)
+            memcpy(pub, key->t, key->vinfo->puballoc);
+        ok = add_storage(pub, pub_freeptr, NULL, 0, 1, ret);
+    }
 #endif
     break;
     case OSSL_KEYMGMT_SELECT_PRIVATE_KEY:
@@ -2112,11 +2122,18 @@ ML_KEM_KEY *ossl_ml_kem_key_dup(const ML_KEM_KEY *key, int selection)
 
         if (pub != NULL)
             memcpy(pub, key->t, key->vinfo->puballoc);
-        ok = add_storage(pub, priv, 1, 1, ret);
+        ok = add_storage(pub, NULL, priv, 1, 1, ret);
     }
 #else
-        ok = add_storage(OPENSSL_memdup(key->t, key->vinfo->puballoc),
+    {
+        void *pub_freeptr = NULL;
+        scalar *pub = OPENSSL_aligned_alloc(key->vinfo->puballoc, 64, &pub_freeptr);
+
+        if (pub != NULL)
+            memcpy(pub, key->t, key->vinfo->puballoc);
+        ok = add_storage(pub, pub_freeptr,
             OPENSSL_secure_malloc(key->vinfo->prvalloc), 1, 1, ret);
+    }
 #endif
         if (ok) {
             memcpy(ret->s, key->s, key->vinfo->prvalloc);
@@ -2239,11 +2256,17 @@ int ossl_ml_kem_parse_public_key(const uint8_t *in, size_t len, ML_KEM_KEY *key)
 
 #if defined(VX_COMPILER_SUPPORT_VEC128)
     if (add_storage(alloc_pub_aligned(vinfo->puballoc),
-            NULL, 0, 0, key))
-#else
-    if (add_storage(OPENSSL_malloc(vinfo->puballoc), NULL, 0, 0, key))
-#endif
+            NULL, NULL, 0, 0, key))
         ret = parse_pubkey(in, mdctx, key);
+#else
+    {
+        void *pub_freeptr = NULL;
+        scalar *pub = OPENSSL_aligned_alloc(vinfo->puballoc, 64, &pub_freeptr);
+
+        if (add_storage(pub, pub_freeptr, NULL, 0, 0, key))
+            ret = parse_pubkey(in, mdctx, key);
+    }
+#endif
 
     if (!ret)
         ossl_ml_kem_key_reset(key);
@@ -2275,12 +2298,18 @@ int ossl_ml_kem_parse_private_key(const uint8_t *in, size_t len,
 
 #if defined(VX_COMPILER_SUPPORT_VEC128)
     if (add_storage(alloc_pub_aligned(vinfo->puballoc),
-            alloc_prv_aligned(vinfo->prvalloc), 1, 0, key))
-#else
-    if (add_storage(OPENSSL_malloc(vinfo->puballoc),
-            OPENSSL_secure_malloc(vinfo->prvalloc), 1, 0, key))
-#endif
+            NULL, alloc_prv_aligned(vinfo->prvalloc), 1, 0, key))
         ret = parse_prvkey(in, mdctx, key);
+#else
+    {
+        void *pub_freeptr = NULL;
+        scalar *pub = OPENSSL_aligned_alloc(vinfo->puballoc, 64, &pub_freeptr);
+
+        if (add_storage(pub, pub_freeptr,
+                OPENSSL_secure_malloc(vinfo->prvalloc), 1, 0, key))
+            ret = parse_prvkey(in, mdctx, key);
+    }
+#endif
 
     if (!ret)
         ossl_ml_kem_key_reset(key);
@@ -2329,12 +2358,18 @@ int ossl_ml_kem_genkey(uint8_t *pubenc, size_t publen, ML_KEM_KEY *key)
 
 #if defined(VX_COMPILER_SUPPORT_VEC128)
     if (add_storage(alloc_pub_aligned(vinfo->puballoc),
-            alloc_prv_aligned(vinfo->prvalloc), 1, 0, key))
-#else
-    if (add_storage(OPENSSL_malloc(vinfo->puballoc),
-            OPENSSL_secure_malloc(vinfo->prvalloc), 1, 0, key))
-#endif
+            NULL, alloc_prv_aligned(vinfo->prvalloc), 1, 0, key))
         ret = genkey(seed, mdctx, pubenc, key);
+#else
+    {
+        void *pub_freeptr = NULL;
+        scalar *pub = OPENSSL_aligned_alloc(vinfo->puballoc, 64, &pub_freeptr);
+
+        if (add_storage(pub, pub_freeptr,
+                OPENSSL_secure_malloc(vinfo->prvalloc), 1, 0, key))
+            ret = genkey(seed, mdctx, pubenc, key);
+    }
+#endif
     OPENSSL_cleanse(seed, sizeof(seed));
 
     /* Declassify secret inputs and derived outputs before returning control */
@@ -2390,7 +2425,7 @@ int ossl_ml_kem_encap_seed(uint8_t *ctext, size_t clen,
      */
 #define case_encap_seed(bits)                                        \
     {                                                                \
-        scalar tmp[2 * ML_KEM_##bits##_RANK];                        \
+        ALIGN64 scalar tmp[2 * ML_KEM_##bits##_RANK];                \
                                                                      \
         ret = encap(ctext, shared_secret, entropy, tmp, mdctx, key); \
         OPENSSL_cleanse((void *)tmp, sizeof(tmp));                   \
@@ -2486,7 +2521,7 @@ int ossl_ml_kem_decap(uint8_t *shared_secret, size_t slen,
 #define case_decap(bits)                                          \
     {                                                             \
         uint8_t cbuf[CTEXT_BYTES(bits)];                          \
-        scalar tmp[2 * ML_KEM_##bits##_RANK];                     \
+        ALIGN64 scalar tmp[2 * ML_KEM_##bits##_RANK];             \
                                                                   \
         ret = decap(shared_secret, ctext, cbuf, tmp, mdctx, key); \
         OPENSSL_cleanse((void *)tmp, sizeof(tmp));                \

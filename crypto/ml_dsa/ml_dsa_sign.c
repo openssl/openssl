@@ -200,7 +200,7 @@ static int ml_dsa_sign_internal(const ML_DSA_KEY *priv,
     /* Allocate aligned POLY array */
     poly_count = 1 + num_polys_k + num_polys_l + num_polys_k_by_l + num_polys_sig_k;
     alloc_len = sizeof(*p) * poly_count;
-    alloc = OPENSSL_aligned_alloc(alloc_len, 16, &alloc_freeptr);
+    alloc = OPENSSL_aligned_alloc(alloc_len, 64, &alloc_freeptr);
     if (alloc == NULL)
         goto err;
 
@@ -432,7 +432,7 @@ static int ml_dsa_verify_internal(const ML_DSA_KEY *pub,
     /* Allocate aligned POLY array */
     poly_count = 1 + num_polys_k + num_polys_l + num_polys_k_by_l + num_polys_sig;
     alloc_len = sizeof(*p) * poly_count;
-    alloc = OPENSSL_aligned_alloc(alloc_len, 16, &alloc_freeptr);
+    alloc = OPENSSL_aligned_alloc(alloc_len, 64, &alloc_freeptr);
     if (alloc == NULL)
         goto err;
 
