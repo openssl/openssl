@@ -33,6 +33,18 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * The number of out-of-order ranges kept by the QUIC receive stream
+   reassembly is now also bounded per connection.  All streams of a
+   connection, including the CRYPTO streams, draw from a single budget of
+   4096 ranges; a STREAM frame which would exceed it closes the connection
+   with `FLOW_CONTROL_ERROR`.  The per-stream limit on its own could be
+   multiplied by the number of streams a peer opens, and every buffered
+   range costs reassembly metadata for data the application may never read.
+   A range is given back when its stream is freed, when the application
+   has read all of its data, or when it is merged with an adjacent range.
+
+   *Deri Haerudi*
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
