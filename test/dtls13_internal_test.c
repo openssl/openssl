@@ -9313,6 +9313,120 @@ end:
     SSL_CTX_free(cctx);
     return testresult;
 }
+/*
+ * A client may acknowledge a HelloRetryRequest before its second
+ * ClientHello reaches the server (RFC 9147 section 7.1). If that second
+ * ClientHello is lost, the server must accept the ACK without ending the
+ * handshake, remember that its HelloRetryRequest was acknowledged, and go on
+ * waiting for the retransmitted ClientHello.
+ *
+ * The cookie exchange forces a HelloRetryRequest. The client's second
+ * ClientHello is dropped before reaching the server, and its ACK is then
+ * processed on its own. The client retransmits the second ClientHello when
+ * its own timer expires and the handshake must complete normally.
+ */
+static int test_dtls13_ack_during_hrr(void)
+{
+    SSL_CTX *sctx = NULL, *cctx = NULL;
+    SSL *server = NULL, *client = NULL;
+    SSL_CONNECTION *sc, *cc;
+    BIO *bio;
+    unsigned char buf[2048], discard[2048];
+    int ret, dropped = 0, testresult = 0;
+
+    if (!TEST_true(create_ssl_ctx_pair(NULL, DTLS_server_method(),
+            DTLS_client_method(), DTLS1_3_VERSION, DTLS1_3_VERSION,
+            &sctx, &cctx, cert, privkey))
+        || !TEST_true(SSL_CTX_set_num_tickets(sctx, 0)))
+        goto end;
+    SSL_CTX_set_options(sctx, SSL_OP_COOKIE_EXCHANGE);
+    SSL_CTX_set_cookie_generate_cb(sctx, generate_cookie_cb);
+    SSL_CTX_set_cookie_verify_cb(sctx, verify_cookie_cb);
+    if (!TEST_true(create_ssl_objects(sctx, cctx, &server, &client, NULL, NULL)))
+        goto end;
+    sc = SSL_CONNECTION_FROM_SSL(server);
+    cc = SSL_CONNECTION_FROM_SSL(client);
+    bio = SSL_get_rbio(client);
+
+    /* First ClientHello, then HelloRetryRequest, then second ClientHello. */
+    ret = SSL_connect(client);
+    if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ))
+        goto end;
+    ret = SSL_accept(server);
+    if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(sc->hello_retry_request, SSL_HRR_PENDING)
+        || !TEST_int_eq(SSL_get_state(server), TLS_ST_EARLY_DATA))
+        goto end;
+    ret = SSL_connect(client);
+    if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ))
+        goto end;
+
+    /* Drop the second ClientHello on its way to the server. */
+    while (BIO_read(SSL_get_rbio(server), discard, sizeof(discard)) > 0)
+        dropped++;
+    if (!TEST_int_gt(dropped, 0))
+        goto end;
+
+    /* The client ACKs the HelloRetryRequest, which was epoch 0 record 0. */
+    if (!TEST_true(send_client_ack(cc, 1, 0, 0)))
+        goto end;
+
+    /* Keep the server's own retransmit timer out of the picture. */
+    sc->d1->next_timeout = ossl_time_add(ossl_time_now(), ossl_seconds2time(3600));
+
+    /* The ACK is processed without ending the handshake. */
+    ret = SSL_accept(server);
+    if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ)
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_int_eq(sc->hello_retry_request, SSL_HRR_PENDING)
+        || !TEST_int_eq(SSL_get_state(server), TLS_ST_EARLY_DATA)
+        || !TEST_false(SSL_is_init_finished(server))
+        || !TEST_true(ossl_time_is_zero(sc->d1->next_timeout)))
+        goto end;
+    if (!TEST_size_t_eq(pqueue_size(&sc->d1->sent_messages), 0)
+        || !TEST_false(dtls_any_sent_messages_are_missing_acknowledge(sc)))
+        goto end;
+
+    /* The client retransmits the second ClientHello after its own timeout. */
+    if (!TEST_size_t_gt(pqueue_size(&cc->d1->sent_messages), 0)
+        || !TEST_false(ossl_time_is_zero(cc->d1->next_timeout)))
+        goto end;
+    cc->d1->next_timeout = ossl_time_subtract(ossl_time_now(),
+        ossl_seconds2time(1));
+    if (!TEST_int_gt(DTLSv1_handle_timeout(client), 0)
+        || !TEST_size_t_gt(BIO_ctrl_pending(SSL_get_rbio(server)), 0))
+        goto end;
+
+    /* The server receives it and sends its ServerHello flight. */
+    ret = SSL_accept(server);
+    if (!TEST_int_eq(SSL_get_error(server, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(sc->hello_retry_request, SSL_HRR_COMPLETE))
+        goto end;
+
+    /* The rest of the handshake completes and application data flows. */
+    if (!connect_while_readable(client, bio)
+        || !TEST_int_eq(SSL_accept(server), 1))
+        goto end;
+    ret = SSL_read(client, buf, sizeof(buf));
+    if (!TEST_int_eq(SSL_get_error(client, ret), SSL_ERROR_WANT_READ)
+        || !TEST_int_eq(SSL_get_state(client), TLS_ST_OK))
+        goto end;
+    if (!TEST_int_eq(SSL_write(server, "s", 1), 1)
+        || !TEST_int_eq(SSL_read(client, buf, 1), 1)
+        || !TEST_uchar_eq(buf[0], 's')
+        || !TEST_int_eq(SSL_write(client, "c", 1), 1)
+        || !TEST_int_eq(SSL_read(server, buf, 1), 1)
+        || !TEST_uchar_eq(buf[0], 'c'))
+        goto end;
+
+    testresult = 1;
+end:
+    SSL_free(server);
+    SSL_free(client);
+    SSL_CTX_free(sctx);
+    SSL_CTX_free(cctx);
+    return testresult;
+}
 #endif /* OPENSSL_NO_DTLS1_3 */
 
 int setup_tests(void)
@@ -9349,6 +9463,7 @@ int setup_tests(void)
     ADD_TEST(test_dtls13_retained_epoch_app_data_rejected);
     ADD_TEST(test_dtls13_retained_epoch_ack_authority);
     ADD_ALL_TESTS(test_dtls13_hrr_lost_server_hello, 2);
+    ADD_TEST(test_dtls13_ack_during_hrr);
     ADD_TEST(test_dtls13_server_flight_partial_ack);
     ADD_TEST(test_dtls13_server_flight_full_ack);
     ADD_ALL_TESTS(test_dtls13_plaintext_ack_epoch, 3);
