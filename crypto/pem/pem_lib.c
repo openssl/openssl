@@ -340,7 +340,11 @@ PEM_ASN1_write_bio_internal(
              * fits into buf
              */
             || strlen(objstr) + 23 + 2 * EVP_CIPHER_get_iv_length(enc) + 13
-                > sizeof(buf)) {
+                > sizeof(buf)
+            /* The format has no place to store an AEAD tag */
+            || (EVP_CIPHER_get_flags(enc) & EVP_CIPH_FLAG_AEAD_CIPHER) != 0
+            /* PEM_get_EVP_CIPHER_INFO() must be able to look the name up */
+            || EVP_get_cipherbyname(objstr) == NULL) {
             ERR_raise(ERR_LIB_PEM, PEM_R_UNSUPPORTED_CIPHER);
             goto err;
         }
