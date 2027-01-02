@@ -29,6 +29,21 @@ OpenSSL 4.2
 
 ### Major changes between OpenSSL 4.1 and OpenSSL 4.2 [under development]
 
+  * Fixed nonce truncation in provider CCM ciphers after post-key parameter
+    changes.
+    ([CVE-2026-72896])
+
+  * Fixed excessive memory allocation in DTLS handshake message reassembly.
+    ([CVE-2026-95690])
+
+  * Fixed quadratic RFC 3779 path validation cost on non-canonical IPAddrBlocks
+    extensions.
+    ([CVE-2026-120664])
+
+  * Fixed integer overflow in `EVP_EncodeBlock()` with very large input
+    lengths.
+    ([CVE-2026-121481])
+
   * TurboSHAKE and KangarooTwelve XOF digest support as per [RFC 9861].
 
   * Added support for Java keytool PKCS#12 files with symmetric keys.
@@ -2675,6 +2690,7 @@ OpenSSL 0.9.x
 [CVE-2026-63074]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63074
 [CVE-2026-63075]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63075
 [CVE-2026-63076]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-63076
+[CVE-2026-72896]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72896
 [CVE-2026-72897]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-72897
 [CVE-2026-75803]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75803
 [CVE-2026-75804]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-75804
@@ -2684,6 +2700,9 @@ OpenSSL 0.9.x
 [CVE-2026-84782]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84782
 [CVE-2026-84783]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84783
 [CVE-2026-84784]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-84784
+[CVE-2026-95690]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-95690
+[CVE-2026-120664]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-120664
+[CVE-2026-121481]: https://openssl-library.org/news/vulnerabilities/#CVE-2026-121481
 [ESV]: https://csrc.nist.gov/Projects/cryptographic-module-validation-program/entropy-validations
 [OpenSSL Guide]: https://docs.openssl.org/master/man7/ossl-guide-introduction
 [README-QUIC.md]: ./README-QUIC.md
