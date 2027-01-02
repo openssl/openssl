@@ -178,6 +178,15 @@ uint64_t dtls1_get_epoch(SSL_CONNECTION *s, int rw);
 uint64_t dtls1_get_record_sequence_number(SSL_CONNECTION *s);
 int ssl_release_record(SSL_CONNECTION *s, TLS_RECORD *rr, size_t length);
 
+/**
+ * @brief Check whether a zero-length BIO read which did not request a retry
+ * was an empty datagram read by one of the UDP capable BIOs.
+ *
+ * @param bio the BIO that was read
+ * @returns 1 for an empty datagram, 0 otherwise
+ */
+int ossl_dtls_read_empty_datagram(BIO *bio);
+
 #define HANDLE_RLAYER_READ_RETURN(s, ret) \
     ossl_tls_handle_rlayer_return(s, 0, ret, OPENSSL_FILE, OPENSSL_LINE)
 

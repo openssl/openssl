@@ -15,6 +15,9 @@
 #include <openssl/comp.h>
 #include <openssl/ssl.h>
 #include "internal/e_os.h"
+#ifndef OPENSSL_NO_SOCK
+#include "internal/sockets.h"
+#endif
 #include "internal/packet.h"
 #include "internal/ssl3_cbc.h"
 #include "internal/dtls_record_rx.h"
@@ -276,6 +279,57 @@ int tls_release_read_buffer(OSSL_RECORD_LAYER *rl)
     return 1;
 }
 
+int ossl_dtls_read_empty_datagram(BIO *bio)
+{
+    BIO *dgram = NULL;
+#ifndef OPENSSL_NO_SOCK
+    BIO *sockbio, *conn;
+    int fd, socktype;
+    socklen_t socktype_len = sizeof(socktype);
+
+    /* A socket or fd BIO may wrap a UDP socket, as SSL_set_fd() does. */
+    sockbio = BIO_find_type(bio, BIO_TYPE_SOCKET);
+#ifndef OPENSSL_SYS_WINDOWS
+    if (sockbio == NULL)
+        sockbio = BIO_find_type(bio, BIO_TYPE_FD);
+#endif
+    /* It flags its own zero read, which is consumed here. */
+    if (sockbio != NULL && BIO_test_flags(sockbio, BIO_FLAGS_IN_EOF)) {
+        fd = BIO_get_fd(sockbio, NULL);
+        if (fd < 0
+            || getsockopt(fd, SOL_SOCKET, SO_TYPE,
+                   (void *)&socktype, &socktype_len)
+                != 0
+            || socktype_len != sizeof(socktype)
+            || socktype != SOCK_DGRAM)
+            return 0;
+        BIO_clear_flags(sockbio, BIO_FLAGS_IN_EOF);
+        return 1;
+    }
+
+    /* A connect BIO reads a UDP socket through its own datagram BIO. */
+    conn = BIO_find_type(bio, BIO_TYPE_CONNECT);
+    if (conn != NULL && BIO_get0_dgram_bio(conn, &dgram) <= 0)
+        dgram = NULL;
+#endif
+
+    if (dgram == NULL)
+        dgram = BIO_find_type(bio, BIO_TYPE_DGRAM);
+    if (dgram == NULL)
+        dgram = BIO_find_type(bio, BIO_TYPE_DGRAM_PAIR);
+    if (dgram == NULL)
+        dgram = BIO_find_type(bio, BIO_TYPE_DGRAM_MEM);
+
+    /* The read converter flags its zero read, which is consumed here. */
+    if (dgram == NULL || !BIO_test_flags(dgram, BIO_FLAGS_AUTO_EOF))
+        return 0;
+    BIO_clear_flags(dgram, BIO_FLAGS_AUTO_EOF);
+    return 1;
+}
+
+/* Limit of consecutive zero reads, which a shut down socket never ends */
+#define MAX_ZERO_READS 4
+
 /*
  * Return values are as per SSL_read()
  */
@@ -292,6 +346,7 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
      * packets where they were
      */
     size_t len, left, align = 0;
+    int zero_reads = 0;
     unsigned char *pkt;
     TLS_BUFFER *rb;
 
@@ -441,6 +496,14 @@ int tls_default_read_n(OSSL_RECORD_LAYER *rl, size_t n, size_t max, int extend,
                     rl->prev = NULL;
                     continue;
                 }
+                ret = OSSL_RECORD_RETURN_RETRY;
+            } else if (ret == 0 && rl->isdtls
+                && ossl_dtls_read_empty_datagram(bio)) {
+                /* Discard an empty datagram and read the next one. */
+                if (++zero_reads < MAX_ZERO_READS)
+                    continue;
+                BIO_clear_retry_flags(bio);
+                BIO_set_retry_read(bio);
                 ret = OSSL_RECORD_RETURN_RETRY;
             } else if (BIO_eof(bio)) {
                 ret = OSSL_RECORD_RETURN_EOF;
