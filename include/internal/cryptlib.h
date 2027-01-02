@@ -19,6 +19,7 @@
 #endif
 
 #include "internal/common.h"
+#include "internal/tsan_assist.h"
 
 #include <stdarg.h>
 #include <openssl/crypto.h>
@@ -79,6 +80,8 @@ struct ex_callback_st {
  */
 typedef struct ex_callbacks_st {
     STACK_OF(EX_CALLBACK) *meth;
+    /* Whether |meth| has any callbacks; can be read without the lock */
+    TSAN_QUALIFIER int in_use;
 } EX_CALLBACKS;
 
 typedef struct ossl_ex_data_global_st {
