@@ -56,7 +56,8 @@ $dir = $1;
   or ($xlate = "${dir}../../perlasm/x86_64-xlate.pl" and -f $xlate)
   or die "can't locate x86_64-xlate.pl";
 
-# Check for AVX2 support in assembler
+# Keep this assembler AVX2 check in sync with ml_dsa_poly-x86_64.pl:
+# ossl_ml_dsa_x86_avx2_capable() also gates the polynomial kernels.
 if (`$ENV{CC} -Wa,-v -c -o /dev/null -x assembler /dev/null 2>&1` =~ /GNU assembler version ([2-9]\.[0-9]+)/) {
   $avx2 = ($1 >= 2.22);
 }
@@ -95,16 +96,16 @@ $code .= <<___;
 
 .extern OPENSSL_ia32cap_P
 
-.globl  ml_dsa_ntt_avx2_capable
-.type   ml_dsa_ntt_avx2_capable,\@abi-omnipotent
+.globl  ossl_ml_dsa_x86_avx2_capable
+.type   ossl_ml_dsa_x86_avx2_capable,\@abi-omnipotent
 .align 32
-ml_dsa_ntt_avx2_capable:
+ossl_ml_dsa_x86_avx2_capable:
     mov     OPENSSL_ia32cap_P+8(%rip), %rcx
     xor     %eax, %eax
     and     \$$avx2_mask, %ecx
     cmovnz  %ecx, %eax
     ret
-.size   ml_dsa_ntt_avx2_capable, .-ml_dsa_ntt_avx2_capable
+.size   ossl_ml_dsa_x86_avx2_capable, .-ossl_ml_dsa_x86_avx2_capable
 ___
 
 ###############################################################################
@@ -2012,12 +2013,12 @@ ___
 $code .= <<___;
 .text
 
-.globl  ml_dsa_ntt_avx2_capable
-.type   ml_dsa_ntt_avx2_capable,\@abi-omnipotent
-ml_dsa_ntt_avx2_capable:
+.globl  ossl_ml_dsa_x86_avx2_capable
+.type   ossl_ml_dsa_x86_avx2_capable,\@abi-omnipotent
+ossl_ml_dsa_x86_avx2_capable:
     xor     %eax, %eax
     ret
-.size   ml_dsa_ntt_avx2_capable, .-ml_dsa_ntt_avx2_capable
+.size   ossl_ml_dsa_x86_avx2_capable, .-ossl_ml_dsa_x86_avx2_capable
 
 .globl  ml_dsa_poly_ntt_mult_avx2
 .globl  ml_dsa_poly_ntt_avx2

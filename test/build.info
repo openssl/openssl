@@ -379,6 +379,10 @@ IF[{- !$disabled{tests} -}]
       DEFINE[ml_dsa_internal_test]=OPENSSL_ML_DSA_S390X
       INCLUDE[ml_dsa_internal_test]=../crypto/ml_dsa
     ENDIF
+    IF[{- !$disabled{asm} && ($target{asm_arch} // '') eq 'x86_64' -}]
+      DEFINE[ml_dsa_internal_test]=OPENSSL_ML_DSA_X86_64
+      INCLUDE[ml_dsa_internal_test]=../crypto/ml_dsa
+    ENDIF
   ENDIF
 
   PROGRAMS{noinst}=aeswrap_test

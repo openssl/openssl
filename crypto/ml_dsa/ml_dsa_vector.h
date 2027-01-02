@@ -278,26 +278,36 @@ vector_low_bits(const VECTOR *in, uint32_t gamma2, VECTOR *out)
         poly_low_bits(in->poly + i, gamma2, out->poly + i);
 }
 
+/*
+ * @brief Infinity norm check of a vector with coefficients in 0..q-1.
+ * All polynomials are always scanned.
+ * @returns 1 if any |coeff| mod q >= bound, or 0 otherwise
+ */
 static ossl_inline uint32_t
-vector_max(const VECTOR *v)
+vector_chknorm(const VECTOR *v, uint32_t bound)
 {
     size_t i;
-    uint32_t mx = 0;
+    uint32_t bad = 0;
 
     for (i = 0; i < v->num_poly; i++)
-        poly_max(v->poly + i, &mx);
-    return mx;
+        bad |= poly_chknorm(v->poly + i, bound);
+    return bad;
 }
 
+/*
+ * @brief Infinity norm check of a vector with signed coefficients.
+ * All polynomials are always scanned.
+ * @returns 1 if any |coeff| >= bound, or 0 otherwise
+ */
 static ossl_inline uint32_t
-vector_max_signed(const VECTOR *v)
+vector_chknorm_signed(const VECTOR *v, uint32_t bound)
 {
     size_t i;
-    uint32_t mx = 0;
+    uint32_t bad = 0;
 
     for (i = 0; i < v->num_poly; i++)
-        poly_max_signed(v->poly + i, &mx);
-    return mx;
+        bad |= poly_chknorm_signed(v->poly + i, bound);
+    return bad;
 }
 
 static ossl_inline size_t
