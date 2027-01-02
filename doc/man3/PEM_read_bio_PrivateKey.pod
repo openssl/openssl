@@ -235,6 +235,9 @@ handle traditional and PKCS#8 format encrypted and unencrypted keys.
 PEM_write_bio_PrivateKey_traditional() writes out a private key in the
 "traditional" format with a simple private key marker and should only
 be used for compatibility with legacy programs.
+Encryption fails if the cipher is an AEAD cipher, because this format cannot
+store the authentication tag, or if the cipher name is not known to
+L<EVP_get_cipherbyname(3)>, because the key could not be read back.
 
 PEM_write_bio_PKCS8PrivateKey() and PEM_write_PKCS8PrivateKey() write a private
 key in an EVP_PKEY structure in PKCS#8 EncryptedPrivateKeyInfo format using

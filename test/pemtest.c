@@ -197,6 +197,62 @@ err:
     return ret;
 }
 
+#ifndef OPENSSL_NO_MD5
+/*
+ * The traditional format must only accept ciphers that the PEM reader can
+ * decrypt again.
+ */
+static const struct {
+    const char *cipher;
+    int supported;
+} traditional_ciphers[] = {
+    { "AES-256-CBC", 1 },
+    { "AES-256-GCM", 0 }, /* no place to store the tag */
+    { "AES-256-CBC-CTS", 0 } /* name not known to the reader */
+};
+
+static int test_traditional_cipher(int idx)
+{
+    static const unsigned char pass[] = "password";
+    EVP_CIPHER *cipher = NULL;
+    EVP_PKEY *pkey = NULL, *readkey = NULL;
+    BIO *b = NULL;
+    int written, ret = 0;
+
+    TEST_info("Testing %s", traditional_ciphers[idx].cipher);
+
+    if (!TEST_ptr(cipher = EVP_CIPHER_fetch(NULL, traditional_ciphers[idx].cipher, NULL))
+        || !TEST_ptr(pkey = EVP_RSA_gen(2048))
+        || !TEST_ptr(b = BIO_new(BIO_s_mem())))
+        goto err;
+
+    written = PEM_write_bio_PrivateKey_traditional(b, pkey, cipher, pass,
+        (int)sizeof(pass) - 1, NULL, NULL);
+
+    if (traditional_ciphers[idx].supported) {
+        if (!TEST_int_eq(written, 1)
+            || !TEST_ptr(readkey = PEM_read_bio_PrivateKey(b, NULL, NULL, (void *)pass))
+            || !TEST_int_eq(EVP_PKEY_eq(pkey, readkey), 1))
+            goto err;
+    } else {
+        if (!TEST_int_eq(written, 0)
+            || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+                PEM_R_UNSUPPORTED_CIPHER)
+            || !TEST_size_t_eq(BIO_ctrl_pending(b), 0))
+            goto err;
+        ERR_clear_error();
+    }
+
+    ret = 1;
+err:
+    EVP_PKEY_free(readkey);
+    EVP_PKEY_free(pkey);
+    EVP_CIPHER_free(cipher);
+    BIO_free(b);
+    return ret;
+}
+#endif
+
 int setup_tests(void)
 {
     if (!TEST_ptr(pemfile = test_get_argument(0)))
@@ -209,5 +265,8 @@ int setup_tests(void)
 #endif
     ADD_TEST(test_empty_payload);
     ADD_TEST(test_protected_params);
+#ifndef OPENSSL_NO_MD5
+    ADD_ALL_TESTS(test_traditional_cipher, OSSL_NELEM(traditional_ciphers));
+#endif
     return 1;
 }
