@@ -303,12 +303,21 @@ int X509V3_add1_i2d(STACK_OF(X509_EXTENSION) **x, int nid, void *value,
      * some flags for alternative encoding schemes...
      */
 
+    if ((flags & X509V3_ADD_SILENT) != 0)
+        ERR_set_mark();
+
     ext = X509V3_EXT_i2d(nid, crit, value);
 
     if (!ext) {
-        ERR_raise(ERR_LIB_X509V3, X509V3_R_ERROR_CREATING_EXTENSION);
+        if ((flags & X509V3_ADD_SILENT) != 0)
+            ERR_pop_to_mark();
+        else
+            ERR_raise(ERR_LIB_X509V3, X509V3_R_ERROR_CREATING_EXTENSION);
         return 0;
     }
+
+    if ((flags & X509V3_ADD_SILENT) != 0)
+        ERR_clear_last_mark();
 
     /* If extension exists replace it.. */
     if (extidx >= 0) {

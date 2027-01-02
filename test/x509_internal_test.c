@@ -1674,8 +1674,34 @@ err:
     return ret;
 }
 
+static int test_add1_i2d_silent(void)
+{
+    STACK_OF(X509_EXTENSION) *exts = NULL;
+    int ret = 0;
+
+    ERR_clear_error();
+    /* NID_undef has no extension encoder, so X509V3_EXT_i2d() fails. */
+    if (!TEST_int_eq(X509V3_add1_i2d(&exts, NID_undef, NULL, 0,
+                                      X509V3_ADD_SILENT), 0)
+        || !TEST_ulong_eq(ERR_peek_error(), 0)
+        || !TEST_ptr_null(exts))
+        goto err;
+
+    /* Without X509V3_ADD_SILENT both errors are reported. */
+    if (!TEST_int_eq(X509V3_add1_i2d(&exts, NID_undef, NULL, 0, 0), 0)
+        || !TEST_ulong_ne(ERR_peek_error(), 0))
+        goto err;
+
+    ret = 1;
+err:
+    ERR_clear_error();
+    sk_X509_EXTENSION_pop_free(exts, X509_EXTENSION_free);
+    return ret;
+}
+
 int setup_tests(void)
 {
+    ADD_TEST(test_add1_i2d_silent);
     ADD_TEST(test_sign_caches_encoding);
     ADD_TEST(test_cmp_modified);
     ADD_TEST(test_standard_exts);
