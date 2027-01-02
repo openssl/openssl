@@ -383,7 +383,7 @@ static int s390x_aes_gcm_aad_update(PROV_GCM_CTX *ctx,
 
     /* update the total aad length */
     alen = kma->taadl + len;
-    if (alen > (U64(1) << 61) || (sizeof(len) == 8 && alen < len))
+    if (alen >= (U64(1) << 61) || (sizeof(len) == 8 && alen < len))
         return 0;
     kma->taadl = alen;
 
