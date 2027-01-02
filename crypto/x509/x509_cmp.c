@@ -170,14 +170,7 @@ unsigned long X509_subject_name_hash_old(const X509 *x)
 }
 #endif
 
-/*
- * Compare two certificates: they must be identical for this to work. NB:
- * Although "cmp" operations are generally prototyped to take "const"
- * arguments (eg. for use in STACKs), the way X509 handling is - these
- * operations may involve ensuring the hashes are up-to-date and ensuring
- * certain cert information is cached. So this is the point where the
- * "depth-first" constification tree has to halt with an evil cast.
- */
+/* Compare two certificates: they must be identical for this to work. */
 int X509_cmp(const X509 *a, const X509 *b)
 {
     int rv = 0;
@@ -192,12 +185,9 @@ int X509_cmp(const X509 *a, const X509 *b)
     if (a->cert_info.enc.modified || b->cert_info.enc.modified)
         return a->cert_info.enc.modified ? 1 : -1;
 
-    /* attempt to compute cert hash */
-    (void)X509_check_purpose((X509 *)a, -1, 0);
-    (void)X509_check_purpose((X509 *)b, -1, 0);
-
-    if ((a->ex_flags & EXFLAG_NO_FINGERPRINT) == 0
-        && (b->ex_flags & EXFLAG_NO_FINGERPRINT) == 0)
+    /* The fingerprints are only there on finalized certificates */
+    if ((a->ex_flags & (EXFLAG_SET | EXFLAG_NO_FINGERPRINT)) == EXFLAG_SET
+        && (b->ex_flags & (EXFLAG_SET | EXFLAG_NO_FINGERPRINT)) == EXFLAG_SET)
         rv = memcmp(a->fingerprint, b->fingerprint, sizeof(a->fingerprint));
     if (rv != 0)
         return rv < 0 ? -1 : 1;
@@ -310,17 +300,11 @@ static unsigned long x509_cert_lh_hash(const X509 *cert)
 /**
  * @brief Insert a certificate into the deduplication table.
  *
- * The fingerprint is cached first, because the table hashes the certificate
- * before X509_cmp() gets a chance to cache it. A certificate with an invalid
- * extension is still fingerprinted and inserted like any other, and the
- * error raised for it is left on the queue, as X509_cmp() does.
- *
  * @param lh the deduplication table
  * @param cert the certificate to insert
  * @param found out: whether an equal certificate was already in @p lh,
  *              may be NULL
- * @returns 1 on success, 0 if @p cert is NULL, its extensions could not be
- *          cached at all, or memory allocation fails
+ * @returns 1 on success, 0 if @p cert is NULL or memory allocation fails
  */
 static int x509_cert_lh_insert(LHASH_OF(X509) *lh, X509 *cert, int *found)
 {
@@ -328,11 +312,6 @@ static int x509_cert_lh_insert(LHASH_OF(X509) *lh, X509 *cert, int *found)
 
     if (cert == NULL)
         return 0;
-
-    if (!cert->cert_info.enc.modified) {
-        if (!ossl_x509v3_cache_extensions(cert) && (cert->ex_flags & EXFLAG_SET) == 0)
-            return 0;
-    }
 
     old = lh_X509_insert(lh, cert);
     if (lh_X509_error(lh))

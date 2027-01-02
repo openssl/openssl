@@ -17,4 +17,4 @@ ok(run(test(["x509_add_certs_test",
              srctop_file("test", "certs", "ca-cert.pem"),
              srctop_file("test", "certs", "root-cert.pem"),
              srctop_file("test", "certs",
-                         "bad-cert-smtputf8-name-constraints.pem")])));
+                         "bad-cert-empty-key-usage.pem")])));
