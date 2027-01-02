@@ -422,6 +422,90 @@ static int test_ml_kem_from_data_propq(void)
     return ret;
 }
 
+static const char *ml_kem_algs[] = {
+    "ML-KEM-512",
+    "ML-KEM-768",
+    "ML-KEM-1024",
+};
+
+/* Import an ML-KEM key from a seed and, optionally, an explicit public key */
+static EVP_PKEY *ml_kem_from_seed(const char *alg, uint8_t *seed,
+    uint8_t *pub, size_t publen)
+{
+    EVP_PKEY_CTX *ctx = NULL;
+    EVP_PKEY *pkey = NULL;
+    OSSL_PARAM params[3], *p = params;
+
+    *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_KEM_SEED,
+        seed, ML_KEM_SEED_BYTES);
+    if (pub != NULL)
+        *p++ = OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY,
+            pub, publen);
+    *p = OSSL_PARAM_construct_end();
+
+    if ((ctx = EVP_PKEY_CTX_new_from_name(testctx, alg, NULL)) == NULL
+        || EVP_PKEY_fromdata_init(ctx) != 1
+        || EVP_PKEY_fromdata(ctx, &pkey, OSSL_KEYMGMT_SELECT_KEYPAIR,
+               params)
+            != 1)
+        pkey = NULL;
+    EVP_PKEY_CTX_free(ctx);
+    return pkey;
+}
+
+/*
+ * An explicit public key imported together with a seed (and no private key)
+ * must match the public key derived from that seed.
+ */
+static int test_ml_kem_seed_pub_consistency(int idx)
+{
+    const char *alg = ml_kem_algs[idx];
+    uint8_t seed_a[ML_KEM_SEED_BYTES], seed_b[ML_KEM_SEED_BYTES];
+    uint8_t *pub_a = NULL, *pub_b = NULL;
+    size_t publen = 0;
+    EVP_PKEY *a = NULL, *b = NULL, *key = NULL;
+    int ret = 0;
+
+    memcpy(seed_a, gen_seed, sizeof(seed_a));
+    memcpy(seed_b, gen_seed, sizeof(seed_b));
+    seed_b[0] ^= 0x01;
+
+    /* Derive two valid public keys from two different seeds */
+    if (!TEST_ptr(a = ml_kem_from_seed(alg, seed_a, NULL, 0))
+        || !TEST_ptr(b = ml_kem_from_seed(alg, seed_b, NULL, 0))
+        || !TEST_int_eq(EVP_PKEY_get_raw_public_key(a, NULL, &publen), 1)
+        || !TEST_ptr(pub_a = OPENSSL_malloc(publen))
+        || !TEST_ptr(pub_b = OPENSSL_malloc(publen))
+        || !TEST_int_eq(EVP_PKEY_get_raw_public_key(a, pub_a, &publen), 1)
+        || !TEST_int_eq(EVP_PKEY_get_raw_public_key(b, pub_b, &publen), 1)
+        || !TEST_mem_ne(pub_a, publen, pub_b, publen))
+        goto end;
+
+    /* Seed A with public key A is accepted */
+    if (!TEST_ptr(key = ml_kem_from_seed(alg, seed_a, pub_a, publen))
+        || !TEST_int_eq(EVP_PKEY_eq(key, a), 1))
+        goto end;
+    EVP_PKEY_free(key);
+    key = NULL;
+
+    /* Seed A with public key B is rejected */
+    ERR_clear_error();
+    if (!TEST_ptr_null(key = ml_kem_from_seed(alg, seed_a, pub_b, publen))
+        || !TEST_int_eq(ERR_GET_REASON(ERR_peek_last_error()),
+            PROV_R_INVALID_KEY))
+        goto end;
+
+    ret = 1;
+end:
+    ERR_clear_error();
+    EVP_PKEY_free(key);
+    EVP_PKEY_free(a);
+    EVP_PKEY_free(b);
+    OPENSSL_free(pub_a);
+    OPENSSL_free(pub_b);
+    return ret;
+}
+
 #ifndef OPENSSL_NO_EC
 static const char *mlx_kem_algs[] = {
 #ifndef OPENSSL_NO_ECX
@@ -735,6 +819,7 @@ int setup_tests(void)
 
     ADD_TEST(test_ml_kem);
     ADD_TEST(test_ml_kem_from_data_propq);
+    ADD_ALL_TESTS(test_ml_kem_seed_pub_consistency, OSSL_NELEM(ml_kem_algs));
     ADD_TEST(test_ml_kem_key_immutable);
 #ifndef OPENSSL_NO_EC
     ADD_ALL_TESTS(test_mlx_kem_dup_partial_selection, OSSL_NELEM(mlx_kem_algs));
