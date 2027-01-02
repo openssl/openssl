@@ -25,15 +25,20 @@ void ossl_ml_dsa_matrix_mult_vector(const MATRIX *a, const VECTOR *s,
     VECTOR *t)
 {
     size_t i, j;
+    const size_t k = a->k, l = a->l;
     POLY *poly = a->m_poly;
+    const POLY *s_poly = s->poly;
+    POLY *t_poly = t->poly;
     POLY product;
 
     vector_zero(t);
 
-    for (i = 0; i < a->k; i++) {
-        for (j = 0; j < a->l; j++) {
-            ossl_ml_dsa_poly_ntt_mult(poly++, &s->poly[j], &product);
-            poly_add(&product, &t->poly[i], &t->poly[i]);
+    for (i = 0; i < k; i++) {
+        POLY *ti = &t_poly[i];
+
+        for (j = 0; j < l; j++) {
+            ossl_ml_dsa_poly_ntt_mult(poly++, &s_poly[j], &product);
+            poly_add(&product, ti, ti);
         }
     }
 
