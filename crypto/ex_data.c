@@ -58,6 +58,31 @@ static EX_CALLBACKS *get_and_lock(OSSL_EX_DATA_GLOBAL *global, int class_index,
     return ip;
 }
 
+/*
+ * Whether no index has been registered for a class, in which case there are
+ * no callbacks to call and the lock need not be taken. That is the case for
+ * most classes in most applications, while objects such as BIOs are created
+ * and freed often enough for the lock to limit how the threads scale.
+ *
+ * A caller that runs after a registration, in the same thread or because the
+ * threads have synchronised, sees it here: the load needs no order of its
+ * own for that. One that runs at the same time as a registration may come
+ * before or after it, as it does with the lock.
+ *
+ * Returns 0 for what get_and_lock() fails for, which is left to it.
+ */
+static int class_is_idle(OSSL_EX_DATA_GLOBAL *global, int class_index)
+{
+#if defined(TSAN_REQUIRES_LOCKING)
+    return 0;
+#else
+    if (class_index < 0 || class_index >= CRYPTO_EX_INDEX__COUNT
+        || global->ex_data_lock == NULL)
+        return 0;
+    return tsan_load(&global->ex_data[class_index].in_use) == 0;
+#endif
+}
+
 static void cleanup_cb(EX_CALLBACK *funcs)
 {
     OPENSSL_free(funcs);
@@ -82,6 +107,7 @@ void ossl_crypto_cleanup_all_ex_data_int(OSSL_LIB_CTX *ctx)
 
         sk_EX_CALLBACK_pop_free(ip->meth, cleanup_cb);
         ip->meth = NULL;
+        tsan_store(&ip->in_use, 0);
     }
 
     CRYPTO_THREAD_lock_free(global->ex_data_lock);
@@ -194,6 +220,7 @@ int ossl_crypto_get_ex_new_index_ex(OSSL_LIB_CTX *ctx, int class_index,
     }
     toret = sk_EX_CALLBACK_num(ip->meth) - 1;
     (void)sk_EX_CALLBACK_set(ip->meth, toret, a);
+    tsan_store(&ip->in_use, 1);
 
 err:
     CRYPTO_THREAD_unlock(global->ex_data_lock);
@@ -228,12 +255,15 @@ int CRYPTO_new_ex_data_ex(OSSL_LIB_CTX *ctx, int class_index, void *obj,
     if (global == NULL)
         return 0;
 
+    ad->ctx = ctx;
+    ad->sk = NULL;
+    if (class_is_idle(global, class_index))
+        return 1;
+
     ip = get_and_lock(global, class_index, 1);
     if (ip == NULL)
         return 0;
 
-    ad->ctx = ctx;
-    ad->sk = NULL;
     mx = sk_EX_CALLBACK_num(ip->meth);
     if (mx > 0) {
         if (mx < (int)OSSL_NELEM(stack))
@@ -373,7 +403,7 @@ void CRYPTO_free_ex_data(int class_index, void *obj, CRYPTO_EX_DATA *ad)
     struct ex_callback_entry *storage = NULL;
     OSSL_EX_DATA_GLOBAL *global = ossl_lib_ctx_get_ex_data_global(ad->ctx);
 
-    if (global == NULL)
+    if (global == NULL || class_is_idle(global, class_index))
         goto err;
 
     ip = get_and_lock(global, class_index, 1);

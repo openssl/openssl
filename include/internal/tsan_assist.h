@@ -91,12 +91,16 @@
  * default to "iso"...
  */
 #define TSAN_QUALIFIER volatile
+/*
+ * The intrinsics themselves must not be redefined here: the reference counts
+ * in internal/refcount.h need the ones with a barrier.
+ */
 #if defined(_M_ARM) || defined(_M_ARM64)
-#define _InterlockedExchangeAdd _InterlockedExchangeAdd_nf
+#define ossl_tsan_xadd32 _InterlockedExchangeAdd_nf
 #pragma intrinsic(_InterlockedExchangeAdd_nf)
 #pragma intrinsic(__iso_volatile_load32, __iso_volatile_store32)
 #ifdef _WIN64
-#define _InterlockedExchangeAdd64 _InterlockedExchangeAdd64_nf
+#define ossl_tsan_xadd64 _InterlockedExchangeAdd64_nf
 #pragma intrinsic(_InterlockedExchangeAdd64_nf)
 #pragma intrinsic(__iso_volatile_load64, __iso_volatile_store64)
 #define tsan_load(ptr) (sizeof(*(ptr)) == 8 ? __iso_volatile_load64((void *)(ptr)) \
@@ -110,14 +114,18 @@
 #else
 #define tsan_load(ptr) (*(ptr))
 #define tsan_store(ptr, val) (*(ptr) = (val))
-#endif
+#define ossl_tsan_xadd32 _InterlockedExchangeAdd
 #pragma intrinsic(_InterlockedExchangeAdd)
 #ifdef _WIN64
+#define ossl_tsan_xadd64 _InterlockedExchangeAdd64
 #pragma intrinsic(_InterlockedExchangeAdd64)
-#define tsan_add(ptr, n) (sizeof(*(ptr)) == 8 ? _InterlockedExchangeAdd64((void *)(ptr), (n)) \
-                                              : _InterlockedExchangeAdd((void *)(ptr), (n)))
+#endif
+#endif
+#ifdef _WIN64
+#define tsan_add(ptr, n) (sizeof(*(ptr)) == 8 ? ossl_tsan_xadd64((void *)(ptr), (n)) \
+                                              : ossl_tsan_xadd32((void *)(ptr), (n)))
 #else
-#define tsan_add(ptr, n) _InterlockedExchangeAdd((ptr), (n))
+#define tsan_add(ptr, n) ossl_tsan_xadd32((ptr), (n))
 #endif
 #if !defined(_ISO_VOLATILE)
 #define tsan_ld_acq(ptr) (*(ptr))

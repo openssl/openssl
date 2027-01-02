@@ -312,8 +312,62 @@ err:
     return res;
 }
 
+static int late_new, late_free;
+static void *late_freed;
+
+static void exnew_late(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    late_new++;
+}
+
+static void exfree_late(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+    int idx, long argl, void *argp)
+{
+    late_free++;
+    late_freed = ptr;
+}
+
+/*
+ * An object that was created when its class had no index at all is still
+ * freed with the callbacks of an index that was registered afterwards. The
+ * class is one that nothing else in this program registers an index for.
+ */
+static int test_exdata_first_index(void)
+{
+    CRYPTO_EX_DATA before, after;
+    int idx, obj = 0, ok = 0;
+
+    if (!TEST_true(CRYPTO_new_ex_data(CRYPTO_EX_INDEX_DSA, &obj, &before)))
+        return 0;
+    /* Index 0 can be used without registration */
+    if (!TEST_true(CRYPTO_set_ex_data(&before, 0, &obj))
+        || !TEST_ptr_eq(CRYPTO_get_ex_data(&before, 0), &obj))
+        goto end;
+
+    idx = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_DSA, 0, NULL, exnew_late,
+        NULL, exfree_late);
+    if (!TEST_int_gt(idx, 0)
+        || !TEST_true(CRYPTO_set_ex_data(&before, idx, &late_new))
+        || !TEST_true(CRYPTO_new_ex_data(CRYPTO_EX_INDEX_DSA, &obj, &after)))
+        goto end;
+    ok = TEST_int_eq(late_new, 1);
+
+    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DSA, &obj, &after);
+    if (!TEST_int_eq(late_free, 1) || !TEST_ptr_null(late_freed))
+        ok = 0;
+    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DSA, &obj, &before);
+    if (!TEST_int_eq(late_free, 2) || !TEST_ptr_eq(late_freed, &late_new))
+        ok = 0;
+    return ok;
+end:
+    CRYPTO_free_ex_data(CRYPTO_EX_INDEX_DSA, &obj, &before);
+    return 0;
+}
+
 int setup_tests(void)
 {
     ADD_TEST(test_exdata);
+    ADD_TEST(test_exdata_first_index);
     return 1;
 }
