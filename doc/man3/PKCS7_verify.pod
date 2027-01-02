@@ -91,7 +91,9 @@ are used in addition to attempting to look them up in I<store>.
 If I<store> is not NULL and any chain verify fails an error code is returned.
 
 Finally the signed content is read (and written to I<out> unless it is NULL)
-and the signature is checked.
+and the signature is checked. When the signature is checked, if signed
+attributes are present, there must be exactly one message-digest attribute
+with exactly one value.
 
 If all signatures verify correctly then the function is successful.
 

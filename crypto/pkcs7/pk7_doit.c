@@ -1116,13 +1116,20 @@ int PKCS7_signatureVerify(BIO *bio, PKCS7 *p7, PKCS7_SIGNER_INFO *si,
     if ((sk != NULL) && (sk_X509_ATTRIBUTE_num(sk) != 0)) {
         unsigned char md_dat[EVP_MAX_MD_SIZE];
         unsigned int md_len;
-        int alen;
+        int alen, idx;
         const ASN1_OCTET_STRING *message_digest;
 
         if (!EVP_DigestFinal_ex(mdc_tmp, md_dat, &md_len))
             goto err;
-        message_digest = PKCS7_digest_from_attributes(sk);
-        if (!message_digest) {
+        /*
+         * The signed message-digest attribute must occur exactly once
+         * with exactly one value.
+         */
+        idx = X509at_get_attr_by_NID(sk, NID_pkcs9_messageDigest, -1);
+        if (idx < 0
+            || X509at_get_attr_by_NID(sk, NID_pkcs9_messageDigest, idx) >= 0
+            || X509_ATTRIBUTE_count(X509at_get_attr(sk, idx)) != 1
+            || (message_digest = PKCS7_digest_from_attributes(sk)) == NULL) {
             ERR_raise(ERR_LIB_PKCS7, PKCS7_R_UNABLE_TO_FIND_MESSAGE_DIGEST);
             goto err;
         }

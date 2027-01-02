@@ -85,6 +85,13 @@ IF[{- !$disabled{tests} -}]
           engine_stubs_test base64_simdutf_test base64_dec_avx2_test bio_eof_test \
           ech_test ossl_rbtree_test queue_test htable_test txt_db_test
 
+  IF[{- !$disabled{'ts'} -}]
+    PROGRAMS{noinst}=ts_signed_attr_test
+    SOURCE[ts_signed_attr_test]=ts_signed_attr_test.c
+    INCLUDE[ts_signed_attr_test]=../include ../apps/include
+    DEPEND[ts_signed_attr_test]=../libcrypto libtestutil.a
+  ENDIF
+
   IF[{- !$disabled{'ech'} -}]
     PROGRAMS{noinst}=ech_corrupt_test
   ENDIF

@@ -52,7 +52,9 @@ requesting entity is referred to as the client.
 In TSP, when a server sends a response to a client, the server normally
 needs to sign the response data - the TimeStampToken (TST) - with its private
 key. Then the client verifies the received TST using the server's certificate
-chain.
+chain. When checking the TST signature, each signingCertificate or
+signingCertificateV2 signed attribute that is present must occur only once and
+contain exactly one value.
 
 For all the following methods, unless noted otherwise, I<ctx> is the
 verification context created in advance.
