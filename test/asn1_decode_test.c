@@ -357,6 +357,72 @@ err:
     return ret;
 }
 
+/* Basic checks for decoding constructed (BER) strings */
+static int test_constructed_octet_string(void)
+{
+    /* indefinite OCTET STRING { "ab", "", definite OCTET STRING { "cd" }, "e" } */
+    static const unsigned char good[] = {
+        0x24, 0x80, 0x04, 0x02, 'a', 'b', 0x04, 0x00,
+        0x24, 0x04, 0x04, 0x02, 'c', 'd', 0x04, 0x01, 'e', 0x00, 0x00
+    };
+    /* the end-of-contents octets are missing */
+    static const unsigned char no_eoc[] = {
+        0x24, 0x80, 0x04, 0x02, 'a', 'b'
+    };
+    /* empty constructed string */
+    static const unsigned char empty[] = { 0x24, 0x80, 0x00, 0x00 };
+    unsigned char deep[10 * 2 + 3 + 10 * 2];
+    ASN1_OCTET_STRING *os = NULL;
+    const unsigned char *p;
+    size_t i, n = 0;
+    int ret = 0;
+
+    p = good;
+    if (!TEST_ptr(os = d2i_ASN1_OCTET_STRING(NULL, &p, sizeof(good)))
+        || !TEST_ptr_eq(p, good + sizeof(good))
+        || !TEST_int_eq(ASN1_STRING_get_length(os), 5)
+        || !TEST_mem_eq(ASN1_STRING_get0_data(os), 5, "abcde", 5))
+        goto err;
+    ASN1_OCTET_STRING_free(os);
+    os = NULL;
+
+    p = empty;
+    if (!TEST_ptr(os = d2i_ASN1_OCTET_STRING(NULL, &p, sizeof(empty)))
+        || !TEST_int_eq(ASN1_STRING_get_length(os), 0))
+        goto err;
+    ASN1_OCTET_STRING_free(os);
+    os = NULL;
+
+    p = no_eoc;
+    ERR_set_mark();
+    if (!TEST_ptr_null(os = d2i_ASN1_OCTET_STRING(NULL, &p, sizeof(no_eoc))))
+        goto err;
+    ERR_pop_to_mark();
+
+    /* excessive nesting of indefinite constructed strings */
+    for (i = 0; i < 10; i++) {
+        deep[n++] = 0x24;
+        deep[n++] = 0x80;
+    }
+    deep[n++] = 0x04;
+    deep[n++] = 0x01;
+    deep[n++] = 'x';
+    for (i = 0; i < 10; i++) {
+        deep[n++] = 0x00;
+        deep[n++] = 0x00;
+    }
+    p = deep;
+    ERR_set_mark();
+    if (!TEST_ptr_null(os = d2i_ASN1_OCTET_STRING(NULL, &p, (long)n)))
+        goto err;
+    ERR_pop_to_mark();
+
+    ret = 1;
+err:
+    ASN1_OCTET_STRING_free(os);
+    return ret;
+}
+
 /*
  * An EOF reached while still inside an indefinite-length constructed value,
  * before its end-of-contents octets, is truncation too (not a clean boundary),
@@ -544,6 +610,7 @@ int setup_tests(void)
     ADD_TEST(test_reuse_asn1_object);
     ADD_TEST(test_d2i_read_bio_clean_eof);
     ADD_TEST(test_d2i_read_bio_truncated);
+    ADD_TEST(test_constructed_octet_string);
     ADD_TEST(test_d2i_read_bio_indefinite_truncated);
     ADD_TEST(test_d2i_read_bio_partial_header);
     ADD_TEST(test_d2i_bio_concatenated_integers);
