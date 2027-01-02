@@ -146,6 +146,25 @@ int EVP_EncodeUpdate(EVP_ENCODE_CTX *ctx, unsigned char *out, int *outl,
     *outl = 0;
     if (inl <= 0)
         return 0;
+    /*
+     * Reject before writing anything if the encoded output would not
+     * fit in the int *outl: each full EVP_ENCODE_B64_LENGTH-byte block
+     * produces 64 characters plus a newline (unless disabled).  The
+     * previous check ran only after the whole input had been encoded
+     * into the caller's buffer.  See CVE-2026-121481 for the same
+     * issue in EVP_EncodeBlock().
+     */
+    {
+        size_t blocks = ((size_t)ctx->num + (size_t)inl)
+            / EVP_ENCODE_B64_LENGTH;
+        size_t per_block = (ctx->flags & EVP_ENCODE_CTX_NO_NEWLINES)
+            ? 64 : CHAR_PER_LINE;
+
+        if (blocks > (size_t)INT_MAX / per_block) {
+            *out = '\0';
+            return 0;
+        }
+    }
     assert(EVP_ENCODE_B64_LENGTH <= (int)sizeof(ctx->enc_data));
     if (EVP_ENCODE_B64_LENGTH - ctx->num > inl) {
         memcpy(&(ctx->enc_data[ctx->num]), in, inl);
