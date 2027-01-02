@@ -634,6 +634,102 @@ end:
     return ret;
 }
 
+/*
+ * The modified attributes are signed again so a bad signature cannot hide
+ * an incorrect acceptance of duplicate or multi-valued message digests.
+ */
+static int test_pkcs7_signed_digest_cardinality(int idx)
+{
+    static const char content[] = "signed content";
+    BIO *in = NULL;
+    PKCS7 *p7 = NULL, *decoded = NULL;
+    PKCS7_SIGNER_INFO *si;
+    STACK_OF(X509_ATTRIBUTE) *attrs;
+    X509_ATTRIBUTE *attr, *newattr = NULL;
+    const ASN1_TYPE *value;
+    int pos, ret = 0;
+    int flags = PKCS7_BINARY | (idx == 3 ? PKCS7_NOATTR : 0);
+
+    if (!TEST_ptr(in = BIO_new_mem_buf(content, sizeof(content) - 1))
+        || !TEST_ptr(p7 = PKCS7_sign(smimecap_cert, smimecap_privkey,
+                         NULL, in, flags))
+        || !TEST_ptr(si = sk_PKCS7_SIGNER_INFO_value(PKCS7_get_signer_info(p7), 0)))
+        goto end;
+
+    if (idx == 1 || idx == 2 || idx == 4 || idx == 5 || idx == 6) {
+        attrs = PKCS7_get_signed_attributes(si);
+        pos = X509at_get_attr_by_NID(attrs, NID_pkcs9_messageDigest, -1);
+        if (!TEST_int_ge(pos, 0)
+            || !TEST_ptr(attr = X509at_get_attr(attrs, pos))
+            || !TEST_ptr(value = X509_ATTRIBUTE_get0_type(attr, 0)))
+            goto end;
+
+        if (idx == 1) {
+            /* Bypass the addition API's existing duplicate protection. */
+            if (!TEST_ptr(newattr = X509_ATTRIBUTE_dup(attr))
+                || !TEST_true(sk_X509_ATTRIBUTE_push(attrs, newattr)))
+                goto end;
+            newattr = NULL;
+        } else if (idx == 2) {
+            if (!TEST_true(X509_ATTRIBUTE_set1_data(attr,
+                    V_ASN1_OCTET_STRING, value->value.octet_string, -1)))
+                goto end;
+        } else {
+            X509_ATTRIBUTE_free(X509at_delete_attr(attrs, pos));
+            if (idx != 6) {
+                if (!TEST_ptr(newattr = X509_ATTRIBUTE_new())
+                    || !TEST_true(X509_ATTRIBUTE_set1_object(newattr,
+                        OBJ_nid2obj(NID_pkcs9_messageDigest)))
+                    || (idx == 5 && !TEST_true(X509_ATTRIBUTE_set1_data(newattr,
+                        V_ASN1_UTF8STRING, "invalid type", 12)))
+                    || !TEST_true(sk_X509_ATTRIBUTE_push(attrs, newattr)))
+                    goto end;
+                newattr = NULL;
+            }
+        }
+        /* The public getter continues to return the first matching value. */
+        if ((idx == 1 || idx == 2)
+            && !TEST_ptr(PKCS7_digest_from_attributes(attrs)))
+            goto end;
+        if (!TEST_true(PKCS7_SIGNER_INFO_sign(si)))
+            goto end;
+    }
+
+    if (idx == 7) {
+        /* Unrelated multi-valued attributes remain accepted. */
+        attrs = PKCS7_get_signed_attributes(si);
+        if (!TEST_ptr(X509at_add1_attr_by_NID(&si->auth_attr,
+                         NID_pkcs9_unstructuredName, V_ASN1_UTF8STRING,
+                         (const unsigned char *)"first", 5))
+            || !TEST_ptr(attr = X509at_get_attr(attrs,
+                X509at_get_attr_by_NID(attrs, NID_pkcs9_unstructuredName, -1)))
+            || !TEST_true(X509_ATTRIBUTE_set1_data(attr, V_ASN1_UTF8STRING,
+                "second", 6))
+            || !TEST_true(PKCS7_SIGNER_INFO_sign(si)))
+            goto end;
+    }
+
+    /* Verify an ASN.1 round trip, skipping only certificate trust checks. */
+    if (!TEST_ptr(decoded = PKCS7_dup(p7)))
+        goto end;
+    if (idx == 0 || idx == 3 || idx == 7) {
+        ret = TEST_true(PKCS7_verify(decoded, NULL, NULL, NULL, NULL,
+            PKCS7_NOVERIFY | PKCS7_BINARY));
+    } else {
+        ret = TEST_false(PKCS7_verify(decoded, NULL, NULL, NULL, NULL,
+                  PKCS7_NOVERIFY | PKCS7_BINARY))
+            && TEST_int_eq(ERR_GET_LIB(ERR_peek_error()), ERR_LIB_PKCS7)
+            && TEST_int_eq(ERR_GET_REASON(ERR_peek_error()),
+                PKCS7_R_UNABLE_TO_FIND_MESSAGE_DIGEST);
+    }
+end:
+    X509_ATTRIBUTE_free(newattr);
+    PKCS7_free(decoded);
+    PKCS7_free(p7);
+    BIO_free(in);
+    return ret;
+}
+
 int setup_tests(void)
 {
     const char *certin, *privkeyin;
@@ -664,8 +760,10 @@ int setup_tests(void)
 #endif /* OPENSSL_NO_EC */
     ADD_TEST(pkcs7_stream_enveloped_no_content_test);
     ADD_TEST(pkcs7_stream_enveloped_signed_no_content_test);
-    if (smimecap_cert != NULL && smimecap_privkey != NULL)
+    if (smimecap_cert != NULL && smimecap_privkey != NULL) {
         ADD_TEST(test_pkcs7_smimecap);
+        ADD_ALL_TESTS(test_pkcs7_signed_digest_cardinality, 8);
+    }
     ADD_TEST(pkcs7_stream_non_data_test);
     ADD_TEST(pkcs7_null_contents_test);
     ADD_TEST(pkcs7_propq_template_free_test);

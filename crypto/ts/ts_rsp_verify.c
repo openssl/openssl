@@ -260,12 +260,36 @@ static ESS_SIGNING_CERT_V2 *ossl_ess_get_signing_cert_v2(const PKCS7_SIGNER_INFO
     return d2i_ESS_SIGNING_CERT_V2(NULL, &p, (int)len);
 }
 
+/*
+ * Each ESS signing-certificate attribute, if present, must be single-valued
+ * and occur at most once. Absence of either version is allowed, but a
+ * malformed cardinality must not be hidden by a valid other version.
+ */
+static int ts_check_signing_cert_attr(const PKCS7_SIGNER_INFO *si, int nid)
+{
+    const STACK_OF(X509_ATTRIBUTE) *attrs = PKCS7_get_signed_attributes(si);
+    int idx = X509at_get_attr_by_NID(attrs, nid, -1);
+
+    return idx < 0 || (X509at_get_attr_by_NID(attrs, nid, idx) < 0
+        && X509_ATTRIBUTE_count(X509at_get_attr(attrs, idx)) == 1);
+}
+
 static int ts_check_signing_certs(const PKCS7_SIGNER_INFO *si,
     const STACK_OF(X509) *chain)
 {
-    ESS_SIGNING_CERT *ss = ossl_ess_get_signing_cert(si);
-    ESS_SIGNING_CERT_V2 *ssv2 = ossl_ess_get_signing_cert_v2(si);
-    int ret = OSSL_ESS_check_signing_certs(ss, ssv2, chain, 1) > 0;
+    ESS_SIGNING_CERT *ss;
+    ESS_SIGNING_CERT_V2 *ssv2;
+    int ret;
+
+    if (!ts_check_signing_cert_attr(si, NID_id_smime_aa_signingCertificate)
+        || !ts_check_signing_cert_attr(si, NID_id_smime_aa_signingCertificateV2)) {
+        ERR_raise(ERR_LIB_TS, TS_R_ESS_SIGNING_CERTIFICATE_ERROR);
+        return 0;
+    }
+
+    ss = ossl_ess_get_signing_cert(si);
+    ssv2 = ossl_ess_get_signing_cert_v2(si);
+    ret = OSSL_ESS_check_signing_certs(ss, ssv2, chain, 1) > 0;
 
     ESS_SIGNING_CERT_free(ss);
     ESS_SIGNING_CERT_V2_free(ssv2);

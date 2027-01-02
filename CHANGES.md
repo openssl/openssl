@@ -33,6 +33,11 @@ OpenSSL 4.2
 
 ### Changes between 4.1 and 4.2 [xx XXX xxxx]
 
+ * PKCS#7 signature verification now requires a single message-digest
+   attribute with a single value when signed attributes are present. Timestamp
+   signature verification rejects duplicate or multi-valued signingCertificate
+   and signingCertificateV2 signed attributes, including empty value sets.
+
  * SSL_verify_client_post_handshake() now fails with an `SSL_R_BAD_WRITE_RETRY`
    error when called while an application data write is pending retry after
    `SSL_ERROR_WANT_WRITE`.
